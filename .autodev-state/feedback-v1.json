@@ -89,6 +89,19 @@
   ],
   "batches": [
     {
+      "id": "fb-batch-mxa62v9b-aac2",
+      "createdAt": "2026-12-05T08:45:00.479Z",
+      "trigger": "cron",
+      "scannedCount": 0,
+      "acceptedCount": 0,
+      "rejectedMaliciousCount": 0,
+      "rejectedInvalidCount": 0,
+      "needsManualPrdCount": 0,
+      "summary": "今日暂无待巡检的用户反馈",
+      "feedbackIds": [],
+      "status": "completed_empty"
+    },
+    {
       "id": "fb-batch-mx8bivdw-487e",
       "createdAt": "2026-12-04T01:41:52.868Z",
       "trigger": "cron",
