@@ -89,8 +89,8 @@
   ],
   "batches": [
     {
-      "id": "fb-batch-mxkk96zh-705e",
-      "createdAt": "2026-12-12T15:19:31.998Z",
+      "id": "fb-batch-mxlx2h13-c42b",
+      "createdAt": "2026-12-13T14:05:59.607Z",
       "trigger": "cron",
       "scannedCount": 0,
       "acceptedCount": 0,
