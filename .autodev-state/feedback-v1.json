@@ -89,21 +89,8 @@
   ],
   "batches": [
     {
-      "id": "fb-batch-mxp4jn6a-0f03",
-      "createdAt": "2026-12-15T19:58:36.563Z",
-      "trigger": "cron",
-      "scannedCount": 0,
-      "acceptedCount": 0,
-      "rejectedMaliciousCount": 0,
-      "rejectedInvalidCount": 0,
-      "needsManualPrdCount": 0,
-      "summary": "今日暂无待巡检的用户反馈",
-      "feedbackIds": [],
-      "status": "completed_empty"
-    },
-    {
-      "id": "fb-batch-mxnewmzx-e23c",
-      "createdAt": "2026-12-14T15:13:06.669Z",
+      "id": "fb-batch-mxq2z0tc-7d5d",
+      "createdAt": "2026-12-16T12:02:21.024Z",
       "trigger": "cron",
       "scannedCount": 0,
       "acceptedCount": 0,
