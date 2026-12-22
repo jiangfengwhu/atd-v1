@@ -19,7 +19,6 @@ import {
   sha256Hex,
 } from '../lib/crypto';
 import {
-  ensureOfficialFeedbackAccount,
   isOfficialAccountEmail,
   isOfficialUserId,
   isReservedOfficialNickname,
@@ -198,7 +197,6 @@ authRoutes.post('/send-code', async (c) => {
     return c.json({ error: '请输入有效的邮箱地址' }, 400);
   }
 
-  await ensureOfficialFeedbackAccount(c.env.DB);
   if (await isOfficialAccountEmail(c.env.DB, rawEmail)) {
     return c.json({ error: '官方系统账号不支持直接登录' }, 403);
   }
@@ -336,7 +334,6 @@ authRoutes.post('/verify-code', async (c) => {
     return c.json({ error: '请输入正确的邮箱和 6 位数字验证码' }, 400);
   }
 
-  await ensureOfficialFeedbackAccount(c.env.DB);
   if (await isOfficialAccountEmail(c.env.DB, rawEmail)) {
     return c.json({ error: '官方系统账号不支持直接登录' }, 403);
   }

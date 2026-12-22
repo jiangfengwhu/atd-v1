@@ -22,7 +22,6 @@ import {
   pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
 import {
-  ensureOfficialFeedbackAccount,
   isOfficialUserId,
   OFFICIAL_FEEDBACK_BADGE,
   OFFICIAL_FEEDBACK_HANDLE,
@@ -1237,9 +1236,6 @@ postRoutes.post('/:id/comments', async (c) => {
   const actAsOfficial = Boolean(
     hasTicketStatusUpdate && (!user || body.asOfficial === true),
   );
-  if (actAsOfficial) {
-    await ensureOfficialFeedbackAccount(c.env.DB);
-  }
 
   const commentAuthor = actAsOfficial
     ? {

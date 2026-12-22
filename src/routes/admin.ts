@@ -25,7 +25,6 @@ import {
   pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
 import {
-  ensureOfficialFeedbackAccount,
   OFFICIAL_FEEDBACK_BADGE,
   OFFICIAL_FEEDBACK_HANDLE,
   OFFICIAL_FEEDBACK_NICKNAME,
@@ -536,8 +535,6 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
   if (!ticket) {
     return c.json({ error: '反馈工单或关联帖子不存在' }, 404);
   }
-
-  await ensureOfficialFeedbackAccount(c.env.DB);
 
   const nextStatus = body.status;
   const fromStatus = isValidFeedbackTicketStatus(ticket.status)
