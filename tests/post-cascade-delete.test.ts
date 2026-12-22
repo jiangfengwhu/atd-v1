@@ -383,14 +383,26 @@ describe('Shared deletePostCascade helper and post deletion routes', () => {
     );
     assert.equal(notFoundRes.status, 404);
 
-    const okRes = await app.request(
-      `/api/posts/${postId}`,
-      { method: 'DELETE', headers: { cookie: `session_token=${authorToken}` } },
-      env,
+    const pendingBackground: Promise<unknown>[] = [];
+    const executionCtx = {
+      waitUntil(promise: Promise<unknown>) {
+        pendingBackground.push(promise);
+      },
+      passThroughOnException() {},
+    };
+
+    const okRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/posts/${postId}`, {
+        method: 'DELETE',
+        headers: { cookie: `session_token=${authorToken}` },
+      }),
+      env as never,
+      executionCtx as never,
     );
     assert.equal(okRes.status, 200);
     assert.deepEqual(await okRes.json(), { ok: true });
 
+    await Promise.all(pendingBackground);
     await assertPostTablesEmpty(postId, tag);
     assert.equal(pushes.length, 1);
     assert.equal(pushes[0]?.userId, unreadRecipientId);

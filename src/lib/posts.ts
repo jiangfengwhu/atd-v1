@@ -1,4 +1,5 @@
 import type { Bindings } from '../types';
+import { type BackgroundContext, runInBackground } from './background';
 import {
   getUnreadNotificationRecipientsForPost,
   pushNotificationReadSyncForUsers,
@@ -8,6 +9,7 @@ import { buildDeletePostTagsStatements } from './post-tags';
 export async function deletePostCascade(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
   postId: string,
+  backgroundCtx?: BackgroundContext,
 ): Promise<void> {
   const affectedRecipients = await getUnreadNotificationRecipientsForPost(
     env.DB,
@@ -44,6 +46,14 @@ export async function deletePostCascade(
   ]);
 
   if (affectedRecipients.length > 0) {
-    await pushNotificationReadSyncForUsers(env, affectedRecipients);
+    if (backgroundCtx) {
+      runInBackground(
+        backgroundCtx,
+        () => pushNotificationReadSyncForUsers(env, affectedRecipients),
+        'post-delete-notification-sync',
+      );
+    } else {
+      await pushNotificationReadSyncForUsers(env, affectedRecipients);
+    }
   }
 }
