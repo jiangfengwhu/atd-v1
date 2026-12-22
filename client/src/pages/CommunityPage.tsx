@@ -31,7 +31,12 @@ import {
 } from '@/components/DiscoverSidebar';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
+import {
+  MuteOptionsDialog,
+  type MuteTarget,
+} from '@/components/MuteOptionsDialog';
 import { PostCard } from '@/components/PostCard';
+import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
@@ -250,6 +255,19 @@ export function CommunityPage() {
   >(null);
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
+  const [feedReportTarget, setFeedReportTarget] =
+    React.useState<ReportTarget | null>(null);
+  const [feedMuteTarget, setFeedMuteTarget] = React.useState<MuteTarget | null>(
+    null,
+  );
+  const [feedBlockTarget, setFeedBlockTarget] = React.useState<{
+    userId: string;
+    nickname: string;
+  } | null>(null);
+  const [feedBlocking, setFeedBlocking] = React.useState(false);
+  const [feedBlockError, setFeedBlockError] = React.useState<string | null>(
+    null,
+  );
   const [shareSync, setShareSync] = React.useState<ShareSyncState | null>(null);
   const [postSync, setPostSync] = React.useState<PostSyncState | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
@@ -1786,6 +1804,50 @@ export function CommunityPage() {
                           onToast={showToast}
                           onOpenAuthor={goUserProfile}
                           onSelectTag={handleToggleTopicTag}
+                          onMuteAuthor={(author) => {
+                            const openMute = () =>
+                              setFeedMuteTarget({
+                                userId: author.id,
+                                nickname: author.nickname,
+                              });
+                            if (!user) {
+                              requireAuthThen(openMute);
+                              return;
+                            }
+                            openMute();
+                          }}
+                          onBlockAuthor={(author) => {
+                            const openBlock = () => {
+                              setFeedBlockError(null);
+                              setFeedBlockTarget({
+                                userId: author.id,
+                                nickname: author.nickname,
+                              });
+                            };
+                            if (!user) {
+                              requireAuthThen(openBlock);
+                              return;
+                            }
+                            openBlock();
+                          }}
+                          onReportPost={(targetPost) => {
+                            const openReport = () =>
+                              setFeedReportTarget({
+                                targetType: 'post',
+                                targetId: targetPost.id,
+                                targetAuthorId: targetPost.author.id,
+                                targetAuthorNickname:
+                                  targetPost.author.nickname,
+                                targetAuthorIsOfficial:
+                                  targetPost.author.isOfficial,
+                                previewText: targetPost.content,
+                              });
+                            if (!user) {
+                              requireAuthThen(openReport);
+                              return;
+                            }
+                            openReport();
+                          }}
                           onEditPost={(targetPost) =>
                             setEditingPost(targetPost)
                           }
@@ -2310,6 +2372,90 @@ export function CommunityPage() {
             feedLoadedKeyRef.current = null;
             void loadPosts();
           }
+        }}
+      />
+
+      <MuteOptionsDialog
+        open={Boolean(feedMuteTarget)}
+        target={feedMuteTarget}
+        onOpenChange={(open) => {
+          if (!open) setFeedMuteTarget(null);
+        }}
+        onMuted={(result) => {
+          setPosts((prev) => prev.filter((p) => p.author.id !== result.userId));
+          setBookmarksRefreshKey((k) => k + 1);
+          setDiscoverRefreshKey((k) => k + 1);
+          showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
+        }}
+      />
+
+      {feedBlockTarget && (
+        <React.Suspense fallback={null}>
+          <ConfirmDialog
+            open={Boolean(feedBlockTarget)}
+            onOpenChange={(open) => {
+              if (!feedBlocking && !open) {
+                setFeedBlockTarget(null);
+                setFeedBlockError(null);
+              }
+            }}
+            title={
+              feedBlockTarget
+                ? `确认拉黑 ${feedBlockTarget.nickname}？`
+                : '确认拉黑该用户？'
+            }
+            description="拉黑后将自动解除双方关注，隐藏其所有动态与评论，并禁止互相私信和互动。对方不会收到拉黑通知。"
+            confirmLabel="确认拉黑"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={feedBlocking}
+            error={feedBlockError}
+            onConfirm={async () => {
+              if (!feedBlockTarget || feedBlocking) return;
+              setFeedBlocking(true);
+              setFeedBlockError(null);
+              try {
+                await api.blockUser(feedBlockTarget.userId);
+                const blockedId = feedBlockTarget.userId;
+                const blockedName = feedBlockTarget.nickname;
+                setPosts((prev) =>
+                  prev.filter((p) => p.author.id !== blockedId),
+                );
+                setBookmarksRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+                setFeedBlockTarget(null);
+                showToast(`已拉黑 ${blockedName}`);
+              } catch (err) {
+                setFeedBlockError(
+                  err instanceof ApiError
+                    ? err.message
+                    : '拉黑失败，请稍后重试',
+                );
+              } finally {
+                setFeedBlocking(false);
+              }
+            }}
+            testId="feed-block-confirm-dialog"
+          />
+        </React.Suspense>
+      )}
+
+      <ReportDialog
+        open={Boolean(feedReportTarget)}
+        target={feedReportTarget}
+        onOpenChange={(open) => {
+          if (!open) setFeedReportTarget(null);
+        }}
+        onSubmitted={(msg) => showToast(msg)}
+        onQuickMuted={(authorId, nickname) => {
+          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
+          setDiscoverRefreshKey((k) => k + 1);
+          showToast(`已屏蔽 ${nickname || '该用户'}`);
+        }}
+        onQuickBlocked={(authorId, nickname) => {
+          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
+          setDiscoverRefreshKey((k) => k + 1);
+          showToast(`已拉黑 ${nickname || '该用户'}`);
         }}
       />
 

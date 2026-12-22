@@ -2,6 +2,7 @@ import {
   AlertCircle,
   ChevronLeft,
   ExternalLink,
+  Flag,
   Loader2,
   MessageSquare,
   RefreshCw,
@@ -9,7 +10,10 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -17,6 +21,7 @@ import {
   api,
   type ConversationItem,
   type DirectMessageItem,
+  type MessageBlockState,
   type UserProfile,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
@@ -28,6 +33,8 @@ interface PeerSummary {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
 }
 
 interface MessagesViewProps {
@@ -77,6 +84,16 @@ export function MessagesView({
 
   const [draft, setDraft] = React.useState('');
   const [sending, setSending] = React.useState(false);
+  const [blockState, setBlockState] = React.useState<MessageBlockState>({
+    isBlockedByMe: false,
+    hasBlockedMe: false,
+  });
+  const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
+  const [blocking, setBlocking] = React.useState(false);
+  const [blockError, setBlockError] = React.useState<string | null>(null);
+  const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
+    null,
+  );
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const messagesRef = React.useRef<DirectMessageItem[]>([]);
   messagesRef.current = messages;
@@ -133,6 +150,9 @@ export function MessagesView({
         const res = await api.getMessagesWith(peerId, 50, 0);
         if (seq !== threadSeqRef.current) return;
         setActivePeer(res.peer);
+        setBlockState(
+          res.blockState ?? { isBlockedByMe: false, hasBlockedMe: false },
+        );
         scrollActionRef.current = 'bottom-instant';
         setMessages(res.messages);
         setTotalMessages(res.total);
@@ -567,26 +587,69 @@ export function MessagesView({
                   <span>返回</span>
                 </button>
                 {activePeer && (
-                  <button
-                    type="button"
-                    onClick={() => onOpenUserProfile(activePeer.id)}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition-opacity hover:opacity-80 md:gap-3"
-                  >
-                    <AvatarBadge
-                      nickname={activePeer.nickname}
-                      seed={activePeer.avatarSeed}
-                      avatarUrl={activePeer.avatarUrl}
-                      size="md"
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onOpenUserProfile(activePeer.id)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition-opacity hover:opacity-80 md:gap-3"
+                    >
+                      <AvatarBadge
+                        nickname={activePeer.nickname}
+                        seed={activePeer.avatarSeed}
+                        avatarUrl={activePeer.avatarUrl}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-ink-primary">
+                          {activePeer.nickname}
+                        </p>
+                        <p className="truncate text-[11px] text-ink-muted md:max-w-[260px]">
+                          {activePeer.bio || '点击查看个人主页'}
+                        </p>
+                      </div>
+                    </button>
+                    <SafetyActionMenu
+                      ariaLabel="会话安全操作"
+                      triggerTestId="dm-safety-menu"
+                      isBlocked={blockState.isBlockedByMe}
+                      hideBlock={Boolean(activePeer.isOfficial)}
+                      reportLabel="举报用户"
+                      onBlock={() => {
+                        setBlockError(null);
+                        setConfirmBlockOpen(true);
+                      }}
+                      onUnblock={async () => {
+                        if (blocking) return;
+                        setBlocking(true);
+                        try {
+                          await api.unblockUser(activePeer.id);
+                          setBlockState((prev) => ({
+                            ...prev,
+                            isBlockedByMe: false,
+                          }));
+                          await loadConversations(true);
+                        } catch (err) {
+                          setThreadError(
+                            err instanceof ApiError
+                              ? err.message
+                              : '解除拉黑失败',
+                          );
+                        } finally {
+                          setBlocking(false);
+                        }
+                      }}
+                      onReport={() => {
+                        setReportTarget({
+                          targetType: 'user',
+                          targetId: activePeer.id,
+                          targetAuthorId: activePeer.id,
+                          targetAuthorNickname: activePeer.nickname,
+                          targetAuthorIsOfficial: activePeer.isOfficial,
+                          previewText: activePeer.bio || activePeer.nickname,
+                        });
+                      }}
                     />
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-ink-primary">
-                        {activePeer.nickname}
-                      </p>
-                      <p className="truncate text-[11px] text-ink-muted md:max-w-[260px]">
-                        {activePeer.bio || '点击查看个人主页'}
-                      </p>
-                    </div>
-                  </button>
+                  </>
                 )}
               </div>
 
@@ -742,9 +805,35 @@ export function MessagesView({
                             </button>
                           ))}
 
-                        <span className="px-1 text-[10px] text-ink-muted">
-                          {formatRelativeTime(msg.createdAt)}
-                        </span>
+                        <div className="flex items-center gap-2 px-1">
+                          <span className="text-[10px] text-ink-muted">
+                            {formatRelativeTime(msg.createdAt)}
+                          </span>
+                          {!isMine && activePeer && (
+                            <button
+                              type="button"
+                              data-testid={`dm-report-msg-${msg.id}`}
+                              onClick={() =>
+                                setReportTarget({
+                                  targetType: 'message',
+                                  targetId: msg.id,
+                                  targetAuthorId: activePeer.id,
+                                  targetAuthorNickname: activePeer.nickname,
+                                  targetAuthorIsOfficial: activePeer.isOfficial,
+                                  previewText:
+                                    msg.content ||
+                                    msg.sharedPost?.contentPreview ||
+                                    '私信消息',
+                                })
+                              }
+                              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
+                              aria-label="举报该私信"
+                            >
+                              <Flag className="h-2.5 w-2.5" />
+                              <span>举报</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })
@@ -757,6 +846,52 @@ export function MessagesView({
                 </div>
               )}
 
+              {blockState.isBlockedByMe && activePeer && (
+                <div
+                  data-testid="dm-blocked-by-me-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 border-t border-danger-border bg-danger-bg px-4 py-2.5 text-xs text-danger-fg"
+                >
+                  <span>你已拉黑对方，解除拉黑后可继续发送私信。</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={blocking}
+                    onClick={async () => {
+                      setBlocking(true);
+                      try {
+                        await api.unblockUser(activePeer.id);
+                        setBlockState((prev) => ({
+                          ...prev,
+                          isBlockedByMe: false,
+                        }));
+                        await loadConversations(true);
+                      } catch (err) {
+                        setThreadError(
+                          err instanceof ApiError
+                            ? err.message
+                            : '解除拉黑失败',
+                        );
+                      } finally {
+                        setBlocking(false);
+                      }
+                    }}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    解除拉黑
+                  </Button>
+                </div>
+              )}
+
+              {!blockState.isBlockedByMe && blockState.hasBlockedMe && (
+                <div
+                  data-testid="dm-blocked-me-banner"
+                  className="border-t border-warning-border bg-warning-bg px-4 py-2.5 text-xs text-warning-fg"
+                >
+                  由于隐私或安全限制，暂时无法向该用户发送私信。
+                </div>
+              )}
+
               <form
                 onSubmit={handleSend}
                 className="flex items-center gap-2 border-t border-line-subtle bg-surface p-3.5"
@@ -764,14 +899,29 @@ export function MessagesView({
                 <Input
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="输入私信内容，按回车发送..."
+                  placeholder={
+                    blockState.isBlockedByMe
+                      ? '已拉黑对方，无法发送私信'
+                      : blockState.hasBlockedMe
+                        ? '暂时无法向该用户发送私信'
+                        : '输入私信内容，按回车发送...'
+                  }
                   maxLength={2000}
-                  disabled={sending}
+                  disabled={
+                    sending ||
+                    blockState.isBlockedByMe ||
+                    blockState.hasBlockedMe
+                  }
                 />
                 <Button
                   type="submit"
                   variant="gradient"
-                  disabled={sending || !draft.trim()}
+                  disabled={
+                    sending ||
+                    !draft.trim() ||
+                    blockState.isBlockedByMe ||
+                    blockState.hasBlockedMe
+                  }
                   className="shrink-0 rounded-xl px-4"
                 >
                   {sending ? (
@@ -786,6 +936,55 @@ export function MessagesView({
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={confirmBlockOpen}
+        onOpenChange={(open) => {
+          setConfirmBlockOpen(open);
+          if (!open) setBlockError(null);
+        }}
+        title={`确认拉黑 ${activePeer?.nickname || '该用户'}？`}
+        description="拉黑后将解除双方关注关系，阻断后续私信与互动，并从私信列表中隐藏对方。"
+        confirmLabel="确认拉黑"
+        loading={blocking}
+        error={blockError}
+        testId="dm-block-confirm-dialog"
+        onConfirm={async () => {
+          if (!activePeer || blocking) return;
+          setBlocking(true);
+          setBlockError(null);
+          try {
+            await api.blockUser(activePeer.id);
+            setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
+            setConversations((prev) =>
+              prev.filter((c) => c.peer.id !== activePeer.id),
+            );
+            setConfirmBlockOpen(false);
+            await loadConversations(true);
+          } catch (err) {
+            setBlockError(err instanceof ApiError ? err.message : '拉黑失败');
+          } finally {
+            setBlocking(false);
+          }
+        }}
+      />
+
+      <ReportDialog
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onOpenChange={(open) => {
+          if (!open) setReportTarget(null);
+        }}
+        onQuickBlocked={() => {
+          if (activePeer) {
+            setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
+            setConversations((prev) =>
+              prev.filter((c) => c.peer.id !== activePeer.id),
+            );
+            void loadConversations(true);
+          }
+        }}
+      />
     </div>
   );
 }

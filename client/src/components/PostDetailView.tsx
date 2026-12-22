@@ -4,6 +4,7 @@ import {
   ChevronRight,
   CornerDownRight,
   Eye,
+  Flag,
   Hash,
   Heart,
   History,
@@ -24,8 +25,14 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
+import {
+  MuteOptionsDialog,
+  type MuteTarget,
+} from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostEditHistoryDialog } from '@/components/PostEditHistoryDialog';
+import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import {
   TICKET_STATUS_META,
@@ -180,6 +187,17 @@ export function PostDetailView({
   >(null);
   const [reloadKey, setReloadKey] = React.useState(0);
   const [actionError, setActionError] = React.useState<string | null>(null);
+
+  const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
+    null,
+  );
+  const [muteTarget, setMuteTarget] = React.useState<MuteTarget | null>(null);
+  const [blockTarget, setBlockTarget] = React.useState<{
+    userId: string;
+    nickname: string;
+  } | null>(null);
+  const [blocking, setBlocking] = React.useState(false);
+  const [blockError, setBlockError] = React.useState<string | null>(null);
 
   const [relatedPosts, setRelatedPosts] = React.useState<PostItem[]>([]);
   const [relatedLabel, setRelatedLabel] = React.useState<string>('相关推荐');
@@ -931,7 +949,7 @@ export function PostDetailView({
                 </div>
               </div>
 
-              {currentUser?.id === post.author.id && (
+              {currentUser?.id === post.author.id ? (
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     type="button"
@@ -972,6 +990,48 @@ export function PostDetailView({
                     删除
                   </Button>
                 </div>
+              ) : (
+                <SafetyActionMenu
+                  ariaLabel="更多动态操作"
+                  triggerTestId="post-detail-more-menu"
+                  hideBlock={Boolean(post.author.isOfficial)}
+                  reportLabel="举报动态"
+                  onMute={() => {
+                    if (!currentUser) {
+                      onRequireAuth();
+                      return;
+                    }
+                    setMuteTarget({
+                      userId: post.author.id,
+                      nickname: post.author.nickname,
+                    });
+                  }}
+                  onBlock={() => {
+                    if (!currentUser) {
+                      onRequireAuth();
+                      return;
+                    }
+                    setBlockError(null);
+                    setBlockTarget({
+                      userId: post.author.id,
+                      nickname: post.author.nickname,
+                    });
+                  }}
+                  onReport={() => {
+                    if (!currentUser) {
+                      onRequireAuth();
+                      return;
+                    }
+                    setReportTarget({
+                      targetType: 'post',
+                      targetId: post.id,
+                      targetAuthorId: post.author.id,
+                      targetAuthorNickname: post.author.nickname,
+                      targetAuthorIsOfficial: post.author.isOfficial,
+                      previewText: post.content,
+                    });
+                  }}
+                />
               )}
             </header>
 
@@ -1395,6 +1455,32 @@ export function PostDetailView({
                               >
                                 回复
                               </button>
+                              {currentUser?.id !== cm.author.id && (
+                                <button
+                                  type="button"
+                                  data-testid={`report-comment-btn-${cm.id}`}
+                                  onClick={() => {
+                                    if (!currentUser) {
+                                      onRequireAuth();
+                                      return;
+                                    }
+                                    setReportTarget({
+                                      targetType: 'comment',
+                                      targetId: cm.id,
+                                      targetAuthorId: cm.author.id,
+                                      targetAuthorNickname: cm.author.nickname,
+                                      targetAuthorIsOfficial:
+                                        cm.author.isOfficial,
+                                      previewText: cm.content,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-0.5 text-xs font-medium text-ink-muted transition-colors hover:text-danger-fg"
+                                  aria-label="举报评论"
+                                >
+                                  <Flag className="h-3 w-3" />
+                                  <span>举报</span>
+                                </button>
+                              )}
                               {canDeleteComment && (
                                 <button
                                   type="button"
@@ -1496,6 +1582,30 @@ export function PostDetailView({
                                     >
                                       回复
                                     </button>
+                                    {currentUser?.id !== rp.author.id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (!currentUser) {
+                                            onRequireAuth();
+                                            return;
+                                          }
+                                          setReportTarget({
+                                            targetType: 'comment',
+                                            targetId: rp.id,
+                                            targetAuthorId: rp.author.id,
+                                            targetAuthorNickname:
+                                              rp.author.nickname,
+                                            targetAuthorIsOfficial:
+                                              rp.author.isOfficial,
+                                            previewText: rp.content,
+                                          });
+                                        }}
+                                        className="text-[11px] font-medium text-ink-muted hover:text-danger-fg"
+                                      >
+                                        举报
+                                      </button>
+                                    )}
                                     {(isAdmin ||
                                       (Boolean(currentUser) &&
                                         (currentUser?.id === rp.author.id ||
@@ -1713,6 +1823,104 @@ export function PostDetailView({
         error={deleteError}
         onConfirm={handleDelete}
         testId="delete-post-confirm-dialog"
+      />
+
+      <ConfirmDialog
+        open={Boolean(blockTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setBlockTarget(null);
+            setBlockError(null);
+          }
+        }}
+        title={`确认拉黑 ${blockTarget?.nickname || '该用户'}？`}
+        description="拉黑后将解除双方关注关系，阻断私信、评论与通知，并在动态流中隐藏对方内容。"
+        confirmLabel="确认拉黑"
+        loading={blocking}
+        error={blockError}
+        testId="block-user-confirm-dialog"
+        onConfirm={async () => {
+          if (!blockTarget || blocking) return;
+          setBlocking(true);
+          setBlockError(null);
+          try {
+            await api.blockUser(blockTarget.userId);
+            const blockedId = blockTarget.userId;
+            const nickname = blockTarget.nickname;
+            setComments((prev) =>
+              prev
+                .filter((cm) => cm.author.id !== blockedId)
+                .map((cm) => ({
+                  ...cm,
+                  replies: (cm.replies ?? []).filter(
+                    (rp) => rp.author.id !== blockedId,
+                  ),
+                })),
+            );
+            setBlockTarget(null);
+            onToast?.(`已拉黑 ${nickname}`);
+          } catch (err) {
+            setBlockError(err instanceof ApiError ? err.message : '拉黑失败');
+          } finally {
+            setBlocking(false);
+          }
+        }}
+      />
+
+      <MuteOptionsDialog
+        open={Boolean(muteTarget)}
+        target={muteTarget}
+        onOpenChange={(open) => {
+          if (!open) setMuteTarget(null);
+        }}
+        onMuted={({ userId: mutedId, nickname }) => {
+          setComments((prev) =>
+            prev
+              .filter((cm) => cm.author.id !== mutedId)
+              .map((cm) => ({
+                ...cm,
+                replies: (cm.replies ?? []).filter(
+                  (rp) => rp.author.id !== mutedId,
+                ),
+              })),
+          );
+          onToast?.(`已屏蔽 ${nickname}`);
+        }}
+      />
+
+      <ReportDialog
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onOpenChange={(open) => {
+          if (!open) setReportTarget(null);
+        }}
+        onSubmitted={(msg) => onToast?.(msg)}
+        onQuickMuted={(mutedId, nickname) => {
+          setComments((prev) =>
+            prev
+              .filter((cm) => cm.author.id !== mutedId)
+              .map((cm) => ({
+                ...cm,
+                replies: (cm.replies ?? []).filter(
+                  (rp) => rp.author.id !== mutedId,
+                ),
+              })),
+          );
+          onToast?.(`已屏蔽 ${nickname || '该用户'}`);
+        }}
+        onQuickBlocked={(blockedId, nickname) => {
+          setComments((prev) =>
+            prev
+              .filter((cm) => cm.author.id !== blockedId)
+              .map((cm) => ({
+                ...cm,
+                replies: (cm.replies ?? []).filter(
+                  (rp) => rp.author.id !== blockedId,
+                ),
+              })),
+          );
+          onToast?.(`已拉黑 ${nickname || '该用户'}`);
+        }}
       />
 
       <ConfirmDialog
