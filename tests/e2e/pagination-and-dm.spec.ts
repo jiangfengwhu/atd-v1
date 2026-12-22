@@ -310,7 +310,7 @@ test.describe.serial('Shared load-more pagination and reverse-window DM loading'
       await page.screenshot({ path: '/tmp/dm-pagination.png' });
 
       // Measure scroll position of the scroll container before clicking 加载更早消息
-      const scrollContainer = page.locator('div.overflow-y-auto.max-h-\\[400px\\]');
+      const scrollContainer = page.getByTestId('messages-scroll-container');
       const beforeMetrics = await scrollContainer.evaluate((el) => ({
         scrollTop: el.scrollTop,
         scrollHeight: el.scrollHeight,
