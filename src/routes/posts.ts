@@ -35,6 +35,12 @@ import {
   OFFICIAL_FEEDBACK_NICKNAME,
   OFFICIAL_FEEDBACK_USER_ID,
 } from '../lib/official';
+import {
+  buildDeletePostTagsStatements,
+  buildInsertPostTagsStatements,
+  buildTopicHeatDeltaStatement,
+  TOPIC_HEAT_WEIGHTS,
+} from '../lib/post-tags';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import {
   escapeSqlLike,
@@ -227,18 +233,26 @@ postRoutes.get('/', async (c) => {
   }
 
   if (tag) {
-    conditions.push(
-      'EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE json_each.value = ?)',
-    );
+    conditions.push('pt.tag = ?');
     filterParams.push(tag);
   }
 
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const fromPostsSql = tag
+    ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
+    : 'FROM posts p';
   const orderSql =
     sort === 'hot'
       ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
-      : 'ORDER BY p.created_at DESC';
+      : tag
+        ? 'ORDER BY pt.post_created_at DESC'
+        : 'ORDER BY p.created_at DESC';
+
+  const countQuery =
+    tag && !q && sort !== 'following'
+      ? 'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?'
+      : `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
 
   const listQuery = user
     ? `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
@@ -252,7 +266,7 @@ postRoutes.get('/', async (c) => {
               COALESCE(oa.badge_label, '') AS author_official_badge,
               CASE WHEN pl.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
               CASE WHEN pb.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me
-       FROM posts p
+       ${fromPostsSql}
        JOIN users u ON u.id = p.author_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
@@ -273,7 +287,7 @@ postRoutes.get('/', async (c) => {
               COALESCE(oa.badge_label, '') AS author_official_badge,
               0 AS liked_by_me,
               0 AS bookmarked_by_me
-       FROM posts p
+       ${fromPostsSql}
        JOIN users u ON u.id = p.author_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
@@ -288,9 +302,7 @@ postRoutes.get('/', async (c) => {
 
   const [adminConfigRes, countRes, listRes] = await c.env.DB.batch([
     c.env.DB.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM posts p ${whereSql}`).bind(
-      ...filterParams,
-    ),
+    c.env.DB.prepare(countQuery).bind(...filterParams),
     c.env.DB.prepare(listQuery).bind(...listBindings),
   ]);
 
@@ -384,6 +396,7 @@ postRoutes.post('/', async (c) => {
       nowIso,
       nowIso,
     ),
+    ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso),
     ...mentions.map((m) =>
       c.env.DB.prepare(
         `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
@@ -752,8 +765,10 @@ postRoutes.delete('/:id', async (c) => {
     c.env.DB,
     postId,
   );
+  const nowIso = new Date().toISOString();
 
   await c.env.DB.batch([
+    ...buildDeletePostTagsStatements(c.env.DB, postId, nowIso),
     c.env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(
       postId,
     ),
@@ -809,6 +824,7 @@ postRoutes.post('/:id/like', async (c) => {
     .first<{ ok: number }>();
 
   let liked = false;
+  const nowIso = new Date().toISOString();
   if (existingLike) {
     const delRes = await c.env.DB.prepare(
       'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
@@ -816,11 +832,17 @@ postRoutes.post('/:id/like', async (c) => {
       .bind(postId, user.id)
       .run();
     if (delRes.meta.changes && delRes.meta.changes > 0) {
-      await c.env.DB.prepare(
-        'UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?',
-      )
-        .bind(postId)
-        .run();
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          'UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?',
+        ).bind(postId),
+        buildTopicHeatDeltaStatement(
+          c.env.DB,
+          postId,
+          -TOPIC_HEAT_WEIGHTS.like,
+          nowIso,
+        ),
+      ]);
       await clearUnreadLikeNotification(c.env, {
         recipientId: post.author_id,
         actorId: user.id,
@@ -832,14 +854,20 @@ postRoutes.post('/:id/like', async (c) => {
     const insRes = await c.env.DB.prepare(
       'INSERT OR IGNORE INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)',
     )
-      .bind(postId, user.id, new Date().toISOString())
+      .bind(postId, user.id, nowIso)
       .run();
     if (insRes.meta.changes && insRes.meta.changes > 0) {
-      await c.env.DB.prepare(
-        'UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?',
-      )
-        .bind(postId)
-        .run();
+      await c.env.DB.batch([
+        c.env.DB.prepare(
+          'UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?',
+        ).bind(postId),
+        buildTopicHeatDeltaStatement(
+          c.env.DB,
+          postId,
+          TOPIC_HEAT_WEIGHTS.like,
+          nowIso,
+        ),
+      ]);
       await createOrUpdateNotification(c.env, {
         recipientId: post.author_id,
         actorId: user.id,
@@ -877,15 +905,21 @@ postRoutes.post('/:id/view', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-     VALUES (?, 1, 0, 0, ?)
-     ON CONFLICT(post_id) DO UPDATE SET
-       views_count = post_metrics.views_count + 1,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(postId, nowIso)
-    .run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
+       VALUES (?, 1, 0, 0, ?)
+       ON CONFLICT(post_id) DO UPDATE SET
+         views_count = post_metrics.views_count + 1,
+         updated_at = excluded.updated_at`,
+    ).bind(postId, nowIso),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.view,
+      nowIso,
+    ),
+  ]);
 
   const metrics = await c.env.DB.prepare(
     'SELECT views_count FROM post_metrics WHERE post_id = ? LIMIT 1',
@@ -923,18 +957,25 @@ postRoutes.post('/:id/bookmark', async (c) => {
     .first<{ ok: number }>();
 
   const nowIso = new Date().toISOString();
+  let bookmarkDelta = 0;
   if (existing) {
-    await c.env.DB.prepare(
+    const delRes = await c.env.DB.prepare(
       'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
     )
       .bind(postId, user.id)
       .run();
+    if (delRes.meta.changes && delRes.meta.changes > 0) {
+      bookmarkDelta = -1;
+    }
   } else {
-    await c.env.DB.prepare(
+    const insRes = await c.env.DB.prepare(
       'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
     )
       .bind(postId, user.id, nowIso)
       .run();
+    if (insRes.meta.changes && insRes.meta.changes > 0) {
+      bookmarkDelta = 1;
+    }
   }
 
   const [countRow, mineRow] = await Promise.all([
@@ -951,15 +992,27 @@ postRoutes.post('/:id/bookmark', async (c) => {
   ]);
 
   const bookmarksCount = Math.max(0, Number(countRow?.cnt ?? 0));
-  await c.env.DB.prepare(
+  const metricsStmt = c.env.DB.prepare(
     `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
      VALUES (?, 0, ?, 0, ?)
      ON CONFLICT(post_id) DO UPDATE SET
        bookmarks_count = excluded.bookmarks_count,
        updated_at = excluded.updated_at`,
-  )
-    .bind(postId, bookmarksCount, nowIso)
-    .run();
+  ).bind(postId, bookmarksCount, nowIso);
+
+  if (bookmarkDelta !== 0) {
+    await c.env.DB.batch([
+      metricsStmt,
+      buildTopicHeatDeltaStatement(
+        c.env.DB,
+        postId,
+        bookmarkDelta * TOPIC_HEAT_WEIGHTS.bookmark,
+        nowIso,
+      ),
+    ]);
+  } else {
+    await metricsStmt.run();
+  }
 
   return c.json({
     ok: true,
@@ -1011,15 +1064,21 @@ postRoutes.post('/:id/share', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-     VALUES (?, 0, 0, 1, ?)
-     ON CONFLICT(post_id) DO UPDATE SET
-       shares_count = post_metrics.shares_count + 1,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(postId, nowIso)
-    .run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
+       VALUES (?, 0, 0, 1, ?)
+       ON CONFLICT(post_id) DO UPDATE SET
+         shares_count = post_metrics.shares_count + 1,
+         updated_at = excluded.updated_at`,
+    ).bind(postId, nowIso),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.share,
+      nowIso,
+    ),
+  ]);
 
   const metrics = await c.env.DB.prepare(
     'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1',
@@ -1196,6 +1255,12 @@ postRoutes.post('/:id/share-dm', async (c) => {
          shares_count = post_metrics.shares_count + excluded.shares_count,
          updated_at = excluded.updated_at`,
     ).bind(postId, uniqueRecipients.length, nowIso),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      uniqueRecipients.length * TOPIC_HEAT_WEIGHTS.share,
+      nowIso,
+    ),
   );
 
   await c.env.DB.batch(statements);
@@ -1353,6 +1418,12 @@ postRoutes.post('/:id/comments', async (c) => {
     c.env.DB.prepare(
       'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
     ).bind(postId),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
   ];
 
   let ticketEventPayload: {
@@ -1518,6 +1589,12 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     c.env.DB.prepare(
       'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
     ).bind(postId),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
   ]);
 
   const recipientIds = new Set<string>();
