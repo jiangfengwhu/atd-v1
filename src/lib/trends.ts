@@ -27,6 +27,9 @@ export const SUPPORTED_TREND_FILTER_MODES = [
 export type TrendFilterMode = (typeof SUPPORTED_TREND_FILTER_MODES)[number];
 
 export const TREND_FETCH_TIMEOUT_MS = 8_000;
+export const TREND_COVER_FETCH_TIMEOUT_MS = 4_000;
+export const TREND_COVER_MAX_HTML_BYTES = 160 * 1024;
+const TREND_COVER_MAX_REDIRECTS = 3;
 const TREND_USER_AGENT =
   'Mozilla/5.0 (compatible; atd-v1-community-trends/1.0; +https://trends.google.com)';
 
@@ -512,6 +515,108 @@ export const MAX_TREND_NEWS_URL_LENGTH = 500;
 const MAX_TREND_POST_CONTENT_LENGTH = 4900;
 
 /**
+ * Check whether an image URL is a low-resolution Google Trends encrypted-tbn thumbnail.
+ */
+export function isLowResTrendThumbnailUrl(url: string): boolean {
+  return url.trim().toLowerCase().includes('encrypted-tbn');
+}
+
+function isPrivateOrReservedIpv4(
+  octets: [number, number, number, number],
+): boolean {
+  const [a, b, c] = octets;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true; // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24, TEST-NET-1
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // multicast & reserved (224.0.0.0/4, 240.0.0.0/4)
+  return false;
+}
+
+function parseIpv4Literal(
+  host: string,
+): [number, number, number, number] | null {
+  const parts = host.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+/**
+ * Anti-SSRF hostname check: blocks loopback, private, link-local, metadata,
+ * single-label/local hostnames, and non-public IPv4/IPv6 literals.
+ */
+export function isBlockedSsrfHost(rawHostname: string): boolean {
+  const host = rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+
+  if (!host) return true;
+
+  // Block IPv6 literals that are loopback, unique-local, link-local, multicast,
+  // IPv4-mapped (::ffff:*), or documentation/unspecified addresses.
+  if (host.includes(':')) {
+    if (
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('::ffff:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      /^fe[89ab]/i.test(host) ||
+      host.startsWith('ff') ||
+      host.startsWith('64:ff9b:') ||
+      host.startsWith('100::') ||
+      host.startsWith('2001:db8:') ||
+      /^0+:/.test(host)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  // Block explicit local/internal hostnames and single-label hosts without a public dot
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localdomain') ||
+    host.endsWith('.home.arpa') ||
+    !host.includes('.')
+  ) {
+    return true;
+  }
+
+  // Block private/reserved IPv4 literals
+  const ipv4 = parseIpv4Literal(host);
+  if (ipv4) {
+    return isPrivateOrReservedIpv4(ipv4);
+  }
+
+  // Reject purely numeric hosts (e.g., decimal/hex integer IP forms if not normalized)
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Strictly validate that a URL uses the https: protocol and fits within maxLength.
  * Rejects http:, javascript:, data:, malformed, whitespace-containing, or overlong URLs.
  */
@@ -532,7 +637,257 @@ export function sanitizeHttpsUrl(raw: string, maxLength: number): string {
 }
 
 /**
- * Resolve preferred HTTPS image URL for a trend item:
+ * Strictly validate a public HTTPS URL (optionally resolved against baseUrl)
+ * with anti-SSRF protections: requires https:, standard port (443), no embedded credentials,
+ * no private/loopback/local hostnames, and length <= maxLength.
+ */
+export function sanitizePublicHttpsUrl(
+  raw: string,
+  maxLength: number,
+  baseUrl?: string,
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    return '';
+  }
+  try {
+    const parsed = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) {
+      return '';
+    }
+    if (parsed.username || parsed.password) {
+      return '';
+    }
+    if (parsed.port !== '' && parsed.port !== '443') {
+      return '';
+    }
+    if (isBlockedSsrfHost(parsed.hostname)) {
+      return '';
+    }
+    const normalized = parsed.toString();
+    if (normalized.length > maxLength || /\s/.test(normalized)) {
+      return '';
+    }
+    return normalized;
+  } catch {
+    return '';
+  }
+}
+
+function decodeHtmlAttributeEntities(input: string): string {
+  return input
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .trim();
+}
+
+function parseMetaTagAttributes(tag: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  const attrPattern =
+    /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
+  for (const match of tag.matchAll(attrPattern)) {
+    const name = match[1]?.toLowerCase();
+    const value = match[2] ?? match[3] ?? match[4] ?? '';
+    if (name && !(name in attrs)) {
+      attrs[name] = value;
+    }
+  }
+  return attrs;
+}
+
+/**
+ * Extract a validated public HTTPS HD cover image URL from HTML metadata.
+ * Prefers og:image:secure_url / og:image over twitter:image / twitter:image:src,
+ * supports arbitrary attribute order, HTML entity decoding, and relative URL resolution,
+ * while rejecting SSRF hosts, non-HTTPS URLs, and encrypted-tbn low-res thumbnails.
+ */
+export function extractCoverImageFromHtml(
+  html: string,
+  baseUrl: string,
+): string {
+  if (!html || !baseUrl) return '';
+  const safeBase = sanitizePublicHttpsUrl(baseUrl, MAX_TREND_NEWS_URL_LENGTH);
+  if (!safeBase) return '';
+
+  const ogCandidates: string[] = [];
+  const twitterCandidates: string[] = [];
+
+  const metaPattern = /<meta\b[^>]*>/gi;
+  for (const match of html.matchAll(metaPattern)) {
+    const attrs = parseMetaTagAttributes(match[0]);
+    const key = (attrs.property || attrs.name || '').trim().toLowerCase();
+    const rawContent = attrs.content;
+    if (!key || !rawContent) continue;
+
+    if (key === 'og:image:secure_url' || key === 'og:image') {
+      ogCandidates.push(rawContent);
+    } else if (key === 'twitter:image' || key === 'twitter:image:src') {
+      twitterCandidates.push(rawContent);
+    }
+  }
+
+  for (const raw of [...ogCandidates, ...twitterCandidates]) {
+    const decoded = decodeHtmlAttributeEntities(raw);
+    const resolved = sanitizePublicHttpsUrl(
+      decoded,
+      MAX_TREND_IMAGE_URL_LENGTH,
+      safeBase,
+    );
+    if (resolved && !isLowResTrendThumbnailUrl(resolved)) {
+      return resolved;
+    }
+  }
+
+  return '';
+}
+
+async function readResponseTextUpToBytes(
+  res: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (!res.body) {
+    const text = await res.text();
+    return text.slice(0, maxBytes);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let totalBytes = 0;
+  let html = '';
+
+  try {
+    while (totalBytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      const remaining = maxBytes - totalBytes;
+      const chunk =
+        value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      totalBytes += chunk.byteLength;
+      html += decoder.decode(chunk, { stream: totalBytes < maxBytes });
+
+      if (/<\/head>/i.test(html)) {
+        break;
+      }
+    }
+    html += decoder.decode();
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+
+  return html;
+}
+
+/**
+ * Fetch an article page with timeout, redirect validation, anti-SSRF checks,
+ * and response byte-size limits, then extract its HD og:image / twitter:image URL.
+ * Never throws: returns '' on any network error, timeout, or invalid response.
+ */
+export async function fetchArticleCoverImage(
+  articleUrl: string,
+  options?: {
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    maxHtmlBytes?: number;
+  },
+): Promise<string> {
+  const fetchImpl = options?.fetchImpl ?? fetch;
+  const timeoutMs = Math.max(
+    50,
+    options?.timeoutMs ?? TREND_COVER_FETCH_TIMEOUT_MS,
+  );
+  const maxHtmlBytes = Math.max(
+    1024,
+    options?.maxHtmlBytes ?? TREND_COVER_MAX_HTML_BYTES,
+  );
+
+  let currentUrl = sanitizePublicHttpsUrl(
+    articleUrl,
+    MAX_TREND_NEWS_URL_LENGTH,
+  );
+  if (!currentUrl) return '';
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    for (let hop = 0; hop <= TREND_COVER_MAX_REDIRECTS; hop += 1) {
+      const res = await fetchImpl(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        headers: {
+          'User-Agent': TREND_USER_AGENT,
+          Accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
+        },
+        signal: controller.signal,
+      });
+
+      if (
+        res.status >= 300 &&
+        res.status < 400 &&
+        res.headers.get('location')
+      ) {
+        const nextUrl = sanitizePublicHttpsUrl(
+          res.headers.get('location') ?? '',
+          MAX_TREND_NEWS_URL_LENGTH,
+          currentUrl,
+        );
+        await res.body?.cancel().catch(() => {});
+        if (!nextUrl) return '';
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return '';
+      }
+
+      // If the fetch implementation followed a redirect internally, re-validate final URL
+      const finalUrl = res.url
+        ? sanitizePublicHttpsUrl(res.url, MAX_TREND_NEWS_URL_LENGTH)
+        : currentUrl;
+      if (!finalUrl) {
+        await res.body?.cancel().catch(() => {});
+        return '';
+      }
+
+      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
+      if (
+        contentType &&
+        !contentType.includes('text/html') &&
+        !contentType.includes('application/xhtml+xml') &&
+        !contentType.includes('text/plain')
+      ) {
+        await res.body?.cancel().catch(() => {});
+        return '';
+      }
+
+      const html = await readResponseTextUpToBytes(res, maxHtmlBytes);
+      return extractCoverImageFromHtml(html, finalUrl);
+    }
+    return '';
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Resolve preferred HTTPS image URL for a trend item from RSS fields only:
  * prefers item-level <ht:picture>, falling back to the first valid <ht:news_item_picture>.
  */
 export function resolveTrendImageUrl(
@@ -551,6 +906,45 @@ export function resolveTrendImageUrl(
     if (newsPic) return newsPic;
   }
   return '';
+}
+
+/**
+ * Resolve the best available cover image for a trend item:
+ * 1. Attempt to extract a high-resolution og:image / twitter:image from reference news URLs.
+ * 2. Fall back to Google Trends RSS <ht:picture> / <ht:news_item_picture> if unavailable.
+ */
+export async function resolveTrendCoverImage(
+  item: Pick<ParsedTrendItem, 'picture' | 'newsItems'>,
+  options?: {
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    maxHtmlBytes?: number;
+  },
+): Promise<{ imageUrl: string; isHdCover: boolean }> {
+  const seenUrls = new Set<string>();
+  let attempted = 0;
+
+  for (const news of item.newsItems) {
+    const safeNewsUrl = sanitizePublicHttpsUrl(
+      news.url ?? '',
+      MAX_TREND_NEWS_URL_LENGTH,
+    );
+    if (!safeNewsUrl || seenUrls.has(safeNewsUrl)) continue;
+    seenUrls.add(safeNewsUrl);
+    attempted += 1;
+
+    const coverUrl = await fetchArticleCoverImage(safeNewsUrl, options);
+    if (coverUrl) {
+      return { imageUrl: coverUrl, isHdCover: true };
+    }
+    if (attempted >= 3) break;
+  }
+
+  const fallback = resolveTrendImageUrl(item);
+  return {
+    imageUrl: fallback,
+    isHdCover: Boolean(fallback && !isLowResTrendThumbnailUrl(fallback)),
+  };
 }
 
 /**
@@ -787,11 +1181,15 @@ export function scoreAndFilterTrendItems(
 export function buildTrendPostDraft(
   item: ScoredTrendItem,
   geo: TrendGeo,
+  imageUrlOverride?: string,
 ): { content: string; imageUrl: string; tags: string[] } {
   const geoLabel = GEO_LABELS[geo] ?? geo;
   const trafficText = item.approxTraffic || '热度飙升';
   const rawTags = ['热点观察', item.normalizedTag, item.categoryTag];
-  const imageUrl = resolveTrendImageUrl(item);
+  const imageUrl =
+    imageUrlOverride !== undefined
+      ? sanitizeHttpsUrl(imageUrlOverride, MAX_TREND_IMAGE_URL_LENGTH)
+      : resolveTrendImageUrl(item);
 
   const lines: string[] = [
     `【热点观察】${item.title}`,
@@ -983,11 +1381,61 @@ export async function runTrendsSync(
 
       const itemNowIso = new Date().toISOString();
       const newsJson = JSON.stringify(item.newsItems);
-      const preferredImageUrl = resolveTrendImageUrl(item);
+
+      const buildPostImageUpdateStatement = async (postId: string | null) => {
+        if (!postId) return null;
+        const existingPost = await db
+          .prepare('SELECT image_url FROM posts WHERE id = ? LIMIT 1')
+          .bind(postId)
+          .first<{ image_url: string | null }>();
+        if (!existingPost) return null;
+
+        const currentImage = (existingPost.image_url ?? '').trim();
+        const isCurrentEmpty = currentImage === '';
+        const isCurrentLowRes =
+          !isCurrentEmpty && isLowResTrendThumbnailUrl(currentImage);
+
+        // Already has a non-empty HD cover image: do not fetch or overwrite
+        if (!isCurrentEmpty && !isCurrentLowRes) {
+          return null;
+        }
+
+        const resolved = await resolveTrendCoverImage(item, {
+          fetchImpl: options.fetchImpl,
+        });
+        if (!resolved.imageUrl) return null;
+
+        if (isCurrentEmpty) {
+          return db
+            .prepare(
+              `UPDATE posts
+               SET image_url = ?, updated_at = ?
+               WHERE id = ? AND (image_url IS NULL OR trim(image_url) = '')`,
+            )
+            .bind(resolved.imageUrl, itemNowIso, postId);
+        }
+
+        if (isCurrentLowRes && resolved.isHdCover) {
+          return db
+            .prepare(
+              `UPDATE posts
+               SET image_url = ?, updated_at = ?
+               WHERE id = ?
+                 AND (
+                   image_url IS NULL
+                   OR trim(image_url) = ''
+                   OR lower(image_url) LIKE '%encrypted-tbn%'
+                 )`,
+            )
+            .bind(resolved.imageUrl, itemNowIso, postId);
+        }
+
+        return null;
+      };
 
       if (existing) {
         // Idempotent update: refresh traffic snapshot and related news without creating a duplicate post,
-        // and backfill image_url only if the existing post currently has no image.
+        // backfill empty image_url, or upgrade encrypted-tbn thumbnails to HD cover images.
         const updateStatements = [
           db
             .prepare(
@@ -1010,16 +1458,11 @@ export async function runTrendsSync(
               existing.id,
             ),
         ];
-        if (existing.post_id && preferredImageUrl) {
-          updateStatements.push(
-            db
-              .prepare(
-                `UPDATE posts
-                 SET image_url = ?, updated_at = ?
-                 WHERE id = ? AND (image_url IS NULL OR image_url = '')`,
-              )
-              .bind(preferredImageUrl, itemNowIso, existing.post_id),
-          );
+        const postImageStmt = await buildPostImageUpdateStatement(
+          existing.post_id,
+        );
+        if (postImageStmt) {
+          updateStatements.push(postImageStmt);
         }
         await db.batch(updateStatements);
         updatedCount += 1;
@@ -1057,16 +1500,11 @@ export async function runTrendsSync(
               existingByKey.id,
             ),
         ];
-        if (existingByKey.post_id && preferredImageUrl) {
-          updateStatements.push(
-            db
-              .prepare(
-                `UPDATE posts
-                 SET image_url = ?, updated_at = ?
-                 WHERE id = ? AND (image_url IS NULL OR image_url = '')`,
-              )
-              .bind(preferredImageUrl, itemNowIso, existingByKey.post_id),
-          );
+        const postImageStmt = await buildPostImageUpdateStatement(
+          existingByKey.post_id,
+        );
+        if (postImageStmt) {
+          updateStatements.push(postImageStmt);
         }
         await db.batch(updateStatements);
         updatedCount += 1;
@@ -1101,7 +1539,10 @@ export async function runTrendsSync(
         continue;
       }
 
-      const draft = buildTrendPostDraft(item, geo);
+      const resolvedCover = await resolveTrendCoverImage(item, {
+        fetchImpl: options.fetchImpl,
+      });
+      const draft = buildTrendPostDraft(item, geo, resolvedCover.imageUrl);
       const postId = crypto.randomUUID();
       const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
 

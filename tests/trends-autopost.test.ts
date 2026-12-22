@@ -18,12 +18,18 @@ import {
 } from '../src/lib/official';
 import {
   buildTrendPostDraft,
+  extractCoverImageFromHtml,
+  fetchArticleCoverImage,
+  isBlockedSsrfHost,
+  isLowResTrendThumbnailUrl,
   MAX_TREND_IMAGE_URL_LENGTH,
   MAX_TREND_NEWS_URL_LENGTH,
   parseGoogleTrendsRss,
+  resolveTrendCoverImage,
   resolveTrendImageUrl,
   runTrendsSync,
   sanitizeHttpsUrl,
+  sanitizePublicHttpsUrl,
   scoreAndFilterTrendItems,
   updateTrendConfig,
 } from '../src/lib/trends';
@@ -837,5 +843,435 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       'https://encrypted-tbn2.gstatic.com/images?q=tbn:k8s-new-pic',
       'existingByKey idempotent update must also backfill empty image_url',
     );
+  });
+
+  it('10. Extracts og:image & twitter:image with attribute order, entity decoding, relative paths, and encrypted-tbn filtering', () => {
+    const baseUrl = 'https://news.example.com/tech/2026/article.html';
+
+    // Standard og:image with HTML entities (&amp;)
+    const ogHtml = `<!doctype html><html><head>
+      <meta property="og:image" content="https://cdn.example.com/cover.jpg?w=1920&amp;h=1080&amp;q=85" />
+      <meta name="twitter:image" content="https://cdn.example.com/twitter.jpg" />
+    </head><body></body></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(ogHtml, baseUrl),
+      'https://cdn.example.com/cover.jpg?w=1920&h=1080&q=85',
+    );
+
+    // Reversed attribute order (content before property) & single quotes
+    const reversedHtml = `<html><head>
+      <meta content='https://cdn.example.com/reversed-og.png' property='og:image'>
+    </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(reversedHtml, baseUrl),
+      'https://cdn.example.com/reversed-og.png',
+    );
+
+    // twitter:image fallback with relative path when og:image is absent
+    const relativeTwitterHtml = `<html><head>
+      <meta content="/assets/images/hero-hd.webp" name="twitter:image" />
+    </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(relativeTwitterHtml, baseUrl),
+      'https://news.example.com/assets/images/hero-hd.webp',
+    );
+
+    // Protocol-relative URL resolved against HTTPS base
+    const protoRelativeHtml = `<html><head>
+      <meta property="og:image" content="//images.example.org/banner.jpg" />
+    </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(protoRelativeHtml, baseUrl),
+      'https://images.example.org/banner.jpg',
+    );
+
+    // Rejects encrypted-tbn og:image and falls through to valid twitter:image
+    const lowResOgHtml = `<html><head>
+      <meta property="og:image" content="https://encrypted-tbn0.gstatic.com/images?q=tbn:lowres" />
+      <meta name="twitter:image" content="https://cdn.example.com/hd-twitter.jpg" />
+    </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(lowResOgHtml, baseUrl),
+      'https://cdn.example.com/hd-twitter.jpg',
+    );
+
+    // Rejects non-HTTPS og:image and SSRF internal og:image
+    const insecureAndInternalHtml = `<html><head>
+      <meta property="og:image" content="http://cdn.example.com/insecure.jpg" />
+      <meta name="twitter:image" content="https://127.0.0.1/secret.jpg" />
+    </head></html>`;
+    assert.equal(
+      extractCoverImageFromHtml(insecureAndInternalHtml, baseUrl),
+      '',
+    );
+
+    assert.equal(
+      isLowResTrendThumbnailUrl(
+        'https://encrypted-tbn1.gstatic.com/images?q=tbn:abc',
+      ),
+      true,
+    );
+    assert.equal(
+      isLowResTrendThumbnailUrl('https://cdn.example.com/hero.jpg'),
+      false,
+    );
+  });
+
+  it('11. Enforces SSRF protection, HTTPS-only, timeout, error isolation, and HTML byte-size cap in fetchArticleCoverImage', async () => {
+    // Direct SSRF host & URL validation checks
+    const blockedUrls = [
+      'http://news.example.com/article',
+      'https://localhost/article',
+      'https://sub.localhost/article',
+      'https://myprinter.local/article',
+      'https://metadata.google.internal/computeMetadata/v1/',
+      'https://intranet/article',
+      'https://127.0.0.1/article',
+      'https://10.0.0.5/article',
+      'https://172.16.0.1/article',
+      'https://192.168.1.1/article',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://100.64.0.1/article',
+      'https://[::1]/article',
+      'https://[fc00::1]/article',
+      'https://[fe80::1]/article',
+      'https://[::ffff:127.0.0.1]/article',
+      'https://news.example.com:8443/article',
+      'https://user:pass@news.example.com/article',
+    ];
+    for (const badUrl of blockedUrls) {
+      assert.equal(
+        sanitizePublicHttpsUrl(badUrl, MAX_TREND_IMAGE_URL_LENGTH),
+        '',
+        `Expected SSRF/insecure URL to be blocked: ${badUrl}`,
+      );
+    }
+    assert.equal(isBlockedSsrfHost('127.0.0.1'), true);
+    assert.equal(isBlockedSsrfHost('news.example.com'), false);
+    assert.equal(
+      sanitizePublicHttpsUrl(
+        'https://news.example.com/ok',
+        MAX_TREND_IMAGE_URL_LENGTH,
+      ),
+      'https://news.example.com/ok',
+    );
+
+    // SSRF URL must never invoke fetch
+    let fetchCalled = false;
+    const guardFetch: typeof fetch = async () => {
+      fetchCalled = true;
+      return new Response('<html></html>', { status: 200 });
+    };
+    assert.equal(
+      await fetchArticleCoverImage('https://169.254.169.254/latest', {
+        fetchImpl: guardFetch,
+      }),
+      '',
+    );
+    assert.equal(fetchCalled, false, 'Blocked SSRF URL must not call fetch');
+
+    // Redirect to private IP must be blocked
+    let hopCount = 0;
+    const redirectToPrivateFetch: typeof fetch = async () => {
+      hopCount += 1;
+      return new Response(null, {
+        status: 302,
+        headers: { location: 'https://127.0.0.1/internal' },
+      });
+    };
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/redirect-ssrf', {
+        fetchImpl: redirectToPrivateFetch,
+      }),
+      '',
+    );
+    assert.equal(
+      hopCount,
+      1,
+      'Must stop before following redirect to private IP',
+    );
+
+    // Redirect to valid public HTTPS URL should succeed
+    const validRedirectFetch: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://news.example.com/old') {
+        return new Response(null, {
+          status: 301,
+          headers: { location: '/new-article' },
+        });
+      }
+      return new Response(
+        '<html><head><meta property="og:image" content="/covers/hd.jpg"></head></html>',
+        {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        },
+      );
+    };
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/old', {
+        fetchImpl: validRedirectFetch,
+      }),
+      'https://news.example.com/covers/hd.jpg',
+    );
+
+    // Timeout returns empty string without throwing
+    const slowFetch: typeof fetch = async (_input, init) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/slow', {
+        fetchImpl: slowFetch,
+        timeoutMs: 60,
+      }),
+      '',
+    );
+
+    // Network exception returns empty string without throwing
+    const errorFetch: typeof fetch = async () => {
+      throw new Error('ECONNRESET');
+    };
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/error', {
+        fetchImpl: errorFetch,
+      }),
+      '',
+    );
+
+    // Max HTML bytes limit: meta tag placed beyond maxHtmlBytes must not be read
+    const oversizedHtml = `<html><head>${' '.repeat(2048)}<meta property="og:image" content="https://cdn.example.com/too-late.jpg"></head></html>`;
+    const bigFetch: typeof fetch = async () =>
+      new Response(oversizedHtml, {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/big', {
+        fetchImpl: bigFetch,
+        maxHtmlBytes: 1024,
+      }),
+      '',
+    );
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/big', {
+        fetchImpl: bigFetch,
+        maxHtmlBytes: 4096,
+      }),
+      'https://cdn.example.com/too-late.jpg',
+    );
+  });
+
+  it('12. runTrendsSync prefers HD og:image, falls back to RSS picture on failure, and idempotently upgrades encrypted-tbn without overwriting HD images', async () => {
+    await db.batch([
+      db.prepare('DELETE FROM trend_topics'),
+      db.prepare('DELETE FROM trend_runs'),
+    ]);
+
+    const rss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>Cloudflare AI Gateway</title>
+      <ht:approx_traffic>150,000+</ht:approx_traffic>
+      <ht:picture>https://encrypted-tbn0.gstatic.com/images?q=tbn:cf-lowres</ht:picture>
+      <ht:news_item>
+        <ht:news_item_title>Cloudflare launches AI Gateway v2</ht:news_item_title>
+        <ht:news_item_url>https://news.example.com/cf-ai-gateway</ht:news_item_url>
+        <ht:news_item_source>Cloudflare Blog</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>PostgreSQL Vector Engine</title>
+      <ht:approx_traffic>90,000+</ht:approx_traffic>
+      <ht:picture>https://encrypted-tbn1.gstatic.com/images?q=tbn:pg-fallback</ht:picture>
+      <ht:news_item>
+        <ht:news_item_title>PostgreSQL vector indexing benchmark</ht:news_item_title>
+        <ht:news_item_url>https://news.example.com/pg-vector</ht:news_item_url>
+        <ht:news_item_source>InfoQ</ht:news_item_source>
+      </ht:news_item>
+    </item>
+  </channel>
+</rss>`;
+
+    // Run 1: cf-ai-gateway returns HD og:image; pg-vector fails with 500 -> falls back to RSS picture
+    const mockFetchRun1: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://news.example.com/cf-ai-gateway') {
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.example.com/cf-ai-hd.jpg?w=1920&amp;q=90"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      return new Response('Internal Server Error', { status: 500 });
+    };
+
+    const run1 = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 3,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T15:00:00.000Z'),
+      rssXmlOverride: rss,
+      fetchImpl: mockFetchRun1,
+    });
+
+    assert.equal(run1.run.status, 'success');
+    assert.equal(run1.run.publishedCount, 2);
+    createdPostIds.push(...run1.publishedPostIds);
+
+    const cfTopic = await db
+      .prepare(
+        `SELECT post_id FROM trend_topics WHERE normalized_slug = 'cloudflare-ai-gateway' LIMIT 1`,
+      )
+      .first<{ post_id: string | null }>();
+    const pgTopic = await db
+      .prepare(
+        `SELECT post_id FROM trend_topics WHERE normalized_slug = 'postgresql-vector-engine' LIMIT 1`,
+      )
+      .first<{ post_id: string | null }>();
+    assert.ok(cfTopic?.post_id);
+    assert.ok(pgTopic?.post_id);
+
+    const cfPost1 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(cfTopic.post_id)
+      .first<{ image_url: string }>();
+    const pgPost1 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(pgTopic.post_id)
+      .first<{ image_url: string }>();
+
+    assert.equal(
+      cfPost1?.image_url,
+      'https://cdn.example.com/cf-ai-hd.jpg?w=1920&q=90',
+      'New post must prefer HD og:image over encrypted-tbn RSS thumbnail',
+    );
+    assert.equal(
+      pgPost1?.image_url,
+      'https://encrypted-tbn1.gstatic.com/images?q=tbn:pg-fallback',
+      'Article fetch failure must gracefully fall back to RSS <ht:picture>',
+    );
+
+    // Run 2: pg-vector now returns HD twitter:image -> upgrades encrypted-tbn to HD;
+    // cf-ai-gateway already has HD image -> must NOT be overwritten even if upstream changes.
+    let cfFetchedOnRun2 = false;
+    const mockFetchRun2: typeof fetch = async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://news.example.com/cf-ai-gateway') {
+        cfFetchedOnRun2 = true;
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.example.com/cf-different.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      if (url === 'https://news.example.com/pg-vector') {
+        return new Response(
+          '<html><head><meta name="twitter:image" content="https://cdn.example.com/pg-vector-hd.png"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    const run2 = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 3,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T16:00:00.000Z'),
+      rssXmlOverride: rss,
+      fetchImpl: mockFetchRun2,
+    });
+
+    assert.equal(run2.run.status, 'success');
+    assert.equal(run2.run.publishedCount, 0);
+    assert.equal(run2.run.updatedCount, 2);
+    assert.equal(
+      cfFetchedOnRun2,
+      false,
+      'Post with existing HD cover should not refetch or overwrite',
+    );
+
+    const cfPost2 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(cfTopic.post_id)
+      .first<{ image_url: string }>();
+    const pgPost2 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(pgTopic.post_id)
+      .first<{ image_url: string }>();
+
+    assert.equal(
+      cfPost2?.image_url,
+      'https://cdn.example.com/cf-ai-hd.jpg?w=1920&q=90',
+      'Existing HD image must not be overwritten',
+    );
+    assert.equal(
+      pgPost2?.image_url,
+      'https://cdn.example.com/pg-vector-hd.png',
+      'Existing encrypted-tbn image must be idempotently upgraded to HD cover',
+    );
+
+    // Direct resolveTrendCoverImage fallback test with <ht:news_item_picture>
+    const fallbackResult = await resolveTrendCoverImage(
+      {
+        picture: '',
+        newsItems: [
+          {
+            title: 'Broken article',
+            url: 'https://news.example.com/broken',
+            source: 'Test',
+            snippet: '',
+            picture:
+              'https://encrypted-tbn2.gstatic.com/images?q=tbn:news-item-fallback',
+          },
+        ],
+      },
+      {
+        fetchImpl: async () => new Response('Not Found', { status: 404 }),
+      },
+    );
+    assert.equal(
+      fallbackResult.imageUrl,
+      'https://encrypted-tbn2.gstatic.com/images?q=tbn:news-item-fallback',
+    );
+    assert.equal(fallbackResult.isHdCover, false);
+  });
+
+  it('13. Migration 0014 upgrades all 5 seeded 2026-12-22 trend posts to verified HTTPS HD cover images', async () => {
+    const seededIds = [
+      'trend_20261222_chatgpt_indie_dev',
+      'trend_20261222_nvidia_jensen_letter',
+      'trend_20261222_samsung_exynos_2700',
+      'trend_20261222_redmi_note18_promax',
+      'trend_20261222_ps_physical_games',
+    ];
+    const rows = await db
+      .prepare(
+        `SELECT id, image_url FROM posts
+         WHERE id IN (?, ?, ?, ?, ?)`,
+      )
+      .bind(...seededIds)
+      .all<{ id: string; image_url: string }>();
+
+    assert.equal(rows.results?.length, 5);
+    for (const row of rows.results ?? []) {
+      assert.ok(
+        row.image_url.startsWith('https://'),
+        `${row.id} must have an https:// image_url`,
+      );
+      assert.equal(
+        isLowResTrendThumbnailUrl(row.image_url),
+        false,
+        `${row.id} must no longer use encrypted-tbn thumbnail`,
+      );
+    }
   });
 });
