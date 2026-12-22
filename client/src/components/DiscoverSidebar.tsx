@@ -13,6 +13,13 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import {
   ApiError,
@@ -30,7 +37,7 @@ import {
 } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
-interface DiscoverSidebarProps {
+export interface DiscoverCardsProps {
   currentUser: UserProfile | null;
   activeTag: string;
   sort?: FeedSort;
@@ -39,17 +46,13 @@ interface DiscoverSidebarProps {
   topicsLoading?: boolean;
   topicsError?: string | null;
   onReloadTopics?: () => void;
-  searchInput: string;
-  activeQuery: string;
-  onSearchInputChange: (value: string) => void;
-  onSearchSubmit: (e: React.FormEvent) => void;
-  onClearSearch: () => void;
   onSelectTag: (tag: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onRequireAuth: () => void;
+  onFollowChanged?: (targetId: string, following: boolean) => void;
 }
 
-export function DiscoverSidebar({
+export function DiscoverCards({
   currentUser,
   activeTag,
   sort = 'latest',
@@ -58,15 +61,11 @@ export function DiscoverSidebar({
   topicsLoading: sharedTopicsLoading,
   topicsError: sharedTopicsError,
   onReloadTopics,
-  searchInput,
-  activeQuery,
-  onSearchInputChange,
-  onSearchSubmit,
-  onClearSearch,
   onSelectTag,
   onOpenUserProfile,
   onRequireAuth,
-}: DiscoverSidebarProps) {
+  onFollowChanged,
+}: DiscoverCardsProps) {
   const isTopicsControlled = sharedTopics !== undefined;
   const [localTopics, setLocalTopics] = React.useState<TrendingTopicItem[]>([]);
   const [localTopicsLoading, setLocalTopicsLoading] = React.useState(true);
@@ -150,6 +149,7 @@ export function DiscoverSidebar({
             : u,
         ),
       );
+      onFollowChanged?.(targetId, res.following);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onRequireAuth();
@@ -160,32 +160,7 @@ export function DiscoverSidebar({
   };
 
   return (
-    <aside
-      aria-label="发现导航"
-      className="hidden lg:block lg:w-[310px] lg:shrink-0 lg:h-full lg:overflow-y-auto py-5 space-y-4"
-    >
-      {/* Top Search Box */}
-      <form onSubmit={onSearchSubmit} className="relative">
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-        <Input
-          value={searchInput}
-          onChange={(e) => onSearchInputChange(e.target.value)}
-          placeholder="搜索关键词、#话题或动态..."
-          aria-label="搜索动态"
-          className="h-10 rounded-full border-slate-200/80 bg-white pl-10 pr-9 text-sm shadow-card focus:border-blue-500 dark:border-slate-800 dark:bg-slate-900"
-        />
-        {(searchInput || activeQuery) && (
-          <button
-            type="button"
-            onClick={onClearSearch}
-            aria-label="清除搜索"
-            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </form>
-
+    <div className="space-y-4">
       {/* Trending Topics Card */}
       <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-card dark:border-slate-800 dark:bg-slate-900/90">
         <div className="mb-3 flex items-center justify-between">
@@ -398,6 +373,107 @@ export function DiscoverSidebar({
           </ul>
         )}
       </section>
+    </div>
+  );
+}
+
+interface DiscoverSidebarProps extends DiscoverCardsProps {
+  searchInput: string;
+  activeQuery: string;
+  onSearchInputChange: (value: string) => void;
+  onSearchSubmit: (e: React.FormEvent) => void;
+  onClearSearch: () => void;
+}
+
+export function DiscoverSidebar({
+  searchInput,
+  activeQuery,
+  onSearchInputChange,
+  onSearchSubmit,
+  onClearSearch,
+  ...cardProps
+}: DiscoverSidebarProps) {
+  return (
+    <aside
+      aria-label="发现导航"
+      className="hidden lg:block lg:w-[310px] lg:shrink-0 lg:h-full lg:overflow-y-auto py-5 space-y-4"
+    >
+      {/* Top Search Box */}
+      <form onSubmit={onSearchSubmit} className="relative">
+        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+        <Input
+          value={searchInput}
+          onChange={(e) => onSearchInputChange(e.target.value)}
+          placeholder="搜索关键词、#话题或动态..."
+          aria-label="搜索动态"
+          className="h-10 rounded-full border-slate-200/80 bg-white pl-10 pr-9 text-sm shadow-card focus:border-blue-500 dark:border-slate-800 dark:bg-slate-900"
+        />
+        {(searchInput || activeQuery) && (
+          <button
+            type="button"
+            onClick={onClearSearch}
+            aria-label="清除搜索"
+            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </form>
+
+      <DiscoverCards {...cardProps} />
     </aside>
+  );
+}
+
+interface MobileDiscoverDrawerProps extends DiscoverCardsProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export function MobileDiscoverDrawer({
+  open,
+  onOpenChange,
+  onSelectTag,
+  onOpenUserProfile,
+  onRequireAuth,
+  ...cardProps
+}: MobileDiscoverDrawerProps) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-testid="mobile-discover-drawer"
+        className="max-h-[85vh] max-w-md p-5 sm:p-6"
+      >
+        <DialogHeader className="pr-8">
+          <DialogTitle className="flex items-center gap-2 text-base">
+            <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-950/70 dark:text-blue-400">
+              <Flame className="h-3.5 w-3.5" />
+            </span>
+            <span>发现与推荐</span>
+          </DialogTitle>
+          <DialogDescription className="text-xs">
+            浏览社区热门话题，关注更多活跃创作者
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="mt-4">
+          <DiscoverCards
+            {...cardProps}
+            onSelectTag={(tag) => {
+              onSelectTag(tag);
+              onOpenChange(false);
+            }}
+            onOpenUserProfile={(userId) => {
+              onOpenUserProfile(userId);
+              onOpenChange(false);
+            }}
+            onRequireAuth={() => {
+              onOpenChange(false);
+              onRequireAuth();
+            }}
+          />
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
