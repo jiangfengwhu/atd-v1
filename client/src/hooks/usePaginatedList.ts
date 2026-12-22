@@ -1,0 +1,270 @@
+import * as React from 'react';
+import { ApiError } from '@/lib/api';
+
+export interface PaginatedPageResult<T> {
+  items: T[];
+  total: number;
+  hasMore?: boolean;
+}
+
+export interface UsePaginatedListOptions<T> {
+  pageSize: number;
+  getId: (item: T) => string;
+  fetchPage: (
+    offset: number,
+    limit: number,
+    isCurrent: () => boolean
+  ) => Promise<PaginatedPageResult<T>>;
+  defaultErrorMessage?: string;
+  initialLoading?: boolean;
+}
+
+export interface UsePaginatedListReturn<T> {
+  items: T[];
+  total: number;
+  hasMore: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  error: string | null;
+  loadMoreError: string | null;
+  loadInitial: (
+    overrideFetch?: (
+      offset: number,
+      limit: number,
+      isCurrent: () => boolean
+    ) => Promise<PaginatedPageResult<T>>
+  ) => Promise<void>;
+  loadMore: () => Promise<void>;
+  reset: () => void;
+  setItems: React.Dispatch<React.SetStateAction<T[]>>;
+  setTotal: React.Dispatch<React.SetStateAction<number>>;
+  prependItem: (item: T, incrementTotal?: boolean) => void;
+  removeItem: (id: string, decrementTotal?: boolean) => void;
+}
+
+function deduplicateItems<T>(existing: T[], incoming: T[], getId: (item: T) => string): T[] {
+  if (incoming.length === 0) return existing;
+  const seen = new Set(existing.map(getId));
+  const uniqueIncoming: T[] = [];
+  for (const item of incoming) {
+    const key = getId(item);
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueIncoming.push(item);
+    }
+  }
+  if (uniqueIncoming.length === 0) return existing;
+  return [...existing, ...uniqueIncoming];
+}
+
+export function usePaginatedList<T>({
+  pageSize,
+  getId,
+  fetchPage,
+  defaultErrorMessage = '加载失败，请稍后重试',
+  initialLoading = false,
+}: UsePaginatedListOptions<T>): UsePaginatedListReturn<T> {
+  const [items, setItemsState] = React.useState<T[]>([]);
+  const [total, setTotalState] = React.useState(0);
+  const [hasMore, setHasMore] = React.useState(false);
+  const [loading, setLoading] = React.useState(initialLoading);
+  const [loadingMore, setLoadingMore] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = React.useState<string | null>(null);
+
+  const itemsRef = React.useRef<T[]>([]);
+  const totalRef = React.useRef(0);
+  const hasMoreRef = React.useRef(false);
+  const loadingRef = React.useRef(initialLoading);
+  const loadingMoreRef = React.useRef(false);
+  const requestSeqRef = React.useRef(0);
+
+  const fetchPageRef = React.useRef(fetchPage);
+  fetchPageRef.current = fetchPage;
+  const getIdRef = React.useRef(getId);
+  getIdRef.current = getId;
+  const defaultErrorRef = React.useRef(defaultErrorMessage);
+  defaultErrorRef.current = defaultErrorMessage;
+
+  const setItems: React.Dispatch<React.SetStateAction<T[]>> = React.useCallback((updater) => {
+    setItemsState((prev) => {
+      const next = typeof updater === 'function' ? (updater as (p: T[]) => T[])(prev) : updater;
+      itemsRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const setTotal: React.Dispatch<React.SetStateAction<number>> = React.useCallback((updater) => {
+    setTotalState((prev) => {
+      const next = typeof updater === 'function' ? (updater as (p: number) => number)(prev) : updater;
+      totalRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const reset = React.useCallback(() => {
+    requestSeqRef.current += 1;
+    itemsRef.current = [];
+    totalRef.current = 0;
+    hasMoreRef.current = false;
+    loadingRef.current = false;
+    loadingMoreRef.current = false;
+    setItemsState([]);
+    setTotalState(0);
+    setHasMore(false);
+    setLoading(false);
+    setLoadingMore(false);
+    setError(null);
+    setLoadMoreError(null);
+  }, []);
+
+  const loadInitial = React.useCallback(
+    async (
+      overrideFetch?: (
+        offset: number,
+        limit: number,
+        isCurrent: () => boolean
+      ) => Promise<PaginatedPageResult<T>>
+    ) => {
+      const seq = ++requestSeqRef.current;
+      const isCurrent = () => seq === requestSeqRef.current;
+      loadingRef.current = true;
+      loadingMoreRef.current = false;
+      itemsRef.current = [];
+      totalRef.current = 0;
+      hasMoreRef.current = false;
+      setItemsState([]);
+      setTotalState(0);
+      setHasMore(false);
+      setLoading(true);
+      setLoadingMore(false);
+      setError(null);
+      setLoadMoreError(null);
+
+      try {
+        const fetcher = overrideFetch ?? fetchPageRef.current;
+        const res = await fetcher(0, pageSize, isCurrent);
+        if (!isCurrent()) return;
+
+        const deduped = deduplicateItems([], res.items, getIdRef.current);
+        const nextTotal = Math.max(res.total, deduped.length);
+        const nextHasMore =
+          res.hasMore !== undefined
+            ? res.hasMore && res.items.length > 0
+            : res.items.length > 0 && res.items.length < nextTotal;
+
+        itemsRef.current = deduped;
+        totalRef.current = nextTotal;
+        hasMoreRef.current = nextHasMore;
+        setItemsState(deduped);
+        setTotalState(nextTotal);
+        setHasMore(nextHasMore);
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return;
+        setError(err instanceof ApiError ? err.message : defaultErrorRef.current);
+      } finally {
+        if (seq === requestSeqRef.current) {
+          loadingRef.current = false;
+          setLoading(false);
+        }
+      }
+    },
+    [pageSize]
+  );
+
+  const loadMore = React.useCallback(async () => {
+    if (loadingRef.current || loadingMoreRef.current || !hasMoreRef.current) {
+      return;
+    }
+
+    const seq = requestSeqRef.current;
+    const isCurrent = () => seq === requestSeqRef.current;
+    const offset = itemsRef.current.length;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setLoadMoreError(null);
+
+    try {
+      const res = await fetchPageRef.current(offset, pageSize, isCurrent);
+      if (!isCurrent()) return;
+
+      const merged = deduplicateItems(itemsRef.current, res.items, getIdRef.current);
+      const nextTotal = Math.max(res.total, merged.length);
+      const nextHasMore =
+        res.hasMore !== undefined
+          ? res.hasMore && res.items.length > 0
+          : res.items.length > 0 && offset + res.items.length < nextTotal;
+
+      itemsRef.current = merged;
+      totalRef.current = nextTotal;
+      hasMoreRef.current = nextHasMore;
+      setItemsState(merged);
+      setTotalState(nextTotal);
+      setHasMore(nextHasMore);
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setLoadMoreError(err instanceof ApiError ? err.message : defaultErrorRef.current);
+    } finally {
+      if (seq === requestSeqRef.current) {
+        loadingMoreRef.current = false;
+        setLoadingMore(false);
+      }
+    }
+  }, [pageSize]);
+
+  const prependItem = React.useCallback((item: T, incrementTotal = true) => {
+    const id = getIdRef.current(item);
+    const existed = itemsRef.current.some((existing) => getIdRef.current(existing) === id);
+    setItemsState((prev) => {
+      const without = prev.filter((existing) => getIdRef.current(existing) !== id);
+      const next = [item, ...without];
+      itemsRef.current = next;
+      return next;
+    });
+    if (incrementTotal && !existed) {
+      setTotalState((prev) => {
+        const next = prev + 1;
+        totalRef.current = next;
+        return next;
+      });
+    }
+  }, []);
+
+  const removeItem = React.useCallback((id: string, decrementTotal = true) => {
+    const existed = itemsRef.current.some((item) => getIdRef.current(item) === id);
+    if (!existed) return;
+    setItemsState((prev) => {
+      const next = prev.filter((item) => getIdRef.current(item) !== id);
+      itemsRef.current = next;
+      return next;
+    });
+    if (decrementTotal) {
+      setTotalState((prev) => {
+        const next = Math.max(0, prev - 1);
+        totalRef.current = next;
+        if (itemsRef.current.length >= next) {
+          hasMoreRef.current = false;
+          setHasMore(false);
+        }
+        return next;
+      });
+    }
+  }, []);
+
+  return {
+    items,
+    total,
+    hasMore,
+    loading,
+    loadingMore,
+    error,
+    loadMoreError,
+    loadInitial,
+    loadMore,
+    reset,
+    setItems,
+    setTotal,
+    prependItem,
+    removeItem,
+  };
+}

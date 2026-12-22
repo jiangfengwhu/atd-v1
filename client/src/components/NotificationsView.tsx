@@ -16,7 +16,9 @@ import {
   type UnreadByType,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
+import { usePaginatedList } from '@/hooks/usePaginatedList';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { Button } from '@/components/ui/button';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -66,40 +68,67 @@ export function NotificationsView({
   onOpenUserProfile,
 }: NotificationsViewProps) {
   const [filter, setFilter] = React.useState<FilterType>('all');
-  const [notifications, setNotifications] = React.useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = React.useState(0);
   const [unreadByType, setUnreadByType] = React.useState<UnreadByType>(EMPTY_UNREAD_BY_TYPE);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
   const [markingAll, setMarkingAll] = React.useState(false);
-  const requestSeqRef = React.useRef(0);
+  const [actionError, setActionError] = React.useState<string | null>(null);
 
-  const loadNotifications = React.useCallback(
-    async (selectedFilter: FilterType) => {
-      const seq = ++requestSeqRef.current;
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await api.listNotifications({
-          type: selectedFilter,
-          limit: 50,
-          offset: 0,
-        });
-        if (seq !== requestSeqRef.current) return;
-        setNotifications(res.notifications);
+  const {
+    items: notifications,
+    total,
+    hasMore,
+    loading,
+    loadingMore,
+    error,
+    loadMoreError,
+    loadInitial: loadInitialNotifications,
+    loadMore: loadMoreNotifications,
+    setItems: setNotifications,
+    prependItem: prependNotification,
+  } = usePaginatedList<NotificationItem>({
+    pageSize: 50,
+    initialLoading: true,
+    getId: (item) => item.id,
+    defaultErrorMessage: '加载通知失败，请稍后重试',
+    fetchPage: async (offset, limit, isCurrent) => {
+      const res = await api.listNotifications({
+        type: filter,
+        limit,
+        offset,
+      });
+      if (isCurrent()) {
         setUnreadCount(res.unreadCount);
         setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
         onUnreadUpdated(res.unreadCount);
-      } catch (err) {
-        if (seq !== requestSeqRef.current) return;
-        setError(err instanceof ApiError ? err.message : '加载通知失败，请稍后重试');
-      } finally {
-        if (seq === requestSeqRef.current) {
-          setLoading(false);
-        }
       }
+      return {
+        items: res.notifications,
+        total: res.total,
+      };
     },
-    [onUnreadUpdated]
+  });
+
+  const loadNotifications = React.useCallback(
+    async (selectedFilter: FilterType) => {
+      setActionError(null);
+      await loadInitialNotifications(async (offset, limit, isCurrent) => {
+        const res = await api.listNotifications({
+          type: selectedFilter,
+          limit,
+          offset,
+        });
+        if (isCurrent()) {
+          setUnreadCount(res.unreadCount);
+          setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+          onUnreadUpdated(res.unreadCount);
+        }
+        return {
+          items: res.notifications,
+          total: res.total,
+        };
+      });
+    },
+    [loadInitialNotifications, onUnreadUpdated]
   );
 
   // Initial load preserves unread red dots on category tabs
@@ -122,10 +151,7 @@ export function NotificationsView({
         }
         onUnreadUpdated(event.unreadCount);
         if (filter === 'all' || filter === event.notification.type) {
-          setNotifications((prev) => {
-            const without = prev.filter((item) => item.id !== event.notification.id);
-            return [event.notification, ...without];
-          });
+          prependNotification(event.notification, true);
         }
       } else if (event.type === 'notification:read') {
         setUnreadCount(event.unreadCount);
@@ -151,44 +177,42 @@ export function NotificationsView({
         }
       }
     });
-  }, [filter, onUnreadUpdated]);
+  }, [filter, onUnreadUpdated, prependNotification, setNotifications]);
 
   const handleSelectFilter = async (nextFilter: FilterType) => {
-    const seq = ++requestSeqRef.current;
     setFilter(nextFilter);
-    setLoading(true);
-    setError(null);
-    try {
+    setActionError(null);
+    await loadInitialNotifications(async (offset, limit, isCurrent) => {
       // Serially mark selected category as read first so list refresh never writes back stale unread state
       const readRes = await api.markNotificationsRead({ type: nextFilter });
-      if (seq !== requestSeqRef.current) return;
+      if (!isCurrent()) {
+        return { items: [], total: 0 };
+      }
       setUnreadCount(readRes.unreadCount);
       setUnreadByType(readRes.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(readRes.unreadCount);
 
       const listRes = await api.listNotifications({
         type: nextFilter,
-        limit: 50,
-        offset: 0,
+        limit,
+        offset,
       });
-      if (seq !== requestSeqRef.current) return;
-      setNotifications(listRes.notifications);
-      setUnreadCount(listRes.unreadCount);
-      setUnreadByType(listRes.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-      onUnreadUpdated(listRes.unreadCount);
-    } catch (err) {
-      if (seq !== requestSeqRef.current) return;
-      setError(err instanceof ApiError ? err.message : '加载通知失败，请稍后重试');
-    } finally {
-      if (seq === requestSeqRef.current) {
-        setLoading(false);
+      if (isCurrent()) {
+        setUnreadCount(listRes.unreadCount);
+        setUnreadByType(listRes.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+        onUnreadUpdated(listRes.unreadCount);
       }
-    }
+      return {
+        items: listRes.notifications,
+        total: listRes.total,
+      };
+    });
   };
 
   const handleMarkAllRead = async () => {
     if (unreadCount === 0 || markingAll) return;
     setMarkingAll(true);
+    setActionError(null);
     try {
       const res = await api.markNotificationsRead({ all: true });
       setNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
@@ -196,7 +220,7 @@ export function NotificationsView({
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '标记已读失败');
+      setActionError(err instanceof ApiError ? err.message : '标记已读失败');
     } finally {
       setMarkingAll(false);
     }
@@ -301,6 +325,12 @@ export function NotificationsView({
         })}
       </div>
 
+      {actionError && (
+        <div className="rounded-2xl border border-red-200/80 bg-red-50/70 px-4 py-2.5 text-xs font-medium text-red-600 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400">
+          {actionError}
+        </div>
+      )}
+
       {loading ? (
         <div className="flex h-60 items-center justify-center rounded-2xl border border-slate-200/80 bg-white shadow-card dark:border-slate-800 dark:bg-slate-900">
           <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
@@ -329,7 +359,8 @@ export function NotificationsView({
           </p>
         </div>
       ) : (
-        <ul className="space-y-2.5">
+        <div>
+          <ul className="space-y-2.5">
           {notifications.map((item) => {
             const meta = getTypeMeta(item.type);
             const Icon = meta.icon;
@@ -449,7 +480,16 @@ export function NotificationsView({
               </li>
             );
           })}
-        </ul>
+          </ul>
+          <LoadMoreFooter
+            loadedCount={notifications.length}
+            total={total}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            error={loadMoreError}
+            onLoadMore={loadMoreNotifications}
+          />
+        </div>
       )}
     </div>
   );

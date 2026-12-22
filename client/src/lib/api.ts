@@ -588,6 +588,8 @@ export const api = {
         bio: string;
       };
       messages: DirectMessageItem[];
+      total: number;
+      hasMore: boolean;
     }>(`/api/messages/with/${encodeURIComponent(peerId)}?limit=${limit}&offset=${offset}`),
 
   sendMessage: (peerId: string, content: string) =>
