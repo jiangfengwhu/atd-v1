@@ -94,7 +94,7 @@ app.route('/api/link-preview', linkPreviewRoutes);
 app.route('/api', signalsRoutes);
 
 app.get('/api/ws', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }

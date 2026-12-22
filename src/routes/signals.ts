@@ -1,4 +1,4 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { constantTimeEqual, sha256Hex } from '../lib/crypto';
 import {
   getFeedbackTicketStatusLabel,
@@ -112,12 +112,11 @@ export async function tryPushToAutoDevStudio(params: {
 }
 
 async function resolveCallerHash(
-  db: Bindings['DB'],
-  cookieHeader: string | undefined,
+  c: Context<AppEnv>,
   clientIp: string | undefined,
 ): Promise<string> {
   try {
-    const user = await getSessionUser(db, cookieHeader);
+    const user = await getSessionUser(c);
     if (user?.id) {
       return (await sha256Hex(`user:${user.id}`)).slice(0, 24);
     }
@@ -155,11 +154,7 @@ signalsRoutes.post('/client-errors', async (c) => {
   const environment = sanitizeText(body.environment, 32) || 'production';
   const clientIp =
     c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for');
-  const userHash = await resolveCallerHash(
-    c.env.DB,
-    c.req.header('cookie'),
-    clientIp,
-  );
+  const userHash = await resolveCallerHash(c, clientIp);
 
   // Per-caller rate limit: max 25 client errors per 5 minutes
   const windowIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();

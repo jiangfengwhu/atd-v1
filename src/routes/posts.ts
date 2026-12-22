@@ -214,7 +214,7 @@ postRoutes.get('/', async (c) => {
     return c.json({ error: '分页或排序参数无效' }, 400);
   }
 
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (sort === 'following' && !user) {
     return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
   }
@@ -340,7 +340,7 @@ postRoutes.get('/', async (c) => {
 });
 
 postRoutes.post('/', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再发布动态' }, 401);
   }
@@ -570,7 +570,7 @@ postRoutes.get('/:id', async (c) => {
     return c.json({ error: '评论分页参数无效' }, 400);
   }
 
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
 
   const postQuery = user
     ? `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
@@ -779,7 +779,7 @@ postRoutes.get('/:id', async (c) => {
 });
 
 postRoutes.delete('/:id', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -845,7 +845,7 @@ postRoutes.delete('/:id', async (c) => {
 });
 
 postRoutes.post('/:id/like', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再点赞' }, 401);
   }
@@ -992,7 +992,7 @@ postRoutes.post('/:id/view', async (c) => {
 });
 
 postRoutes.post('/:id/bookmark', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再收藏' }, 401);
   }
@@ -1153,7 +1153,7 @@ postRoutes.post('/:id/share', async (c) => {
 });
 
 postRoutes.post('/:id/share-dm', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再通过私信分享' }, 401);
   }
@@ -1382,10 +1382,9 @@ postRoutes.post('/:id/share-dm', async (c) => {
 });
 
 postRoutes.post('/:id/comments', async (c) => {
-  const cookieHeader = c.req.header('cookie');
   const [user, isAdmin] = await Promise.all([
-    getSessionUser(c.env.DB, cookieHeader),
-    isValidAdminSession(c.env.DB, cookieHeader),
+    getSessionUser(c),
+    isValidAdminSession(c),
   ]);
 
   const body = await c.req
@@ -1630,7 +1629,7 @@ postRoutes.post('/:id/comments', async (c) => {
 });
 
 postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再回复评论' }, 401);
   }

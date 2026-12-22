@@ -225,7 +225,7 @@ interface ReplyActivityRow {
 export const userRoutes = new Hono<AppEnv>();
 
 userRoutes.get('/mention-candidates', async (c) => {
-  const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const sessionUser = await getSessionUser(c);
 
   const q = (c.req.query('q') || '').trim().slice(0, 30);
   const limitRaw = c.req.query('limit');
@@ -303,7 +303,7 @@ userRoutes.get('/mention-candidates', async (c) => {
 });
 
 userRoutes.get('/:id', async (c) => {
-  const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
   if (rawId === 'me' && !sessionUser) {
     return c.json({ error: '请先登录' }, 401);
@@ -437,7 +437,7 @@ userRoutes.get('/:id', async (c) => {
 });
 
 userRoutes.post('/:id/follow', async (c) => {
-  const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const sessionUser = await getSessionUser(c);
   if (!sessionUser) {
     return c.json({ error: '请先登录后再关注用户' }, 401);
   }
@@ -526,7 +526,7 @@ userRoutes.post('/:id/follow', async (c) => {
 });
 
 userRoutes.get('/:id/follows', async (c) => {
-  const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
   if (rawId === 'me' && !sessionUser) {
     return c.json({ error: '请先登录' }, 401);
@@ -613,7 +613,7 @@ userRoutes.get('/:id/follows', async (c) => {
 });
 
 userRoutes.get('/:id/activity', async (c) => {
-  const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
   if (rawId === 'me' && !sessionUser) {
     return c.json({ error: '请先登录' }, 401);

@@ -1,10 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ensureAdminConfig } from '../lib/admin-config';
 import {
-  buildSessionCookie,
-  clearSessionCookie,
-  getCookieValue,
   isHttpsRequest,
   MAX_VAULT_SESSIONS,
   parseSessionVaultCookie,
@@ -64,16 +61,15 @@ function mapUserRow(row: UserRow): AuthUser {
   };
 }
 
-async function resolveVaultAccounts(
-  db: D1Database,
-  cookieHeader: string | undefined,
-): Promise<{
+async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
   activeUserId: string | null;
   activeTokenHash: string | null;
   entries: VaultEntry[];
 }> {
-  const activeToken = getCookieValue(cookieHeader, USER_SESSION_COOKIE);
-  const vaultTokens = parseSessionVaultCookie(cookieHeader);
+  const activeToken = getCookie(c, USER_SESSION_COOKIE);
+  const vaultTokens = parseSessionVaultCookie(
+    getCookie(c, USER_SESSION_VAULT_COOKIE),
+  );
 
   const candidateTokens: string[] = [];
   const seenTokens = new Set<string>();
@@ -95,16 +91,15 @@ async function resolveVaultAccounts(
   const now = new Date().toISOString();
   const placeholders = tokenHashes.map(() => '?').join(', ');
 
-  const rows = await db
-    .prepare(
-      `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+  const rows = await c.env.DB.prepare(
+    `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE s.token_hash IN (${placeholders}) AND s.expires_at > ?`,
-    )
+  )
     .bind(...tokenHashes, now)
     .all<VaultSessionRow>();
 
@@ -153,17 +148,15 @@ function serializeAccountSummaries(
 }
 
 export async function getSessionUser(
-  db: D1Database,
-  cookieHeader: string | undefined,
+  c: Context<AppEnv>,
 ): Promise<AuthUser | null> {
-  const token = getCookieValue(cookieHeader, USER_SESSION_COOKIE);
+  const token = getCookie(c, USER_SESSION_COOKIE);
   if (!token) return null;
   const tokenHash = await sha256Hex(token);
   const now = new Date().toISOString();
 
-  const row = await db
-    .prepare(
-      `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+  const row = await c.env.DB.prepare(
+    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio
        FROM sessions s
@@ -171,7 +164,7 @@ export async function getSessionUser(
        LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE s.token_hash = ? AND s.expires_at > ?
        LIMIT 1`,
-    )
+  )
     .bind(tokenHash, now)
     .first<UserRow>();
 
@@ -439,10 +432,7 @@ authRoutes.post('/verify-code', async (c) => {
     };
   }
 
-  const existingVault = await resolveVaultAccounts(
-    c.env.DB,
-    c.req.header('cookie'),
-  );
+  const existingVault = await resolveVaultAccounts(c);
 
   const rawToken = randomTokenHex(32);
   const tokenHash = await sha256Hex(rawToken);
@@ -481,24 +471,24 @@ authRoutes.post('/verify-code', async (c) => {
 
   const nextVaultTokens = [rawToken, ...finalKeptEntries.map((e) => e.token)];
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
-  c.header(
-    'Set-Cookie',
-    buildSessionCookie(
-      USER_SESSION_COOKIE,
-      rawToken,
-      USER_SESSION_TTL_SECONDS,
+  setCookie(c, USER_SESSION_COOKIE, rawToken, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    maxAge: USER_SESSION_TTL_SECONDS,
+    secure,
+  });
+  setCookie(
+    c,
+    USER_SESSION_VAULT_COOKIE,
+    serializeSessionVault(nextVaultTokens),
+    {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      maxAge: USER_SESSION_TTL_SECONDS,
       secure,
-    ),
-  );
-  c.header(
-    'Set-Cookie',
-    buildSessionCookie(
-      USER_SESSION_VAULT_COOKIE,
-      serializeSessionVault(nextVaultTokens),
-      USER_SESSION_TTL_SECONDS,
-      secure,
-    ),
-    { append: true },
+    },
   );
 
   return c.json({
@@ -508,7 +498,7 @@ authRoutes.post('/verify-code', async (c) => {
 });
 
 authRoutes.get('/me', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ authenticated: false, user: null });
   }
@@ -527,10 +517,7 @@ authRoutes.get('/me', async (c) => {
 });
 
 authRoutes.get('/accounts', async (c) => {
-  const { activeUserId, entries } = await resolveVaultAccounts(
-    c.env.DB,
-    c.req.header('cookie'),
-  );
+  const { activeUserId, entries } = await resolveVaultAccounts(c);
   return c.json({
     activeUserId,
     accounts: serializeAccountSummaries(entries, activeUserId),
@@ -538,10 +525,7 @@ authRoutes.get('/accounts', async (c) => {
 });
 
 authRoutes.post('/switch', async (c) => {
-  const { activeUserId, entries } = await resolveVaultAccounts(
-    c.env.DB,
-    c.req.header('cookie'),
-  );
+  const { activeUserId, entries } = await resolveVaultAccounts(c);
   if (!activeUserId) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -559,24 +543,24 @@ authRoutes.post('/switch', async (c) => {
   }
 
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
-  c.header(
-    'Set-Cookie',
-    buildSessionCookie(
-      USER_SESSION_COOKIE,
-      targetEntry.token,
-      USER_SESSION_TTL_SECONDS,
+  setCookie(c, USER_SESSION_COOKIE, targetEntry.token, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    maxAge: USER_SESSION_TTL_SECONDS,
+    secure,
+  });
+  setCookie(
+    c,
+    USER_SESSION_VAULT_COOKIE,
+    serializeSessionVault(entries.map((e) => e.token)),
+    {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      maxAge: USER_SESSION_TTL_SECONDS,
       secure,
-    ),
-  );
-  c.header(
-    'Set-Cookie',
-    buildSessionCookie(
-      USER_SESSION_VAULT_COOKIE,
-      serializeSessionVault(entries.map((e) => e.token)),
-      USER_SESSION_TTL_SECONDS,
-      secure,
-    ),
-    { append: true },
+    },
   );
 
   return c.json({
@@ -598,11 +582,8 @@ authRoutes.post('/logout', async (c) => {
       ? body.userId.trim()
       : '';
 
-  const cookieHeader = c.req.header('cookie');
-  const { activeUserId, activeTokenHash, entries } = await resolveVaultAccounts(
-    c.env.DB,
-    cookieHeader,
-  );
+  const { activeUserId, activeTokenHash, entries } =
+    await resolveVaultAccounts(c);
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
 
   if (logoutAll) {
@@ -620,14 +601,18 @@ authRoutes.post('/logout', async (c) => {
         .bind(...hashesToDelete)
         .run();
     }
-    c.header('Set-Cookie', clearSessionCookie(USER_SESSION_COOKIE, secure));
-    c.header(
-      'Set-Cookie',
-      clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure),
-      {
-        append: true,
-      },
-    );
+    deleteCookie(c, USER_SESSION_COOKIE, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure,
+    });
+    deleteCookie(c, USER_SESSION_VAULT_COOKIE, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure,
+    });
     return c.json({ ok: true, activeUser: null, accounts: [] });
   }
 
@@ -650,34 +635,38 @@ authRoutes.post('/logout', async (c) => {
           null);
 
     if (nextActive) {
-      c.header(
-        'Set-Cookie',
-        buildSessionCookie(
-          USER_SESSION_COOKIE,
-          nextActive.token,
-          USER_SESSION_TTL_SECONDS,
-          secure,
-        ),
-      );
-      c.header(
-        'Set-Cookie',
-        buildSessionCookie(
-          USER_SESSION_VAULT_COOKIE,
-          serializeSessionVault(remaining.map((e) => e.token)),
-          USER_SESSION_TTL_SECONDS,
-          secure,
-        ),
-        { append: true },
-      );
-    } else {
-      c.header('Set-Cookie', clearSessionCookie(USER_SESSION_COOKIE, secure));
-      c.header(
-        'Set-Cookie',
-        clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure),
+      setCookie(c, USER_SESSION_COOKIE, nextActive.token, {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+        maxAge: USER_SESSION_TTL_SECONDS,
+        secure,
+      });
+      setCookie(
+        c,
+        USER_SESSION_VAULT_COOKIE,
+        serializeSessionVault(remaining.map((e) => e.token)),
         {
-          append: true,
+          path: '/',
+          httpOnly: true,
+          sameSite: 'Lax',
+          maxAge: USER_SESSION_TTL_SECONDS,
+          secure,
         },
       );
+    } else {
+      deleteCookie(c, USER_SESSION_COOKIE, {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+        secure,
+      });
+      deleteCookie(c, USER_SESSION_VAULT_COOKIE, {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+        secure,
+      });
     }
 
     return c.json({
@@ -714,34 +703,38 @@ authRoutes.post('/logout', async (c) => {
   const nextActive = remaining[0] ?? null;
 
   if (nextActive) {
-    c.header(
-      'Set-Cookie',
-      buildSessionCookie(
-        USER_SESSION_COOKIE,
-        nextActive.token,
-        USER_SESSION_TTL_SECONDS,
-        secure,
-      ),
-    );
-    c.header(
-      'Set-Cookie',
-      buildSessionCookie(
-        USER_SESSION_VAULT_COOKIE,
-        serializeSessionVault(remaining.map((e) => e.token)),
-        USER_SESSION_TTL_SECONDS,
-        secure,
-      ),
-      { append: true },
-    );
-  } else {
-    c.header('Set-Cookie', clearSessionCookie(USER_SESSION_COOKIE, secure));
-    c.header(
-      'Set-Cookie',
-      clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure),
+    setCookie(c, USER_SESSION_COOKIE, nextActive.token, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      maxAge: USER_SESSION_TTL_SECONDS,
+      secure,
+    });
+    setCookie(
+      c,
+      USER_SESSION_VAULT_COOKIE,
+      serializeSessionVault(remaining.map((e) => e.token)),
       {
-        append: true,
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+        maxAge: USER_SESSION_TTL_SECONDS,
+        secure,
       },
     );
+  } else {
+    deleteCookie(c, USER_SESSION_COOKIE, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure,
+    });
+    deleteCookie(c, USER_SESSION_VAULT_COOKIE, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure,
+    });
   }
 
   return c.json({
@@ -752,7 +745,7 @@ authRoutes.post('/logout', async (c) => {
 });
 
 authRoutes.patch('/profile', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
