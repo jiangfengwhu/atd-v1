@@ -70,13 +70,14 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(bioRes.status()).toBe(200);
 
     // Create a post containing Chinese text, hashtag, and XSS payload characters
+    const chineseTopicTag = `边缘专题_${Date.now().toString(36).slice(-4)}`;
     const xssPayload = `</script><script>window.__SEO_XSS__=1</script>"quotes"`;
     const postContent = `Workers HTMLRewriter 边缘 SEO 实践分享。包含特殊字符 ${xssPayload} 以及更多技术细节 #Cloudflare`;
     const createPostRes = await request.post('/api/posts', {
       data: {
         content: postContent,
         imageUrl,
-        tags: ['SEO'],
+        tags: ['SEO', chineseTopicTag],
       },
     });
     expect(createPostRes.status()).toBe(201);
@@ -107,6 +108,9 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       '<meta name="twitter:card" content="summary" />',
     );
     expect(homeHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
+    expect(homeHtml).toContain(
+      `href="/topics/${encodeURIComponent(chineseTopicTag)}"`,
+    );
     expect(homeHtml).not.toContain(secretEmail);
     const homeLd = extractJsonLd(homeHtml);
     expect(homeLd['@type']).toBe('WebSite');
@@ -133,6 +137,9 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     );
     expect(postHtml).toContain(commentText);
     expect(postHtml).toContain('#Cloudflare');
+    expect(postHtml).toContain(
+      `<a href="/topics/${encodeURIComponent(chineseTopicTag)}">#${chineseTopicTag}</a>`,
+    );
     expect(postHtml).not.toContain('<script>window.__SEO_XSS__=1</script>');
     expect(postHtml).not.toContain(secretEmail);
     const postLd = extractJsonLd(postHtml);
@@ -160,18 +167,60 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     );
     expect(userHtml).toContain(bioText);
     expect(userHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
+    expect(userHtml).toContain(
+      `<a href="/topics/${encodeURIComponent(chineseTopicTag)}">#${chineseTopicTag}</a>`,
+    );
     expect(userHtml).not.toContain(secretEmail);
     const userLd = extractJsonLd(userHtml);
     expect(userLd['@type']).toBe('ProfilePage');
 
-    // 4. Verify real HTTP 404 + noindex for non-existent post & user
+    // 3b. Verify topic page `/topics/:tag` (Chinese tag) edge SEO & sitemap inclusion
+    const encodedTopicTag = encodeURIComponent(chineseTopicTag);
+    const topicRes = await request.get(`/topics/${encodedTopicTag}`);
+    expect(topicRes.status()).toBe(200);
+    expect(topicRes.headers()['cache-control']).toContain(
+      'stale-while-revalidate',
+    );
+    const topicHtml = await topicRes.text();
+    expect(topicHtml).toContain(`<title>#${chineseTopicTag} - dev社区</title>`);
+    expect(topicHtml).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/topics/${encodedTopicTag}" />`,
+    );
+    expect(topicHtml).toContain(
+      '<meta property="og:type" content="website" />',
+    );
+    expect(topicHtml).toContain(
+      '<meta name="twitter:card" content="summary" />',
+    );
+    expect(topicHtml).toContain('data-edge-seo="topic"');
+    expect(topicHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
+    expect(topicHtml).toContain(
+      `href="/users/${encodeURIComponent(author.id)}"`,
+    );
+    expect(topicHtml).not.toContain('<script>window.__SEO_XSS__=1</script>');
+    expect(topicHtml).not.toContain(secretEmail);
+    const topicLd = extractJsonLd(topicHtml);
+    expect(topicLd['@type']).toBe('CollectionPage');
+    expect(topicLd.name).toBe(`#${chineseTopicTag}`);
+
+    // Verify /sitemap.xml includes the topic URL
+    const sitemapRes = await request.get('/sitemap.xml');
+    expect(sitemapRes.status()).toBe(200);
+    const sitemapXml = await sitemapRes.text();
+    expect(sitemapXml).toContain(
+      `<loc>http://127.0.0.1:8787/topics/${encodedTopicTag}</loc>`,
+    );
+
+    // 4. Verify real HTTP 404 + noindex for non-existent post, user, and topic
     for (const missingPath of [
       '/posts/non-existent-id-404',
       '/users/non-existent-id-404',
+      '/topics/non-existent-topic-404',
     ]) {
       const notFoundRes = await request.get(missingPath);
       expect(notFoundRes.status()).toBe(404);
       expect(notFoundRes.headers()['x-robots-tag']).toContain('noindex');
+      expect(notFoundRes.headers()['cache-control']).toContain('no-store');
       const notFoundHtml = await notFoundRes.text();
       expect(notFoundHtml).toContain(
         '<meta name="robots" content="noindex, nofollow" />',
@@ -268,6 +317,19 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     await expect(page.getByText(bioText)).toBeVisible();
     await page.screenshot({
       path: '/tmp/edge-seo-user-profile.png',
+      fullPage: false,
+    });
+
+    // Navigate directly to topic page -> React takeover works cleanly with zero errors
+    await page.goto(`/topics/${encodedTopicTag}`, {
+      waitUntil: 'networkidle',
+    });
+    await expect(page).toHaveTitle(new RegExp(`#${chineseTopicTag}`));
+    await expect(
+      page.getByText('Workers HTMLRewriter 边缘 SEO 实践分享'),
+    ).toBeVisible();
+    await page.screenshot({
+      path: '/tmp/edge-seo-topic.png',
       fullPage: false,
     });
 

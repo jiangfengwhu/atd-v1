@@ -48,6 +48,10 @@ function createMockD1(options: {
     updated_at: string | null;
     created_at: string | null;
   }>;
+  topics?: Array<{
+    tag: string;
+    updated_at: string | null;
+  }>;
   shouldFail?: boolean;
 }): { db: D1Database; batchCalls: () => number } {
   let batchCount = 0;
@@ -75,8 +79,14 @@ function createMockD1(options: {
       }
       return statements.map((s) => {
         const sql = (s as unknown as { query?: string }).query ?? '';
-        const isPosts = sql.includes('FROM posts');
-        const results = (isPosts ? options.posts : options.users) ?? [];
+        let results: unknown[] = [];
+        if (sql.includes('FROM posts')) {
+          results = options.posts ?? [];
+        } else if (sql.includes('FROM users')) {
+          results = options.users ?? [];
+        } else if (sql.includes('FROM topic_stats')) {
+          results = options.topics ?? [];
+        }
         return {
           results: results as unknown as T[],
           success: true,
@@ -124,6 +134,8 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
   const prefix = `seo_${Date.now()}`;
   const seededUserId = `${prefix}_user_1`;
   const seededPostId = `${prefix}_post_1`;
+  const seededTopicTag = `专题SEO_${prefix}`;
+  const seededZeroTopicTag = `零帖专题_${prefix}`;
 
   before(async () => {
     const proxy = await getPlatformProxy<{ DB: D1Database }>({
@@ -134,6 +146,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
 
     const createdAt = '2026-03-01T10:00:00.000Z';
     const updatedAt = '2026-03-02T12:30:00.000Z';
+    const topicUpdatedAt = '2026-03-03T15:45:00.000Z';
 
     await rawDb.batch([
       rawDb
@@ -153,6 +166,18 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
            VALUES (?, ?, 'SEO sitemap integration test post', '', '[]', 0, 0, ?, ?)`,
         )
         .bind(seededPostId, seededUserId, createdAt, updatedAt),
+      rawDb
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 3, 120, ?)`,
+        )
+        .bind(seededTopicTag, topicUpdatedAt),
+      rawDb
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 0, 0, ?)`,
+        )
+        .bind(seededZeroTopicTag, topicUpdatedAt),
     ]);
   });
 
@@ -253,7 +278,16 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         `<loc>https://community.example.com/users/${seededUserId}</loc>`,
       ),
     );
+    assert.ok(
+      xml.includes(
+        `<loc>https://community.example.com/topics/${encodeURIComponent(seededTopicTag)}</loc>`,
+      ),
+    );
+    assert.ok(
+      !xml.includes(`/topics/${encodeURIComponent(seededZeroTopicTag)}`),
+    );
     assert.ok(xml.includes('<lastmod>2026-03-02T12:30:00.000Z</lastmod>'));
+    assert.ok(xml.includes('<lastmod>2026-03-03T15:45:00.000Z</lastmod>'));
   });
 
   it('escapes XML special characters and URL-encodes dynamic IDs', async () => {
@@ -279,6 +313,16 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           created_at: '2026-04-08T01:02:03Z',
         },
       ],
+      topics: [
+        {
+          tag: `架构 & 'Rust'`,
+          updated_at: '2026-04-11T09:00:00Z',
+        },
+        {
+          tag: '   ',
+          updated_at: '2026-04-12T00:00:00Z',
+        },
+      ],
     });
 
     const res = await app.fetch(
@@ -290,6 +334,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.equal(batchCalls(), 1);
     const xml = await res.text();
     const encodedPostId = escapeXml(encodeURIComponent(`post&1<script>"' `));
+    const encodedTopicTag = escapeXml(encodeURIComponent(`架构 & 'Rust'`));
     assert.ok(encodedPostId.includes('&apos;'));
     assert.ok(
       xml.includes(`<loc>https://example.com/posts/${encodedPostId}</loc>`),
@@ -299,6 +344,16 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         `<loc>https://example.com/users/${escapeXml(encodeURIComponent('user/a&b'))}</loc>`,
       ),
     );
+    assert.ok(
+      xml.includes(`<loc>https://example.com/topics/${encodedTopicTag}</loc>`),
+    );
+    // Homepage lastmod should reflect the newest valid topic timestamp (2026-04-11) and ignore blank tag (2026-04-12)
+    assert.ok(
+      xml.includes(
+        `<url>\n    <loc>https://example.com/</loc>\n    <lastmod>2026-04-11T09:00:00.000Z</lastmod>\n  </url>`,
+      ),
+    );
+    assert.ok(!xml.includes('2026-04-12T00:00:00.000Z'));
     assert.ok(xml.includes('<lastmod>2026-04-10T05:00:00.000Z</lastmod>'));
     assert.ok(xml.includes('<lastmod>2026-04-08T01:02:03.000Z</lastmod>'));
     assert.ok(!xml.includes('<script>'));
