@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { D1Database } from '@cloudflare/workers-types';
+import {
+  buildPostSelectQuery,
+  hydratePosts,
+  type PostRow,
+  serializePost,
+} from '../src/lib/posts-query';
+
+describe('posts-query helper', () => {
+  it('buildPostSelectQuery generates anonymous query with core 5-table joins and default alias', () => {
+    const sql = buildPostSelectQuery({
+      includeViewerState: false,
+      whereClause: 'WHERE p.id = ?',
+      limitClause: 'LIMIT 1',
+    });
+
+    assert.match(sql, /SELECT p\.id, p\.author_id, p\.content/);
+    assert.match(sql, /0 AS liked_by_me/);
+    assert.match(sql, /0 AS bookmarked_by_me/);
+    assert.match(sql, /FROM posts p/);
+    assert.match(sql, /JOIN users u ON u\.id = p\.author_id/);
+    assert.match(sql, /LEFT JOIN user_profiles up ON up\.user_id = u\.id/);
+    assert.match(sql, /LEFT JOIN official_accounts oa ON oa\.user_id = u\.id/);
+    assert.match(sql, /LEFT JOIN post_metrics pm ON pm\.post_id = p\.id/);
+    assert.doesNotMatch(sql, /post_likes/);
+    assert.doesNotMatch(sql, /post_bookmarks/);
+    assert.match(sql, /WHERE p\.id = \?/);
+    assert.match(sql, /LIMIT 1$/);
+  });
+
+  it('buildPostSelectQuery uses pl_me and pb_me aliases for viewer joins to avoid FROM alias collisions', () => {
+    const sql = buildPostSelectQuery({
+      fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
+      includeViewerState: true,
+      whereClause: 'pl.user_id = ?',
+      orderByClause: 'pl.created_at DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    });
+
+    assert.match(
+      sql,
+      /CASE WHEN pl_me\.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me/,
+    );
+    assert.match(
+      sql,
+      /CASE WHEN pb_me\.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me/,
+    );
+    assert.match(sql, /FROM post_likes pl JOIN posts p ON p\.id = pl\.post_id/);
+    assert.match(
+      sql,
+      /LEFT JOIN post_likes pl_me ON pl_me\.post_id = p\.id AND pl_me\.user_id = \?/,
+    );
+    assert.match(
+      sql,
+      /LEFT JOIN post_bookmarks pb_me ON pb_me\.post_id = p\.id AND pb_me\.user_id = \?/,
+    );
+    assert.match(sql, /WHERE pl\.user_id = \?/);
+    assert.match(sql, /ORDER BY pl\.created_at DESC/);
+    assert.match(sql, /LIMIT \? OFFSET \?$/);
+  });
+
+  it('buildPostSelectQuery supports fixedBookmarkedByMe without joining post_bookmarks pb_me', () => {
+    const sql = buildPostSelectQuery({
+      fromClause: 'FROM post_bookmarks pb JOIN posts p ON p.id = pb.post_id',
+      includeViewerState: true,
+      fixedBookmarkedByMe: true,
+      whereClause: 'WHERE pb.user_id = ?',
+      orderByClause: 'ORDER BY pb.created_at DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    });
+
+    assert.match(sql, /1 AS bookmarked_by_me/);
+    assert.match(
+      sql,
+      /LEFT JOIN post_likes pl_me ON pl_me\.post_id = p\.id AND pl_me\.user_id = \?/,
+    );
+    assert.doesNotMatch(sql, /pb_me/);
+  });
+
+  it('buildPostSelectQuery respects custom postAlias', () => {
+    const sql = buildPostSelectQuery({
+      fromClause: 'FROM posts post_item',
+      postAlias: 'post_item',
+      includeViewerState: true,
+    });
+
+    assert.match(sql, /SELECT post_item\.id, post_item\.author_id/);
+    assert.match(sql, /JOIN users u ON u\.id = post_item\.author_id/);
+    assert.match(
+      sql,
+      /LEFT JOIN post_metrics pm ON pm\.post_id = post_item\.id/,
+    );
+    assert.match(
+      sql,
+      /LEFT JOIN post_likes pl_me ON pl_me\.post_id = post_item\.id AND pl_me\.user_id = \?/,
+    );
+    assert.match(
+      sql,
+      /LEFT JOIN post_bookmarks pb_me ON pb_me\.post_id = post_item\.id AND pb_me\.user_id = \?/,
+    );
+  });
+
+  it('serializePost normalizes metrics, tags, official badge, and viewer flags', () => {
+    const row: PostRow = {
+      id: 'post-1',
+      author_id: 'user-1',
+      content: 'Hello #tag',
+      image_url: '',
+      tags_json: '["tag", 123]',
+      likes_count: 3,
+      comments_count: 2,
+      views_count: null,
+      bookmarks_count: 4,
+      shares_count: undefined,
+      created_at: '2026-01-01T00:00:00.000Z',
+      author_nickname: 'OfficialUser',
+      author_avatar_seed: 'seed-1',
+      author_avatar_url: null,
+      author_is_official: 1,
+      author_official_badge: '',
+      liked_by_me: 1,
+      bookmarked_by_me: 0,
+    };
+
+    const serialized = serializePost(row);
+    assert.deepEqual(serialized, {
+      id: 'post-1',
+      content: 'Hello #tag',
+      imageUrl: '',
+      tags: ['tag'],
+      mentions: [],
+      feedbackTicket: null,
+      likesCount: 3,
+      commentsCount: 2,
+      viewsCount: 0,
+      bookmarksCount: 4,
+      sharesCount: 0,
+      likedByMe: true,
+      bookmarkedByMe: false,
+      author: {
+        id: 'user-1',
+        nickname: 'OfficialUser',
+        avatarSeed: 'seed-1',
+        avatarUrl: '',
+        isOfficial: true,
+        officialBadge: '官方',
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+  });
+
+  it('hydratePosts short-circuits on empty input without touching D1', async () => {
+    let called = false;
+    const mockDb = {
+      prepare() {
+        called = true;
+        throw new Error('should not be called');
+      },
+      batch() {
+        called = true;
+        throw new Error('should not be called');
+      },
+    } as unknown as D1Database;
+
+    const result = await hydratePosts(mockDb, []);
+    assert.deepEqual(result, []);
+    assert.equal(called, false);
+  });
+});
