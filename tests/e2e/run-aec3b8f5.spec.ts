@@ -608,7 +608,7 @@ test.describe
       }
     });
 
-    test('3. 通知红点按分类点击即已读、分项独立扣减、安全隔离与并发幂等校验', async ({
+    test('3. 通知切换分类保持未读、显式按分类标为已读分项独立扣减、安全隔离与并发幂等校验', async ({
       page,
       browser,
     }) => {
@@ -693,7 +693,7 @@ test.describe
           initialSummary.unreadByType.comment,
         );
 
-        // 进入通知中心 UI，验证进入时不自动清零全部红点，点击各分类 Tab 才对应清空该分类未读
+        // 进入通知中心 UI，验证切换各分类 Tab 不自动标为已读，点击显式「将本分类标为已读」才清空对应分类未读
         await page.goto('/');
         const leftAside = page.locator('aside').first();
         const notifNav = leftAside
@@ -719,13 +719,63 @@ test.describe
         await expect(likeTab).toBeVisible();
         await expect(followTab).toBeVisible();
 
-        // 1) 点击「评论」分类 -> 仅评论未读归零，点赞与关注保持未读
+        // 0) 切换分类标签严禁触发 /api/notifications/read
+        const tabSwitchReadRequests: string[] = [];
+        const onRequest = (req: {
+          url: () => string;
+          method: () => string;
+        }) => {
+          if (
+            req.method() === 'POST' &&
+            req.url().includes('/api/notifications/read')
+          ) {
+            tabSwitchReadRequests.push(req.url());
+          }
+        };
+        page.on('request', onRequest);
+
+        await commentTab.click();
+        await expect(page.getByText('精准分类测试评论')).toBeVisible({
+          timeout: 10000,
+        });
+        await likeTab.click();
+        await followTab.click();
+        await commentTab.click();
+        await expect(page.getByText('精准分类测试评论')).toBeVisible({
+          timeout: 10000,
+        });
+        page.off('request', onRequest);
+
+        expect(
+          tabSwitchReadRequests,
+          '切换通知分类标签不应触发自动标为已读请求',
+        ).toEqual([]);
+
+        const afterTabSwitch = await (
+          await page.request.get('/api/notifications/unread-count')
+        ).json();
+        expect(afterTabSwitch.unreadByType.comment).toBe(
+          initialSummary.unreadByType.comment,
+        );
+        expect(afterTabSwitch.unreadByType.like).toBe(
+          initialSummary.unreadByType.like,
+        );
+        expect(afterTabSwitch.unreadByType.follow).toBe(
+          initialSummary.unreadByType.follow,
+        );
+
+        const markCategoryBtn = page.getByRole('button', {
+          name: '将本分类标为已读',
+        });
+
+        // 1) 在「评论」分类点击「将本分类标为已读」 -> 仅评论未读归零，点赞与关注保持未读
+        await expect(markCategoryBtn).toBeVisible();
         const readCommentPromise = page.waitForResponse(
           (r) =>
             r.url().includes('/api/notifications/read') &&
             r.request().method() === 'POST',
         );
-        await commentTab.click();
+        await markCategoryBtn.click();
         expect((await readCommentPromise).status()).toBe(200);
         await expect
           .poll(
@@ -743,13 +793,15 @@ test.describe
         expect(afterComment.unreadByType.like).toBeGreaterThanOrEqual(1);
         expect(afterComment.unreadByType.follow).toBeGreaterThanOrEqual(1);
 
-        // 2) 点击「点赞」分类 -> 点赞未读归零，关注仍保持未读
+        // 2) 切到「点赞」分类并点击「将本分类标为已读」 -> 点赞未读归零，关注仍保持未读
+        await likeTab.click();
+        await expect(markCategoryBtn).toBeVisible();
         const readLikePromise = page.waitForResponse(
           (r) =>
             r.url().includes('/api/notifications/read') &&
             r.request().method() === 'POST',
         );
-        await likeTab.click();
+        await markCategoryBtn.click();
         expect((await readLikePromise).status()).toBe(200);
         await expect
           .poll(
@@ -766,13 +818,15 @@ test.describe
         ).json();
         expect(afterLike.unreadByType.follow).toBeGreaterThanOrEqual(1);
 
-        // 3) 点击「关注」分类 -> 所有未读清零
+        // 3) 切到「关注」分类并点击「将本分类标为已读」 -> 所有未读清零
+        await followTab.click();
+        await expect(markCategoryBtn).toBeVisible();
         const readFollowPromise = page.waitForResponse(
           (r) =>
             r.url().includes('/api/notifications/read') &&
             r.request().method() === 'POST',
         );
-        await followTab.click();
+        await markCategoryBtn.click();
         expect((await readFollowPromise).status()).toBe(200);
         await expect
           .poll(

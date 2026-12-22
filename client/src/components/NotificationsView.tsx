@@ -72,6 +72,7 @@ export function NotificationsView({
   const [unreadByType, setUnreadByType] =
     React.useState<UnreadByType>(EMPTY_UNREAD_BY_TYPE);
   const [markingAll, setMarkingAll] = React.useState(false);
+  const [markingCategory, setMarkingCategory] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
   const {
@@ -186,36 +187,40 @@ export function NotificationsView({
 
   const handleSelectFilter = async (nextFilter: FilterType) => {
     setFilter(nextFilter);
-    setActionError(null);
-    await loadInitialNotifications(async (offset, limit, isCurrent) => {
-      // Serially mark selected category as read first so list refresh never writes back stale unread state
-      const readRes = await api.markNotificationsRead({ type: nextFilter });
-      if (!isCurrent()) {
-        return { items: [], total: 0 };
-      }
-      setUnreadCount(readRes.unreadCount);
-      setUnreadByType(readRes.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-      onUnreadUpdated(readRes.unreadCount);
+    await loadNotifications(nextFilter);
+  };
 
-      const listRes = await api.listNotifications({
-        type: nextFilter,
-        limit,
-        offset,
-      });
-      if (isCurrent()) {
-        setUnreadCount(listRes.unreadCount);
-        setUnreadByType(listRes.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-        onUnreadUpdated(listRes.unreadCount);
-      }
-      return {
-        items: listRes.notifications,
-        total: listRes.total,
-      };
-    });
+  const handleMarkCategoryRead = async () => {
+    if (
+      filter === 'all' ||
+      (unreadByType[filter] ?? 0) === 0 ||
+      markingCategory ||
+      markingAll
+    ) {
+      return;
+    }
+    const targetCategory = filter;
+    setMarkingCategory(true);
+    setActionError(null);
+    try {
+      const res = await api.markNotificationsRead({ type: targetCategory });
+      setNotifications((prev) =>
+        prev.map((item) =>
+          item.type === targetCategory ? { ...item, isRead: true } : item,
+        ),
+      );
+      setUnreadCount(res.unreadCount);
+      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+      onUnreadUpdated(res.unreadCount);
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : '标记已读失败');
+    } finally {
+      setMarkingCategory(false);
+    }
   };
 
   const handleMarkAllRead = async () => {
-    if (unreadCount === 0 || markingAll) return;
+    if (unreadCount === 0 || markingAll || markingCategory) return;
     setMarkingAll(true);
     setActionError(null);
     try {
@@ -275,25 +280,44 @@ export function NotificationsView({
             )}
           </div>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            点击对应分类即可一键标为已读
+            按分类浏览互动提醒，点击条目查看或手动标为已读
           </p>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={unreadCount === 0 || markingAll}
-          onClick={handleMarkAllRead}
-          className="h-9 rounded-full px-4 text-xs font-semibold"
-        >
-          {markingAll ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <CheckCheck className="h-3.5 w-3.5" />
+        <div className="flex flex-wrap items-center gap-2">
+          {filter !== 'all' && getTabUnreadCount(filter) > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={markingCategory || markingAll}
+              onClick={handleMarkCategoryRead}
+              className="h-9 rounded-full px-4 text-xs font-semibold"
+            >
+              {markingCategory ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CheckCheck className="h-3.5 w-3.5" />
+              )}
+              将本分类标为已读
+            </Button>
           )}
-          全部标为已读
-        </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={unreadCount === 0 || markingAll || markingCategory}
+            onClick={handleMarkAllRead}
+            className="h-9 rounded-full px-4 text-xs font-semibold"
+          >
+            {markingAll ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CheckCheck className="h-3.5 w-3.5" />
+            )}
+            全部标为已读
+          </Button>
+        </div>
       </div>
 
       {/* Category Filter Tabs with Per-Type Unread Red Dots */}

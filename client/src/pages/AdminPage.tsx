@@ -17,6 +17,7 @@ import {
   Users,
 } from 'lucide-react';
 import * as React from 'react';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   TICKET_STATUS_META,
   TicketStatusBadge,
@@ -72,6 +73,10 @@ export function AdminPage() {
   // Posts moderation
   const [posts, setPosts] = React.useState<AdminPostItem[]>([]);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = React.useState<AdminPostItem | null>(
+    null,
+  );
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
   // Feedback tickets
   const [tickets, setTickets] = React.useState<AdminFeedbackTicketItem[]>([]);
@@ -223,8 +228,11 @@ export function AdminPage() {
     }
   };
 
-  const handleDeletePost = async (id: string) => {
+  const handleConfirmDeletePost = async () => {
+    if (!deleteTarget || deletingId) return;
+    const id = deleteTarget.id;
     setDeletingId(id);
+    setDeleteError(null);
     try {
       await api.adminDeletePost(id);
       setPosts((prev) => prev.filter((p) => p.id !== id));
@@ -239,6 +247,11 @@ export function AdminPage() {
             }
           : prev,
       );
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(
+        err instanceof ApiError ? err.message : '下架删除失败，请稍后重试',
+      );
     } finally {
       setDeletingId(null);
     }
@@ -250,6 +263,8 @@ export function AdminPage() {
     setSettings(null);
     setPosts([]);
     setTickets([]);
+    setDeleteTarget(null);
+    setDeleteError(null);
   };
 
   const getTicketTargetStatus = (
@@ -883,8 +898,11 @@ export function AdminPage() {
                     size="sm"
                     variant="ghost"
                     disabled={deletingId === post.id}
-                    onClick={() => handleDeletePost(post.id)}
-                    className="shrink-0 text-red-500 hover:bg-red-50 hover:text-red-600"
+                    onClick={() => {
+                      setDeleteError(null);
+                      setDeleteTarget(post);
+                    }}
+                    className="shrink-0 text-red-500 hover:bg-red-50 hover:text-red-600 dark:text-red-400 dark:hover:bg-red-950/60"
                   >
                     {deletingId === post.id ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -899,6 +917,41 @@ export function AdminPage() {
           )}
         </section>
       </main>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!deletingId && !open) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+        title="确认下架并删除该动态？"
+        description="下架删除后将永久移除该动态及其全部评论与互动数据，此操作无法撤销。"
+        confirmLabel="确认下架删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={Boolean(deletingId)}
+        error={deleteError}
+        onConfirm={handleConfirmDeletePost}
+        testId="admin-delete-post-confirm-dialog"
+      >
+        {deleteTarget && (
+          <div className="rounded-2xl border border-slate-200/80 bg-slate-50/90 p-3.5 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
+            <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+              <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                作者：{deleteTarget.author.nickname}
+              </span>
+              <span className="shrink-0">
+                {deleteTarget.commentsCount} 条评论
+              </span>
+            </div>
+            <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
+              {deleteTarget.contentPreview || deleteTarget.content}
+            </p>
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }
