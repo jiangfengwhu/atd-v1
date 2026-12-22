@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
@@ -47,6 +46,12 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
+
+const ImageCropDialog = React.lazy(() =>
+  import('@/components/ImageCropDialog').then((m) => ({
+    default: m.ImageCropDialog,
+  })),
+);
 
 type ActivityTab = 'posts' | 'likes' | 'bookmarks' | 'comments' | 'replies';
 
@@ -909,17 +914,21 @@ export function ProfileView({
         </DialogContent>
       </Dialog>
 
-      <ImageCropDialog
-        open={Boolean(cropSrc)}
-        imageSrc={cropSrc}
-        mode="avatar"
-        fileName={cropFileName}
-        onClose={() => {
-          if (cropSrc) URL.revokeObjectURL(cropSrc);
-          setCropSrc(null);
-        }}
-        onConfirm={handleAvatarCropped}
-      />
+      {Boolean(cropSrc) && (
+        <React.Suspense fallback={null}>
+          <ImageCropDialog
+            open={Boolean(cropSrc)}
+            imageSrc={cropSrc}
+            mode="avatar"
+            fileName={cropFileName}
+            onClose={() => {
+              if (cropSrc) URL.revokeObjectURL(cropSrc);
+              setCropSrc(null);
+            }}
+            onConfirm={handleAvatarCropped}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 }
