@@ -270,13 +270,21 @@ test.describe
           });
         }
 
-        // 点击 @提及 标签筛选并标为已读
+        // 点击 @提及 标签筛选时不自动标为已读，点击「将本分类标为已读」后再标为已读
+        await mentionTab.click();
+        await expect(mentionTab).toHaveAttribute('aria-selected', 'true');
+        await expect(mentionTab).toContainText('3');
+
+        const markCategoryReadBtn = page.getByRole('button', {
+          name: '将本分类标为已读',
+        });
+        await expect(markCategoryReadBtn).toBeVisible();
         const readMentionPromise = page.waitForResponse(
           (r) =>
             r.url().includes('/api/notifications/read') &&
             r.request().method() === 'POST',
         );
-        await mentionTab.click();
+        await markCategoryReadBtn.click();
         expect((await readMentionPromise).status()).toBe(200);
 
         await expect
@@ -297,15 +305,15 @@ test.describe
 
         // 校验评论与回复正文中的可点击 @mention、#hashtag 和外部链接
         const mentionTags = dialog.locator('[data-testid="mention-tag"]');
-        await expect(mentionTags).toHaveCount(4); // 左卡/右正文动态 2 个 + 评论 1 个 + 回复 1 个
+        await expect(mentionTags).toHaveCount(3); // 纯文本单栏正文 1 个 + 评论 1 个 + 回复 1 个
 
-        // 校验评论与回复中的可点击 #hashtag 按钮
-        const commentTagBtn = dialog.getByRole('button', {
+        // 校验评论与回复中的可点击 #hashtag 链接
+        const commentTagLink = dialog.getByRole('link', {
           name: '#评论富文本',
         });
-        const replyTagBtn = dialog.getByRole('button', { name: '#回复富文本' });
-        await expect(commentTagBtn).toBeVisible();
-        await expect(replyTagBtn).toBeVisible();
+        const replyTagLink = dialog.getByRole('link', { name: '#回复富文本' });
+        await expect(commentTagLink).toBeVisible();
+        await expect(replyTagLink).toBeVisible();
 
         // 校验评论与回复中的外部链接在新标签页打开
         const commentLink = dialog.getByRole('link', {
@@ -324,15 +332,13 @@ test.describe
         }
 
         // 悬停评论中的 @mention 显示资料卡
-        await mentionTags.nth(2).hover();
+        await mentionTags.nth(1).hover();
         await expect(page.getByText(viewer.nickname).first()).toBeVisible();
 
         // 点击评论中的 #评论富文本 关闭弹窗并按话题筛选信息流
-        await commentTagBtn.click();
+        await commentTagLink.click();
         await expect(dialog).toBeHidden();
-        await expect(
-          page.getByRole('button', { name: '评论富文本' }),
-        ).toBeVisible();
+        await expect(page).toHaveURL(/\/topics\//);
       } finally {
         await ctxAuthor.close();
         await ctxCommenter.close();
