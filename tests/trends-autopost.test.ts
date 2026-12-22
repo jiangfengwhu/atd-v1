@@ -18,8 +18,12 @@ import {
 } from '../src/lib/official';
 import {
   buildTrendPostDraft,
+  MAX_TREND_IMAGE_URL_LENGTH,
+  MAX_TREND_NEWS_URL_LENGTH,
   parseGoogleTrendsRss,
+  resolveTrendImageUrl,
   runTrendsSync,
+  sanitizeHttpsUrl,
   scoreAndFilterTrendItems,
   updateTrendConfig,
 } from '../src/lib/trends';
@@ -397,5 +401,441 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.ok(statusJson.recentRuns.length >= 3);
     assert.ok(statusJson.recentTopics.length >= 3);
     assert.ok(statusJson.stats.totalPublished >= 2);
+  });
+
+  it('7. Extracts <ht:picture> with <ht:news_item_picture> fallback and blocks non-HTTPS or overlong URLs', () => {
+    const overlongImageUrl = `https://encrypted-tbn0.gstatic.com/images?q=${'a'.repeat(MAX_TREND_IMAGE_URL_LENGTH)}`;
+    const overlongNewsUrl = `https://example.com/news?id=${'b'.repeat(MAX_TREND_NEWS_URL_LENGTH)}`;
+    const rss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>Cloudflare Workers AI</title>
+      <ht:approx_traffic>50,000+</ht:approx_traffic>
+      <ht:picture>https://encrypted-tbn0.gstatic.com/images?q=tbn:item-pic&amp;s=1</ht:picture>
+      <ht:news_item>
+        <ht:news_item_title>Workers AI launches edge inference</ht:news_item_title>
+        <ht:news_item_url>https://example.com/workers-ai?ref=trends&amp;utm=1</ht:news_item_url>
+        <ht:news_item_picture>https://encrypted-tbn1.gstatic.com/images?q=tbn:news-pic-1</ht:news_item_picture>
+        <ht:news_item_source>Cloudflare Blog</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>Docker Kubernetes Security</title>
+      <ht:approx_traffic>30,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>HTTP picture should be ignored</ht:news_item_title>
+        <ht:news_item_url>http://insecure.example.com/docker</ht:news_item_url>
+        <ht:news_item_picture>http://insecure.example.com/pic.jpg</ht:news_item_picture>
+        <ht:news_item_source>Insecure News</ht:news_item_source>
+      </ht:news_item>
+      <ht:news_item>
+        <ht:news_item_title>Fallback HTTPS news picture</ht:news_item_title>
+        <ht:news_item_url>https://example.com/docker-k8s</ht:news_item_url>
+        <ht:news_item_picture>https://encrypted-tbn2.gstatic.com/images?q=tbn:news-pic-2</ht:news_item_picture>
+        <ht:news_item_source>CNCF</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>Rust Compiler Safety</title>
+      <ht:approx_traffic>25,000+</ht:approx_traffic>
+      <ht:picture>javascript:alert(1)</ht:picture>
+      <ht:news_item>
+        <ht:news_item_title>Dangerous data URI and javascript link</ht:news_item_title>
+        <ht:news_item_url>javascript:void(0)</ht:news_item_url>
+        <ht:news_item_picture>data:image/png;base64,iVBORw0KGgo=</ht:news_item_picture>
+        <ht:news_item_source>BadSource</ht:news_item_source>
+      </ht:news_item>
+      <ht:news_item>
+        <ht:news_item_title>Overlong URLs should be rejected</ht:news_item_title>
+        <ht:news_item_url>${overlongNewsUrl}</ht:news_item_url>
+        <ht:news_item_picture>${overlongImageUrl}</ht:news_item_picture>
+        <ht:news_item_source>LongSource</ht:news_item_source>
+      </ht:news_item>
+    </item>
+  </channel>
+</rss>`;
+
+    const parsed = parseGoogleTrendsRss(rss);
+    assert.equal(parsed.length, 3);
+
+    // Item 1: prefers <ht:picture> over <ht:news_item_picture> and decodes XML entities
+    assert.equal(
+      parsed[0].picture,
+      'https://encrypted-tbn0.gstatic.com/images?q=tbn:item-pic&s=1',
+    );
+    assert.equal(
+      parsed[0].newsItems[0].picture,
+      'https://encrypted-tbn1.gstatic.com/images?q=tbn:news-pic-1',
+    );
+    assert.equal(
+      parsed[0].newsItems[0].url,
+      'https://example.com/workers-ai?ref=trends&utm=1',
+    );
+    assert.equal(
+      resolveTrendImageUrl(parsed[0]),
+      'https://encrypted-tbn0.gstatic.com/images?q=tbn:item-pic&s=1',
+    );
+
+    // Item 2: no <ht:picture>, first news picture is http:, falls back to second HTTPS news picture
+    assert.equal(parsed[1].picture, '');
+    assert.equal(parsed[1].newsItems[0].url, '');
+    assert.equal(parsed[1].newsItems[0].picture, '');
+    assert.equal(
+      parsed[1].newsItems[1].picture,
+      'https://encrypted-tbn2.gstatic.com/images?q=tbn:news-pic-2',
+    );
+    assert.equal(
+      resolveTrendImageUrl(parsed[1]),
+      'https://encrypted-tbn2.gstatic.com/images?q=tbn:news-pic-2',
+    );
+
+    // Item 3: javascript:, data:, and overlong URLs are all stripped
+    assert.equal(parsed[2].picture, '');
+    assert.equal(parsed[2].newsItems[0].url, '');
+    assert.equal(parsed[2].newsItems[0].picture, '');
+    assert.equal(parsed[2].newsItems[1].url, '');
+    assert.equal(parsed[2].newsItems[1].picture, '');
+    assert.equal(resolveTrendImageUrl(parsed[2]), '');
+
+    // Direct sanitizeHttpsUrl edge cases
+    assert.equal(sanitizeHttpsUrl('http://example.com/a.png', 1024), '');
+    assert.equal(sanitizeHttpsUrl('javascript:alert(1)', 1024), '');
+    assert.equal(sanitizeHttpsUrl('data:image/png;base64,abc', 1024), '');
+    assert.equal(sanitizeHttpsUrl('not-a-valid-url', 1024), '');
+    assert.equal(
+      sanitizeHttpsUrl('https://example.com/has space.png', 1024),
+      '',
+    );
+    assert.equal(
+      sanitizeHttpsUrl('https://example.com/ok.png', 1024),
+      'https://example.com/ok.png',
+    );
+  });
+
+  it('8. buildTrendPostDraft outputs validated HTTPS reference links and preserves trailing hashtags when truncating', () => {
+    const validDraft = buildTrendPostDraft(
+      {
+        title: 'TypeScript Compiler',
+        approxTraffic: '80,000+',
+        approxTrafficNum: 80_000,
+        pubDate: 'Tue, 22 Dec 2026 08:00:00 GMT',
+        link: 'https://trends.google.com/trending/rss?geo=US',
+        description: '',
+        picture: '',
+        newsItems: [
+          {
+            title: 'TypeScript speeds up builds',
+            url: 'https://example.com/ts-fast',
+            source: 'DevBlog',
+            snippet: '',
+            picture: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ts-fast',
+          },
+          {
+            title: 'Insecure reference should omit URL',
+            url: 'http://insecure.example.com/ts',
+            source: 'OtherBlog',
+            snippet: '',
+            picture: '',
+          },
+        ],
+        normalizedSlug: 'typescript-compiler',
+        normalizedTag: 'TypeScriptCompiler',
+        relevanceScore: 50,
+        matchedKeywords: ['typescript'],
+        categoryTag: '前端架构',
+      },
+      'US',
+    );
+
+    assert.equal(
+      validDraft.imageUrl,
+      'https://encrypted-tbn0.gstatic.com/images?q=tbn:ts-fast',
+    );
+    assert.ok(
+      validDraft.content.includes(
+        '- TypeScript speeds up builds（DevBlog） https://example.com/ts-fast',
+      ),
+    );
+    assert.ok(
+      validDraft.content.includes(
+        '- Insecure reference should omit URL（OtherBlog）',
+      ),
+    );
+    assert.ok(!validDraft.content.includes('http://insecure.example.com/ts'));
+
+    // Extremely long body content (> 4900 chars) must truncate body while preserving all trailing hashtags
+    const longNewsTitle = '极长技术报道标题'.repeat(220);
+    const longUrl = `https://example.com/article/${'x'.repeat(420)}`;
+    const truncatedDraft = buildTrendPostDraft(
+      {
+        title: 'Cloudflare Workers Edge',
+        approxTraffic: '100,000+',
+        approxTrafficNum: 100_000,
+        pubDate: 'Tue, 22 Dec 2026 08:00:00 GMT',
+        link: 'https://trends.google.com/trending/rss?geo=US',
+        description: '',
+        picture: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:cf-edge',
+        newsItems: [
+          {
+            title: longNewsTitle,
+            url: longUrl,
+            source: 'SourceA',
+            snippet: '',
+            picture: '',
+          },
+          {
+            title: longNewsTitle,
+            url: `${longUrl}2`,
+            source: 'SourceB',
+            snippet: '',
+            picture: '',
+          },
+          {
+            title: longNewsTitle,
+            url: `${longUrl}3`,
+            source: 'SourceC',
+            snippet: '',
+            picture: '',
+          },
+        ],
+        normalizedSlug: 'cloudflare-workers-edge',
+        normalizedTag: 'CloudflareWorkersEdg',
+        relevanceScore: 60,
+        matchedKeywords: ['cloudflare'],
+        categoryTag: '云计算',
+      },
+      'US',
+    );
+
+    assert.ok(
+      truncatedDraft.content.length <= 4900,
+      `Expected truncated content <= 4900 chars, got ${truncatedDraft.content.length}`,
+    );
+    const lastLine = truncatedDraft.content.split('\n').at(-1) ?? '';
+    assert.ok(lastLine.includes('#热点观察'), 'Must preserve #热点观察 tag');
+    assert.ok(
+      lastLine.includes('#CloudflareWorkersEdg'),
+      'Must preserve normalized topic tag',
+    );
+    assert.ok(lastLine.includes('#云计算'), 'Must preserve category tag');
+    assert.equal(
+      truncatedDraft.imageUrl,
+      'https://encrypted-tbn0.gstatic.com/images?q=tbn:cf-edge',
+    );
+  });
+
+  it('9. runTrendsSync persists posts.image_url on publish and backfills empty images without overwriting existing ones', async () => {
+    await db.batch([
+      db.prepare('DELETE FROM trend_topics'),
+      db.prepare('DELETE FROM trend_runs'),
+    ]);
+
+    const initialRss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>TypeScript 6 Compiler</title>
+      <ht:approx_traffic>120,000+</ht:approx_traffic>
+      <ht:picture>https://encrypted-tbn0.gstatic.com/images?q=tbn:ts6-main</ht:picture>
+      <ht:news_item>
+        <ht:news_item_title>TypeScript 6 preview released</ht:news_item_title>
+        <ht:news_item_url>https://example.com/ts6-preview</ht:news_item_url>
+        <ht:news_item_source>InfoQ</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>Kubernetes Edge Gateway</title>
+      <ht:approx_traffic>90,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>Kubernetes gateway API reaches GA</ht:news_item_title>
+        <ht:news_item_url>https://example.com/k8s-gateway</ht:news_item_url>
+        <ht:news_item_source>CNCF</ht:news_item_source>
+      </ht:news_item>
+    </item>
+  </channel>
+</rss>`;
+
+    const baseNow = new Date('2026-12-22T12:00:00.000Z');
+    const first = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 3,
+      filterMode: 'tech_only',
+      now: baseNow,
+      rssXmlOverride: initialRss,
+    });
+
+    assert.equal(first.run.status, 'success');
+    assert.equal(first.run.publishedCount, 2);
+    createdPostIds.push(...first.publishedPostIds);
+
+    const tsTopic = await db
+      .prepare(
+        `SELECT post_id FROM trend_topics WHERE normalized_slug = 'typescript-6-compiler' LIMIT 1`,
+      )
+      .first<{ post_id: string | null }>();
+    const k8sTopic = await db
+      .prepare(
+        `SELECT id, post_id FROM trend_topics WHERE normalized_slug = 'kubernetes-edge-gateway' LIMIT 1`,
+      )
+      .first<{ id: string; post_id: string | null }>();
+
+    assert.ok(tsTopic?.post_id);
+    assert.ok(k8sTopic?.post_id);
+
+    const tsPost1 = await db
+      .prepare('SELECT content, image_url FROM posts WHERE id = ?')
+      .bind(tsTopic.post_id)
+      .first<{ content: string; image_url: string }>();
+    const k8sPost1 = await db
+      .prepare('SELECT content, image_url FROM posts WHERE id = ?')
+      .bind(k8sTopic.post_id)
+      .first<{ content: string; image_url: string }>();
+
+    assert.equal(
+      tsPost1?.image_url,
+      'https://encrypted-tbn0.gstatic.com/images?q=tbn:ts6-main',
+    );
+    assert.ok(tsPost1?.content.includes('https://example.com/ts6-preview'));
+    assert.equal(k8sPost1?.image_url, '');
+    assert.ok(k8sPost1?.content.includes('https://example.com/k8s-gateway'));
+
+    // Second run: TS loses its picture (must NOT clear existing image_url),
+    // K8s gains a <ht:news_item_picture> (must backfill empty image_url).
+    const secondRss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>TypeScript 6 Compiler</title>
+      <ht:approx_traffic>200,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>TypeScript 6 preview released</ht:news_item_title>
+        <ht:news_item_url>https://example.com/ts6-preview</ht:news_item_url>
+        <ht:news_item_source>InfoQ</ht:news_item_source>
+      </ht:news_item>
+    </item>
+    <item>
+      <title>Kubernetes Edge Gateway</title>
+      <ht:approx_traffic>150,000+</ht:approx_traffic>
+      <ht:news_item>
+        <ht:news_item_title>Kubernetes gateway API reaches GA</ht:news_item_title>
+        <ht:news_item_url>https://example.com/k8s-gateway</ht:news_item_url>
+        <ht:news_item_picture>https://encrypted-tbn1.gstatic.com/images?q=tbn:k8s-backfill</ht:news_item_picture>
+        <ht:news_item_source>CNCF</ht:news_item_source>
+      </ht:news_item>
+    </item>
+  </channel>
+</rss>`;
+
+    const second = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 3,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T13:00:00.000Z'),
+      rssXmlOverride: secondRss,
+    });
+
+    assert.equal(second.run.status, 'success');
+    assert.equal(second.run.publishedCount, 0);
+    assert.equal(second.run.updatedCount, 2);
+
+    const tsPost2 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(tsTopic.post_id)
+      .first<{ image_url: string }>();
+    const k8sPost2 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(k8sTopic.post_id)
+      .first<{ image_url: string }>();
+
+    assert.equal(
+      tsPost2?.image_url,
+      'https://encrypted-tbn0.gstatic.com/images?q=tbn:ts6-main',
+      'Existing image_url must not be cleared when upstream RSS loses picture',
+    );
+    assert.equal(
+      k8sPost2?.image_url,
+      'https://encrypted-tbn1.gstatic.com/images?q=tbn:k8s-backfill',
+      'Empty image_url must be backfilled on idempotent update',
+    );
+
+    // Third run: K8s has a different picture -> must NOT overwrite already populated image_url
+    const thirdRss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss">
+  <channel>
+    <item>
+      <title>Kubernetes Edge Gateway</title>
+      <ht:approx_traffic>180,000+</ht:approx_traffic>
+      <ht:picture>https://encrypted-tbn2.gstatic.com/images?q=tbn:k8s-new-pic</ht:picture>
+      <ht:news_item>
+        <ht:news_item_title>Kubernetes gateway API reaches GA</ht:news_item_title>
+        <ht:news_item_url>https://example.com/k8s-gateway</ht:news_item_url>
+        <ht:news_item_source>CNCF</ht:news_item_source>
+      </ht:news_item>
+    </item>
+  </channel>
+</rss>`;
+
+    const third = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 3,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T14:00:00.000Z'),
+      rssXmlOverride: thirdRss,
+    });
+    assert.equal(third.run.status, 'success');
+    assert.equal(third.run.publishedCount, 0);
+    assert.equal(third.run.updatedCount, 1);
+
+    const k8sPost3 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(k8sTopic.post_id)
+      .first<{ image_url: string }>();
+    assert.equal(
+      k8sPost3?.image_url,
+      'https://encrypted-tbn1.gstatic.com/images?q=tbn:k8s-backfill',
+      'Non-empty image_url must not be overwritten by subsequent updates',
+    );
+
+    // Verify existingByKey backfill branch (last_seen_at older than windowCutoffIso, same trend_key bucket)
+    await db.batch([
+      db
+        .prepare("UPDATE posts SET image_url = '' WHERE id = ?")
+        .bind(k8sTopic.post_id),
+      db
+        .prepare(
+          "UPDATE trend_topics SET last_seen_at = '2020-01-01T00:00:00.000Z' WHERE id = ?",
+        )
+        .bind(k8sTopic.id),
+    ]);
+
+    const fourth = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 3,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T14:30:00.000Z'),
+      rssXmlOverride: thirdRss,
+    });
+    assert.equal(fourth.run.status, 'success');
+    assert.equal(fourth.run.publishedCount, 0);
+    assert.equal(fourth.run.updatedCount, 1);
+
+    const k8sPost4 = await db
+      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .bind(k8sTopic.post_id)
+      .first<{ image_url: string }>();
+    assert.equal(
+      k8sPost4?.image_url,
+      'https://encrypted-tbn2.gstatic.com/images?q=tbn:k8s-new-pic',
+      'existingByKey idempotent update must also backfill empty image_url',
+    );
   });
 });
