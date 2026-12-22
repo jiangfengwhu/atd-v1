@@ -377,10 +377,10 @@ adminRoutes.delete('/posts/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string }>();
+    .first<{ id: string; author_id: string }>();
 
   if (!existing) {
     return c.json({ error: '帖子不存在' }, 404);
@@ -423,6 +423,12 @@ adminRoutes.delete('/posts/:id', async (c) => {
        SET status = 'removed', post_id = NULL, updated_at = ?
        WHERE post_id = ?`,
     ).bind(nowIso, postId),
+    c.env.DB.prepare(
+      `UPDATE users
+       SET posts_count = MAX(0, posts_count - 1)
+       WHERE id = ?
+         AND EXISTS (SELECT 1 FROM posts WHERE id = ?)`,
+    ).bind(existing.author_id, postId),
     c.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
   ]);
 

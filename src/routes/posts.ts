@@ -260,6 +260,9 @@ postRoutes.post('/', async (c) => {
       nowIso,
       nowIso,
     ),
+    c.env.DB.prepare(
+      'UPDATE users SET posts_count = posts_count + 1 WHERE id = ?',
+    ).bind(user.id),
     ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso),
     ...mentions.map((m) =>
       c.env.DB.prepare(
@@ -655,6 +658,12 @@ postRoutes.delete('/:id', async (c) => {
       postId,
     ),
     c.env.DB.prepare('DELETE FROM comments WHERE post_id = ?').bind(postId),
+    c.env.DB.prepare(
+      `UPDATE users
+       SET posts_count = MAX(0, posts_count - 1)
+       WHERE id = ?
+         AND EXISTS (SELECT 1 FROM posts WHERE id = ?)`,
+    ).bind(existing.author_id, postId),
     c.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
   ]);
 
