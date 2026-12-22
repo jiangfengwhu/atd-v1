@@ -871,13 +871,58 @@ export function CommunityPage() {
       setUser(null);
       requireAuthThen();
     },
-    onLikeToggled: (postId, res) => {
+    onActionError: showToast,
+    onLikeOptimistic: (postId) => {
+      const target = posts.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevLiked = target.likedByMe;
+      const prevCount = target.likesCount;
+      const nextLiked = !prevLiked;
+      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
       setPosts((prev) =>
         patchPostInList(prev, postId, {
-          likedByMe: res.liked,
-          likesCount: res.likesCount,
+          likedByMe: nextLiked,
+          likesCount: nextCount,
         }),
       );
+      return () => {
+        setPosts((prev) =>
+          patchPostInList(prev, postId, {
+            likedByMe: prevLiked,
+            likesCount: prevCount,
+          }),
+        );
+      };
+    },
+    onBookmarkOptimistic: (postId) => {
+      const target = posts.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevBookmarked = target.bookmarkedByMe;
+      const prevCount = target.bookmarksCount;
+      const nextBookmarked = !prevBookmarked;
+      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          bookmarkedByMe: nextBookmarked,
+          bookmarksCount: nextCount,
+        }),
+      );
+      return () => {
+        setPosts((prev) =>
+          patchPostInList(prev, postId, {
+            bookmarkedByMe: prevBookmarked,
+            bookmarksCount: prevCount,
+          }),
+        );
+      };
+    },
+    onLikeToggled: (postId, res) => {
+      const patch = {
+        likedByMe: res.liked,
+        likesCount: res.likesCount,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
     },
     onBookmarkToggled: (postId, res) => {
       const patch = {
@@ -1815,13 +1860,15 @@ export function CommunityPage() {
                     onToast={showToast}
                     onOpenAuthor={goUserProfile}
                     onSelectTag={handleSelectTagFromAnyView}
-                    onPostLoaded={(loadedPost, loadErr) => {
+                    onPostLoaded={(loadedPost, loadErr, loadMeta) => {
                       setDetailPostMeta({
                         postId: detailPostId,
                         title: loadedPost
                           ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
                           : null,
-                        notFound: Boolean(!loadedPost && loadErr),
+                        notFound: Boolean(
+                          !loadedPost && loadErr && loadMeta?.notFound,
+                        ),
                       });
                     }}
                   />
@@ -1978,6 +2025,30 @@ export function CommunityPage() {
                         onShareViaDm={handleRequestShareViaDm}
                         onPostShared={handlePostSharedCount}
                         onToast={showToast}
+                        onLikeChanged={(postId, liked, likesCount) => {
+                          const patch = {
+                            likedByMe: liked,
+                            likesCount,
+                          };
+                          setPosts((prev) =>
+                            patchPostInList(prev, postId, patch),
+                          );
+                          emitPostSync(postId, patch);
+                        }}
+                        onBookmarkChanged={(
+                          postId,
+                          bookmarked,
+                          bookmarksCount,
+                        ) => {
+                          const patch = {
+                            bookmarkedByMe: bookmarked,
+                            bookmarksCount,
+                          };
+                          setPosts((prev) =>
+                            patchPostInList(prev, postId, patch),
+                          );
+                          emitPostSync(postId, patch);
+                        }}
                         onCurrentUserUpdated={(updated) => {
                           setUser(updated);
                           setProfileRefreshKey((k) => k + 1);
@@ -2033,6 +2104,7 @@ export function CommunityPage() {
                 onSelectTag={selectTopicTag}
                 onOpenUserProfile={goUserProfile}
                 onRequireAuth={() => requireAuthThen()}
+                onToast={showToast}
               />
             )}
           </div>
@@ -2232,6 +2304,7 @@ export function CommunityPage() {
         onSelectTag={selectTopicTag}
         onOpenUserProfile={goUserProfile}
         onRequireAuth={() => requireAuthThen()}
+        onToast={showToast}
         onFollowChanged={() => {
           if (activeNav === 'feed' && sort === 'following') {
             feedLoadedKeyRef.current = null;

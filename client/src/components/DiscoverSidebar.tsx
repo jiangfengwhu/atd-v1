@@ -50,6 +50,7 @@ export interface DiscoverCardsProps {
   onOpenUserProfile: (userId: string) => void;
   onRequireAuth: () => void;
   onFollowChanged?: (targetId: string, following: boolean) => void;
+  onToast?: (message: string) => void;
 }
 
 export function DiscoverCards({
@@ -65,6 +66,7 @@ export function DiscoverCards({
   onOpenUserProfile,
   onRequireAuth,
   onFollowChanged,
+  onToast,
 }: DiscoverCardsProps) {
   const isTopicsControlled = sharedTopics !== undefined;
   const [localTopics, setLocalTopics] = React.useState<TrendingTopicItem[]>([]);
@@ -76,9 +78,10 @@ export function DiscoverCards({
   const [users, setUsers] = React.useState<RecommendedUserItem[]>([]);
   const [usersLoading, setUsersLoading] = React.useState(true);
   const [usersError, setUsersError] = React.useState<string | null>(null);
-  const [followPendingId, setFollowPendingId] = React.useState<string | null>(
-    null,
+  const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
+    () => new Set(),
   );
+  const followInFlightRef = React.useRef<Set<string>>(new Set());
 
   const loadLocalTopics = React.useCallback(async () => {
     setLocalTopicsLoading(true);
@@ -134,7 +137,38 @@ export function DiscoverCards({
       onRequireAuth();
       return;
     }
-    setFollowPendingId(targetId);
+    if (followInFlightRef.current.has(targetId)) {
+      return;
+    }
+    const target = users.find((u) => u.id === targetId);
+    if (!target) return;
+
+    const prevFollowing = target.isFollowing;
+    const prevFollowersCount = target.followersCount;
+    const nextFollowing = !prevFollowing;
+    const nextFollowersCount = Math.max(
+      0,
+      prevFollowersCount + (nextFollowing ? 1 : -1),
+    );
+
+    followInFlightRef.current.add(targetId);
+    setFollowPendingIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetId);
+      return next;
+    });
+    setUsers((prev) =>
+      prev.map((u) =>
+        u.id === targetId
+          ? {
+              ...u,
+              isFollowing: nextFollowing,
+              followersCount: nextFollowersCount,
+            }
+          : u,
+      ),
+    );
+
     try {
       const res = await api.toggleFollow(targetId);
       setUsers((prev) =>
@@ -150,11 +184,32 @@ export function DiscoverCards({
       );
       onFollowChanged?.(targetId, res.following);
     } catch (err) {
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.id === targetId
+            ? {
+                ...u,
+                isFollowing: prevFollowing,
+                followersCount: prevFollowersCount,
+              }
+            : u,
+        ),
+      );
       if (err instanceof ApiError && err.status === 401) {
         onRequireAuth();
+      } else {
+        onToast?.(
+          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+        );
       }
     } finally {
-      setFollowPendingId(null);
+      followInFlightRef.current.delete(targetId);
+      setFollowPendingIds((prev) => {
+        if (!prev.has(targetId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
     }
   };
 
@@ -301,7 +356,7 @@ export function DiscoverCards({
         ) : (
           <ul className="space-y-3">
             {users.map((u) => {
-              const pending = followPendingId === u.id;
+              const pending = followPendingIds.has(u.id);
               return (
                 <li
                   key={u.id}

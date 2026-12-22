@@ -74,6 +74,12 @@ interface ProfileViewProps {
     channel?: ShareChannel,
   ) => void;
   onToast?: (message: string) => void;
+  onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
+  onBookmarkChanged?: (
+    postId: string,
+    bookmarked: boolean,
+    bookmarksCount: number,
+  ) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
   onProfileLoaded?: (
     profile: PublicUserProfile | null,
@@ -95,6 +101,8 @@ export function ProfileView({
   onShareViaDm,
   onPostShared,
   onToast,
+  onLikeChanged,
+  onBookmarkChanged,
   onCurrentUserUpdated,
   onProfileLoaded,
 }: ProfileViewProps) {
@@ -105,7 +113,22 @@ export function ProfileView({
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
   const [loadedTab, setLoadedTab] = React.useState<ActivityTab>('posts');
 
-  const [followPending, setFollowPending] = React.useState(false);
+  const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const followInFlightRef = React.useRef<Set<string>>(new Set());
+  const optimisticLikeDeltaRef = React.useRef<Map<string, number>>(new Map());
+  const optimisticBookmarkDeltaRef = React.useRef<Map<string, number>>(
+    new Map(),
+  );
+  const lastLocalLikeSyncRef = React.useRef<{
+    postId: string;
+    liked: boolean;
+  } | null>(null);
+  const lastLocalBookmarkSyncRef = React.useRef<{
+    postId: string;
+    bookmarked: boolean;
+  } | null>(null);
   const [followsModalType, setFollowsModalType] = React.useState<
     'following' | 'followers' | null
   >(null);
@@ -211,17 +234,46 @@ export function ProfileView({
     loadActivity(activeTab);
   }, [activeTab, loadActivity, refreshKey]);
 
+  const followPending = profile ? followPendingIds.has(profile.id) : false;
+
   const handleToggleFollow = async () => {
     if (!profile) return;
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    setFollowPending(true);
+    const targetId = profile.id;
+    if (followInFlightRef.current.has(targetId)) {
+      return;
+    }
+    const prevFollowing = profile.isFollowing;
+    const prevFollowersCount = profile.followersCount;
+    const nextFollowing = !prevFollowing;
+    const nextFollowersCount = Math.max(
+      0,
+      prevFollowersCount + (nextFollowing ? 1 : -1),
+    );
+
+    followInFlightRef.current.add(targetId);
+    setFollowPendingIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetId);
+      return next;
+    });
+    setProfile((prev) =>
+      prev && prev.id === targetId
+        ? {
+            ...prev,
+            isFollowing: nextFollowing,
+            followersCount: nextFollowersCount,
+          }
+        : prev,
+    );
+
     try {
-      const res = await api.toggleFollow(profile.id);
+      const res = await api.toggleFollow(targetId);
       setProfile((prev) =>
-        prev
+        prev && prev.id === targetId
           ? {
               ...prev,
               isFollowing: res.following,
@@ -230,11 +282,131 @@ export function ProfileView({
           : prev,
       );
     } catch (err) {
+      setProfile((prev) =>
+        prev && prev.id === targetId
+          ? {
+              ...prev,
+              isFollowing: prevFollowing,
+              followersCount: prevFollowersCount,
+            }
+          : prev,
+      );
       if (err instanceof ApiError && err.status === 401) {
         onRequireAuth();
+      } else {
+        onToast?.(
+          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+        );
       }
     } finally {
-      setFollowPending(false);
+      followInFlightRef.current.delete(targetId);
+      setFollowPendingIds((prev) => {
+        if (!prev.has(targetId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+    }
+  };
+
+  const handleToggleModalFollow = async (
+    targetUser: FollowUserItem,
+    e: React.MouseEvent,
+  ) => {
+    e.stopPropagation();
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const targetId = targetUser.id;
+    if (followInFlightRef.current.has(targetId)) {
+      return;
+    }
+
+    const prevFollowing = targetUser.isFollowing;
+    const nextFollowing = !prevFollowing;
+    const isSelfProfile = Boolean(profile?.isSelf);
+    const optimisticDelta = nextFollowing ? 1 : -1;
+
+    followInFlightRef.current.add(targetId);
+    setFollowPendingIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetId);
+      return next;
+    });
+    follows.setItems((prev) =>
+      prev.map((item) =>
+        item.id === targetId ? { ...item, isFollowing: nextFollowing } : item,
+      ),
+    );
+    if (isSelfProfile) {
+      setProfile((prev) =>
+        prev?.isSelf
+          ? {
+              ...prev,
+              followingCount: Math.max(
+                0,
+                prev.followingCount + optimisticDelta,
+              ),
+            }
+          : prev,
+      );
+    }
+
+    try {
+      const res = await api.toggleFollow(targetId);
+      follows.setItems((prev) =>
+        prev.map((item) =>
+          item.id === targetId ? { ...item, isFollowing: res.following } : item,
+        ),
+      );
+      if (isSelfProfile && res.following !== nextFollowing) {
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                followingCount: Math.max(
+                  0,
+                  prev.followingCount - optimisticDelta,
+                ),
+              }
+            : prev,
+        );
+      }
+    } catch (err) {
+      follows.setItems((prev) =>
+        prev.map((item) =>
+          item.id === targetId ? { ...item, isFollowing: prevFollowing } : item,
+        ),
+      );
+      if (isSelfProfile) {
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                followingCount: Math.max(
+                  0,
+                  prev.followingCount - optimisticDelta,
+                ),
+              }
+            : prev,
+        );
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      } else {
+        onToast?.(
+          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+        );
+      }
+    } finally {
+      followInFlightRef.current.delete(targetId);
+      setFollowPendingIds((prev) => {
+        if (!prev.has(targetId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
     }
   };
 
@@ -270,7 +442,11 @@ export function ProfileView({
       );
       onCurrentUserUpdated(updated.user);
     } catch (err) {
-      setProfileError(err instanceof ApiError ? err.message : '头像更新失败');
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      } else {
+        onToast?.(err instanceof ApiError ? err.message : '头像更新失败');
+      }
     } finally {
       setUploadingAvatar(false);
     }
@@ -288,6 +464,112 @@ export function ProfileView({
     shareSync,
     postSync,
     onRequireAuth,
+    onActionError: onToast,
+    onLikeOptimistic: (postId) => {
+      if (!isPostTab) return undefined;
+      const target = (activity.items as PostItem[]).find(
+        (item) => item.id === postId,
+      );
+      if (!target) return undefined;
+      const prevLiked = target.likedByMe;
+      const prevCount = target.likesCount;
+      const nextLiked = !prevLiked;
+      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+      const delta = nextLiked ? 1 : -1;
+      const isSelfProfile = Boolean(profile?.isSelf);
+
+      activity.setItems((prev) =>
+        patchPostInList(prev as PostItem[], postId, {
+          likedByMe: nextLiked,
+          likesCount: nextCount,
+        }),
+      );
+      if (isSelfProfile) {
+        optimisticLikeDeltaRef.current.set(postId, delta);
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                likesCount: Math.max(0, (prev.likesCount ?? 0) + delta),
+              }
+            : prev,
+        );
+      }
+
+      return () => {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            likedByMe: prevLiked,
+            likesCount: prevCount,
+          }),
+        );
+        if (isSelfProfile) {
+          optimisticLikeDeltaRef.current.delete(postId);
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(0, (prev.likesCount ?? 0) - delta),
+                }
+              : prev,
+          );
+        }
+      };
+    },
+    onBookmarkOptimistic: (postId) => {
+      if (!isPostTab) return undefined;
+      const target = (activity.items as PostItem[]).find(
+        (item) => item.id === postId,
+      );
+      if (!target) return undefined;
+      const prevBookmarked = target.bookmarkedByMe;
+      const prevCount = target.bookmarksCount;
+      const nextBookmarked = !prevBookmarked;
+      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+      const delta = nextBookmarked ? 1 : -1;
+      const isSelfProfile = Boolean(profile?.isSelf);
+
+      activity.setItems((prev) =>
+        patchPostInList(prev as PostItem[], postId, {
+          bookmarkedByMe: nextBookmarked,
+          bookmarksCount: nextCount,
+        }),
+      );
+      if (isSelfProfile) {
+        optimisticBookmarkDeltaRef.current.set(postId, delta);
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                bookmarksCount: Math.max(0, (prev.bookmarksCount ?? 0) + delta),
+              }
+            : prev,
+        );
+      }
+
+      return () => {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            bookmarkedByMe: prevBookmarked,
+            bookmarksCount: prevCount,
+          }),
+        );
+        if (isSelfProfile) {
+          optimisticBookmarkDeltaRef.current.delete(postId);
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) - delta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      };
+    },
     onLikeToggled: (postId, res) => {
       if (isPostTab) {
         activity.setItems((prev) =>
@@ -297,6 +579,37 @@ export function ProfileView({
           }),
         );
       }
+      const appliedDelta = optimisticLikeDeltaRef.current.get(postId) ?? 0;
+      optimisticLikeDeltaRef.current.delete(postId);
+      if (profile?.isSelf) {
+        if (appliedDelta === 0) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(
+                    0,
+                    (prev.likesCount ?? 0) + (res.liked ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        } else if (appliedDelta > 0 !== res.liked) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(
+                    0,
+                    (prev.likesCount ?? 0) - appliedDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      }
+      lastLocalLikeSyncRef.current = { postId, liked: res.liked };
+      onLikeChanged?.(postId, res.liked, res.likesCount);
     },
     onBookmarkToggled: (postId, res) => {
       if (loadedTab === 'bookmarks' && !res.bookmarked && profile?.isSelf) {
@@ -309,17 +622,40 @@ export function ProfileView({
           }),
         );
       }
-      setProfile((prev) =>
-        prev && prev.isSelf
-          ? {
-              ...prev,
-              bookmarksCount: Math.max(
-                0,
-                (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1),
-              ),
-            }
-          : prev,
-      );
+      const appliedDelta = optimisticBookmarkDeltaRef.current.get(postId) ?? 0;
+      optimisticBookmarkDeltaRef.current.delete(postId);
+      if (profile?.isSelf) {
+        if (appliedDelta === 0) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        } else if (appliedDelta > 0 !== res.bookmarked) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) - appliedDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      }
+      lastLocalBookmarkSyncRef.current = {
+        postId,
+        bookmarked: res.bookmarked,
+      };
+      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
     },
     onShareSynced: (postId, sharesCount) => {
       if (isPostTab) {
@@ -329,56 +665,86 @@ export function ProfileView({
       }
     },
     onPostSynced: (postId, patch) => {
-      if (!isPostTab) return;
-      const existing = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (
-        loadedTab === 'bookmarks' &&
-        patch.bookmarkedByMe === false &&
-        profile?.isSelf
-      ) {
-        activity.removeItem(postId, true);
-      } else {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, patch),
-        );
+      const existing = isPostTab
+        ? (activity.items as PostItem[]).find((item) => item.id === postId)
+        : undefined;
+      if (isPostTab) {
+        if (
+          loadedTab === 'bookmarks' &&
+          patch.bookmarkedByMe === false &&
+          profile?.isSelf
+        ) {
+          activity.removeItem(postId, true);
+        } else {
+          activity.setItems((prev) =>
+            patchPostInList(prev as PostItem[], postId, patch),
+          );
+        }
       }
-      if (
-        existing &&
-        profile?.isSelf &&
+
+      const isPureBookmarkSync =
         patch.bookmarkedByMe !== undefined &&
-        existing.bookmarkedByMe !== patch.bookmarkedByMe
-      ) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                bookmarksCount: Math.max(
-                  0,
-                  (prev.bookmarksCount ?? 0) + (patch.bookmarkedByMe ? 1 : -1),
-                ),
-              }
-            : prev,
-        );
-      }
-      if (
-        existing &&
-        profile?.isSelf &&
+        patch.likedByMe === undefined &&
+        patch.viewsCount === undefined &&
+        patch.commentsCount === undefined &&
+        patch.sharesCount === undefined &&
+        patch.feedbackTicket === undefined;
+
+      const isPureLikeSync =
         patch.likedByMe !== undefined &&
-        existing.likedByMe !== patch.likedByMe
-      ) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                likesCount: Math.max(
-                  0,
-                  (prev.likesCount ?? 0) + (patch.likedByMe ? 1 : -1),
-                ),
-              }
-            : prev,
-        );
+        patch.bookmarkedByMe === undefined &&
+        patch.viewsCount === undefined &&
+        patch.commentsCount === undefined &&
+        patch.sharesCount === undefined &&
+        patch.feedbackTicket === undefined;
+
+      if (profile?.isSelf && patch.bookmarkedByMe !== undefined) {
+        if (
+          lastLocalBookmarkSyncRef.current?.postId === postId &&
+          lastLocalBookmarkSyncRef.current.bookmarked === patch.bookmarkedByMe
+        ) {
+          lastLocalBookmarkSyncRef.current = null;
+        } else if (
+          (existing && existing.bookmarkedByMe !== patch.bookmarkedByMe) ||
+          (!existing && isPureBookmarkSync)
+        ) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) +
+                      (patch.bookmarkedByMe ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        }
+      }
+
+      if (profile?.isSelf && patch.likedByMe !== undefined) {
+        if (
+          lastLocalLikeSyncRef.current?.postId === postId &&
+          lastLocalLikeSyncRef.current.liked === patch.likedByMe
+        ) {
+          lastLocalLikeSyncRef.current = null;
+        } else if (
+          (existing && existing.likedByMe !== patch.likedByMe) ||
+          (!existing && isPureLikeSync)
+        ) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(
+                    0,
+                    (prev.likesCount ?? 0) + (patch.likedByMe ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        }
       }
     },
     onPostShared,
@@ -914,42 +1280,76 @@ export function ProfileView({
           ) : (
             <div className="mt-3 max-h-80 overflow-y-auto pr-1">
               <ul className="space-y-2.5">
-                {follows.items.map((u) => (
-                  <li
-                    key={u.id}
-                    onClick={() => {
-                      setFollowsModalType(null);
-                      follows.reset();
-                      onOpenUserProfile(u.id);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
+                {follows.items.map((u) => {
+                  const isSelfItem = currentUser?.id === u.id;
+                  const pending = followPendingIds.has(u.id);
+                  return (
+                    <li
+                      key={u.id}
+                      onClick={() => {
                         setFollowsModalType(null);
                         follows.reset();
                         onOpenUserProfile(u.id);
-                      }
-                    }}
-                    className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <AvatarBadge
-                        nickname={u.nickname}
-                        seed={u.avatarSeed}
-                        avatarUrl={u.avatarUrl}
-                        size="md"
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-ink-primary">
-                          {u.nickname}
-                        </p>
-                        <p className="truncate text-xs text-ink-muted">
-                          {u.bio || '暂无个人简介'}
-                        </p>
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setFollowsModalType(null);
+                          follows.reset();
+                          onOpenUserProfile(u.id);
+                        }
+                      }}
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <AvatarBadge
+                          nickname={u.nickname}
+                          seed={u.avatarSeed}
+                          avatarUrl={u.avatarUrl}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-sm font-semibold text-ink-primary">
+                              {u.nickname}
+                            </p>
+                            {u.isOfficial && (
+                              <OfficialBadge label={u.officialBadge} />
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-ink-muted">
+                            {u.bio || '暂无个人简介'}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  </li>
-                ))}
+                      {!isSelfItem && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={u.isFollowing ? 'outline' : 'default'}
+                          disabled={pending}
+                          onClick={(e) => handleToggleModalFollow(u, e)}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
+                        >
+                          {pending ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : u.isFollowing ? (
+                            <>
+                              <UserCheck className="h-3 w-3" />
+                              已关注
+                            </>
+                          ) : (
+                            <>
+                              <UserPlus className="h-3 w-3" />
+                              关注
+                            </>
+                          )}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
               <LoadMoreFooter
                 compact

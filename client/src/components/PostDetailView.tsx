@@ -13,6 +13,7 @@ import {
   MessageCircle,
   Pencil,
   Plus,
+  RefreshCw,
   Send,
   Sparkles,
   Trash2,
@@ -101,7 +102,11 @@ interface PostDetailViewProps {
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
-  onPostLoaded?: (post: PostItem | null, error: string | null) => void;
+  onPostLoaded?: (
+    post: PostItem | null,
+    error: string | null,
+    meta?: { notFound?: boolean },
+  ) => void;
 }
 
 export function PostDetailView({
@@ -170,6 +175,10 @@ export function PostDetailView({
     '' | FeedbackTicketStatus
   >('');
   const [error, setError] = React.useState<string | null>(null);
+  const [errorKind, setErrorKind] = React.useState<
+    'not_found' | 'transient' | null
+  >(null);
+  const [reloadKey, setReloadKey] = React.useState(0);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
   const [relatedPosts, setRelatedPosts] = React.useState<PostItem[]>([]);
@@ -188,9 +197,11 @@ export function PostDetailView({
 
   React.useEffect(() => {
     void currentUserId;
+    void reloadKey;
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setErrorKind(null);
     setActionError(null);
     setConfirmDeleteOpen(false);
     setDeleteError(null);
@@ -223,7 +234,9 @@ export function PostDetailView({
         if (cancelled) return;
         setPost(res.post);
         setComments(res.comments);
-        onPostLoadedRef.current?.(res.post, null);
+        setError(null);
+        setErrorKind(null);
+        onPostLoadedRef.current?.(res.post, null, { notFound: false });
 
         if (viewedPostIdRef.current !== postId) {
           viewedPostIdRef.current = postId;
@@ -246,10 +259,16 @@ export function PostDetailView({
         if (cancelled) return;
         setPost(null);
         setComments([]);
+        const isNotFound = err instanceof ApiError && err.status === 404;
         const message =
-          err instanceof ApiError ? err.message : '动态不存在或无法加载';
+          err instanceof ApiError
+            ? err.message
+            : isNotFound
+              ? '该动态不存在或已被删除'
+              : '网络异常或服务暂时不可用，请稍后重试';
         setError(message);
-        onPostLoadedRef.current?.(null, message);
+        setErrorKind(isNotFound ? 'not_found' : 'transient');
+        onPostLoadedRef.current?.(null, message, { notFound: isNotFound });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -258,7 +277,7 @@ export function PostDetailView({
     return () => {
       cancelled = true;
     };
-  }, [postId, currentUserId]);
+  }, [postId, currentUserId, reloadKey]);
 
   const loadedPostId = post?.id ?? null;
   const loadedAuthorId = post?.author.id ?? null;
@@ -351,6 +370,53 @@ export function PostDetailView({
       shareSync,
       postSync,
       onRequireAuth,
+      onActionError: onToast,
+      onLikeOptimistic: (targetPostId) => {
+        if (!post || post.id !== targetPostId) return undefined;
+        const prevLiked = post.likedByMe;
+        const prevCount = post.likesCount;
+        const nextLiked = !prevLiked;
+        const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+        setPost((prev) =>
+          prev && prev.id === targetPostId
+            ? { ...prev, likedByMe: nextLiked, likesCount: nextCount }
+            : prev,
+        );
+        return () => {
+          setPost((prev) =>
+            prev && prev.id === targetPostId
+              ? { ...prev, likedByMe: prevLiked, likesCount: prevCount }
+              : prev,
+          );
+        };
+      },
+      onBookmarkOptimistic: (targetPostId) => {
+        if (!post || post.id !== targetPostId) return undefined;
+        const prevBookmarked = post.bookmarkedByMe;
+        const prevCount = post.bookmarksCount;
+        const nextBookmarked = !prevBookmarked;
+        const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+        setPost((prev) =>
+          prev && prev.id === targetPostId
+            ? {
+                ...prev,
+                bookmarkedByMe: nextBookmarked,
+                bookmarksCount: nextCount,
+              }
+            : prev,
+        );
+        return () => {
+          setPost((prev) =>
+            prev && prev.id === targetPostId
+              ? {
+                  ...prev,
+                  bookmarkedByMe: prevBookmarked,
+                  bookmarksCount: prevCount,
+                }
+              : prev,
+          );
+        };
+      },
       onLikeToggled: (targetPostId, res) => {
         if (!post || post.id !== targetPostId) return;
         const updated = {
@@ -1586,23 +1652,47 @@ export function PostDetailView({
           )}
         </>
       ) : (
-        /* Standalone 404 / Error State */
+        /* Standalone 404 / Transient Error State */
         <div
           data-testid="post-detail-error"
+          data-error-kind={errorKind ?? 'transient'}
           className="flex flex-col items-center justify-center rounded-2xl border border-line-subtle bg-surface px-6 py-16 text-center shadow-card space-y-4"
         >
-          <h1 className="text-lg font-bold text-ink-primary">无法访问该动态</h1>
+          <h1 className="text-lg font-bold text-ink-primary">
+            {errorKind === 'not_found' ? '无法访问该动态' : '动态加载失败'}
+          </h1>
           <p className="max-w-sm text-sm text-ink-secondary">
-            {error || '该动态不存在或已被删除'}
+            {error ||
+              (errorKind === 'not_found'
+                ? '该动态不存在或已被删除'
+                : '网络异常或服务暂时不可用，请稍后重试')}
           </p>
-          <a
-            href="/"
-            onClick={handleHomeLinkClick}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover"
-          >
-            <Home className="h-3.5 w-3.5" />
-            返回社区首页
-          </a>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {errorKind !== 'not_found' && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setReloadKey((k) => k + 1)}
+                className="h-9 rounded-full px-5 text-xs font-semibold"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重新加载
+              </Button>
+            )}
+            <a
+              href="/"
+              onClick={handleHomeLinkClick}
+              className={cn(
+                'inline-flex h-9 items-center justify-center gap-1.5 rounded-full px-5 text-xs font-semibold transition-colors',
+                errorKind === 'not_found'
+                  ? 'bg-accent text-accent-foreground hover:bg-accent-hover'
+                  : 'border border-line-subtle bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+              )}
+            >
+              <Home className="h-3.5 w-3.5" />
+              返回社区首页
+            </a>
+          </div>
         </div>
       )}
 
