@@ -1,5 +1,6 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { runInBackground } from '../lib/background';
 import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
@@ -446,34 +447,25 @@ userRoutes.post('/:id/follow', async (c) => {
     return c.json({ error: '不能关注自己' }, 400);
   }
 
-  const targetUser = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE id = ? LIMIT 1',
-  )
-    .bind(targetId)
-    .first<{ id: string }>();
+  const [targetUserRes, delRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
+      targetId,
+    ),
+    c.env.DB.prepare(
+      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+    ).bind(sessionUser.id, targetId),
+  ]);
+
+  const targetUser =
+    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
   if (!targetUser) {
     return c.json({ error: '目标用户不存在' }, 404);
   }
 
-  const existing = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-  )
-    .bind(sessionUser.id, targetId)
-    .first<{ ok: number }>();
-
   let following = false;
-  if (existing) {
-    const delRes = await c.env.DB.prepare(
-      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
-    )
-      .bind(sessionUser.id, targetId)
-      .run();
-    if (delRes.meta.changes && delRes.meta.changes > 0) {
-      await clearUnreadFollowNotification(c.env, {
-        recipientId: targetId,
-        actorId: sessionUser.id,
-      });
-    }
+  let backgroundAction: 'follow' | 'unfollow' | null = null;
+  if (delRes.meta.changes && delRes.meta.changes > 0) {
+    backgroundAction = 'unfollow';
     following = false;
   } else {
     const insRes = await c.env.DB.prepare(
@@ -482,28 +474,48 @@ userRoutes.post('/:id/follow', async (c) => {
       .bind(sessionUser.id, targetId, new Date().toISOString())
       .run();
     if (insRes.meta.changes && insRes.meta.changes > 0) {
-      await createOrUpdateNotification(c.env, {
-        recipientId: targetId,
-        actorId: sessionUser.id,
-        type: 'follow',
-        contentPreview: '关注了你',
-      });
+      backgroundAction = 'follow';
     }
     following = true;
   }
 
-  const [followersRow, myFollowingRow] = await Promise.all([
+  const [followersRes, myFollowingRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
-    )
-      .bind(targetId)
-      .first<{ cnt: number }>(),
+    ).bind(targetId),
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
-    )
-      .bind(sessionUser.id)
-      .first<{ cnt: number }>(),
+    ).bind(sessionUser.id),
   ]);
+
+  const followersRow = followersRes.results?.[0] as { cnt: number } | undefined;
+  const myFollowingRow = myFollowingRes.results?.[0] as
+    | { cnt: number }
+    | undefined;
+
+  if (backgroundAction === 'unfollow') {
+    runInBackground(
+      c,
+      () =>
+        clearUnreadFollowNotification(c.env, {
+          recipientId: targetId,
+          actorId: sessionUser.id,
+        }),
+      'user-unfollow-notification',
+    );
+  } else if (backgroundAction === 'follow') {
+    runInBackground(
+      c,
+      () =>
+        createOrUpdateNotification(c.env, {
+          recipientId: targetId,
+          actorId: sessionUser.id,
+          type: 'follow',
+          contentPreview: '关注了你',
+        }),
+      'user-follow-notification',
+    );
+  }
 
   return c.json({
     ok: true,
