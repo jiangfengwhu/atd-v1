@@ -4,6 +4,12 @@ import { UserHoverCard } from '@/components/UserHoverCard';
 import type { PostMentionItem } from '@/lib/api';
 import { splitContentByHashtags } from '@/lib/hashtags';
 import { splitContentByMentions } from '@/lib/mentions';
+import {
+  buildTopicHref,
+  buildUserHref,
+  handleClientNavigation,
+  isModifiedClick,
+} from '@/lib/routes';
 import { splitTextByUrls } from '@/lib/urlParser';
 
 interface HashtagTextProps {
@@ -39,7 +45,7 @@ export function HashtagText({
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
-              className="inline break-all font-medium text-blue-600 underline decoration-blue-300 underline-offset-2 hover:text-blue-700 hover:decoration-blue-500 dark:text-blue-400 dark:decoration-blue-500/50 dark:hover:text-blue-300 dark:hover:decoration-blue-400"
+              className="relative z-[1] inline break-all font-medium text-blue-600 underline decoration-blue-300 underline-offset-2 hover:text-blue-700 hover:decoration-blue-500 dark:text-blue-400 dark:decoration-blue-500/50 dark:hover:text-blue-300 dark:hover:decoration-blue-400"
             >
               {part.value}
             </a>
@@ -58,17 +64,20 @@ export function HashtagText({
             {segments.map(({ seg, key: segKey }) => {
               if (seg.type === 'tag') {
                 return (
-                  <button
+                  <a
                     key={segKey}
-                    type="button"
+                    href={buildTopicHref(seg.value)}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onSelectTag?.(seg.value, e);
+                      if (!onSelectTag) return;
+                      handleClientNavigation(e, () =>
+                        onSelectTag(seg.value, e),
+                      );
                     }}
-                    className="inline font-medium text-blue-600 hover:text-blue-700 hover:underline focus:outline-none dark:text-blue-400 dark:hover:text-blue-300"
+                    className="relative z-[1] inline font-medium text-blue-600 hover:text-blue-700 hover:underline focus:outline-none dark:text-blue-400 dark:hover:text-blue-300"
                   >
                     {seg.raw}
-                  </button>
+                  </a>
                 );
               }
 
@@ -108,13 +117,13 @@ export function HashtagText({
                             window.history.pushState(
                               null,
                               '',
-                              `/users/${encodeURIComponent(uid)}`,
+                              buildUserHref(uid),
                             );
                           }
                         }}
                       >
-                        <button
-                          type="button"
+                        <a
+                          href={buildUserHref(mSeg.mention.userId)}
                           data-testid={
                             mSeg.mention.isOfficial
                               ? 'mention-tag-official'
@@ -123,12 +132,14 @@ export function HashtagText({
                           data-mention-user-id={mSeg.mention.userId}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSelectMention?.(mSeg.mention, e);
+                            if (!onSelectMention || isModifiedClick(e)) return;
+                            e.preventDefault();
+                            onSelectMention(mSeg.mention, e);
                           }}
                           className={
                             mSeg.mention.isOfficial
-                              ? 'inline-flex items-center justify-center gap-1 align-middle font-semibold text-indigo-600 transition-colors hover:text-indigo-700 hover:underline focus:outline-none dark:text-indigo-400 dark:hover:text-indigo-300'
-                              : 'inline-flex items-center justify-center align-middle font-semibold text-blue-600 transition-colors hover:text-blue-700 hover:underline focus:outline-none dark:text-sky-400 dark:hover:text-sky-300'
+                              ? 'relative z-[1] inline-flex items-center justify-center gap-1 align-middle font-semibold text-indigo-600 transition-colors hover:text-indigo-700 hover:underline focus:outline-none dark:text-indigo-400 dark:hover:text-indigo-300'
+                              : 'relative z-[1] inline-flex items-center justify-center align-middle font-semibold text-blue-600 transition-colors hover:text-blue-700 hover:underline focus:outline-none dark:text-sky-400 dark:hover:text-sky-300'
                           }
                         >
                           <span>{mSeg.raw}</span>
@@ -138,7 +149,7 @@ export function HashtagText({
                               size="sm"
                             />
                           )}
-                        </button>
+                        </a>
                       </UserHoverCard>
                     ) : (
                       <React.Fragment key={mKey}>{mSeg.value}</React.Fragment>

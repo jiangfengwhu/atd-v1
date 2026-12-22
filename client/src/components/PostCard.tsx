@@ -8,6 +8,13 @@ import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import type { PostItem, ShareChannel } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import {
+  buildPostHref,
+  buildTopicHref,
+  buildUserHref,
+  handleClientNavigation,
+  isModifiedClick,
+} from '@/lib/routes';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -51,26 +58,46 @@ export function PostCard({
     return getPrimaryPreviewUrl(post.content);
   }, [post.content, post.imageUrl, imgError]);
 
+  const postHref = buildPostHref(post.id);
+  const authorHref = buildUserHref(post.author.id);
+
   return (
     <article
-      onClick={() => onOpen(post.id)}
+      onClick={(e) => {
+        if (
+          e.target instanceof Element &&
+          e.target.closest('a, button, [role="button"], [role="menu"]')
+        ) {
+          return;
+        }
+        if (window.getSelection()?.toString()) {
+          return;
+        }
+        if (isModifiedClick(e)) {
+          window.open(postHref, '_blank', 'noopener,noreferrer');
+          return;
+        }
+        onOpen(post.id);
+      }}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
+        if (
+          e.target === e.currentTarget &&
+          (e.key === 'Enter' || e.key === ' ')
+        ) {
           e.preventDefault();
           onOpen(post.id);
         }
       }}
-      className="group cursor-pointer rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-card transition-all duration-150 hover:border-slate-300/90 hover:shadow-soft dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700"
+      className="relative group cursor-pointer rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-slate-300/90 hover:shadow-soft dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700"
     >
       <div className="flex gap-3">
         {/* Left Avatar Gutter (X.com timeline style) */}
-        <button
-          type="button"
+        <a
+          href={authorHref}
           onClick={(e) => {
-            if (onOpenAuthor) {
-              e.stopPropagation();
-              onOpenAuthor(post.author.id);
-            }
+            if (!onOpenAuthor) return;
+            e.stopPropagation();
+            handleClientNavigation(e, () => onOpenAuthor(post.author.id));
           }}
           className="shrink-0 self-start transition-opacity hover:opacity-80"
           aria-label={`查看 ${post.author.nickname} 的主页`}
@@ -81,34 +108,45 @@ export function PostCard({
             avatarUrl={post.author.avatarUrl}
             size="md"
           />
-        </button>
+        </a>
 
         {/* Right Timeline Content Column */}
         <div className="min-w-0 flex-1 space-y-2">
-          {/* Author + Timestamp */}
+          {/* Author + Timestamp (dedicated semantic anchor links, zero nested <a>) */}
           <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                if (onOpenAuthor) {
+            <div className="flex min-w-0 items-center gap-1.5">
+              <a
+                href={authorHref}
+                onClick={(e) => {
+                  if (!onOpenAuthor) return;
                   e.stopPropagation();
-                  onOpenAuthor(post.author.id);
-                }
-              }}
-              className="flex min-w-0 items-center gap-1.5 text-left transition-opacity hover:opacity-80"
-            >
-              <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                {post.author.nickname}
-              </span>
-              {post.author.isOfficial && (
-                <OfficialBadge label={post.author.officialBadge} />
-              )}
-              <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">
+                  handleClientNavigation(e, () => onOpenAuthor(post.author.id));
+                }}
+                className="flex min-w-0 items-center gap-1.5 text-left transition-opacity hover:opacity-80"
+              >
+                <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {post.author.nickname}
+                </span>
+                {post.author.isOfficial && (
+                  <OfficialBadge label={post.author.officialBadge} />
+                )}
+              </a>
+              <a
+                href={postHref}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleClientNavigation(e, () => onOpen(post.id));
+                }}
+                aria-label={`查看 ${post.author.nickname} 的动态详情`}
+                className="shrink-0 text-xs text-slate-400 transition-colors hover:text-slate-600 hover:underline dark:text-slate-500 dark:hover:text-slate-300"
+              >
                 · {formatRelativeTime(post.createdAt)}
-              </span>
-            </button>
+              </a>
+            </div>
             {post.feedbackTicket && (
-              <TicketStatusBadge status={post.feedbackTicket.status} />
+              <div className="shrink-0">
+                <TicketStatusBadge status={post.feedbackTicket.status} />
+              </div>
             )}
           </div>
 
@@ -118,7 +156,11 @@ export function PostCard({
               content={post.content}
               mentions={post.mentions}
               onSelectTag={onSelectTag}
-              onSelectMention={(mention) => onOpenAuthor?.(mention.userId)}
+              onSelectMention={
+                onOpenAuthor
+                  ? (mention) => onOpenAuthor(mention.userId)
+                  : undefined
+              }
             />
           </p>
 
@@ -126,20 +168,19 @@ export function PostCard({
           {fallbackTags.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {fallbackTags.slice(0, 4).map((tag) => (
-                <button
+                <a
                   key={tag}
-                  type="button"
+                  href={buildTopicHref(tag)}
                   onClick={(e) => {
-                    if (onSelectTag) {
-                      e.stopPropagation();
-                      onSelectTag(tag, e);
-                    }
+                    if (!onSelectTag) return;
+                    e.stopPropagation();
+                    handleClientNavigation(e, () => onSelectTag(tag, e));
                   }}
-                  className="inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 transition hover:bg-blue-50 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
+                  className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 transition hover:bg-blue-50 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
                 >
                   <Hash className="h-2.5 w-2.5" />
                   {tag}
-                </button>
+                </a>
               ))}
             </div>
           )}
@@ -156,7 +197,11 @@ export function PostCard({
               />
             </div>
           ) : primaryPreviewUrl ? (
-            <LinkPreview url={primaryPreviewUrl} compact />
+            <LinkPreview
+              url={primaryPreviewUrl}
+              compact
+              className="relative z-[1]"
+            />
           ) : null}
 
           {/* X.com Style Bottom Action Bar */}
@@ -168,7 +213,7 @@ export function PostCard({
                 onOpen(post.id);
               }}
               aria-label="评论"
-              className="inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/60 dark:hover:text-blue-400"
+              className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/60 dark:hover:text-blue-400"
             >
               <MessageCircle className="h-4 w-4" />
               <span className="tabular-nums">{post.commentsCount}</span>
@@ -179,7 +224,7 @@ export function PostCard({
               onClick={(e) => onToggleLike(post.id, e)}
               aria-label="点赞"
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+                'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.likedByMe
                   ? 'bg-rose-50 text-rose-500 font-semibold dark:bg-rose-950/60 dark:text-rose-400'
                   : 'hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400',
@@ -200,7 +245,7 @@ export function PostCard({
               }}
               aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+                'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.bookmarkedByMe
                   ? 'bg-amber-50 text-amber-600 font-semibold dark:bg-amber-950/60 dark:text-amber-400'
                   : 'hover:bg-amber-50 hover:text-amber-600 dark:hover:bg-amber-950/60 dark:hover:text-amber-400',
@@ -216,23 +261,25 @@ export function PostCard({
               role="status"
               title="浏览数"
               aria-label={`浏览 ${post.viewsCount ?? 0}`}
-              className="inline-flex items-center gap-1.5 px-2 py-1 text-slate-400 dark:text-slate-500"
+              className="relative z-[1] inline-flex items-center gap-1.5 px-2 py-1 text-slate-400 dark:text-slate-500"
             >
               <Eye className="h-4 w-4" />
               <span className="tabular-nums">{post.viewsCount ?? 0}</span>
             </span>
 
-            <SharePostMenu
-              post={post}
-              placement="down"
-              align="right"
-              triggerVariant="card"
-              onShareViaDm={(targetPost) => onShareViaDm?.(targetPost)}
-              onShareSuccess={(postId, sharesCount, channel) =>
-                onPostShared?.(postId, sharesCount, channel)
-              }
-              onToast={onToast}
-            />
+            <div className="relative">
+              <SharePostMenu
+                post={post}
+                placement="down"
+                align="right"
+                triggerVariant="card"
+                onShareViaDm={(targetPost) => onShareViaDm?.(targetPost)}
+                onShareSuccess={(postId, sharesCount, channel) =>
+                  onPostShared?.(postId, sharesCount, channel)
+                }
+                onToast={onToast}
+              />
+            </div>
           </div>
         </div>
       </div>

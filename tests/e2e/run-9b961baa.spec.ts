@@ -465,8 +465,8 @@ test.describe
         // 点击右侧热门话题筛选动态流
         const rightAside = page.locator('aside').nth(1);
         const topicBtn = rightAside
-          .getByRole('button', { name: new RegExp(hotTag) })
-          .or(page.getByRole('button', { name: new RegExp(hotTag) }))
+          .getByRole('link', { name: new RegExp(hotTag) })
+          .or(page.getByRole('link', { name: new RegExp(hotTag) }))
           .first();
         await expect(topicBtn).toBeVisible({ timeout: 10000 });
         await topicBtn.click();

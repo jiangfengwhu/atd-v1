@@ -31,6 +31,7 @@ import { ComposeDialog } from '@/components/ComposeDialog';
 import { DiscoverSidebar } from '@/components/DiscoverSidebar';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MessagesView } from '@/components/MessagesView';
+import { MobileTopicsBar } from '@/components/MobileTopicsBar';
 import { NotificationsView } from '@/components/NotificationsView';
 import { PostCard } from '@/components/PostCard';
 import { PostComposer } from '@/components/PostComposer';
@@ -48,54 +49,26 @@ import {
   api,
   type PostItem,
   type ShareChannel,
+  type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
+import {
+  type ActiveNav,
+  buildFeedHref,
+  buildPostHref,
+  buildUserHref,
+  type FeedSort,
+  handleClientNavigation,
+  parseRouteLocation,
+} from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
-type ActiveNav =
-  'feed' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
-type FeedSort = 'latest' | 'hot' | 'following';
-
-interface RouteState {
-  view: ActiveNav;
-  profileUserId: string | null;
-  detailPostId: string | null;
-}
-
-function parsePathname(pathname: string): RouteState {
-  if (pathname === '/bookmarks') {
-    return { view: 'bookmarks', profileUserId: null, detailPostId: null };
-  }
-  if (pathname === '/notifications') {
-    return { view: 'notifications', profileUserId: null, detailPostId: null };
-  }
-  if (pathname === '/messages') {
-    return { view: 'messages', profileUserId: null, detailPostId: null };
-  }
-  if (pathname === '/profile') {
-    return { view: 'profile', profileUserId: 'me', detailPostId: null };
-  }
-  if (pathname.startsWith('/users/')) {
-    const id = decodeURIComponent(pathname.slice('/users/'.length));
-    if (id) {
-      return { view: 'profile', profileUserId: id, detailPostId: null };
-    }
-  }
-  if (pathname.startsWith('/posts/')) {
-    const id = decodeURIComponent(pathname.slice('/posts/'.length)).split(
-      '/',
-    )[0];
-    if (id) {
-      return { view: 'feed', profileUserId: null, detailPostId: id };
-    }
-  }
-  return { view: 'feed', profileUserId: null, detailPostId: null };
-}
+const FEED_PAGE_SIZE = 36;
 
 export function CommunityPage() {
   const initialRoute = React.useMemo(
-    () => parsePathname(window.location.pathname),
+    () => parseRouteLocation(window.location.pathname, window.location.search),
     [],
   );
   const { resolvedTheme, toggleTheme } = useTheme();
@@ -120,8 +93,18 @@ export function CommunityPage() {
 
   const [searchInput, setSearchInput] = React.useState('');
   const [activeQuery, setActiveQuery] = React.useState('');
-  const [activeTag, setActiveTag] = React.useState('');
-  const [sort, setSort] = React.useState<FeedSort>('latest');
+  const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
+  const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
+  const [page, setPage] = React.useState(initialRoute.page);
+
+  const [discoverTopics, setDiscoverTopics] = React.useState<
+    TrendingTopicItem[]
+  >([]);
+  const [discoverTopicsLoading, setDiscoverTopicsLoading] =
+    React.useState(true);
+  const [discoverTopicsError, setDiscoverTopicsError] = React.useState<
+    string | null
+  >(null);
 
   const [authOpen, setAuthOpen] = React.useState(false);
   const [authMode, setAuthMode] = React.useState<'login' | 'add'>('login');
@@ -153,14 +136,20 @@ export function CommunityPage() {
     }, 2400);
   }, []);
 
-  const syncUrl = React.useCallback((path: string) => {
-    if (window.location.pathname !== path) {
-      window.history.pushState(null, '', path);
+  const syncUrl = React.useCallback((url: string) => {
+    const current = `${window.location.pathname}${window.location.search}`;
+    if (current !== url) {
+      window.history.pushState(null, '', url);
     }
   }, []);
 
   const getBasePathForView = React.useCallback(
-    (nav: ActiveNav, profileId: string | null, currentUserId?: string) => {
+    (
+      nav: ActiveNav,
+      profileId: string | null,
+      currentUserId?: string,
+      feedOpts?: { tag?: string; sort?: FeedSort; page?: number },
+    ) => {
       if (nav === 'bookmarks') return '/bookmarks';
       if (nav === 'notifications') return '/notifications';
       if (nav === 'messages') return '/messages';
@@ -168,23 +157,55 @@ export function CommunityPage() {
         if (!profileId || profileId === 'me' || profileId === currentUserId) {
           return '/profile';
         }
-        return `/users/${encodeURIComponent(profileId)}`;
+        return buildUserHref(profileId);
       }
-      return '/';
+      return buildFeedHref({
+        tag: feedOpts?.tag,
+        sort: feedOpts?.sort,
+        page: feedOpts?.page,
+      });
     },
     [],
   );
 
   React.useEffect(() => {
     const onPopState = () => {
-      const parsed = parsePathname(window.location.pathname);
+      const parsed = parseRouteLocation(
+        window.location.pathname,
+        window.location.search,
+      );
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setDetailPostId(parsed.detailPostId);
+      if (parsed.view === 'feed' && !parsed.detailPostId) {
+        setActiveTag(parsed.activeTag);
+        setSort(parsed.sort);
+        setPage(parsed.page);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  const loadDiscoverTopics = React.useCallback(async () => {
+    setDiscoverTopicsLoading(true);
+    setDiscoverTopicsError(null);
+    try {
+      const res = await api.getDiscoverTopics(8);
+      setDiscoverTopics(res.topics);
+    } catch (err) {
+      setDiscoverTopicsError(
+        err instanceof ApiError ? err.message : '加载热门话题失败',
+      );
+    } finally {
+      setDiscoverTopicsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void discoverRefreshKey;
+    loadDiscoverTopics();
+  }, [loadDiscoverTopics, discoverRefreshKey]);
 
   React.useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -252,6 +273,7 @@ export function CommunityPage() {
   const {
     items: posts,
     total,
+    baseOffset,
     hasMore,
     loading,
     loadingMore,
@@ -264,7 +286,7 @@ export function CommunityPage() {
     prependItem: prependPost,
     removeItem: removePost,
   } = usePaginatedList<PostItem>({
-    pageSize: 36,
+    pageSize: FEED_PAGE_SIZE,
     initialLoading: true,
     getId: (post) => post.id,
     defaultErrorMessage: '加载社区内容失败，请稍后重试',
@@ -278,7 +300,6 @@ export function CommunityPage() {
       });
       if (res.siteName) {
         setSiteName(res.siteName);
-        document.title = res.siteName;
       }
       return {
         items: res.posts,
@@ -295,8 +316,9 @@ export function CommunityPage() {
         return;
       }
     }
-    await loadInitialPosts();
-  }, [sort, authLoaded, user?.id, resetPosts, loadInitialPosts]);
+    const initialOffset = (page - 1) * FEED_PAGE_SIZE;
+    await loadInitialPosts(undefined, initialOffset);
+  }, [sort, authLoaded, user?.id, page, resetPosts, loadInitialPosts]);
 
   React.useEffect(() => {
     loadUser();
@@ -307,6 +329,62 @@ export function CommunityPage() {
     void activeTag;
     loadPosts();
   }, [loadPosts, activeQuery, activeTag]);
+
+  React.useEffect(() => {
+    let title = siteName;
+    if (activeNav === 'feed') {
+      if (activeTag) {
+        title =
+          page > 1
+            ? `#${activeTag} - 第 ${page} 页 - ${siteName}`
+            : `#${activeTag} - ${siteName}`;
+      } else if (sort === 'hot') {
+        title =
+          page > 1
+            ? `最热动态 - 第 ${page} 页 - ${siteName}`
+            : `最热动态 - ${siteName}`;
+      } else if (page > 1) {
+        title = `第 ${page} 页 - ${siteName}`;
+      }
+    } else if (activeNav === 'bookmarks') {
+      title = `收藏 - ${siteName}`;
+    } else if (activeNav === 'notifications') {
+      title = `通知 - ${siteName}`;
+    } else if (activeNav === 'messages') {
+      title = `私信 - ${siteName}`;
+    } else if (activeNav === 'profile') {
+      title = `主页 - ${siteName}`;
+    }
+    document.title = title;
+
+    const canonicalPath = detailPostId
+      ? buildPostHref(detailPostId)
+      : getBasePathForView(activeNav, viewingUserId, user?.id, {
+          tag: activeTag,
+          sort,
+          page,
+        });
+    const canonicalHref = `${window.location.origin}${canonicalPath}`;
+    let canonicalLink = document.querySelector<HTMLLinkElement>(
+      'link[rel="canonical"]',
+    );
+    if (!canonicalLink) {
+      canonicalLink = document.createElement('link');
+      canonicalLink.rel = 'canonical';
+      document.head.appendChild(canonicalLink);
+    }
+    canonicalLink.href = canonicalHref;
+  }, [
+    siteName,
+    activeNav,
+    activeTag,
+    sort,
+    page,
+    detailPostId,
+    viewingUserId,
+    user?.id,
+    getBasePathForView,
+  ]);
 
   React.useEffect(() => {
     if (!user?.id) {
@@ -347,21 +425,60 @@ export function CommunityPage() {
 
   const openPostDetail = (postId: string) => {
     setDetailPostId(postId);
-    syncUrl(`/posts/${encodeURIComponent(postId)}`);
+    syncUrl(buildPostHref(postId));
   };
 
   const closePostDetail = () => {
     setDetailPostId(null);
     if (window.location.pathname.startsWith('/posts/')) {
-      syncUrl(getBasePathForView(activeNav, viewingUserId, user?.id));
+      syncUrl(
+        getBasePathForView(activeNav, viewingUserId, user?.id, {
+          tag: activeTag,
+          sort,
+          page,
+        }),
+      );
     }
   };
 
-  const goFeed = () => {
+  const goFeed = (options?: { resetFilters?: boolean }) => {
     setActiveNav('feed');
     setViewingUserId(null);
     setAccountMenuOpen(false);
-    syncUrl('/');
+    if (options?.resetFilters) {
+      setSearchInput('');
+      setActiveQuery('');
+      setActiveTag('');
+      setSort('latest');
+      setPage(1);
+      syncUrl('/');
+      return;
+    }
+    syncUrl(buildFeedHref({ tag: activeTag, sort, page }));
+  };
+
+  const selectTopicTag = (nextTag: string) => {
+    setActiveTag(nextTag);
+    setPage(1);
+    setActiveNav('feed');
+    setViewingUserId(null);
+    setDetailPostId(null);
+    setAccountMenuOpen(false);
+    syncUrl(buildFeedHref({ tag: nextTag, sort }));
+  };
+
+  const changeFeedSort = (nextSort: FeedSort) => {
+    setSort(nextSort);
+    setPage(1);
+    syncUrl(buildFeedHref({ tag: activeTag, sort: nextSort }));
+  };
+
+  const resetAllFilters = () => {
+    setSearchInput('');
+    setActiveQuery('');
+    setActiveTag('');
+    setPage(1);
+    syncUrl(buildFeedHref({ sort }));
   };
 
   const goBookmarks = () => {
@@ -435,6 +552,7 @@ export function CommunityPage() {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setActiveQuery(searchInput.trim());
+    setPage(1);
     if (activeNav !== 'feed') {
       goFeed();
     }
@@ -443,13 +561,12 @@ export function CommunityPage() {
   const handleClearSearch = () => {
     setSearchInput('');
     setActiveQuery('');
+    setPage(1);
   };
 
   const handleSelectTagFromAnyView = (tag: string) => {
-    setActiveTag((prev) => (prev === tag ? '' : tag));
-    if (activeNav !== 'feed') {
-      goFeed();
-    }
+    const nextTag = activeTag === tag ? '' : tag;
+    selectTopicTag(nextTag);
   };
 
   const handleOpenCompose = () => {
@@ -609,6 +726,32 @@ export function CommunityPage() {
   const resolvedProfileId =
     viewingUserId === 'me' ? (user?.id ?? null) : viewingUserId;
 
+  const nextPageHref = React.useMemo(() => {
+    if (
+      activeNav !== 'feed' ||
+      sort === 'following' ||
+      activeQuery ||
+      !hasMore
+    ) {
+      return null;
+    }
+    const nextPage =
+      Math.floor((baseOffset + posts.length) / FEED_PAGE_SIZE) + 1;
+    return buildFeedHref({
+      tag: activeTag,
+      sort,
+      page: Math.max(2, nextPage),
+    });
+  }, [
+    activeNav,
+    sort,
+    activeQuery,
+    hasMore,
+    baseOffset,
+    posts.length,
+    activeTag,
+  ]);
+
   return (
     <div className="min-h-screen md:h-screen md:overflow-hidden bg-[#F8FAFC] text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
       {/* Three-Column Independent Scroll Shell */}
@@ -619,15 +762,13 @@ export function CommunityPage() {
           <div className="min-h-0 flex-1 overflow-y-auto space-y-5 pr-1">
             {/* Brand + Theme Toggle */}
             <div className="flex items-center justify-between gap-2 px-2 py-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchInput('');
-                  setActiveQuery('');
-                  setActiveTag('');
-                  setSort('latest');
-                  goFeed();
-                }}
+              <a
+                href="/"
+                onClick={(e) =>
+                  handleClientNavigation(e, () =>
+                    goFeed({ resetFilters: true }),
+                  )
+                }
                 className="flex min-w-0 items-center gap-2.5 px-1 text-left transition-opacity hover:opacity-85"
               >
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm dark:bg-blue-600">
@@ -636,7 +777,7 @@ export function CommunityPage() {
                 <span className="truncate text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
                   {siteName}
                 </span>
-              </button>
+              </a>
 
               <button
                 type="button"
@@ -660,9 +801,10 @@ export function CommunityPage() {
 
             {/* Primary Navigation */}
             <nav aria-label="主导航" className="space-y-1">
-              <button
-                type="button"
-                onClick={goFeed}
+              <a
+                href="/"
+                aria-current={activeNav === 'feed' ? 'page' : undefined}
+                onClick={(e) => handleClientNavigation(e, () => goFeed())}
                 className={cn(
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'feed'
@@ -677,11 +819,12 @@ export function CommunityPage() {
                   )}
                 />
                 <span>动态</span>
-              </button>
+              </a>
 
-              <button
-                type="button"
-                onClick={goBookmarks}
+              <a
+                href="/bookmarks"
+                aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
+                onClick={(e) => handleClientNavigation(e, goBookmarks)}
                 className={cn(
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'bookmarks'
@@ -697,11 +840,14 @@ export function CommunityPage() {
                   )}
                 />
                 <span>收藏</span>
-              </button>
+              </a>
 
-              <button
-                type="button"
-                onClick={goNotifications}
+              <a
+                href="/notifications"
+                aria-current={
+                  activeNav === 'notifications' ? 'page' : undefined
+                }
+                onClick={(e) => handleClientNavigation(e, goNotifications)}
                 className={cn(
                   'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'notifications'
@@ -724,11 +870,12 @@ export function CommunityPage() {
                     {notificationsUnread > 99 ? '99+' : notificationsUnread}
                   </span>
                 )}
-              </button>
+              </a>
 
-              <button
-                type="button"
-                onClick={() => goMessages()}
+              <a
+                href="/messages"
+                aria-current={activeNav === 'messages' ? 'page' : undefined}
+                onClick={(e) => handleClientNavigation(e, () => goMessages())}
                 className={cn(
                   'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'messages'
@@ -751,11 +898,12 @@ export function CommunityPage() {
                     {messagesUnread > 99 ? '99+' : messagesUnread}
                   </span>
                 )}
-              </button>
+              </a>
 
-              <button
-                type="button"
-                onClick={goMyProfile}
+              <a
+                href="/profile"
+                aria-current={activeNav === 'profile' ? 'page' : undefined}
+                onClick={(e) => handleClientNavigation(e, goMyProfile)}
                 className={cn(
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'profile'
@@ -771,7 +919,7 @@ export function CommunityPage() {
                   )}
                 />
                 <span>主页</span>
-              </button>
+              </a>
             </nav>
 
             {/* Compose CTA */}
@@ -968,9 +1116,11 @@ export function CommunityPage() {
             data-testid="mobile-top-bar"
             className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-slate-900/95"
           >
-            <button
-              type="button"
-              onClick={goFeed}
+            <a
+              href="/"
+              onClick={(e) =>
+                handleClientNavigation(e, () => goFeed({ resetFilters: true }))
+              }
               className="flex items-center gap-2 text-left"
             >
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-blue-600">
@@ -979,7 +1129,7 @@ export function CommunityPage() {
               <span className="text-sm font-extrabold text-slate-900 truncate max-w-[120px] dark:text-slate-100">
                 {siteName}
               </span>
-            </button>
+            </a>
 
             <div className="flex items-center gap-1.5">
               <button
@@ -1062,7 +1212,7 @@ export function CommunityPage() {
                         type="button"
                         role="tab"
                         aria-selected={sort === 'latest'}
-                        onClick={() => setSort('latest')}
+                        onClick={() => changeFeedSort('latest')}
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'latest'
@@ -1077,7 +1227,7 @@ export function CommunityPage() {
                         type="button"
                         role="tab"
                         aria-selected={sort === 'hot'}
-                        onClick={() => setSort('hot')}
+                        onClick={() => changeFeedSort('hot')}
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'hot'
@@ -1092,7 +1242,7 @@ export function CommunityPage() {
                         type="button"
                         role="tab"
                         aria-selected={sort === 'following'}
-                        onClick={() => setSort('following')}
+                        onClick={() => changeFeedSort('following')}
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'following'
@@ -1130,6 +1280,15 @@ export function CommunityPage() {
                     )}
                   </form>
 
+                  {/* Mobile / Tablet Horizontal Scrollable Trending Topics Bar */}
+                  <MobileTopicsBar
+                    topics={discoverTopics}
+                    loading={discoverTopicsLoading}
+                    activeTag={activeTag}
+                    sort={sort}
+                    onSelectTag={selectTopicTag}
+                  />
+
                   {/* X.com Inline Titleless Post Composer */}
                   {user && sort !== 'following' && (
                     <div className="mb-3">
@@ -1149,7 +1308,7 @@ export function CommunityPage() {
                         {activeTag && (
                           <button
                             type="button"
-                            onClick={() => setActiveTag('')}
+                            onClick={() => selectTopicTag('')}
                             className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-0.5 font-semibold text-white"
                           >
                             <Hash className="h-3 w-3" />
@@ -1174,11 +1333,7 @@ export function CommunityPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          setSearchInput('');
-                          setActiveQuery('');
-                          setActiveTag('');
-                        }}
+                        onClick={resetAllFilters}
                         className="font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
                       >
                         清除全部
@@ -1259,21 +1414,14 @@ export function CommunityPage() {
                       </p>
                       <div className="mt-5 flex gap-2.5">
                         {(activeQuery || activeTag) && (
-                          <Button
-                            variant="outline"
-                            onClick={() => {
-                              setSearchInput('');
-                              setActiveQuery('');
-                              setActiveTag('');
-                            }}
-                          >
+                          <Button variant="outline" onClick={resetAllFilters}>
                             清除筛选
                           </Button>
                         )}
                         {sort === 'following' ? (
                           <Button
                             variant="outline"
-                            onClick={() => setSort('latest')}
+                            onClick={() => changeFeedSort('latest')}
                           >
                             浏览最新动态
                           </Button>
@@ -1302,17 +1450,19 @@ export function CommunityPage() {
                           onToast={showToast}
                           onOpenAuthor={goUserProfile}
                           onSelectTag={(tag) =>
-                            setActiveTag(activeTag === tag ? '' : tag)
+                            selectTopicTag(activeTag === tag ? '' : tag)
                           }
                         />
                       ))}
                       <LoadMoreFooter
                         loadedCount={posts.length}
                         total={total}
+                        baseOffset={baseOffset}
                         hasMore={hasMore}
                         loadingMore={loadingMore}
                         error={loadMoreError}
                         onLoadMore={loadMorePosts}
+                        nextPageHref={nextPageHref}
                       />
                     </div>
                   )}
@@ -1332,7 +1482,7 @@ export function CommunityPage() {
                       onShareViaDm={handleRequestShareViaDm}
                       onPostShared={handlePostSharedCount}
                       onToast={showToast}
-                      onGoFeed={goFeed}
+                      onGoFeed={() => goFeed()}
                       onBookmarkChanged={(
                         postId,
                         bookmarked,
@@ -1491,13 +1641,18 @@ export function CommunityPage() {
               <DiscoverSidebar
                 currentUser={user}
                 activeTag={activeTag}
+                sort={sort}
                 refreshKey={discoverRefreshKey}
+                topics={discoverTopics}
+                topicsLoading={discoverTopicsLoading}
+                topicsError={discoverTopicsError}
+                onReloadTopics={loadDiscoverTopics}
                 searchInput={searchInput}
                 activeQuery={activeQuery}
                 onSearchInputChange={handleSearchInputChange}
                 onSearchSubmit={handleSearchSubmit}
                 onClearSearch={handleClearSearch}
-                onSelectTag={(tag) => setActiveTag(tag)}
+                onSelectTag={selectTopicTag}
                 onOpenUserProfile={goUserProfile}
                 onRequireAuth={() => requireAuthThen()}
               />
@@ -1511,9 +1666,10 @@ export function CommunityPage() {
         aria-label="移动端导航"
         className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-200/80 bg-white/95 py-2 backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-slate-900/95"
       >
-        <button
-          type="button"
-          onClick={goFeed}
+        <a
+          href="/"
+          aria-current={activeNav === 'feed' ? 'page' : undefined}
+          onClick={(e) => handleClientNavigation(e, () => goFeed())}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'feed'
@@ -1523,10 +1679,11 @@ export function CommunityPage() {
         >
           <Compass className="h-4 w-4" />
           <span>动态</span>
-        </button>
-        <button
-          type="button"
-          onClick={goBookmarks}
+        </a>
+        <a
+          href="/bookmarks"
+          aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
+          onClick={(e) => handleClientNavigation(e, goBookmarks)}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'bookmarks'
@@ -1536,10 +1693,11 @@ export function CommunityPage() {
         >
           <Bookmark className="h-4 w-4" />
           <span>收藏</span>
-        </button>
-        <button
-          type="button"
-          onClick={goNotifications}
+        </a>
+        <a
+          href="/notifications"
+          aria-current={activeNav === 'notifications' ? 'page' : undefined}
+          onClick={(e) => handleClientNavigation(e, goNotifications)}
           className={cn(
             'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'notifications'
@@ -1552,10 +1710,11 @@ export function CommunityPage() {
           {notificationsUnread > 0 && (
             <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-red-500" />
           )}
-        </button>
-        <button
-          type="button"
-          onClick={() => goMessages()}
+        </a>
+        <a
+          href="/messages"
+          aria-current={activeNav === 'messages' ? 'page' : undefined}
+          onClick={(e) => handleClientNavigation(e, () => goMessages())}
           className={cn(
             'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'messages'
@@ -1568,10 +1727,11 @@ export function CommunityPage() {
           {messagesUnread > 0 && (
             <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-red-500" />
           )}
-        </button>
-        <button
-          type="button"
-          onClick={goMyProfile}
+        </a>
+        <a
+          href="/profile"
+          aria-current={activeNav === 'profile' ? 'page' : undefined}
+          onClick={(e) => handleClientNavigation(e, goMyProfile)}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'profile'
@@ -1581,7 +1741,7 @@ export function CommunityPage() {
         >
           <UserIcon className="h-4 w-4" />
           <span>主页</span>
-        </button>
+        </a>
       </nav>
 
       <AuthDialog
