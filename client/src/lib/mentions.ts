@@ -1,19 +1,16 @@
+import {
+  extractMentionTokens,
+  MENTION_PATTERN,
+  OFFICIAL_FEEDBACK_ALIASES,
+  URL_MASK_PATTERN,
+} from '@shared/mentions';
 import type { MentionCandidateItem, PostMentionItem } from '@/lib/api';
 
-const URL_MASK_PATTERN =
-  /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fa5\uff00-\uffef]+/gi;
 const MENTION_TRIGGER_PATTERN =
   /(?:^|(?<![a-zA-Z0-9._%+-/@]))@([\u4e00-\u9fa5a-zA-Z0-9_-]{0,30})$/;
-const MENTION_TOKEN_PATTERN =
-  /(?:^|(?<![a-zA-Z0-9._%+-/@]))@([\u4e00-\u9fa5a-zA-Z0-9_-]{1,30})(?!\.[a-zA-Z0-9])/g;
 
-export const OFFICIAL_MENTION_ALIASES = new Set([
-  'official_feedback',
-  '官方反馈',
-  '官方',
-  '官方账号',
-  'official',
-]);
+export const OFFICIAL_MENTION_ALIASES = new Set(OFFICIAL_FEEDBACK_ALIASES);
+export { extractMentionTokens };
 
 export interface MentionTrigger {
   start: number;
@@ -57,29 +54,6 @@ export function extractMentionTriggerBeforeCaret(
 }
 
 /**
- * Extract unique @mention candidate tokens from editor text while ignoring URLs and emails.
- */
-export function extractMentionTokens(content: string): string[] {
-  if (!content) return [];
-  const sanitized = content.replace(URL_MASK_PATTERN, (m) =>
-    ' '.repeat(m.length),
-  );
-  const seenLower = new Set<string>();
-  const tokens: string[] = [];
-
-  for (const match of sanitized.matchAll(MENTION_TOKEN_PATTERN)) {
-    const token = match[1]?.trim();
-    if (!token) continue;
-    const key = token.toLowerCase();
-    if (seenLower.has(key)) continue;
-    seenLower.add(key);
-    tokens.push(token);
-    if (tokens.length >= 20) break;
-  }
-  return tokens;
-}
-
-/**
  * Split editor text for synchronized mention highlighting without altering character metrics.
  * Masks URLs before scanning so URL paths containing "@" are never mis-highlighted.
  */
@@ -93,7 +67,7 @@ export function splitEditorTextByMentions(
   const segments: EditorMentionSegment[] = [];
   let lastIndex = 0;
 
-  for (const match of masked.matchAll(MENTION_TOKEN_PATTERN)) {
+  for (const match of masked.matchAll(MENTION_PATTERN)) {
     const matchIndex = match.index ?? 0;
     const token = match[1]?.trim();
     if (!token) continue;
@@ -180,7 +154,7 @@ export function splitContentByMentions(
   const segments: MentionSegment[] = [];
   let lastIndex = 0;
 
-  for (const match of content.matchAll(MENTION_TOKEN_PATTERN)) {
+  for (const match of content.matchAll(MENTION_PATTERN)) {
     const matchIndex = match.index ?? 0;
     const token = match[1]?.trim();
     if (!token) continue;

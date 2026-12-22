@@ -1,3 +1,17 @@
+import {
+  extractHashtagsFromContent,
+  HASHTAG_PATTERN,
+  MAX_HASHTAG_LENGTH,
+  MAX_HASHTAGS_PER_POST,
+} from '../../shared/hashtags';
+
+export {
+  extractHashtagsFromContent,
+  HASHTAG_PATTERN,
+  MAX_HASHTAG_LENGTH,
+  MAX_HASHTAGS_PER_POST,
+};
+
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
 
@@ -39,32 +53,15 @@ export function isValidImageUrl(url: string): boolean {
   }
 }
 
-const HASHTAG_PATTERN =
-  /(?:^|(?<![a-zA-Z0-9_/]))#([\u4e00-\u9fa5a-zA-Z0-9_-]+)/g;
-
-export function extractHashtagsFromContent(content: string): string[] {
-  if (!content) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const match of content.matchAll(HASHTAG_PATTERN)) {
-    const clean = match[1].trim().slice(0, 20);
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-    if (out.length >= 8) break;
-  }
-  return out;
-}
-
 export function mergePostTags(content: string, extraTags: string[]): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const tag of [...extractHashtagsFromContent(content), ...extraTags]) {
-    const clean = tag.trim().replace(/^#+/, '').slice(0, 20);
+    const clean = tag.trim().replace(/^#+/, '').slice(0, MAX_HASHTAG_LENGTH);
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
     out.push(clean);
-    if (out.length >= 8) break;
+    if (out.length >= MAX_HASHTAGS_PER_POST) break;
   }
   return out;
 }
@@ -82,12 +79,12 @@ export function sanitizeTags(raw: unknown): string[] | null {
   const out: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') return null;
-    const clean = item.trim().replace(/^#+/, '').slice(0, 20);
+    const clean = item.trim().replace(/^#+/, '').slice(0, MAX_HASHTAG_LENGTH);
     if (!clean) continue;
     if (!seen.has(clean)) {
       seen.add(clean);
       out.push(clean);
-      if (out.length >= 8) break;
+      if (out.length >= MAX_HASHTAGS_PER_POST) break;
     }
   }
   return out;

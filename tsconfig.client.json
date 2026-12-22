@@ -14,12 +14,14 @@
     "types": ["vite/client", "node"],
     "baseUrl": ".",
     "paths": {
-      "@/*": ["./client/src/*"]
+      "@/*": ["./client/src/*"],
+      "@shared/*": ["./shared/*"]
     }
   },
   "include": [
     "client/src/**/*.ts",
     "client/src/**/*.tsx",
+    "shared/**/*.ts",
     "tests/**/*.ts",
     "playwright.config.ts",
     "vite.config.ts"

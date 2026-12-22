@@ -1,4 +1,5 @@
 import { type Context, Hono } from 'hono';
+import { isClientNoiseError } from '../../shared/clientErrorNoise';
 import { constantTimeEqual, sha256Hex } from '../lib/crypto';
 import {
   isValidFeedbackTicketStatus,
@@ -12,6 +13,7 @@ import {
 import type { AppEnv, Bindings } from '../types';
 import { getSessionUser } from './auth';
 
+export { isClientNoiseError };
 export const signalsRoutes = new Hono<AppEnv>();
 
 const APP_VERSION = '1.0.0';
@@ -45,20 +47,6 @@ function sanitizeRoute(val: unknown): string {
   } catch {
     return '/' + raw.slice(0, 199);
   }
-}
-
-function isClientNoiseError(message: string, stack: string): boolean {
-  const combined = (message + ' ' + stack).toLowerCase();
-  if (
-    combined.includes('chrome-extension://') ||
-    combined.includes('moz-extension://') ||
-    combined.includes('safari-extension://') ||
-    combined.includes('resizeobserver loop') ||
-    combined.includes('script error.')
-  ) {
-    return true;
-  }
-  return false;
 }
 
 function resolveAutoDevStudioBaseUrl(env: Bindings): string | null {

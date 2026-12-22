@@ -1,28 +1,15 @@
-const HASHTAG_PATTERN =
-  /(?:^|(?<![a-zA-Z0-9_/]))#([\u4e00-\u9fa5a-zA-Z0-9_-]+)/g;
+import {
+  extractHashtagsFromContent,
+  HASHTAG_PATTERN,
+  MAX_HASHTAG_LENGTH,
+} from '@shared/hashtags';
+
+export { extractHashtagsFromContent };
 
 export interface ContentSegment {
   type: 'text' | 'tag';
   value: string;
   raw: string;
-}
-
-/**
- * Extract unique #hashtag names from post content (max 8, max 20 chars each),
- * matching the backend rule in src/lib/validation.ts.
- */
-export function extractHashtagsFromContent(content: string): string[] {
-  if (!content) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const match of content.matchAll(HASHTAG_PATTERN)) {
-    const clean = match[1].trim().slice(0, 20);
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    out.push(clean);
-    if (out.length >= 8) break;
-  }
-  return out;
 }
 
 /**
@@ -37,7 +24,7 @@ export function splitContentByHashtags(content: string): ContentSegment[] {
     const matchIndex = match.index ?? 0;
     const fullMatch = match[0];
     const tagRaw = match[1];
-    const tagClean = tagRaw.trim().slice(0, 20);
+    const tagClean = tagRaw.trim().slice(0, MAX_HASHTAG_LENGTH);
     if (!tagClean) continue;
 
     if (matchIndex > lastIndex) {

@@ -1,3 +1,5 @@
+import { isClientNoiseError } from '@shared/clientErrorNoise';
+
 const MAX_REPORTS_PER_SESSION = 10;
 const DEDUP_WINDOW_MS = 60_000;
 
@@ -12,24 +14,13 @@ export interface ClientErrorReport {
   route?: string;
 }
 
-function isIgnoredClientNoise(message: string, stack: string): boolean {
-  const hay = (message + ' ' + stack).toLowerCase();
-  return (
-    hay.includes('chrome-extension://') ||
-    hay.includes('moz-extension://') ||
-    hay.includes('safari-extension://') ||
-    hay.includes('resizeobserver loop') ||
-    hay === 'script error.'
-  );
-}
-
 export function reportClientError(input: ClientErrorReport): void {
   try {
     if (sessionCount >= MAX_REPORTS_PER_SESSION) return;
     const errorName = (input.errorName || 'Error').trim().slice(0, 120);
     const message = (input.message || '').trim().slice(0, 1500);
     const stack = (input.stack || '').trim().slice(0, 6000);
-    if (!message || isIgnoredClientNoise(message, stack)) return;
+    if (!message || isClientNoiseError(message, stack)) return;
 
     const route = input.route || window.location.pathname || '/';
     const signature = `${errorName}|${message.slice(0, 160)}|${route}`;
