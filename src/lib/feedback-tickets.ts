@@ -2,6 +2,9 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
+import type { Bindings } from '../types';
+import { createOrUpdateNotification } from './notifications';
+import { buildTopicHeatDeltaStatement, TOPIC_HEAT_WEIGHTS } from './post-tags';
 
 const D1_IN_CLAUSE_CHUNK_SIZE = 50;
 
@@ -240,4 +243,161 @@ export async function fetchTicketEventsForCommentIds(
     }
   }
   return mapTicketEventRows(allRows);
+}
+
+export type FeedbackTicketActorType = 'admin' | 'autodev';
+
+export interface FeedbackTicketAuthor {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  isOfficial: boolean;
+  officialBadge?: string;
+}
+
+export interface FeedbackTicketTransitionTarget {
+  id: string;
+  post_id: string;
+  feedback_queue_id: string;
+  status: string;
+  created_at: string;
+}
+
+export interface ReplyAndTransitionFeedbackTicketParams {
+  ticket: FeedbackTicketTransitionTarget;
+  postAuthorId: string;
+  content: string;
+  toStatus: FeedbackTicketStatus;
+  actorType: FeedbackTicketActorType;
+  author: FeedbackTicketAuthor;
+  extraStatements?: (ctx: {
+    commentId: string;
+    nowIso: string;
+  }) => D1PreparedStatement[];
+}
+
+export interface ReplyAndTransitionFeedbackTicketResult {
+  commentId: string;
+  eventId: string;
+  nowIso: string;
+  fromStatus: FeedbackTicketStatus;
+  toStatus: FeedbackTicketStatus;
+  fromStatusLabel: string;
+  toStatusLabel: string;
+  notificationPreview: string;
+  author: FeedbackTicketAuthor;
+  ticket: FeedbackTicketSummary;
+  ticketEvent: CommentTicketEvent;
+}
+
+/**
+ * Atomically insert a feedback ticket reply comment, increment post comment count,
+ * update topic heat, record the comment_ticket_events transition, update feedback_tickets,
+ * and notify the post author with the formatted ticket status preview.
+ */
+export async function replyAndTransitionFeedbackTicket(
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  params: ReplyAndTransitionFeedbackTicketParams,
+): Promise<ReplyAndTransitionFeedbackTicketResult> {
+  const {
+    ticket,
+    postAuthorId,
+    content,
+    toStatus,
+    actorType,
+    author,
+    extraStatements,
+  } = params;
+
+  const fromStatus: FeedbackTicketStatus = isValidFeedbackTicketStatus(
+    ticket.status,
+  )
+    ? ticket.status
+    : 'pending';
+  const commentId = crypto.randomUUID();
+  const eventId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare(
+      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
+    ).bind(commentId, ticket.post_id, author.id, content, nowIso),
+    env.DB.prepare(
+      'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
+    ).bind(ticket.post_id),
+    buildTopicHeatDeltaStatement(
+      env.DB,
+      ticket.post_id,
+      TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
+    env.DB.prepare(
+      `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      eventId,
+      commentId,
+      ticket.id,
+      ticket.post_id,
+      fromStatus,
+      toStatus,
+      actorType,
+      nowIso,
+    ),
+    env.DB.prepare(
+      `UPDATE feedback_tickets
+       SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
+       WHERE id = ?`,
+    ).bind(toStatus, content, commentId, nowIso, ticket.id),
+    ...(extraStatements ? extraStatements({ commentId, nowIso }) : []),
+  ];
+
+  await env.DB.batch(statements);
+
+  const fromStatusLabel = getFeedbackTicketStatusLabel(fromStatus);
+  const toStatusLabel = getFeedbackTicketStatusLabel(toStatus);
+  const notificationPreview = `[工单${toStatusLabel}] ${content}`;
+
+  await createOrUpdateNotification(env, {
+    recipientId: postAuthorId,
+    actorId: author.id,
+    type: 'comment',
+    postId: ticket.post_id,
+    commentId,
+    contentPreview: notificationPreview,
+  });
+
+  const ticketEvent: CommentTicketEvent = {
+    ticketId: ticket.id,
+    fromStatus,
+    toStatus,
+    fromStatusLabel,
+    toStatusLabel,
+  };
+
+  const updatedTicket = serializeFeedbackTicket({
+    id: ticket.id,
+    post_id: ticket.post_id,
+    feedback_queue_id: ticket.feedback_queue_id,
+    status: toStatus,
+    status_note: content,
+    updated_by_admin: 1,
+    created_at: ticket.created_at,
+    updated_at: nowIso,
+  });
+
+  return {
+    commentId,
+    eventId,
+    nowIso,
+    fromStatus,
+    toStatus,
+    fromStatusLabel,
+    toStatusLabel,
+    notificationPreview,
+    author: { ...author },
+    ticket: updatedTicket,
+    ticketEvent,
+  };
 }

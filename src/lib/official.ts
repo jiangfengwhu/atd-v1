@@ -6,6 +6,29 @@ export const OFFICIAL_FEEDBACK_NICKNAME = '官方反馈';
 export const OFFICIAL_FEEDBACK_HANDLE = 'official_feedback';
 export const OFFICIAL_FEEDBACK_BADGE = '官方';
 
+export interface OfficialFeedbackAuthor {
+  id: typeof OFFICIAL_FEEDBACK_USER_ID;
+  nickname: typeof OFFICIAL_FEEDBACK_NICKNAME;
+  avatarSeed: typeof OFFICIAL_FEEDBACK_HANDLE;
+  avatarUrl: string;
+  isOfficial: true;
+  officialBadge: typeof OFFICIAL_FEEDBACK_BADGE;
+}
+
+export const OFFICIAL_FEEDBACK_AUTHOR: Readonly<OfficialFeedbackAuthor> =
+  Object.freeze({
+    id: OFFICIAL_FEEDBACK_USER_ID,
+    nickname: OFFICIAL_FEEDBACK_NICKNAME,
+    avatarSeed: OFFICIAL_FEEDBACK_HANDLE,
+    avatarUrl: '',
+    isOfficial: true,
+    officialBadge: OFFICIAL_FEEDBACK_BADGE,
+  });
+
+export function getOfficialFeedbackAuthor(): OfficialFeedbackAuthor {
+  return { ...OFFICIAL_FEEDBACK_AUTHOR };
+}
+
 export const OFFICIAL_TRENDS_USER_ID = 'official_trends';
 export const OFFICIAL_TRENDS_EMAIL = 'official_trends@system.local';
 export const OFFICIAL_TRENDS_NICKNAME = '热点观察';
