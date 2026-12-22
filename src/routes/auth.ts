@@ -1,17 +1,16 @@
-import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
-import type { AppEnv, AuthUser } from '../types';
+import { Hono } from 'hono';
 import { ensureAdminConfig } from '../lib/admin-config';
 import {
-  MAX_VAULT_SESSIONS,
-  USER_SESSION_COOKIE,
-  USER_SESSION_VAULT_COOKIE,
   buildSessionCookie,
   clearSessionCookie,
   getCookieValue,
   isHttpsRequest,
+  MAX_VAULT_SESSIONS,
   parseSessionVaultCookie,
   serializeSessionVault,
+  USER_SESSION_COOKIE,
+  USER_SESSION_VAULT_COOKIE,
 } from '../lib/cookies';
 import {
   constantTimeEqual,
@@ -19,13 +18,14 @@ import {
   randomTokenHex,
   sha256Hex,
 } from '../lib/crypto';
-import { isValidEmail, isValidImageUrl } from '../lib/validation';
 import {
   ensureOfficialFeedbackAccount,
   isOfficialAccountEmail,
   isOfficialUserId,
   isReservedOfficialNickname,
 } from '../lib/official';
+import { isValidEmail, isValidImageUrl } from '../lib/validation';
+import type { AppEnv, AuthUser } from '../types';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_COOLDOWN_MS = 60 * 1000;
@@ -67,8 +67,12 @@ function mapUserRow(row: UserRow): AuthUser {
 
 async function resolveVaultAccounts(
   db: D1Database,
-  cookieHeader: string | undefined
-): Promise<{ activeUserId: string | null; activeTokenHash: string | null; entries: VaultEntry[] }> {
+  cookieHeader: string | undefined,
+): Promise<{
+  activeUserId: string | null;
+  activeTokenHash: string | null;
+  entries: VaultEntry[];
+}> {
   const activeToken = getCookieValue(cookieHeader, USER_SESSION_COOKIE);
   const vaultTokens = parseSessionVaultCookie(cookieHeader);
 
@@ -85,7 +89,9 @@ async function resolveVaultAccounts(
     return { activeUserId: null, activeTokenHash: null, entries: [] };
   }
 
-  const tokenHashes = await Promise.all(candidateTokens.map((t) => sha256Hex(t)));
+  const tokenHashes = await Promise.all(
+    candidateTokens.map((t) => sha256Hex(t)),
+  );
   const activeTokenHash = activeToken ? tokenHashes[0] : null;
   const now = new Date().toISOString();
   const placeholders = tokenHashes.map(() => '?').join(', ');
@@ -98,7 +104,7 @@ async function resolveVaultAccounts(
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
-       WHERE s.token_hash IN (${placeholders}) AND s.expires_at > ?`
+       WHERE s.token_hash IN (${placeholders}) AND s.expires_at > ?`,
     )
     .bind(...tokenHashes, now)
     .all<VaultSessionRow>();
@@ -131,7 +137,10 @@ async function resolveVaultAccounts(
   return { activeUserId, activeTokenHash, entries };
 }
 
-function serializeAccountSummaries(entries: VaultEntry[], activeUserId: string | null) {
+function serializeAccountSummaries(
+  entries: VaultEntry[],
+  activeUserId: string | null,
+) {
   return entries.map((e) => ({
     id: e.user.id,
     email: e.user.email,
@@ -146,7 +155,7 @@ function serializeAccountSummaries(entries: VaultEntry[], activeUserId: string |
 
 export async function getSessionUser(
   db: D1Database,
-  cookieHeader: string | undefined
+  cookieHeader: string | undefined,
 ): Promise<AuthUser | null> {
   const token = getCookieValue(cookieHeader, USER_SESSION_COOKIE);
   if (!token) return null;
@@ -162,7 +171,7 @@ export async function getSessionUser(
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE s.token_hash = ? AND s.expires_at > ?
-       LIMIT 1`
+       LIMIT 1`,
     )
     .bind(tokenHash, now)
     .first<UserRow>();
@@ -183,7 +192,8 @@ export const authRoutes = new Hono<AppEnv>();
 
 authRoutes.post('/send-code', async (c) => {
   const body = await c.req.json<{ email?: unknown }>().catch(() => null);
-  const rawEmail = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const rawEmail =
+    typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
   if (!isValidEmail(rawEmail)) {
     return c.json({ error: '请输入有效的邮箱地址' }, 400);
   }
@@ -195,7 +205,7 @@ authRoutes.post('/send-code', async (c) => {
 
   // Enforce 60-second cooldown per email
   const latestOtp = await c.env.DB.prepare(
-    'SELECT created_at FROM email_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1'
+    'SELECT created_at FROM email_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1',
   )
     .bind(rawEmail)
     .first<{ created_at: string }>();
@@ -216,13 +226,14 @@ authRoutes.post('/send-code', async (c) => {
 
   await c.env.DB.prepare(
     `INSERT INTO email_otps (id, email, code_hash, attempts, consumed, expires_at, created_at)
-     VALUES (?, ?, ?, 0, 0, ?, ?)`
+     VALUES (?, ?, ?, 0, 0, ?, ?)`,
   )
     .bind(otpId, rawEmail, codeHash, expiresAt, now.toISOString())
     .run();
 
   const config = await ensureAdminConfig(c.env.DB);
-  const resendApiKey = config.resend_api_key.trim() || (c.env.RESEND_API_KEY ?? '').trim();
+  const resendApiKey =
+    config.resend_api_key.trim() || (c.env.RESEND_API_KEY ?? '').trim();
   const fromEmail =
     config.resend_from_email.trim() ||
     (c.env.RESEND_FROM_EMAIL ?? '').trim() ||
@@ -257,8 +268,13 @@ authRoutes.post('/send-code', async (c) => {
       });
 
       if (!resendRes.ok) {
-        await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?').bind(otpId).run();
-        return c.json({ error: 'Resend 邮件发送失败，请检查后台 Resend 配置' }, 502);
+        await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?')
+          .bind(otpId)
+          .run();
+        return c.json(
+          { error: 'Resend 邮件发送失败，请检查后台 Resend 配置' },
+          502,
+        );
       }
 
       return c.json({
@@ -267,7 +283,9 @@ authRoutes.post('/send-code', async (c) => {
         deliveryMode: 'resend' as const,
       });
     } catch {
-      await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?').bind(otpId).run();
+      await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?')
+        .bind(otpId)
+        .run();
       return c.json({ error: '无法连接 Resend 邮件服务，请稍后重试' }, 502);
     }
   }
@@ -285,10 +303,14 @@ authRoutes.post('/send-code', async (c) => {
     c.env.ALLOW_DEV_OTP_FALLBACK === 'true';
 
   if (!allowDevFallback) {
-    await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?').bind(otpId).run();
+    await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?')
+      .bind(otpId)
+      .run();
     return c.json(
-      { error: '邮件服务尚未配置，请联系管理员前往 /admin 配置 Resend API Key' },
-      503
+      {
+        error: '邮件服务尚未配置，请联系管理员前往 /admin 配置 Resend API Key',
+      },
+      503,
     );
   }
 
@@ -304,7 +326,8 @@ authRoutes.post('/verify-code', async (c) => {
   const body = await c.req
     .json<{ email?: unknown; code?: unknown; nickname?: unknown }>()
     .catch(() => null);
-  const rawEmail = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const rawEmail =
+    typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
   const code = typeof body?.code === 'string' ? body.code.trim() : '';
   const requestedNickname =
     typeof body?.nickname === 'string' ? body.nickname.trim().slice(0, 30) : '';
@@ -318,7 +341,10 @@ authRoutes.post('/verify-code', async (c) => {
     return c.json({ error: '官方系统账号不支持直接登录' }, 403);
   }
   if (requestedNickname && isReservedOfficialNickname(requestedNickname)) {
-    return c.json({ error: '该昵称为系统保留官方账号名称，请更换其他昵称' }, 400);
+    return c.json(
+      { error: '该昵称为系统保留官方账号名称，请更换其他昵称' },
+      400,
+    );
   }
 
   const otp = await c.env.DB.prepare(
@@ -326,10 +352,15 @@ authRoutes.post('/verify-code', async (c) => {
      FROM email_otps
      WHERE email = ? AND consumed = 0
      ORDER BY created_at DESC
-     LIMIT 1`
+     LIMIT 1`,
   )
     .bind(rawEmail)
-    .first<{ id: string; code_hash: string; attempts: number; expires_at: string }>();
+    .first<{
+      id: string;
+      code_hash: string;
+      attempts: number;
+      expires_at: string;
+    }>();
 
   if (!otp) {
     return c.json({ error: '验证码无效或已失效，请重新获取' }, 401);
@@ -354,7 +385,7 @@ authRoutes.post('/verify-code', async (c) => {
     const nextAttempts = otp.attempts + 1;
     const exhausted = nextAttempts >= OTP_MAX_ATTEMPTS ? 1 : 0;
     await c.env.DB.prepare(
-      'UPDATE email_otps SET attempts = ?, consumed = CASE WHEN ? = 1 THEN 1 ELSE consumed END WHERE id = ?'
+      'UPDATE email_otps SET attempts = ?, consumed = CASE WHEN ? = 1 THEN 1 ELSE consumed END WHERE id = ?',
     )
       .bind(nextAttempts, exhausted, otp.id)
       .run();
@@ -363,7 +394,7 @@ authRoutes.post('/verify-code', async (c) => {
 
   // Atomically consume OTP to prevent replay
   const consumeRes = await c.env.DB.prepare(
-    'UPDATE email_otps SET consumed = 1 WHERE id = ? AND consumed = 0'
+    'UPDATE email_otps SET consumed = 1 WHERE id = ? AND consumed = 0',
   )
     .bind(otp.id)
     .run();
@@ -379,14 +410,15 @@ authRoutes.post('/verify-code', async (c) => {
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
      WHERE u.email = ?
-     LIMIT 1`
+     LIMIT 1`,
   )
     .bind(rawEmail)
     .first<UserRow>();
 
   if (!user) {
     const userId = crypto.randomUUID();
-    const rawDefaultNick = requestedNickname || rawEmail.split('@')[0].slice(0, 24) || '社区旅人';
+    const rawDefaultNick =
+      requestedNickname || rawEmail.split('@')[0].slice(0, 24) || '社区旅人';
     const defaultNick = isReservedOfficialNickname(rawDefaultNick)
       ? `${rawDefaultNick.slice(0, 20)}_user`
       : rawDefaultNick;
@@ -394,7 +426,7 @@ authRoutes.post('/verify-code', async (c) => {
 
     await c.env.DB.prepare(
       `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?)`,
     )
       .bind(userId, rawEmail, defaultNick, avatarSeed, nowIso, nowIso)
       .run();
@@ -410,29 +442,42 @@ authRoutes.post('/verify-code', async (c) => {
     };
   }
 
-  const existingVault = await resolveVaultAccounts(c.env.DB, c.req.header('cookie'));
+  const existingVault = await resolveVaultAccounts(
+    c.env.DB,
+    c.req.header('cookie'),
+  );
 
   const rawToken = randomTokenHex(32);
   const tokenHash = await sha256Hex(rawToken);
-  const sessionExpiresAt = new Date(Date.now() + USER_SESSION_TTL_SECONDS * 1000).toISOString();
+  const sessionExpiresAt = new Date(
+    Date.now() + USER_SESSION_TTL_SECONDS * 1000,
+  ).toISOString();
 
   await c.env.DB.prepare(
     `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?)`,
   )
     .bind(crypto.randomUUID(), user.id, tokenHash, sessionExpiresAt, nowIso)
     .run();
 
   // Deduplicate same-user tokens and enforce max 5 accounts in vault
-  const replacedEntries = existingVault.entries.filter((e) => e.user.id === user!.id);
-  const keptEntries = existingVault.entries.filter((e) => e.user.id !== user!.id);
+  const replacedEntries = existingVault.entries.filter(
+    (e) => e.user.id === user!.id,
+  );
+  const keptEntries = existingVault.entries.filter(
+    (e) => e.user.id !== user!.id,
+  );
   const overflowedEntries = keptEntries.slice(MAX_VAULT_SESSIONS - 1);
   const finalKeptEntries = keptEntries.slice(0, MAX_VAULT_SESSIONS - 1);
 
-  const hashesToRevoke = [...replacedEntries, ...overflowedEntries].map((e) => e.tokenHash);
+  const hashesToRevoke = [...replacedEntries, ...overflowedEntries].map(
+    (e) => e.tokenHash,
+  );
   if (hashesToRevoke.length > 0) {
     const placeholders = hashesToRevoke.map(() => '?').join(', ');
-    await c.env.DB.prepare(`DELETE FROM sessions WHERE token_hash IN (${placeholders})`)
+    await c.env.DB.prepare(
+      `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
+    )
       .bind(...hashesToRevoke)
       .run();
   }
@@ -441,7 +486,12 @@ authRoutes.post('/verify-code', async (c) => {
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
   c.header(
     'Set-Cookie',
-    buildSessionCookie(USER_SESSION_COOKIE, rawToken, USER_SESSION_TTL_SECONDS, secure)
+    buildSessionCookie(
+      USER_SESSION_COOKIE,
+      rawToken,
+      USER_SESSION_TTL_SECONDS,
+      secure,
+    ),
   );
   c.header(
     'Set-Cookie',
@@ -449,9 +499,9 @@ authRoutes.post('/verify-code', async (c) => {
       USER_SESSION_VAULT_COOKIE,
       serializeSessionVault(nextVaultTokens),
       USER_SESSION_TTL_SECONDS,
-      secure
+      secure,
     ),
-    { append: true }
+    { append: true },
   );
 
   return c.json({
@@ -480,7 +530,10 @@ authRoutes.get('/me', async (c) => {
 });
 
 authRoutes.get('/accounts', async (c) => {
-  const { activeUserId, entries } = await resolveVaultAccounts(c.env.DB, c.req.header('cookie'));
+  const { activeUserId, entries } = await resolveVaultAccounts(
+    c.env.DB,
+    c.req.header('cookie'),
+  );
   return c.json({
     activeUserId,
     accounts: serializeAccountSummaries(entries, activeUserId),
@@ -488,13 +541,17 @@ authRoutes.get('/accounts', async (c) => {
 });
 
 authRoutes.post('/switch', async (c) => {
-  const { activeUserId, entries } = await resolveVaultAccounts(c.env.DB, c.req.header('cookie'));
+  const { activeUserId, entries } = await resolveVaultAccounts(
+    c.env.DB,
+    c.req.header('cookie'),
+  );
   if (!activeUserId) {
     return c.json({ error: '请先登录' }, 401);
   }
 
   const body = await c.req.json<{ userId?: unknown }>().catch(() => null);
-  const targetUserId = typeof body?.userId === 'string' ? body.userId.trim() : '';
+  const targetUserId =
+    typeof body?.userId === 'string' ? body.userId.trim() : '';
   if (!targetUserId) {
     return c.json({ error: '请提供要切换的账号 ID' }, 400);
   }
@@ -507,7 +564,12 @@ authRoutes.post('/switch', async (c) => {
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
   c.header(
     'Set-Cookie',
-    buildSessionCookie(USER_SESSION_COOKIE, targetEntry.token, USER_SESSION_TTL_SECONDS, secure)
+    buildSessionCookie(
+      USER_SESSION_COOKIE,
+      targetEntry.token,
+      USER_SESSION_TTL_SECONDS,
+      secure,
+    ),
   );
   c.header(
     'Set-Cookie',
@@ -515,9 +577,9 @@ authRoutes.post('/switch', async (c) => {
       USER_SESSION_VAULT_COOKIE,
       serializeSessionVault(entries.map((e) => e.token)),
       USER_SESSION_TTL_SECONDS,
-      secure
+      secure,
     ),
-    { append: true }
+    { append: true },
   );
 
   return c.json({
@@ -530,8 +592,10 @@ authRoutes.post('/switch', async (c) => {
 authRoutes.post('/logout', async (c) => {
   const body = await c.req
     .json<{ userId?: unknown; all?: unknown }>()
-    .catch(() => ({} as { userId?: unknown; all?: unknown }));
-  const logoutAll = Boolean(body && typeof body === 'object' && body.all === true);
+    .catch(() => ({}) as { userId?: unknown; all?: unknown });
+  const logoutAll = Boolean(
+    body && typeof body === 'object' && body.all === true,
+  );
   const requestedUserId =
     body && typeof body === 'object' && typeof body.userId === 'string'
       ? body.userId.trim()
@@ -540,7 +604,7 @@ authRoutes.post('/logout', async (c) => {
   const cookieHeader = c.req.header('cookie');
   const { activeUserId, activeTokenHash, entries } = await resolveVaultAccounts(
     c.env.DB,
-    cookieHeader
+    cookieHeader,
   );
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
 
@@ -549,18 +613,24 @@ authRoutes.post('/logout', async (c) => {
       new Set([
         ...entries.map((e) => e.tokenHash),
         ...(activeTokenHash ? [activeTokenHash] : []),
-      ])
+      ]),
     );
     if (hashesToDelete.length > 0) {
       const placeholders = hashesToDelete.map(() => '?').join(', ');
-      await c.env.DB.prepare(`DELETE FROM sessions WHERE token_hash IN (${placeholders})`)
+      await c.env.DB.prepare(
+        `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
+      )
         .bind(...hashesToDelete)
         .run();
     }
     c.header('Set-Cookie', clearSessionCookie(USER_SESSION_COOKIE, secure));
-    c.header('Set-Cookie', clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure), {
-      append: true,
-    });
+    c.header(
+      'Set-Cookie',
+      clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure),
+      {
+        append: true,
+      },
+    );
     return c.json({ ok: true, activeUser: null, accounts: [] });
   }
 
@@ -577,13 +647,20 @@ authRoutes.post('/logout', async (c) => {
     const remaining = entries.filter((e) => e.user.id !== requestedUserId);
     const nextActive =
       requestedUserId === activeUserId
-        ? remaining[0] ?? null
-        : remaining.find((e) => e.user.id === activeUserId) ?? remaining[0] ?? null;
+        ? (remaining[0] ?? null)
+        : (remaining.find((e) => e.user.id === activeUserId) ??
+          remaining[0] ??
+          null);
 
     if (nextActive) {
       c.header(
         'Set-Cookie',
-        buildSessionCookie(USER_SESSION_COOKIE, nextActive.token, USER_SESSION_TTL_SECONDS, secure)
+        buildSessionCookie(
+          USER_SESSION_COOKIE,
+          nextActive.token,
+          USER_SESSION_TTL_SECONDS,
+          secure,
+        ),
       );
       c.header(
         'Set-Cookie',
@@ -591,21 +668,28 @@ authRoutes.post('/logout', async (c) => {
           USER_SESSION_VAULT_COOKIE,
           serializeSessionVault(remaining.map((e) => e.token)),
           USER_SESSION_TTL_SECONDS,
-          secure
+          secure,
         ),
-        { append: true }
+        { append: true },
       );
     } else {
       c.header('Set-Cookie', clearSessionCookie(USER_SESSION_COOKIE, secure));
-      c.header('Set-Cookie', clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure), {
-        append: true,
-      });
+      c.header(
+        'Set-Cookie',
+        clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure),
+        {
+          append: true,
+        },
+      );
     }
 
     return c.json({
       ok: true,
       activeUser: nextActive?.user ?? null,
-      accounts: serializeAccountSummaries(remaining, nextActive?.user.id ?? null),
+      accounts: serializeAccountSummaries(
+        remaining,
+        nextActive?.user.id ?? null,
+      ),
     });
   }
 
@@ -613,23 +697,34 @@ authRoutes.post('/logout', async (c) => {
   const hashesToDelete = Array.from(
     new Set([
       ...(activeTokenHash ? [activeTokenHash] : []),
-      ...entries.filter((e) => e.user.id === activeUserId).map((e) => e.tokenHash),
-    ])
+      ...entries
+        .filter((e) => e.user.id === activeUserId)
+        .map((e) => e.tokenHash),
+    ]),
   );
   if (hashesToDelete.length > 0) {
     const placeholders = hashesToDelete.map(() => '?').join(', ');
-    await c.env.DB.prepare(`DELETE FROM sessions WHERE token_hash IN (${placeholders})`)
+    await c.env.DB.prepare(
+      `DELETE FROM sessions WHERE token_hash IN (${placeholders})`,
+    )
       .bind(...hashesToDelete)
       .run();
   }
 
-  const remaining = activeUserId ? entries.filter((e) => e.user.id !== activeUserId) : entries;
+  const remaining = activeUserId
+    ? entries.filter((e) => e.user.id !== activeUserId)
+    : entries;
   const nextActive = remaining[0] ?? null;
 
   if (nextActive) {
     c.header(
       'Set-Cookie',
-      buildSessionCookie(USER_SESSION_COOKIE, nextActive.token, USER_SESSION_TTL_SECONDS, secure)
+      buildSessionCookie(
+        USER_SESSION_COOKIE,
+        nextActive.token,
+        USER_SESSION_TTL_SECONDS,
+        secure,
+      ),
     );
     c.header(
       'Set-Cookie',
@@ -637,15 +732,19 @@ authRoutes.post('/logout', async (c) => {
         USER_SESSION_VAULT_COOKIE,
         serializeSessionVault(remaining.map((e) => e.token)),
         USER_SESSION_TTL_SECONDS,
-        secure
+        secure,
       ),
-      { append: true }
+      { append: true },
     );
   } else {
     c.header('Set-Cookie', clearSessionCookie(USER_SESSION_COOKIE, secure));
-    c.header('Set-Cookie', clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure), {
-      append: true,
-    });
+    c.header(
+      'Set-Cookie',
+      clearSessionCookie(USER_SESSION_VAULT_COOKIE, secure),
+      {
+        append: true,
+      },
+    );
   }
 
   return c.json({
@@ -689,7 +788,10 @@ authRoutes.patch('/profile', async (c) => {
       return c.json({ error: '昵称长度需在 1 到 30 个字符之间' }, 400);
     }
     if (isReservedOfficialNickname(trimmed)) {
-      return c.json({ error: '该昵称为系统保留官方账号名称，请更换其他昵称' }, 400);
+      return c.json(
+        { error: '该昵称为系统保留官方账号名称，请更换其他昵称' },
+        400,
+      );
     }
     nextNickname = trimmed;
   }
@@ -713,7 +815,10 @@ authRoutes.patch('/profile', async (c) => {
     }
     const trimmed = body.avatarUrl.trim();
     if (!isValidImageUrl(trimmed)) {
-      return c.json({ error: '头像链接仅支持站内上传路径或 http/https 地址' }, 400);
+      return c.json(
+        { error: '头像链接仅支持站内上传路径或 http/https 地址' },
+        400,
+      );
     }
     nextAvatarUrl = trimmed;
   }
@@ -722,11 +827,9 @@ authRoutes.patch('/profile', async (c) => {
   const statements = [];
   if (hasNickname) {
     statements.push(
-      c.env.DB.prepare('UPDATE users SET nickname = ?, updated_at = ? WHERE id = ?').bind(
-        nextNickname,
-        nowIso,
-        user.id
-      )
+      c.env.DB.prepare(
+        'UPDATE users SET nickname = ?, updated_at = ? WHERE id = ?',
+      ).bind(nextNickname, nowIso, user.id),
     );
   }
   if (hasBio || hasAvatarUrl) {
@@ -737,8 +840,8 @@ authRoutes.patch('/profile', async (c) => {
          ON CONFLICT(user_id) DO UPDATE SET
            avatar_url = excluded.avatar_url,
            bio = excluded.bio,
-           updated_at = excluded.updated_at`
-      ).bind(user.id, nextAvatarUrl, nextBio, nowIso)
+           updated_at = excluded.updated_at`,
+      ).bind(user.id, nextAvatarUrl, nextBio, nowIso),
     );
   }
 

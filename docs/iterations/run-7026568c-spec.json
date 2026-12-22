@@ -60,10 +60,7 @@
       "summary": "分页获取当前登录用户的通知列表（支持按全部/评论/点赞/关注筛选）及未读总数",
       "requestSchema": "Query: { type?: 'all' | 'comment' | 'like' | 'follow' (default 'all'), limit?: integer 1..50 (default 30), offset?: integer >= 0 (default 0) }; Cookie: user session",
       "responseSchema": "200 OK: { notifications: Array<{ id: string, type: 'comment' | 'like' | 'follow', isRead: boolean, contentPreview: string, createdAt: string, actor: { id: string, nickname: string, avatarSeed: string, avatarUrl: string }, post: { id: string, title: string, imageUrl: string } | null, commentId: string | null }>, total: number, unreadCount: number }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-2",
@@ -72,9 +69,7 @@
       "summary": "获取当前登录用户的通知未读数、私信未读数及合计未读数（页面首屏一次性初始化，避免轮询）",
       "requestSchema": "Cookie: user session",
       "responseSchema": "200 OK: { notificationsUnread: number, messagesUnread: number, totalUnread: number }",
-      "errorCodes": [
-        "401"
-      ]
+      "errorCodes": ["401"]
     },
     {
       "id": "API-3",
@@ -83,10 +78,7 @@
       "summary": "将当前用户指定通知 ID 列表或全部通知标记为已读，并向当前用户的 WebSocket 多端推送最新未读数",
       "requestSchema": "JSON: { all?: boolean, ids?: string[] (1..100 items, required when all !== true) }; Cookie: user session",
       "responseSchema": "200 OK: { ok: true, unreadCount: number }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-4",
@@ -95,11 +87,7 @@
       "summary": "建立登录用户专属 WebSocket 实时长连接（路由至 UserRealtimeHub Durable Object），接收通知与私信实时推送",
       "requestSchema": "Headers: Upgrade: websocket, Connection: Upgrade, Origin (same-host), Cookie: user session",
       "responseSchema": "101 Switching Protocols; JSON Push Events: { type: 'connected', userId, timestamp } | { type: 'notification:new', notification, unreadCount } | { type: 'notification:read', unreadCount, ids?, all? } | { type: 'dm:new', message, sender, receiverId, totalUnread } | { type: 'dm:read', peerId, totalUnread } | { type: 'pong', timestamp }",
-      "errorCodes": [
-        "401",
-        "403",
-        "426"
-      ]
+      "errorCodes": ["401", "403", "426"]
     },
     {
       "id": "API-5",
@@ -108,11 +96,7 @@
       "summary": "将与指定好友会话中的未读私信标记为已读，并通过 WebSocket 同步更新未读计数",
       "requestSchema": "Path: peerId (string, != self); Cookie: user session",
       "responseSchema": "200 OK: { ok: true, totalUnread: number }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     }
   ],
   "tasks": [
@@ -135,9 +119,7 @@
       "title": "搭建基于 Durable Objects Hibernation 的 WebSocket 实时推送中枢",
       "module": "backend/realtime",
       "description": "在 wrangler.toml 新增 USER_REALTIME Durable Object 绑定与 new_sqlite_classes 迁移声明，更新 src/types.ts 与 vite.config.ts（开启 ws 代理）；实现 src/realtime/user-hub.ts（UserRealtimeHub，使用 acceptWebSocket、setWebSocketAutoResponse('ping','pong') 与 /push 广播）与 src/lib/realtime.ts（安全容错 pushUserEvent）；在 src/index.ts 导出 UserRealtimeHub 并实现 GET /api/ws（严格校验登录态 401、Origin 同源 403、Upgrade 头 426）；在通知写入/已读与 src/routes/messages.ts（发私信、读私信及新增 POST /api/messages/with/:peerId/read）接入实时推送。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "已登录用户进入社区后自动建立后台实时消息通道，未登录访客或非法跨站来源尝试连接时会被系统拒绝。",
         "当其他用户发送私信或触发点赞、评论、新增关注时，接收方无需手动刷新页面，系统会立即将新消息与最新未读数量推送到对方当前打开的页面。",
@@ -165,11 +147,7 @@
       "title": "开发通知中心视图与前端 WebSocket 实时订阅（彻底移除轮询）",
       "module": "frontend/realtime-notifications",
       "description": "扩展 client/src/lib/api.ts 增加通知相关类型与方法及私信单会话已读方法；新增 client/src/lib/realtime.ts 封装单实例 WebSocket 管理器（自动指数退避重连、可见态心跳保活、登出即断开、类型化事件订阅）；新增 client/src/components/NotificationsView.tsx 实现全部/评论/点赞/关注标签筛选、未读高亮、全部标为已读及点击直达对应图文详情或用户主页；在 CommunityPage.tsx 与 MessagesView.tsx 中接入实时事件流并彻底删除全部 setInterval 定时轮询代码。",
-      "dependsOn": [
-        "T-01",
-        "T-02",
-        "T-03"
-      ],
+      "dependsOn": ["T-01", "T-02", "T-03"],
       "acceptanceCriteria": [
         "用户进入通知页面后，可直观浏览评论、点赞与新增关注三类通知，支持按分类切换查看以及一键清空全部未读状态。",
         "用户点击评论通知或点赞通知后，自动标记该条为已读并直接弹出对应图文的详情窗口；点击新增关注通知后，自动标记已读并跳转到对方的个人主页。",

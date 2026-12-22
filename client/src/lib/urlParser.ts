@@ -110,10 +110,7 @@ export function extractUrlsFromContent(text: string, maxUrls = 8): string[] {
   if (!text) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  URL_PATTERN.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  while ((match = URL_PATTERN.exec(text)) !== null) {
+  for (const match of text.matchAll(URL_PATTERN)) {
     const normalized = normalizeExternalUrl(match[0]);
     if (!normalized || seen.has(normalized)) continue;
     seen.add(normalized);
@@ -130,7 +127,7 @@ export function extractUrlsFromContent(text: string, maxUrls = 8): string[] {
 export function formatPastedTextWithUrls(
   pastedText: string,
   beforeChar: string,
-  afterChar: string
+  afterChar: string,
 ): string {
   if (!pastedText) return pastedText;
 
@@ -154,7 +151,7 @@ export function formatPastedTextWithUrls(
         !/[\s)\]}"'.,;:!?，。！？；：、）」』）】》]/.test(nextChar);
 
       return `${needsLeadingSpace ? ' ' : ''}${cleaned}${trailing}${needsTrailingSpace ? ' ' : ''}`;
-    }
+    },
   );
 
   // Add boundary space when pasting a URL right next to existing non-whitespace content
@@ -235,9 +232,7 @@ export function buildUrlPreviewSummary(url: string): UrlPreviewSummary {
       ? `${meta.host} · ${readableTail.length > 48 ? `${readableTail.slice(0, 48)}…` : readableTail}`
       : meta.host;
 
-    const subtitle = meta.pathPreview
-      ? `${meta.host}${meta.pathPreview}`
-      : url;
+    const subtitle = meta.pathPreview ? `${meta.host}${meta.pathPreview}` : url;
 
     return {
       ...meta,
@@ -274,21 +269,19 @@ export interface UrlTextPart {
 export function splitTextByUrls(content: string): UrlTextPart[] {
   if (!content) return [];
   const parts: UrlTextPart[] = [];
-  URL_PATTERN.lastIndex = 0;
-
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  while ((match = URL_PATTERN.exec(content)) !== null) {
+  for (const match of content.matchAll(URL_PATTERN)) {
+    const matchIndex = match.index ?? 0;
     const rawMatch = match[0];
     const cleaned = stripTrailingPunctuation(rawMatch);
     const valid = normalizeExternalUrl(cleaned);
     if (!valid) continue;
 
-    if (match.index > lastIndex) {
+    if (matchIndex > lastIndex) {
       parts.push({
         type: 'text',
-        value: content.slice(lastIndex, match.index),
+        value: content.slice(lastIndex, matchIndex),
       });
     }
 
@@ -297,7 +290,7 @@ export function splitTextByUrls(content: string): UrlTextPart[] {
       value: valid,
     });
 
-    lastIndex = match.index + cleaned.length;
+    lastIndex = matchIndex + cleaned.length;
   }
 
   if (lastIndex < content.length) {

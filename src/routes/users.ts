@@ -1,14 +1,17 @@
-import { Hono } from 'hono';
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
-import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
-import { fetchPostEnrichments, serializePost, type PostRow } from './posts';
+import { Hono } from 'hono';
 import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
 } from '../lib/notifications';
-import { makeContentPreview, escapeSqlLike } from '../lib/validation';
-import { OFFICIAL_FEEDBACK_USER_ID, ensureOfficialFeedbackAccount } from '../lib/official';
+import {
+  ensureOfficialFeedbackAccount,
+  OFFICIAL_FEEDBACK_USER_ID,
+} from '../lib/official';
+import { escapeSqlLike, makeContentPreview } from '../lib/validation';
+import type { AppEnv } from '../types';
+import { getSessionUser } from './auth';
+import { fetchPostEnrichments, type PostRow, serializePost } from './posts';
 
 interface UserProfileRow {
   id: string;
@@ -95,12 +98,13 @@ userRoutes.get('/mention-candidates', async (c) => {
   if (q) {
     const likePattern = `%${escapeSqlLike(q)}%`;
     whereConditions.push(
-      "(u.nickname LIKE ? ESCAPE '\\' OR COALESCE(oa.handle, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.badge_label, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.description, '') LIKE ? ESCAPE '\\')"
+      "(u.nickname LIKE ? ESCAPE '\\' OR COALESCE(oa.handle, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.badge_label, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.description, '') LIKE ? ESCAPE '\\')",
     );
     filterParams.push(likePattern, likePattern, likePattern, likePattern);
   }
 
-  const whereSql = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
+  const whereSql =
+    whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
   const prefixPattern = q ? `${escapeSqlLike(q.toLowerCase())}%` : '';
 
   const orderSql = q
@@ -114,7 +118,9 @@ userRoutes.get('/mention-candidates', async (c) => {
                 (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
                 u.created_at DESC`;
 
-  const orderParams = q ? [prefixPattern, prefixPattern, viewerId, viewerId] : [viewerId, viewerId];
+  const orderParams = q
+    ? [prefixPattern, prefixPattern, viewerId, viewerId]
+    : [viewerId, viewerId];
 
   const rows = await c.env.DB.prepare(
     `SELECT u.id, u.nickname, u.avatar_seed,
@@ -128,7 +134,7 @@ userRoutes.get('/mention-candidates', async (c) => {
      LEFT JOIN official_accounts oa ON oa.user_id = u.id
      ${whereSql}
      ${orderSql}
-     LIMIT ?`
+     LIMIT ?`,
   )
     .bind(...filterParams, ...orderParams, limit)
     .all<MentionCandidateRow>();
@@ -177,22 +183,28 @@ userRoutes.get('/:id', async (c) => {
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE u.id = ?
-       LIMIT 1`
+       LIMIT 1`,
     ).bind(targetId),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?').bind(targetId),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?').bind(
-      targetId
-    ),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?').bind(
-      targetId
-    ),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM post_likes WHERE user_id = ?').bind(targetId),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE author_id = ?').bind(targetId),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?',
+    ).bind(targetId),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+    ).bind(targetId),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    ).bind(targetId),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM post_likes WHERE user_id = ?',
+    ).bind(targetId),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM comments WHERE author_id = ?',
+    ).bind(targetId),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS cnt
        FROM comment_replies cr
        JOIN comments cm ON cm.id = cr.comment_id
-       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`
+       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`,
     ).bind(targetId, targetId, targetId),
   ];
 
@@ -204,8 +216,8 @@ userRoutes.get('/:id', async (c) => {
         `SELECT COUNT(*) AS cnt
          FROM post_bookmarks pb
          JOIN posts p ON p.id = pb.post_id
-         WHERE pb.user_id = ?`
-      ).bind(targetId)
+         WHERE pb.user_id = ?`,
+      ).bind(targetId),
     );
   }
 
@@ -214,27 +226,38 @@ userRoutes.get('/:id', async (c) => {
     followRelIdx = statements.length;
     statements.push(
       c.env.DB.prepare(
-        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1'
-      ).bind(sessionUser!.id, targetId)
+        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+      ).bind(sessionUser!.id, targetId),
     );
   }
 
   const batchResults = await c.env.DB.batch(statements);
-  const row = (batchResults[0]?.results?.[0] as UserProfileRow | undefined) ?? null;
+  const row =
+    (batchResults[0]?.results?.[0] as UserProfileRow | undefined) ?? null;
 
   if (!row) {
     return c.json({ error: '用户不存在' }, 404);
   }
 
   const postsRow = batchResults[1]?.results?.[0] as { cnt: number } | undefined;
-  const followingRow = batchResults[2]?.results?.[0] as { cnt: number } | undefined;
-  const followersRow = batchResults[3]?.results?.[0] as { cnt: number } | undefined;
+  const followingRow = batchResults[2]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const followersRow = batchResults[3]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
   const likesRow = batchResults[4]?.results?.[0] as { cnt: number } | undefined;
-  const commentsRow = batchResults[5]?.results?.[0] as { cnt: number } | undefined;
-  const repliesRow = batchResults[6]?.results?.[0] as { cnt: number } | undefined;
+  const commentsRow = batchResults[5]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const repliesRow = batchResults[6]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
   const bookmarksRow =
     bookmarksIdx >= 0
-      ? (batchResults[bookmarksIdx]?.results?.[0] as { cnt: number } | undefined)
+      ? (batchResults[bookmarksIdx]?.results?.[0] as
+          | { cnt: number }
+          | undefined)
       : undefined;
   const followRel =
     followRelIdx >= 0
@@ -285,7 +308,9 @@ userRoutes.post('/:id/follow', async (c) => {
     return c.json({ error: '不能关注自己' }, 400);
   }
 
-  const targetUser = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+  const targetUser = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
     .bind(targetId)
     .first<{ id: string }>();
   if (!targetUser) {
@@ -293,7 +318,7 @@ userRoutes.post('/:id/follow', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1'
+    'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
   )
     .bind(sessionUser.id, targetId)
     .first<{ ok: number }>();
@@ -301,7 +326,7 @@ userRoutes.post('/:id/follow', async (c) => {
   let following = false;
   if (existing) {
     const delRes = await c.env.DB.prepare(
-      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?'
+      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
     )
       .bind(sessionUser.id, targetId)
       .run();
@@ -314,7 +339,7 @@ userRoutes.post('/:id/follow', async (c) => {
     following = false;
   } else {
     const insRes = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)'
+      'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
     )
       .bind(sessionUser.id, targetId, new Date().toISOString())
       .run();
@@ -330,10 +355,14 @@ userRoutes.post('/:id/follow', async (c) => {
   }
 
   const [followersRow, myFollowingRow] = await Promise.all([
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?')
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    )
       .bind(targetId)
       .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?')
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+    )
       .bind(sessionUser.id)
       .first<{ cnt: number }>(),
   ]);
@@ -372,14 +401,17 @@ userRoutes.get('/:id/follows', async (c) => {
   }
 
   const joinField = type === 'following' ? 'uf.following_id' : 'uf.follower_id';
-  const whereField = type === 'following' ? 'uf.follower_id' : 'uf.following_id';
+  const whereField =
+    type === 'following' ? 'uf.follower_id' : 'uf.following_id';
   const viewerId = sessionUser?.id ?? '';
 
   const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
-    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(targetId),
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM user_follows uf WHERE ${whereField} = ?`).bind(
-      targetId
+    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
+      targetId,
     ),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total FROM user_follows uf WHERE ${whereField} = ?`,
+    ).bind(targetId),
     c.env.DB.prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
@@ -396,16 +428,18 @@ userRoutes.get('/:id/follows', async (c) => {
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE ${whereField} = ?
        ORDER BY uf.created_at DESC
-       LIMIT ? OFFSET ?`
+       LIMIT ? OFFSET ?`,
     ).bind(viewerId, viewerId, targetId, limit, offset),
   ]);
 
-  const targetUser = (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
+  const targetUser =
+    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
   if (!targetUser) {
     return c.json({ error: '用户不存在' }, 404);
   }
 
-  const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+  const countRow =
+    (countRes.results?.[0] as { total: number } | undefined) ?? null;
   const rows = (listRes.results ?? []) as FollowUserRow[];
 
   return c.json({
@@ -466,9 +500,9 @@ userRoutes.get('/:id/activity', async (c) => {
     }
   }
 
-  const targetUserStmt = c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
-    targetId
-  );
+  const targetUserStmt = c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  ).bind(targetId);
 
   if (tab === 'bookmarks') {
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
@@ -477,7 +511,7 @@ userRoutes.get('/:id/activity', async (c) => {
         `SELECT COUNT(*) AS total
          FROM post_bookmarks pb
          JOIN posts p ON p.id = pb.post_id
-         WHERE pb.user_id = ?`
+         WHERE pb.user_id = ?`,
       ).bind(targetId),
       c.env.DB.prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
@@ -500,7 +534,7 @@ userRoutes.get('/:id/activity', async (c) => {
          LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
          WHERE pb.user_id = ?
          ORDER BY pb.created_at DESC
-         LIMIT ? OFFSET ?`
+         LIMIT ? OFFSET ?`,
       ).bind(sessionUser!.id, targetId, limit, offset),
     ]);
 
@@ -508,15 +542,23 @@ userRoutes.get('/:id/activity', async (c) => {
       return c.json({ error: '用户不存在' }, 404);
     }
 
-    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const countRow =
+      (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
     const postIds = postResults.map((r) => r.id);
-    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(c.env.DB, postIds);
+    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
+      c.env.DB,
+      postIds,
+    );
 
     return c.json({
       tab,
       items: postResults.map((r) =>
-        serializePost(r, mentionsMap.get(r.id) ?? [], ticketsMap.get(r.id) ?? null)
+        serializePost(
+          r,
+          mentionsMap.get(r.id) ?? [],
+          ticketsMap.get(r.id) ?? null,
+        ),
       ),
       total: Number(countRow?.total ?? 0),
     });
@@ -545,7 +587,7 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_bookmarks pb ON pb.post_id = p.id AND pb.user_id = ?
            WHERE p.author_id = ?
            ORDER BY p.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         ).bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
       : c.env.DB.prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
@@ -566,12 +608,14 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_metrics pm ON pm.post_id = p.id
            WHERE p.author_id = ?
            ORDER BY p.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         ).bind(targetId, limit, offset);
 
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
       targetUserStmt,
-      c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts WHERE author_id = ?').bind(targetId),
+      c.env.DB.prepare(
+        'SELECT COUNT(*) AS total FROM posts WHERE author_id = ?',
+      ).bind(targetId),
       listStmt,
     ]);
 
@@ -579,15 +623,23 @@ userRoutes.get('/:id/activity', async (c) => {
       return c.json({ error: '用户不存在' }, 404);
     }
 
-    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const countRow =
+      (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
     const postIds = postResults.map((r) => r.id);
-    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(c.env.DB, postIds);
+    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
+      c.env.DB,
+      postIds,
+    );
 
     return c.json({
       tab,
       items: postResults.map((r) =>
-        serializePost(r, mentionsMap.get(r.id) ?? [], ticketsMap.get(r.id) ?? null)
+        serializePost(
+          r,
+          mentionsMap.get(r.id) ?? [],
+          ticketsMap.get(r.id) ?? null,
+        ),
       ),
       total: Number(countRow?.total ?? 0),
     });
@@ -617,7 +669,7 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_bookmarks pb_me ON pb_me.post_id = p.id AND pb_me.user_id = ?
            WHERE pl.user_id = ?
            ORDER BY pl.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         ).bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
       : c.env.DB.prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
@@ -639,7 +691,7 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_metrics pm ON pm.post_id = p.id
            WHERE pl.user_id = ?
            ORDER BY pl.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         ).bind(targetId, limit, offset);
 
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
@@ -648,7 +700,7 @@ userRoutes.get('/:id/activity', async (c) => {
         `SELECT COUNT(*) AS total
          FROM post_likes pl
          JOIN posts p ON p.id = pl.post_id
-         WHERE pl.user_id = ?`
+         WHERE pl.user_id = ?`,
       ).bind(targetId),
       listStmt,
     ]);
@@ -657,15 +709,23 @@ userRoutes.get('/:id/activity', async (c) => {
       return c.json({ error: '用户不存在' }, 404);
     }
 
-    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const countRow =
+      (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
     const postIds = postResults.map((r) => r.id);
-    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(c.env.DB, postIds);
+    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
+      c.env.DB,
+      postIds,
+    );
 
     return c.json({
       tab,
       items: postResults.map((r) =>
-        serializePost(r, mentionsMap.get(r.id) ?? [], ticketsMap.get(r.id) ?? null)
+        serializePost(
+          r,
+          mentionsMap.get(r.id) ?? [],
+          ticketsMap.get(r.id) ?? null,
+        ),
       ),
       total: Number(countRow?.total ?? 0),
     });
@@ -678,7 +738,7 @@ userRoutes.get('/:id/activity', async (c) => {
         `SELECT COUNT(*) AS total
          FROM comments cm
          JOIN posts p ON p.id = cm.post_id
-         WHERE cm.author_id = ?`
+         WHERE cm.author_id = ?`,
       ).bind(targetId),
       c.env.DB.prepare(
         `SELECT cm.id, cm.post_id, p.content AS post_content, cm.content, cm.created_at,
@@ -690,7 +750,7 @@ userRoutes.get('/:id/activity', async (c) => {
          LEFT JOIN user_profiles up ON up.user_id = u.id
          WHERE cm.author_id = ?
          ORDER BY cm.created_at DESC
-         LIMIT ? OFFSET ?`
+         LIMIT ? OFFSET ?`,
       ).bind(targetId, limit, offset),
     ]);
 
@@ -698,7 +758,8 @@ userRoutes.get('/:id/activity', async (c) => {
       return c.json({ error: '用户不存在' }, 404);
     }
 
-    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const countRow =
+      (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const rows = (listRes.results ?? []) as CommentActivityRow[];
 
     return c.json({
@@ -728,7 +789,7 @@ userRoutes.get('/:id/activity', async (c) => {
        FROM comment_replies cr
        JOIN comments cm ON cm.id = cr.comment_id
        JOIN posts p ON p.id = cr.post_id
-       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`
+       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`,
     ).bind(targetId, targetId, targetId),
     c.env.DB.prepare(
       `SELECT cr.id, cr.comment_id, cr.post_id, p.content AS post_content,
@@ -745,7 +806,7 @@ userRoutes.get('/:id/activity', async (c) => {
        LEFT JOIN users ru ON ru.id = cr.reply_to_user_id
        WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?
        ORDER BY cr.created_at DESC
-       LIMIT ? OFFSET ?`
+       LIMIT ? OFFSET ?`,
     ).bind(targetId, targetId, targetId, limit, offset),
   ]);
 
@@ -753,7 +814,8 @@ userRoutes.get('/:id/activity', async (c) => {
     return c.json({ error: '用户不存在' }, 404);
   }
 
-  const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+  const countRow =
+    (countRes.results?.[0] as { total: number } | undefined) ?? null;
   const rows = (listRes.results ?? []) as ReplyActivityRow[];
 
   return c.json({
@@ -765,7 +827,8 @@ userRoutes.get('/:id/activity', async (c) => {
       postContentPreview: makeContentPreview(r.post_content, 80),
       parentCommentContent: r.parent_comment_content,
       content: r.content,
-      direction: r.author_id === targetId ? ('sent' as const) : ('received' as const),
+      direction:
+        r.author_id === targetId ? ('sent' as const) : ('received' as const),
       author: {
         id: r.author_id,
         nickname: r.author_nickname,

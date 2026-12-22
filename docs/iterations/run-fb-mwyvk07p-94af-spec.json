@@ -38,9 +38,7 @@
       "title": "强化@提及的用户UI区分度与资料卡预览",
       "module": "frontend",
       "description": "区分发帖时@用户与普通文本的视觉样式，并实现鼠标悬停触发用户资料卡弹窗。（相关文件提示：src/components/Editor/MentionRenderer.js, src/components/UserCard.js）",
-      "dependsOn": [
-        "T1"
-      ],
+      "dependsOn": ["T1"],
       "acceptanceCriteria": [
         "@提及文本具备明显的视觉高亮区分",
         "鼠标悬停@提及用户时，能够正确弹出悬浮资料卡"
@@ -52,9 +50,7 @@
       "title": "支持工单状态的评论回复联动",
       "module": "backend",
       "description": "实现管理员在原帖下通过评论回复反馈者，并同步更新工单状态。（相关文件提示：src/controllers/CommentController.js, src/models/Feedback.js）",
-      "dependsOn": [
-        "T2"
-      ],
+      "dependsOn": ["T2"],
       "acceptanceCriteria": [
         "管理员评论操作可触发生命周期更新逻辑",
         "工单状态流转信息正确回显在评论区"

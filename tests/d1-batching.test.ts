@@ -1,14 +1,18 @@
-import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { getPlatformProxy } from 'wrangler';
-import type { D1Database, D1PreparedStatement, D1Result } from '@cloudflare/workers-types';
 import app from '../src/index';
-import { fetchMentionsForPostIds } from '../src/lib/mentions';
 import {
   fetchFeedbackTicketsForPostIds,
   fetchTicketEventsForCommentIds,
 } from '../src/lib/feedback-tickets';
+import { fetchMentionsForPostIds } from '../src/lib/mentions';
 
 interface QueryStats {
   roundTrips: number;
@@ -31,7 +35,7 @@ function createStats(): QueryStats {
 function createInstrumentedD1(
   rawDb: D1Database,
   stats: QueryStats,
-  maxAllowedParams = 100
+  maxAllowedParams = 100,
 ): D1Database {
   function recordParams(count: number) {
     if (count > stats.maxParamsPerStatement) {
@@ -39,12 +43,15 @@ function createInstrumentedD1(
     }
     if (count > maxAllowedParams) {
       throw new Error(
-        `D1_ERROR: too many SQL variables (bound ${count} > limit ${maxAllowedParams})`
+        `D1_ERROR: too many SQL variables (bound ${count} > limit ${maxAllowedParams})`,
       );
     }
   }
 
-  function wrapStatement(stmt: D1PreparedStatement, boundParams = 0): D1PreparedStatement {
+  function wrapStatement(
+    stmt: D1PreparedStatement,
+    boundParams = 0,
+  ): D1PreparedStatement {
     return new Proxy(stmt, {
       get(target, prop, receiver) {
         if (prop === 'bind') {
@@ -53,7 +60,12 @@ function createInstrumentedD1(
             return wrapStatement(bound, values.length);
           };
         }
-        if (prop === 'first' || prop === 'all' || prop === 'run' || prop === 'raw') {
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
           return (...args: unknown[]) => {
             recordParams(boundParams);
             stats.roundTrips += 1;
@@ -76,7 +88,9 @@ function createInstrumentedD1(
         return (query: string) => wrapStatement(target.prepare(query), 0);
       }
       if (prop === 'batch') {
-        return <T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> => {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
           stats.roundTrips += 1;
           stats.batchCalls += 1;
           stats.statementsExecuted += statements.length;
@@ -98,7 +112,10 @@ function createInstrumentedD1(
 }
 
 async function sha256Hex(input: string): Promise<string> {
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  const buf = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(input),
+  );
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
@@ -133,80 +150,80 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
         .prepare(
           `INSERT OR IGNORE INTO admin_config
            (id, password_hash, is_default_password, resend_api_key, resend_from_email, site_name, failed_attempts, locked_until, updated_at)
-           VALUES (1, 'hash', 1, '', 'onboarding@resend.dev', 'dev社区', 0, NULL, ?)`
+           VALUES (1, 'hash', 1, '', 'onboarding@resend.dev', 'dev社区', 0, NULL, ?)`,
         )
         .bind(now),
       rawDb
         .prepare(
           `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-           VALUES (?, ?, 'TestUserA', 'seedA', ?, ?)`
+           VALUES (?, ?, 'TestUserA', 'seedA', ?, ?)`,
         )
         .bind(userA, `${userA}@example.com`, now, now),
       rawDb
         .prepare(
           `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-           VALUES (?, ?, 'TestUserB', 'seedB', ?, ?)`
+           VALUES (?, ?, 'TestUserB', 'seedB', ?, ?)`,
         )
         .bind(userB, `${userB}@example.com`, now, now),
       rawDb
         .prepare(
           `INSERT INTO user_profiles (user_id, avatar_url, bio, updated_at)
-           VALUES (?, '', 'Bio A', ?)`
+           VALUES (?, '', 'Bio A', ?)`,
         )
         .bind(userA, now),
       rawDb
         .prepare(
           `INSERT INTO user_profiles (user_id, avatar_url, bio, updated_at)
-           VALUES (?, '', 'Bio B', ?)`
+           VALUES (?, '', 'Bio B', ?)`,
         )
         .bind(userB, now),
       rawDb
         .prepare(
           `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
-           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
         )
         .bind(tokenHash, userA, now),
       rawDb
         .prepare(
           `INSERT INTO user_follows (follower_id, following_id, created_at)
-           VALUES (?, ?, ?)`
+           VALUES (?, ?, ?)`,
         )
         .bind(userA, userB, now),
       rawDb
         .prepare(
           `INSERT INTO user_follows (follower_id, following_id, created_at)
-           VALUES (?, ?, ?)`
+           VALUES (?, ?, ?)`,
         )
         .bind(userB, userA, now),
       rawDb
         .prepare(
           `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-           VALUES (?, ?, 'Post with 150 comments @TestUserB', '', '["scale"]', 1, 150, ?, ?)`
+           VALUES (?, ?, 'Post with 150 comments @TestUserB', '', '["scale"]', 1, 150, ?, ?)`,
         )
         .bind(postWith150Comments, userA, now, now),
       rawDb
         .prepare(
           `INSERT INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
-           VALUES (?, ?, 'TestUserB', ?)`
+           VALUES (?, ?, 'TestUserB', ?)`,
         )
         .bind(postWith150Comments, userB, now),
       rawDb
         .prepare(
           `INSERT INTO post_likes (post_id, user_id, created_at)
-           VALUES (?, ?, ?)`
+           VALUES (?, ?, ?)`,
         )
         .bind(postWith150Comments, userA, now),
       rawDb
         .prepare(
           `INSERT INTO post_bookmarks (post_id, user_id, created_at)
-           VALUES (?, ?, ?)`
+           VALUES (?, ?, ?)`,
         )
         .bind(postWith150Comments, userA, now),
       rawDb
         .prepare(
           `INSERT INTO feedback_tickets
            (id, post_id, author_id, official_user_id, feedback_queue_id, content, status, status_note, last_reply_comment_id, updated_by_admin, created_at, updated_at)
-           VALUES (?, ?, ?, 'official_feedback', 'fb_150', 'Scale test ticket', 'in_progress', 'Working', NULL, 1, ?, ?)`
+           VALUES (?, ?, ?, 'official_feedback', 'fb_150', 'Scale test ticket', 'in_progress', 'Working', NULL, 1, ?, ?)`,
         )
         .bind(ticketFor150, postWith150Comments, userA, now, now),
     ]);
@@ -223,16 +240,28 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
         rawDb
           .prepare(
             `INSERT INTO comments (id, post_id, author_id, content, created_at)
-             VALUES (?, ?, ?, ?, ?)`
+             VALUES (?, ?, ?, ?, ?)`,
           )
-          .bind(cid, postWith150Comments, i % 2 === 0 ? userA : userB, `Comment #${i}`, ts),
+          .bind(
+            cid,
+            postWith150Comments,
+            i % 2 === 0 ? userA : userB,
+            `Comment #${i}`,
+            ts,
+          ),
         rawDb
           .prepare(
             `INSERT INTO comment_ticket_events
              (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-             VALUES (?, ?, ?, ?, 'pending', 'confirmed', 'admin', ?)`
+             VALUES (?, ?, ?, ?, 'pending', 'confirmed', 'admin', ?)`,
           )
-          .bind(`${prefix}_evt_${i}`, cid, ticketFor150, postWith150Comments, ts)
+          .bind(
+            `${prefix}_evt_${i}`,
+            cid,
+            ticketFor150,
+            postWith150Comments,
+            ts,
+          ),
       );
     }
     // Add one reply on the first comment
@@ -240,9 +269,15 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
       rawDb
         .prepare(
           `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
-           VALUES (?, ?, ?, ?, ?, 'First reply', '2026-02-01T02:00:00.000Z')`
+           VALUES (?, ?, ?, ?, ?, 'First reply', '2026-02-01T02:00:00.000Z')`,
         )
-        .bind(`${prefix}_reply_1`, commentIds150[0], postWith150Comments, userA, userB)
+        .bind(
+          `${prefix}_reply_1`,
+          commentIds150[0],
+          postWith150Comments,
+          userA,
+          userB,
+        ),
     );
     await rawDb.batch(commentBatch);
 
@@ -255,22 +290,22 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
         rawDb
           .prepare(
             `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-             VALUES (?, ?, ?, '', '[]', 0, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`
+             VALUES (?, ?, ?, '', '[]', 0, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
           )
           .bind(pid, userB, `Bulk post ${i}`),
         rawDb
           .prepare(
             `INSERT INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
-             VALUES (?, ?, 'TestUserA', '2025-01-01T00:00:00.000Z')`
+             VALUES (?, ?, 'TestUserA', '2025-01-01T00:00:00.000Z')`,
           )
           .bind(pid, userA),
         rawDb
           .prepare(
             `INSERT INTO feedback_tickets
              (id, post_id, author_id, official_user_id, feedback_queue_id, content, status, status_note, last_reply_comment_id, updated_by_admin, created_at, updated_at)
-             VALUES (?, ?, ?, 'official_feedback', '', 'Bulk', 'pending', '', NULL, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`
+             VALUES (?, ?, ?, 'official_feedback', '', 'Bulk', 'pending', '', NULL, 0, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')`,
           )
-          .bind(`${prefix}_bulk_tkt_${i}`, pid, userB)
+          .bind(`${prefix}_bulk_tkt_${i}`, pid, userB),
       );
     }
     await rawDb.batch(bulkBatch);
@@ -282,35 +317,54 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
 
   it('GET /api/posts executes <= 2 round-trips (anon) and <= 3 (auth) and validates params', async () => {
     const anonStats = createStats();
-    const anonRes = await app.fetch(new Request('http://127.0.0.1/api/posts?limit=10&offset=0'), {
-      DB: createInstrumentedD1(rawDb, anonStats),
-    } as never);
+    const anonRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?limit=10&offset=0'),
+      {
+        DB: createInstrumentedD1(rawDb, anonStats),
+      } as never,
+    );
     assert.equal(anonRes.status, 200);
-    const anonBody = (await anonRes.json()) as { posts: unknown[]; total: number; siteName: string };
+    const anonBody = (await anonRes.json()) as {
+      posts: unknown[];
+      total: number;
+      siteName: string;
+    };
     assert.ok(Array.isArray(anonBody.posts));
     assert.ok(anonBody.total > 0);
     assert.equal(typeof anonBody.siteName, 'string');
-    assert.ok(anonStats.roundTrips <= 2, `Expected <= 2 anon round-trips, got ${anonStats.roundTrips}`);
+    assert.ok(
+      anonStats.roundTrips <= 2,
+      `Expected <= 2 anon round-trips, got ${anonStats.roundTrips}`,
+    );
 
     const authStats = createStats();
     const authRes = await app.fetch(
-      new Request('http://127.0.0.1/api/posts?limit=10&offset=0&sort=following', {
-        headers: { cookie },
-      }),
-      { DB: createInstrumentedD1(rawDb, authStats) } as never
+      new Request(
+        'http://127.0.0.1/api/posts?limit=10&offset=0&sort=following',
+        {
+          headers: { cookie },
+        },
+      ),
+      { DB: createInstrumentedD1(rawDb, authStats) } as never,
     );
     assert.equal(authRes.status, 200);
-    assert.ok(authStats.roundTrips <= 3, `Expected <= 3 auth round-trips, got ${authStats.roundTrips}`);
+    assert.ok(
+      authStats.roundTrips <= 3,
+      `Expected <= 3 auth round-trips, got ${authStats.roundTrips}`,
+    );
 
     const unauthFollowing = await app.fetch(
       new Request('http://127.0.0.1/api/posts?sort=following'),
-      { DB: rawDb } as never
+      { DB: rawDb } as never,
     );
     assert.equal(unauthFollowing.status, 401);
 
-    const invalidLimit = await app.fetch(new Request('http://127.0.0.1/api/posts?limit=999'), {
-      DB: rawDb,
-    } as never);
+    const invalidLimit = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?limit=999'),
+      {
+        DB: rawDb,
+      } as never,
+    );
     assert.equal(invalidLimit.status, 400);
   });
 
@@ -319,17 +373,25 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     const anonStats = createStats();
     const anonRes = await app.fetch(
       new Request(`http://127.0.0.1/api/posts/${postWith150Comments}`),
-      { DB: createInstrumentedD1(rawDb, anonStats, 100) } as never
+      { DB: createInstrumentedD1(rawDb, anonStats, 100) } as never,
     );
     assert.equal(anonRes.status, 200);
-    assert.equal(anonStats.roundTrips, 1, `Expected 1 anon round-trip, got ${anonStats.roundTrips}`);
+    assert.equal(
+      anonStats.roundTrips,
+      1,
+      `Expected 1 anon round-trip, got ${anonStats.roundTrips}`,
+    );
     assert.ok(
       anonStats.maxParamsPerStatement <= 50,
-      `Expected <= 50 params per statement, got ${anonStats.maxParamsPerStatement}`
+      `Expected <= 50 params per statement, got ${anonStats.maxParamsPerStatement}`,
     );
 
     const body = (await anonRes.json()) as {
-      post: { id: string; feedbackTicket: { id: string; status: string } | null; mentions: unknown[] };
+      post: {
+        id: string;
+        feedbackTicket: { id: string; status: string } | null;
+        mentions: unknown[];
+      };
       comments: Array<{
         id: string;
         ticketEvent: {
@@ -365,10 +427,14 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
       new Request(`http://127.0.0.1/api/posts/${postWith150Comments}`, {
         headers: { cookie },
       }),
-      { DB: createInstrumentedD1(rawDb, authStats, 100) } as never
+      { DB: createInstrumentedD1(rawDb, authStats, 100) } as never,
     );
     assert.equal(authRes.status, 200);
-    assert.equal(authStats.roundTrips, 2, `Expected 2 auth round-trips, got ${authStats.roundTrips}`);
+    assert.equal(
+      authStats.roundTrips,
+      2,
+      `Expected 2 auth round-trips, got ${authStats.roundTrips}`,
+    );
     const authBody = (await authRes.json()) as {
       post: { likedByMe: boolean; bookmarkedByMe: boolean };
     };
@@ -377,25 +443,31 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
 
     // Comment pagination bounds
     const pagedRes = await app.fetch(
-      new Request(`http://127.0.0.1/api/posts/${postWith150Comments}?commentLimit=20&commentOffset=10`),
-      { DB: rawDb } as never
+      new Request(
+        `http://127.0.0.1/api/posts/${postWith150Comments}?commentLimit=20&commentOffset=10`,
+      ),
+      { DB: rawDb } as never,
     );
     assert.equal(pagedRes.status, 200);
-    const pagedBody = (await pagedRes.json()) as { comments: Array<{ id: string }> };
+    const pagedBody = (await pagedRes.json()) as {
+      comments: Array<{ id: string }>;
+    };
     assert.equal(pagedBody.comments.length, 20);
     assert.equal(pagedBody.comments[0].id, commentIds150[10]);
 
     // Invalid comment pagination -> 400
     const badLimit = await app.fetch(
-      new Request(`http://127.0.0.1/api/posts/${postWith150Comments}?commentLimit=0`),
-      { DB: rawDb } as never
+      new Request(
+        `http://127.0.0.1/api/posts/${postWith150Comments}?commentLimit=0`,
+      ),
+      { DB: rawDb } as never,
     );
     assert.equal(badLimit.status, 400);
 
     // Missing post -> 404
     const missingRes = await app.fetch(
       new Request('http://127.0.0.1/api/posts/nonexistent_post_id'),
-      { DB: rawDb } as never
+      { DB: rawDb } as never,
     );
     assert.equal(missingRes.status, 404);
   });
@@ -404,7 +476,7 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     const mentionStats = createStats();
     const mentions = await fetchMentionsForPostIds(
       createInstrumentedD1(rawDb, mentionStats, 50),
-      bulkPostIds
+      bulkPostIds,
     );
     assert.equal(mentions.size, 120);
     assert.ok(mentionStats.maxParamsPerStatement <= 50);
@@ -413,7 +485,7 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     const ticketStats = createStats();
     const tickets = await fetchFeedbackTicketsForPostIds(
       createInstrumentedD1(rawDb, ticketStats, 50),
-      bulkPostIds
+      bulkPostIds,
     );
     assert.equal(tickets.size, 120);
     assert.ok(ticketStats.maxParamsPerStatement <= 50);
@@ -422,7 +494,7 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     const eventStats = createStats();
     const events = await fetchTicketEventsForCommentIds(
       createInstrumentedD1(rawDb, eventStats, 50),
-      commentIds150
+      commentIds150,
     );
     assert.equal(events.size, 150);
     assert.ok(eventStats.maxParamsPerStatement <= 50);
@@ -432,16 +504,19 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
   it('GET /api/users/:id, /follows, and all 5 /activity tabs batch count-and-list reads and preserve status codes', async () => {
     // Profile (anon & auth-self)
     const profileAnonStats = createStats();
-    const profileAnonRes = await app.fetch(new Request(`http://127.0.0.1/api/users/${userA}`), {
-      DB: createInstrumentedD1(rawDb, profileAnonStats),
-    } as never);
+    const profileAnonRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/users/${userA}`),
+      {
+        DB: createInstrumentedD1(rawDb, profileAnonStats),
+      } as never,
+    );
     assert.equal(profileAnonRes.status, 200);
     assert.equal(profileAnonStats.roundTrips, 1);
 
     const profileSelfStats = createStats();
     const profileSelfRes = await app.fetch(
       new Request('http://127.0.0.1/api/users/me', { headers: { cookie } }),
-      { DB: createInstrumentedD1(rawDb, profileSelfStats) } as never
+      { DB: createInstrumentedD1(rawDb, profileSelfStats) } as never,
     );
     assert.equal(profileSelfRes.status, 200);
     assert.equal(profileSelfStats.roundTrips, 2);
@@ -454,7 +529,7 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
 
     const missingUser = await app.fetch(
       new Request('http://127.0.0.1/api/users/nonexistent_user_xyz'),
-      { DB: rawDb } as never
+      { DB: rawDb } as never,
     );
     assert.equal(missingUser.status, 404);
 
@@ -462,11 +537,14 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     const followsStats = createStats();
     const followsRes = await app.fetch(
       new Request(`http://127.0.0.1/api/users/${userA}/follows?type=following`),
-      { DB: createInstrumentedD1(rawDb, followsStats) } as never
+      { DB: createInstrumentedD1(rawDb, followsStats) } as never,
     );
     assert.equal(followsRes.status, 200);
     assert.equal(followsStats.roundTrips, 1);
-    const followsJson = (await followsRes.json()) as { total: number; users: unknown[] };
+    const followsJson = (await followsRes.json()) as {
+      total: number;
+      users: unknown[];
+    };
     assert.equal(followsJson.total, 1);
     assert.equal(followsJson.users.length, 1);
 
@@ -485,14 +563,18 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
         new Request(`http://127.0.0.1/api/users/${userA}/activity?tab=${tab}`, {
           headers: auth ? { cookie } : {},
         }),
-        { DB: createInstrumentedD1(rawDb, stats) } as never
+        { DB: createInstrumentedD1(rawDb, stats) } as never,
       );
       assert.equal(res.status, 200, `Expected 200 for tab=${tab}`);
       assert.ok(
         stats.roundTrips <= maxRoundTrips,
-        `Expected <= ${maxRoundTrips} round-trips for tab=${tab}, got ${stats.roundTrips}`
+        `Expected <= ${maxRoundTrips} round-trips for tab=${tab}, got ${stats.roundTrips}`,
       );
-      const json = (await res.json()) as { tab: string; items: unknown[]; total: number };
+      const json = (await res.json()) as {
+        tab: string;
+        items: unknown[];
+        total: number;
+      };
       assert.equal(json.tab, tab);
       assert.ok(json.total >= 1, `Expected total >= 1 for tab=${tab}`);
       assert.ok(json.items.length >= 1, `Expected items >= 1 for tab=${tab}`);
@@ -501,15 +583,18 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     // Bookmarks auth guards
     const bookmarksAnon = await app.fetch(
       new Request(`http://127.0.0.1/api/users/${userA}/activity?tab=bookmarks`),
-      { DB: rawDb } as never
+      { DB: rawDb } as never,
     );
     assert.equal(bookmarksAnon.status, 401);
 
     const bookmarksForbidden = await app.fetch(
-      new Request(`http://127.0.0.1/api/users/${userB}/activity?tab=bookmarks`, {
-        headers: { cookie },
-      }),
-      { DB: rawDb } as never
+      new Request(
+        `http://127.0.0.1/api/users/${userB}/activity?tab=bookmarks`,
+        {
+          headers: { cookie },
+        },
+      ),
+      { DB: rawDb } as never,
     );
     assert.equal(bookmarksForbidden.status, 403);
   });

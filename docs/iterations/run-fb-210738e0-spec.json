@@ -60,10 +60,7 @@
       "summary": "获取当前登录用户可私信分享的好友与社区用户候选列表（优先排序最近私信联系人与关注关系，支持昵称搜索，排除本人且绝不返回邮箱）",
       "requestSchema": "Query: { q?: string (max 30 chars), limit?: number (integer 1..30, default 15) } | Auth: session cookie required",
       "responseSchema": "200 OK: { recipients: Array<{ id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string, isOfficial: boolean, officialBadge?: string, isFollowing: boolean, isFollower: boolean, isMutualFollow: boolean, hasConversation: boolean }> }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-2",
@@ -72,11 +69,7 @@
       "summary": "将指定帖子通过站内私信分享给 1~10 位好友（支持附言、自动去重接收人、原子累加帖子分享数并实时推送 dm:new 事件）",
       "requestSchema": "Body JSON: { recipientIds: string[] (1..10 unique valid user IDs, cannot include self), note?: string (0..1000 chars after trim) } | Auth: session cookie required",
       "responseSchema": "201 Created: { ok: true, postId: string, sharesCount: number, sentCount: number, messages: Array<{ id: string, conversationKey: string, senderId: string, receiverId: string, content: string, sharedPost: { id: string, unavailable: false, contentPreview: string, imageUrl: string, author: { id: string, nickname: string, avatarSeed: string, avatarUrl: string, isOfficial: boolean, officialBadge?: string }, createdAt: string }, isRead: false, createdAt: string }> }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     },
     {
       "id": "API-3",
@@ -85,10 +78,7 @@
       "summary": "记录帖子分享计数并返回直达链接路径（向后兼容无请求体调用，新增可选分享渠道标识）",
       "requestSchema": "Body JSON (optional): { channel?: 'copy_link' | 'copy_text' | 'external' }",
       "responseSchema": "200 OK: { ok: true, sharesCount: number, sharePath: string, channel: 'copy_link' | 'copy_text' | 'external' }",
-      "errorCodes": [
-        "400",
-        "404"
-      ]
+      "errorCodes": ["400", "404"]
     },
     {
       "id": "API-4",
@@ -97,11 +87,7 @@
       "summary": "获取与指定用户的私信聊天记录（增量扩展每条消息的 sharedPost 字段，支持原帖已删除时的 unavailable 降级态）",
       "requestSchema": "Query: { limit?: number (1..100, default 50), offset?: number (>=0, default 0) } | Auth: session cookie required",
       "responseSchema": "200 OK: { peer: { id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string }, messages: Array<{ id: string, senderId: string, receiverId: string, content: string, sharedPost: null | { id: string, unavailable: boolean, contentPreview: string, imageUrl: string, author: null | { id: string, nickname: string, avatarSeed: string, avatarUrl: string, isOfficial: boolean, officialBadge?: string }, createdAt: string | null }, isRead: boolean, createdAt: string }> }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     },
     {
       "id": "API-5",
@@ -110,9 +96,7 @@
       "summary": "获取当前登录用户的私信会话列表（增量扩展 lastMessage.sharedPostId 以便无附言分享时展示可读摘要）",
       "requestSchema": "Auth: session cookie required",
       "responseSchema": "200 OK: { conversations: Array<{ peer: { id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string }, lastMessage: { id: string, senderId: string, content: string, sharedPostId: string | null, createdAt: string }, unreadCount: number }>, totalUnread: number }",
-      "errorCodes": [
-        "401"
-      ]
+      "errorCodes": ["401"]
     }
   ],
   "tasks": [
@@ -133,9 +117,7 @@
       "title": "实现私信分享好友检索与帖子私信分享服务端接口",
       "module": "server-api",
       "description": "1) 在 src/routes/messages.ts 实现 GET /api/messages/share-recipients（鉴权、排除自己、按最近私信联系人与关注关系优先排序、支持昵称模糊检索且不暴露邮箱），并扩展 GET /api/messages/with/:peerId 与 GET /api/messages/conversations 关联返回 sharedPost 摘要及原帖已删除时的 unavailable 兜底；2) 在 src/routes/posts.ts 实现 POST /api/posts/:id/share-dm（校验登录、帖子存在、1~10 位接收人存在且不含本人、附言上限 1000 字、去重接收人、原子批处理写入私信与分享关联并递增 shares_count、向双方推送含 sharedPost 的实时 dm:new 事件），并向后兼容地增强 POST /api/posts/:id/share 支持可选 channel 参数；3) 同步更新 src/lib/realtime.ts 类型定义。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "已登录用户打开站内私信分享时，可以按优先顺序看到最近联系或已关注的好友列表，并支持按昵称搜索其他社区用户，列表中不会出现自己也不会泄露他人邮箱",
         "用户一次可以选择一位或多位好友（最多十位）发送同一条动态并附加可选留言，发送成功后对应动态的分享次数准确增加",
@@ -150,9 +132,7 @@
       "title": "实现类 X.com 多途径分享菜单与站内私信分享弹窗",
       "module": "client-share",
       "description": "1) 新增 client/src/components/SharePostMenu.tsx，点击帖子分享图标弹出包含“复制链接”、“通过私信发送”、“复制分享文案”、“更多方式分享”的多途径菜单，支持点击外部与 Esc 关闭、深浅色模式及弹窗底部向上展开防裁切；2) 新增 client/src/components/ShareViaDmDialog.tsx，包含原帖摘要预览、好友实时搜索、关系标签、多选芯片（最多 10 人）、可选附言输入框与发送状态反馈；3) 在 PostCard、PostDetailDialog、BookmarksView、ProfileView 与 CommunityPage 全量接入多途径分享与全局 sharesCount 同步，未登录用户点击“通过私信发送”时引导登录并在登录后继续打开分享弹窗。",
-      "dependsOn": [
-        "T-02"
-      ],
+      "dependsOn": ["T-02"],
       "acceptanceCriteria": [
         "用户在动态列表、收藏列表、个人主页或帖子详情页点击任意动态底部的分享按钮后，页面弹出多途径分享菜单，至少提供“复制链接”、“通过私信发送”、“复制分享文案”和“更多方式分享”选项",
         "用户点击“复制链接”或“复制分享文案”后，页面给出复制成功提示且该动态的分享次数立即更新",
@@ -167,10 +147,7 @@
       "title": "升级私信界面支持动态分享卡片渲染、实时送达与点击直达",
       "module": "client-messages",
       "description": "更新 client/src/lib/api.ts、client/src/lib/realtime.ts、client/src/components/MessagesView.tsx 与 client/src/pages/CommunityPage.tsx：1) 会话列表在最新消息为分享动态时展示“[分享了动态]”或“[分享了动态] 附言内容”，避免无附言时空白；2) 聊天窗口渲染结构化动态分享卡片（作者头像/昵称/官方标识、正文摘要、可选配图缩略图与附言），点击卡片直接调用 onOpenPost 打开对应帖子详情弹窗；3) 当原帖被删除时渲染“该动态已被删除或不可查看”的灰态占位卡；4) 接收方停留在私信页时可通过实时通道即时收到分享动态卡片并更新未读数。",
-      "dependsOn": [
-        "T-02",
-        "T-03"
-      ],
+      "dependsOn": ["T-02", "T-03"],
       "acceptanceCriteria": [
         "接收方收到好友通过私信分享的动态后，导航栏与私信会话列表会显示未读提醒，会话预览展示分享动态提示及附言摘要",
         "进入对应私信对话后，聊天记录中以清晰的动态卡片形式展示原作者昵称、动态摘要与配图（如有），并同步显示发送方填写的附言",
@@ -185,10 +162,7 @@
       "title": "回归适配既有分享用例并完成全链路质量验证",
       "module": "verification",
       "description": "更新历史单点分享断言 tests/e2e/run-9b961baa.spec.ts（点击“分享”按钮后点击菜单内的“复制链接”项）以匹配新的多途径分享交互；执行类型检查、前端构建、本地 D1 迁移及全量 Playwright E2E 回归测试，确保无新增前端异常或既有功能退化。",
-      "dependsOn": [
-        "T-03",
-        "T-04"
-      ],
+      "dependsOn": ["T-03", "T-04"],
       "acceptanceCriteria": [
         "用户在动态列表通过分享菜单复制链接后，访客通过该链接仍可直接打开对应动态详情页",
         "社区既有登录、发帖、评论、收藏、关注、普通文本私信、深色模式与多途径私信分享全部正常运行且无异常报错"

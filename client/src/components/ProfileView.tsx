@@ -1,24 +1,36 @@
-import * as React from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  Bookmark,
   Camera,
+  CornerDownRight,
   Edit3,
-  Loader2,
-  MessageSquare,
-  UserPlus,
-  UserCheck,
-  RefreshCw,
   FileText,
   Heart,
+  Loader2,
   MessageCircle,
-  CornerDownRight,
-  ArrowUpRight,
-  ArrowDownLeft,
-  Bookmark,
+  MessageSquare,
+  RefreshCw,
+  UserCheck,
+  UserPlus,
 } from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { ImageCropDialog } from '@/components/ImageCropDialog';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { PostCard } from '@/components/PostCard';
+import { Button } from '@/components/ui/button';
 import {
-  api,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
   ApiError,
+  api,
   type CommentActivityItem,
   type FollowUserItem,
   type PostItem,
@@ -27,18 +39,6 @@ import {
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { Button } from '@/components/ui/button';
-import { OfficialBadge } from '@/components/OfficialBadge';
-import { PostCard } from '@/components/PostCard';
-import { ImageCropDialog } from '@/components/ImageCropDialog';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 type ActivityTab = 'posts' | 'likes' | 'bookmarks' | 'comments' | 'replies';
@@ -54,7 +54,11 @@ interface ProfileViewProps {
   onOpenUserProfile: (userId: string) => void;
   onStartMessage: (peerId: string) => void;
   onShareViaDm: (post: PostItem) => void;
-  onPostShared?: (postId: string, sharesCount: number, channel?: ShareChannel) => void;
+  onPostShared?: (
+    postId: string,
+    sharesCount: number,
+    channel?: ShareChannel,
+  ) => void;
   onToast?: (message: string) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
 }
@@ -84,13 +88,17 @@ export function ProfileView({
   const [postsItems, setPostsItems] = React.useState<PostItem[]>([]);
   const [likesItems, setLikesItems] = React.useState<PostItem[]>([]);
   const [bookmarksItems, setBookmarksItems] = React.useState<PostItem[]>([]);
-  const [commentsItems, setCommentsItems] = React.useState<CommentActivityItem[]>([]);
-  const [repliesItems, setRepliesItems] = React.useState<ReplyActivityItem[]>([]);
+  const [commentsItems, setCommentsItems] = React.useState<
+    CommentActivityItem[]
+  >([]);
+  const [repliesItems, setRepliesItems] = React.useState<ReplyActivityItem[]>(
+    [],
+  );
 
   const [followPending, setFollowPending] = React.useState(false);
-  const [followsModalType, setFollowsModalType] = React.useState<'following' | 'followers' | null>(
-    null
-  );
+  const [followsModalType, setFollowsModalType] = React.useState<
+    'following' | 'followers' | null
+  >(null);
   const [followsList, setFollowsList] = React.useState<FollowUserItem[]>([]);
   const [followsLoading, setFollowsLoading] = React.useState(false);
 
@@ -111,7 +119,9 @@ export function ProfileView({
       const res = await api.getUserProfile(userId);
       setProfile(res.user);
     } catch (err) {
-      setProfileError(err instanceof ApiError ? err.message : '加载个人主页失败');
+      setProfileError(
+        err instanceof ApiError ? err.message : '加载个人主页失败',
+      );
     } finally {
       setLoadingProfile(false);
     }
@@ -125,8 +135,10 @@ export function ProfileView({
         const res = await api.getUserActivity(userId, tab);
         if (tab === 'posts') setPostsItems(res.items as PostItem[]);
         else if (tab === 'likes') setLikesItems(res.items as PostItem[]);
-        else if (tab === 'bookmarks') setBookmarksItems(res.items as PostItem[]);
-        else if (tab === 'comments') setCommentsItems(res.items as CommentActivityItem[]);
+        else if (tab === 'bookmarks')
+          setBookmarksItems(res.items as PostItem[]);
+        else if (tab === 'comments')
+          setCommentsItems(res.items as CommentActivityItem[]);
         else setRepliesItems(res.items as ReplyActivityItem[]);
       } catch (err) {
         setTabError(err instanceof ApiError ? err.message : '加载动态记录失败');
@@ -134,15 +146,17 @@ export function ProfileView({
         setTabLoading(false);
       }
     },
-    [userId]
+    [userId],
   );
 
   React.useEffect(() => {
+    void refreshKey;
     setActiveTab('posts');
     loadProfile();
   }, [loadProfile, refreshKey]);
 
   React.useEffect(() => {
+    void refreshKey;
     loadActivity(activeTab);
   }, [activeTab, loadActivity, refreshKey]);
 
@@ -162,7 +176,7 @@ export function ProfileView({
               isFollowing: res.following,
               followersCount: res.followersCount,
             }
-          : prev
+          : prev,
       );
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -202,7 +216,9 @@ export function ProfileView({
     try {
       const uploaded = await api.uploadImage(croppedFile);
       const updated = await api.updateProfile({ avatarUrl: uploaded.url });
-      setProfile((prev) => (prev ? { ...prev, avatarUrl: updated.user.avatarUrl ?? '' } : prev));
+      setProfile((prev) =>
+        prev ? { ...prev, avatarUrl: updated.user.avatarUrl ?? '' } : prev,
+      );
       onCurrentUserUpdated(updated.user);
     } catch (err) {
       setProfileError(err instanceof ApiError ? err.message : '头像更新失败');
@@ -221,7 +237,9 @@ export function ProfileView({
       const res = await api.toggleLike(postId);
       const updateList = (list: PostItem[]) =>
         list.map((p) =>
-          p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
+          p.id === postId
+            ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
+            : p,
         );
       setPostsItems(updateList);
       setLikesItems(updateList);
@@ -233,7 +251,10 @@ export function ProfileView({
     }
   };
 
-  const handleTogglePostBookmark = async (postId: string, e: React.MouseEvent) => {
+  const handleTogglePostBookmark = async (
+    postId: string,
+    e: React.MouseEvent,
+  ) => {
     e.stopPropagation();
     if (!currentUser) {
       onRequireAuth();
@@ -244,8 +265,12 @@ export function ProfileView({
       const updateList = (list: PostItem[]) =>
         list.map((p) =>
           p.id === postId
-            ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
-            : p
+            ? {
+                ...p,
+                bookmarkedByMe: res.bookmarked,
+                bookmarksCount: res.bookmarksCount,
+              }
+            : p,
         );
       setPostsItems(updateList);
       setLikesItems(updateList);
@@ -260,10 +285,10 @@ export function ProfileView({
               ...prev,
               bookmarksCount: Math.max(
                 0,
-                (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1)
+                (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1),
               ),
             }
-          : prev
+          : prev,
       );
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -276,14 +301,20 @@ export function ProfileView({
     if (!shareSync) return;
     const updateList = (list: PostItem[]) =>
       list.map((p) =>
-        p.id === shareSync.postId ? { ...p, sharesCount: shareSync.sharesCount } : p
+        p.id === shareSync.postId
+          ? { ...p, sharesCount: shareSync.sharesCount }
+          : p,
       );
     setPostsItems(updateList);
     setLikesItems(updateList);
     setBookmarksItems(updateList);
   }, [shareSync]);
 
-  const handlePostSharedLocal = (postId: string, sharesCount: number, channel?: ShareChannel) => {
+  const handlePostSharedLocal = (
+    postId: string,
+    sharesCount: number,
+    channel?: ShareChannel,
+  ) => {
     const updateList = (list: PostItem[]) =>
       list.map((p) => (p.id === postId ? { ...p, sharesCount } : p));
     setPostsItems(updateList);
@@ -311,8 +342,15 @@ export function ProfileView({
   if (profileError || !profile) {
     return (
       <div className="flex flex-col items-center justify-center rounded-3xl border border-red-100 bg-white py-16 px-6 text-center shadow-card dark:border-red-900/60 dark:bg-slate-900">
-        <p className="text-sm font-medium text-red-600 dark:text-red-400">{profileError || '用户不存在'}</p>
-        <Button variant="outline" size="sm" onClick={loadProfile} className="mt-4">
+        <p className="text-sm font-medium text-red-600 dark:text-red-400">
+          {profileError || '用户不存在'}
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={loadProfile}
+          className="mt-4"
+        >
           <RefreshCw className="h-3.5 w-3.5" />
           重新加载
         </Button>
@@ -367,7 +405,9 @@ export function ProfileView({
                   )}
                 </div>
                 {profile.isSelf && profile.email && (
-                  <p className="text-xs text-zinc-400 dark:text-slate-500">{profile.email}</p>
+                  <p className="text-xs text-zinc-400 dark:text-slate-500">
+                    {profile.email}
+                  </p>
                 )}
               </div>
             </div>
@@ -433,8 +473,12 @@ export function ProfileView({
 
           <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-zinc-100 pt-4 text-sm dark:border-slate-800">
             <div className="flex items-baseline gap-1.5">
-              <span className="font-bold text-zinc-900 tabular-nums dark:text-slate-100">{profile.postsCount}</span>
-              <span className="text-xs text-zinc-500 dark:text-slate-400">发帖</span>
+              <span className="font-bold text-zinc-900 tabular-nums dark:text-slate-100">
+                {profile.postsCount}
+              </span>
+              <span className="text-xs text-zinc-500 dark:text-slate-400">
+                发帖
+              </span>
             </div>
             <button
               type="button"
@@ -444,7 +488,9 @@ export function ProfileView({
               <span className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
                 {profile.followingCount}
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">关注</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                关注
+              </span>
             </button>
             <button
               type="button"
@@ -454,7 +500,9 @@ export function ProfileView({
               <span className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
                 {profile.followersCount}
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">粉丝</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                粉丝
+              </span>
             </button>
           </div>
         </div>
@@ -468,8 +516,18 @@ export function ProfileView({
       >
         <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-zinc-200/80 bg-white p-1.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           {[
-            { value: 'posts' as const, label: '历史发帖', count: profile.postsCount, icon: FileText },
-            { value: 'likes' as const, label: '点赞', count: profile.likesCount, icon: Heart },
+            {
+              value: 'posts' as const,
+              label: '历史发帖',
+              count: profile.postsCount,
+              icon: FileText,
+            },
+            {
+              value: 'likes' as const,
+              label: '点赞',
+              count: profile.likesCount,
+              icon: Heart,
+            },
             ...(profile.isSelf
               ? [
                   {
@@ -501,7 +559,7 @@ export function ProfileView({
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition',
                   'data-[state=active]:bg-zinc-900 data-[state=active]:text-white data-[state=active]:shadow-sm dark:data-[state=active]:bg-blue-600',
-                  'data-[state=inactive]:text-zinc-600 data-[state=inactive]:hover:bg-zinc-100 dark:data-[state=inactive]:text-slate-400 dark:data-[state=inactive]:hover:bg-slate-800'
+                  'data-[state=inactive]:text-zinc-600 data-[state=inactive]:hover:bg-zinc-100 dark:data-[state=inactive]:text-slate-400 dark:data-[state=inactive]:hover:bg-slate-800',
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -615,13 +673,21 @@ export function ProfileView({
                     <li
                       key={item.id}
                       onClick={() => onOpenPost(item.postId)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenPost(item.postId);
+                        }
+                      }}
                       className="cursor-pointer rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-card dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-blue-800"
                     >
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-400 dark:text-slate-500">
                         <span className="font-medium text-slate-600 truncate dark:text-slate-300">
                           评论了动态：{item.postContentPreview}
                         </span>
-                        <span className="shrink-0">{formatRelativeTime(item.createdAt)}</span>
+                        <span className="shrink-0">
+                          {formatRelativeTime(item.createdAt)}
+                        </span>
                       </div>
                       <p className="mt-2 text-sm text-slate-800 whitespace-pre-wrap dark:text-slate-200">
                         {item.content}
@@ -643,6 +709,12 @@ export function ProfileView({
                     <li
                       key={item.id}
                       onClick={() => onOpenPost(item.postId)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onOpenPost(item.postId);
+                        }
+                      }}
                       className="cursor-pointer rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-card dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-blue-800"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -652,7 +724,7 @@ export function ProfileView({
                               'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
                               item.direction === 'sent'
                                 ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
-                                : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
+                                : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
                             )}
                           >
                             {item.direction === 'sent' ? (
@@ -660,11 +732,15 @@ export function ProfileView({
                             ) : (
                               <ArrowDownLeft className="h-3 w-3" />
                             )}
-                            {item.direction === 'sent' ? '发出回复' : '收到回复'}
+                            {item.direction === 'sent'
+                              ? '发出回复'
+                              : '收到回复'}
                           </span>
                           <span className="truncate text-xs font-medium text-slate-700 dark:text-slate-300">
                             {item.author.nickname}
-                            {item.replyToUser ? ` 回复 @${item.replyToUser.nickname}` : ''}
+                            {item.replyToUser
+                              ? ` 回复 @${item.replyToUser.nickname}`
+                              : ''}
                           </span>
                         </div>
                         <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">
@@ -677,7 +753,9 @@ export function ProfileView({
                       </p>
 
                       <div className="mt-2.5 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-slate-800/70 dark:text-slate-400">
-                        <span className="line-clamp-1">原评论：{item.parentCommentContent}</span>
+                        <span className="line-clamp-1">
+                          原评论：{item.parentCommentContent}
+                        </span>
                         <span className="mt-0.5 block font-medium text-slate-600 truncate dark:text-slate-300">
                           来源动态：{item.postContentPreview}
                         </span>
@@ -692,10 +770,15 @@ export function ProfileView({
       </Tabs.Root>
 
       {/* Following / Followers Modal */}
-      <Dialog open={Boolean(followsModalType)} onOpenChange={(v) => !v && setFollowsModalType(null)}>
+      <Dialog
+        open={Boolean(followsModalType)}
+        onOpenChange={(v) => !v && setFollowsModalType(null)}
+      >
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{followsModalType === 'following' ? '关注列表' : '粉丝列表'}</DialogTitle>
+            <DialogTitle>
+              {followsModalType === 'following' ? '关注列表' : '粉丝列表'}
+            </DialogTitle>
             <DialogDescription>{profile.nickname} 的社交关系</DialogDescription>
           </DialogHeader>
 
@@ -705,7 +788,9 @@ export function ProfileView({
             </div>
           ) : followsList.length === 0 ? (
             <p className="py-10 text-center text-sm text-zinc-400 dark:text-slate-500">
-              {followsModalType === 'following' ? '还没有关注任何人' : '还没有粉丝'}
+              {followsModalType === 'following'
+                ? '还没有关注任何人'
+                : '还没有粉丝'}
             </p>
           ) : (
             <ul className="mt-3 max-h-80 space-y-2.5 overflow-y-auto pr-1">
@@ -715,6 +800,13 @@ export function ProfileView({
                   onClick={() => {
                     setFollowsModalType(null);
                     onOpenUserProfile(u.id);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setFollowsModalType(null);
+                      onOpenUserProfile(u.id);
+                    }
                   }}
                   className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-zinc-100 bg-zinc-50/70 p-3 transition hover:bg-zinc-100/80 dark:border-slate-800 dark:bg-slate-800/60 dark:hover:bg-slate-800"
                 >
@@ -726,7 +818,9 @@ export function ProfileView({
                       size="md"
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-zinc-900 dark:text-slate-100">{u.nickname}</p>
+                      <p className="truncate text-sm font-semibold text-zinc-900 dark:text-slate-100">
+                        {u.nickname}
+                      </p>
                       <p className="truncate text-xs text-zinc-400 dark:text-slate-500">
                         {u.bio || '暂无个人简介'}
                       </p>
