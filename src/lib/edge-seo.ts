@@ -1046,14 +1046,51 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
   return `\n    ${tags.join('\n    ')}\n  `;
 }
 
+const CRAWLER_USER_AGENT_PATTERN =
+  /googlebot|google-inspectiontool|adsbot-google|mediapartners-google|bingbot|bingpreview|msnbot|baiduspider|yandex(?:bot|mobilebot|images|media)?|duckduckbot|bytespider|sogou|360spider|yisouspider|slurp|applebot|petalbot|twitterbot|facebookexternalhit|facebot|linkedinbot|slackbot|discordbot|telegrambot|whatsapp|pinterestbot|redditbot|embedly|quora link preview|skypeuripreview|vkshare|oai-searchbot|gptbot|claudebot|perplexitybot/i;
+
+export function isCrawlerUserAgent(
+  userAgent: string | null | undefined,
+): boolean {
+  if (!userAgent) return false;
+  return CRAWLER_USER_AGENT_PATTERN.test(userAgent);
+}
+
+export function appendVaryHeader(headers: Headers, value: string): void {
+  const existing = headers.get('Vary');
+  if (!existing?.trim()) {
+    headers.set('Vary', value);
+    return;
+  }
+  const tokens = existing
+    .split(',')
+    .map((token) => token.trim())
+    .filter(Boolean);
+  if (tokens.includes('*')) {
+    return;
+  }
+  const lowerValue = value.toLowerCase();
+  if (tokens.some((token) => token.toLowerCase() === lowerValue)) {
+    return;
+  }
+  headers.set('Vary', [...tokens, value].join(', '));
+}
+
+export interface ApplySeoRewriterOptions {
+  injectFallbackHtml?: boolean;
+}
+
 export function applySeoRewriter(
   baseResponse: CfResponse,
   doc: SeoDocument,
   method: string,
+  options?: ApplySeoRewriterOptions,
 ): Response {
+  const injectFallbackHtml = options?.injectFallbackHtml ?? false;
   const headers = new Headers(baseResponse.headers as unknown as HeadersInit);
   headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set('Cache-Control', doc.cacheControl);
+  appendVaryHeader(headers, 'User-Agent');
   headers.delete('Content-Length');
   headers.delete('ETag');
   if (doc.robots) {
@@ -1076,7 +1113,7 @@ export function applySeoRewriter(
     },
   );
 
-  return createHtmlRewriter()
+  let rewriter = createHtmlRewriter()
     .on('title', {
       element(element: CfElement) {
         element.setInnerContent(doc.title);
@@ -1086,15 +1123,19 @@ export function applySeoRewriter(
       element(element: CfElement) {
         element.append(headTagsHtml, { html: true });
       },
-    })
-    .on('#root', {
+    });
+
+  if (injectFallbackHtml) {
+    rewriter = rewriter.on('#root', {
       element(element: CfElement) {
         element.setInnerContent(doc.fallbackHtml, { html: true });
       },
-    })
-    .transform(
-      responseWithStatus as unknown as CfResponse,
-    ) as unknown as Response;
+    });
+  }
+
+  return rewriter.transform(
+    responseWithStatus as unknown as CfResponse,
+  ) as unknown as Response;
 }
 
 async function fetchBaseIndexHtml(
@@ -1142,9 +1183,13 @@ export async function handleEdgeSeoRequest(
     return baseResponse as unknown as Response;
   }
 
+  const injectFallbackHtml = isCrawlerUserAgent(c.req.header('user-agent'));
+
   if (routeMatch.kind === 'private') {
     const privateDoc = buildPrivateSeoDocument(routeMatch.label);
-    return applySeoRewriter(baseResponse, privateDoc, method);
+    return applySeoRewriter(baseResponse, privateDoc, method, {
+      injectFallbackHtml,
+    });
   }
 
   try {
@@ -1166,7 +1211,9 @@ export async function handleEdgeSeoRequest(
         routeMatch.tag,
       );
     }
-    return applySeoRewriter(baseResponse, doc, method);
+    return applySeoRewriter(baseResponse, doc, method, {
+      injectFallbackHtml,
+    });
   } catch (err) {
     console.error(
       'Edge SEO D1 query failed, falling back to raw index.html:',

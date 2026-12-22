@@ -3,6 +3,12 @@ import { type APIRequestContext, expect, test } from '@playwright/test';
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const CRAWLER_UA =
+  'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+const SOCIAL_CRAWLER_UA = 'Twitterbot/1.0';
+
 function makeEmail(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}-${Date.now()}-${rand}@example.com`;
@@ -91,13 +97,18 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     });
     expect(commentRes.status()).toBe(201);
 
-    // 1. Verify home page `/`
-    const homeRes = await request.get('/');
-    expect(homeRes.status()).toBe(200);
-    expect(homeRes.headers()['cache-control']).toContain(
+    // 1. Verify home page `/` for both normal browser and search crawler
+    const homeBrowserRes = await request.get('/', {
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    expect(homeBrowserRes.status()).toBe(200);
+    expect(homeBrowserRes.headers()['cache-control']).toContain(
       'stale-while-revalidate',
     );
-    const homeHtml = await homeRes.text();
+    expect(homeBrowserRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const homeHtml = await homeBrowserRes.text();
     expect(homeHtml).toContain('<title>dev社区</title>');
     expect(homeHtml).toContain('<meta name="description"');
     expect(homeHtml).toContain(
@@ -107,34 +118,79 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(homeHtml).toContain(
       '<meta name="twitter:card" content="summary" />',
     );
-    expect(homeHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
-    expect(homeHtml).toContain(
-      `href="/topics/${encodeURIComponent(chineseTopicTag)}"`,
-    );
+    expect(homeHtml).toContain('<div id="root"></div>');
+    expect(homeHtml).not.toContain('data-edge-seo="home"');
     expect(homeHtml).not.toContain(secretEmail);
     const homeLd = extractJsonLd(homeHtml);
     expect(homeLd['@type']).toBe('WebSite');
 
-    // 2. Verify post detail page `/posts/:id`
-    const postRes = await request.get(`/posts/${encodeURIComponent(postId)}`);
-    expect(postRes.status()).toBe(200);
-    expect(postRes.headers()['cache-control']).toContain(
+    const homeCrawlerRes = await request.get('/', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(homeCrawlerRes.status()).toBe(200);
+    expect(homeCrawlerRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const homeCrawlerHtml = await homeCrawlerRes.text();
+    expect(homeCrawlerHtml).toContain('<title>dev社区</title>');
+    expect(homeCrawlerHtml).toContain('data-edge-seo="home"');
+    expect(homeCrawlerHtml).toContain(
+      `href="/posts/${encodeURIComponent(postId)}"`,
+    );
+    expect(homeCrawlerHtml).toContain(
+      `href="/topics/${encodeURIComponent(chineseTopicTag)}"`,
+    );
+    expect(homeCrawlerHtml).not.toContain(secretEmail);
+    expect(extractJsonLd(homeCrawlerHtml)['@type']).toBe('WebSite');
+
+    // 2. Verify post detail page `/posts/:id` for browser and social/search crawler
+    const postBrowserRes = await request.get(
+      `/posts/${encodeURIComponent(postId)}`,
+      { headers: { 'User-Agent': BROWSER_UA } },
+    );
+    expect(postBrowserRes.status()).toBe(200);
+    expect(postBrowserRes.headers()['cache-control']).toContain(
       'stale-while-revalidate',
     );
-    const postHtml = await postRes.text();
-    expect(postHtml).toContain(
+    expect(postBrowserRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const postBrowserHtml = await postBrowserRes.text();
+    expect(postBrowserHtml).toContain(
       `<title>Workers HTMLRewriter 边缘 SEO 实践分享 - ${authorNickname} | dev社区</title>`,
     );
-    expect(postHtml).toContain(
+    expect(postBrowserHtml).toContain(
       `<link rel="canonical" href="http://127.0.0.1:8787/posts/${encodeURIComponent(postId)}" />`,
     );
-    expect(postHtml).toContain('<meta property="og:type" content="article" />');
-    expect(postHtml).toContain(
+    expect(postBrowserHtml).toContain(
+      '<meta property="og:type" content="article" />',
+    );
+    expect(postBrowserHtml).toContain(
       `<meta property="og:image" content="http://127.0.0.1:8787${imageUrl}" />`,
     );
-    expect(postHtml).toContain(
+    expect(postBrowserHtml).toContain(
       '<meta name="twitter:card" content="summary_large_image" />',
     );
+    expect(postBrowserHtml).toContain('<div id="root"></div>');
+    expect(postBrowserHtml).not.toContain('data-edge-seo="post"');
+    expect(postBrowserHtml).not.toContain(
+      '<script>window.__SEO_XSS__=1</script>',
+    );
+    expect(postBrowserHtml).not.toContain(secretEmail);
+    const postLd = extractJsonLd(postBrowserHtml);
+    expect(postLd['@type']).toBe('DiscussionForumPosting');
+    expect(postLd.headline).toBe('Workers HTMLRewriter 边缘 SEO 实践分享');
+
+    const postCrawlerRes = await request.get(
+      `/posts/${encodeURIComponent(postId)}`,
+      { headers: { 'User-Agent': SOCIAL_CRAWLER_UA } },
+    );
+    expect(postCrawlerRes.status()).toBe(200);
+    expect(postCrawlerRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const postHtml = await postCrawlerRes.text();
+    expect(postHtml).toContain('data-edge-seo="post"');
     expect(postHtml).toContain(commentText);
     expect(postHtml).toContain('#Cloudflare');
     expect(postHtml).toContain(
@@ -142,56 +198,96 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     );
     expect(postHtml).not.toContain('<script>window.__SEO_XSS__=1</script>');
     expect(postHtml).not.toContain(secretEmail);
-    const postLd = extractJsonLd(postHtml);
-    expect(postLd['@type']).toBe('DiscussionForumPosting');
-    expect(postLd.headline).toBe('Workers HTMLRewriter 边缘 SEO 实践分享');
+    expect(extractJsonLd(postHtml)['@type']).toBe('DiscussionForumPosting');
 
     // 3. Verify author profile page `/users/:id`
-    const userRes = await request.get(
+    const userBrowserRes = await request.get(
       `/users/${encodeURIComponent(author.id)}`,
+      { headers: { 'User-Agent': BROWSER_UA } },
     );
-    expect(userRes.status()).toBe(200);
-    expect(userRes.headers()['cache-control']).toContain(
+    expect(userBrowserRes.status()).toBe(200);
+    expect(userBrowserRes.headers()['cache-control']).toContain(
       'stale-while-revalidate',
     );
-    const userHtml = await userRes.text();
-    expect(userHtml).toContain(
+    expect(userBrowserRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const userBrowserHtml = await userBrowserRes.text();
+    expect(userBrowserHtml).toContain(
       `<title>${authorNickname}的主页 - dev社区</title>`,
     );
-    expect(userHtml).toContain(
+    expect(userBrowserHtml).toContain(
       `<link rel="canonical" href="http://127.0.0.1:8787/users/${encodeURIComponent(author.id)}" />`,
     );
-    expect(userHtml).toContain('<meta property="og:type" content="profile" />');
-    expect(userHtml).toContain(
+    expect(userBrowserHtml).toContain(
+      '<meta property="og:type" content="profile" />',
+    );
+    expect(userBrowserHtml).toContain(
       `<meta property="og:image" content="http://127.0.0.1:8787${imageUrl}" />`,
     );
+    expect(userBrowserHtml).toContain('<div id="root"></div>');
+    expect(userBrowserHtml).not.toContain('data-edge-seo="user"');
+    expect(userBrowserHtml).not.toContain(secretEmail);
+    const userLd = extractJsonLd(userBrowserHtml);
+    expect(userLd['@type']).toBe('ProfilePage');
+
+    const userCrawlerRes = await request.get(
+      `/users/${encodeURIComponent(author.id)}`,
+      { headers: { 'User-Agent': CRAWLER_UA } },
+    );
+    expect(userCrawlerRes.status()).toBe(200);
+    expect(userCrawlerRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const userHtml = await userCrawlerRes.text();
+    expect(userHtml).toContain('data-edge-seo="user"');
     expect(userHtml).toContain(bioText);
     expect(userHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
     expect(userHtml).toContain(
       `<a href="/topics/${encodeURIComponent(chineseTopicTag)}">#${chineseTopicTag}</a>`,
     );
     expect(userHtml).not.toContain(secretEmail);
-    const userLd = extractJsonLd(userHtml);
-    expect(userLd['@type']).toBe('ProfilePage');
 
     // 3b. Verify topic page `/topics/:tag` (Chinese tag) edge SEO & sitemap inclusion
     const encodedTopicTag = encodeURIComponent(chineseTopicTag);
-    const topicRes = await request.get(`/topics/${encodedTopicTag}`);
-    expect(topicRes.status()).toBe(200);
-    expect(topicRes.headers()['cache-control']).toContain(
+    const topicBrowserRes = await request.get(`/topics/${encodedTopicTag}`, {
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    expect(topicBrowserRes.status()).toBe(200);
+    expect(topicBrowserRes.headers()['cache-control']).toContain(
       'stale-while-revalidate',
     );
-    const topicHtml = await topicRes.text();
-    expect(topicHtml).toContain(`<title>#${chineseTopicTag} - dev社区</title>`);
-    expect(topicHtml).toContain(
+    expect(topicBrowserRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const topicBrowserHtml = await topicBrowserRes.text();
+    expect(topicBrowserHtml).toContain(
+      `<title>#${chineseTopicTag} - dev社区</title>`,
+    );
+    expect(topicBrowserHtml).toContain(
       `<link rel="canonical" href="http://127.0.0.1:8787/topics/${encodedTopicTag}" />`,
     );
-    expect(topicHtml).toContain(
+    expect(topicBrowserHtml).toContain(
       '<meta property="og:type" content="website" />',
     );
-    expect(topicHtml).toContain(
+    expect(topicBrowserHtml).toContain(
       '<meta name="twitter:card" content="summary" />',
     );
+    expect(topicBrowserHtml).toContain('<div id="root"></div>');
+    expect(topicBrowserHtml).not.toContain('data-edge-seo="topic"');
+    expect(topicBrowserHtml).not.toContain(secretEmail);
+    const topicLd = extractJsonLd(topicBrowserHtml);
+    expect(topicLd['@type']).toBe('CollectionPage');
+    expect(topicLd.name).toBe(`#${chineseTopicTag}`);
+
+    const topicCrawlerRes = await request.get(`/topics/${encodedTopicTag}`, {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(topicCrawlerRes.status()).toBe(200);
+    expect(topicCrawlerRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const topicHtml = await topicCrawlerRes.text();
     expect(topicHtml).toContain('data-edge-seo="topic"');
     expect(topicHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
     expect(topicHtml).toContain(
@@ -199,9 +295,6 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     );
     expect(topicHtml).not.toContain('<script>window.__SEO_XSS__=1</script>');
     expect(topicHtml).not.toContain(secretEmail);
-    const topicLd = extractJsonLd(topicHtml);
-    expect(topicLd['@type']).toBe('CollectionPage');
-    expect(topicLd.name).toBe(`#${chineseTopicTag}`);
 
     // Verify /sitemap.xml includes the topic URL
     const sitemapRes = await request.get('/sitemap.xml');
@@ -211,24 +304,46 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       `<loc>http://127.0.0.1:8787/topics/${encodedTopicTag}</loc>`,
     );
 
-    // 4. Verify real HTTP 404 + noindex for non-existent post, user, and topic
+    // 4. Verify real HTTP 404 + noindex + Vary for non-existent post, user, and topic
     for (const missingPath of [
       '/posts/non-existent-id-404',
       '/users/non-existent-id-404',
       '/topics/non-existent-topic-404',
     ]) {
-      const notFoundRes = await request.get(missingPath);
-      expect(notFoundRes.status()).toBe(404);
-      expect(notFoundRes.headers()['x-robots-tag']).toContain('noindex');
-      expect(notFoundRes.headers()['cache-control']).toContain('no-store');
-      const notFoundHtml = await notFoundRes.text();
+      const notFoundBrowserRes = await request.get(missingPath, {
+        headers: { 'User-Agent': BROWSER_UA },
+      });
+      expect(notFoundBrowserRes.status()).toBe(404);
+      expect(notFoundBrowserRes.headers()['x-robots-tag']).toContain('noindex');
+      expect(notFoundBrowserRes.headers()['cache-control']).toContain(
+        'no-store',
+      );
+      expect(notFoundBrowserRes.headers().vary?.toLowerCase()).toContain(
+        'user-agent',
+      );
+      const notFoundBrowserHtml = await notFoundBrowserRes.text();
+      expect(notFoundBrowserHtml).toContain(
+        '<meta name="robots" content="noindex, nofollow" />',
+      );
+      expect(notFoundBrowserHtml).toContain('<div id="root"></div>');
+      expect(notFoundBrowserHtml).not.toContain('data-edge-seo="not-found"');
+
+      const notFoundCrawlerRes = await request.get(missingPath, {
+        headers: { 'User-Agent': CRAWLER_UA },
+      });
+      expect(notFoundCrawlerRes.status()).toBe(404);
+      expect(notFoundCrawlerRes.headers()['x-robots-tag']).toContain('noindex');
+      expect(notFoundCrawlerRes.headers().vary?.toLowerCase()).toContain(
+        'user-agent',
+      );
+      const notFoundHtml = await notFoundCrawlerRes.text();
       expect(notFoundHtml).toContain(
         '<meta name="robots" content="noindex, nofollow" />',
       );
       expect(notFoundHtml).toContain('data-edge-seo="not-found"');
     }
 
-    // 5. Verify private/admin routes get noindex and no-store
+    // 5. Verify private/admin routes get noindex, no-store, Vary, and no #root fallback for browsers
     for (const privatePath of [
       '/admin',
       '/bookmarks',
@@ -236,14 +351,19 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       '/messages',
       '/profile',
     ]) {
-      const privRes = await request.get(privatePath);
+      const privRes = await request.get(privatePath, {
+        headers: { 'User-Agent': BROWSER_UA },
+      });
       expect(privRes.status()).toBe(200);
       expect(privRes.headers()['x-robots-tag']).toContain('noindex');
       expect(privRes.headers()['cache-control']).toContain('no-store');
+      expect(privRes.headers().vary?.toLowerCase()).toContain('user-agent');
       const privHtml = await privRes.text();
       expect(privHtml).toContain(
         '<meta name="robots" content="noindex, nofollow" />',
       );
+      expect(privHtml).toContain('<div id="root"></div>');
+      expect(privHtml).not.toContain('data-edge-seo="private"');
       expect(privHtml).not.toContain(secretEmail);
     }
 
@@ -372,9 +492,12 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       expect(commentRes.status()).toBe(201);
     }
 
-    // 1. Page 1 latest `/` should include newest post (idx_14) and rel="next" to /?page=2
-    const page1Res = await request.get('/');
+    // 1. Page 1 latest `/` should include newest post (idx_14) and rel="next" to /?page=2 for crawler
+    const page1Res = await request.get('/', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
     expect(page1Res.status()).toBe(200);
+    expect(page1Res.headers().vary?.toLowerCase()).toContain('user-agent');
     const page1Html = await page1Res.text();
     expect(page1Html).toContain(
       '<link rel="canonical" href="http://127.0.0.1:8787/" />',
@@ -388,8 +511,11 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(page1Html).toContain(`边缘分页动态_${suffix}_idx_14`);
 
     // 2. Page 2 latest `/?page=2` should have distinct posts (not idx_14), rel="prev" to `/`
-    const page2Res = await request.get('/?page=2');
+    const page2Res = await request.get('/?page=2', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
     expect(page2Res.status()).toBe(200);
+    expect(page2Res.headers().vary?.toLowerCase()).toContain('user-agent');
     const page2Html = await page2Res.text();
     expect(page2Html).toContain('<title>第 2 页 - dev社区</title>');
     expect(page2Html).toContain(
@@ -401,9 +527,31 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(page2Html).not.toContain(`边缘分页动态_${suffix}_idx_14`);
     expect(page2Html).toContain(`边缘分页动态_${suffix}_idx_02`);
 
-    // 3. Hot sort `/?sort=hot` should surface the liked/commented oldest post on page 1
-    const hotRes = await request.get('/?sort=hot');
+    // Normal browser on `/?page=2` still gets canonical/prev/title and Vary: User-Agent, with empty #root
+    const page2BrowserRes = await request.get('/?page=2', {
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    expect(page2BrowserRes.status()).toBe(200);
+    expect(page2BrowserRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const page2BrowserHtml = await page2BrowserRes.text();
+    expect(page2BrowserHtml).toContain('<title>第 2 页 - dev社区</title>');
+    expect(page2BrowserHtml).toContain(
+      '<link rel="canonical" href="http://127.0.0.1:8787/?page=2" />',
+    );
+    expect(page2BrowserHtml).toContain(
+      '<link rel="prev" href="http://127.0.0.1:8787/" />',
+    );
+    expect(page2BrowserHtml).toContain('<div id="root"></div>');
+    expect(page2BrowserHtml).not.toContain('<nav aria-label="分页导航"');
+
+    // 3. Hot sort `/?sort=hot` should surface the liked/commented oldest post on page 1 for crawler
+    const hotRes = await request.get('/?sort=hot', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
     expect(hotRes.status()).toBe(200);
+    expect(hotRes.headers().vary?.toLowerCase()).toContain('user-agent');
     const hotHtml = await hotRes.text();
     expect(hotHtml).toContain('<title>最热动态 - dev社区</title>');
     expect(hotHtml).toContain(
@@ -417,10 +565,13 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     );
     expect(hotHtml).toContain(`边缘分页动态_${suffix}_idx_01`);
 
-    // 4. Out-of-range page `/?page=999` returns noindex, follow and empty post list
-    const outOfRangeRes = await request.get('/?page=999');
+    // 4. Out-of-range page `/?page=999` returns noindex, follow and empty post list for crawler
+    const outOfRangeRes = await request.get('/?page=999', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
     expect(outOfRangeRes.status()).toBe(200);
     expect(outOfRangeRes.headers()['x-robots-tag']).toBe('noindex, follow');
+    expect(outOfRangeRes.headers().vary?.toLowerCase()).toContain('user-agent');
     const outOfRangeHtml = await outOfRangeRes.text();
     expect(outOfRangeHtml).toContain(
       '<meta name="robots" content="noindex, follow" />',
@@ -428,5 +579,23 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(outOfRangeHtml).toContain('<title>第 999 页 - dev社区</title>');
     expect(outOfRangeHtml).toContain('当前页码超出范围');
     expect(outOfRangeHtml).toContain('<a href="/">返回首页</a>');
+
+    // Normal browser on `/?page=999` also gets noindex, follow and Vary: User-Agent, with empty #root
+    const outOfRangeBrowserRes = await request.get('/?page=999', {
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    expect(outOfRangeBrowserRes.status()).toBe(200);
+    expect(outOfRangeBrowserRes.headers()['x-robots-tag']).toBe(
+      'noindex, follow',
+    );
+    expect(outOfRangeBrowserRes.headers().vary?.toLowerCase()).toContain(
+      'user-agent',
+    );
+    const outOfRangeBrowserHtml = await outOfRangeBrowserRes.text();
+    expect(outOfRangeBrowserHtml).toContain(
+      '<meta name="robots" content="noindex, follow" />',
+    );
+    expect(outOfRangeBrowserHtml).toContain('<div id="root"></div>');
+    expect(outOfRangeBrowserHtml).not.toContain('当前页码超出范围');
   });
 });
