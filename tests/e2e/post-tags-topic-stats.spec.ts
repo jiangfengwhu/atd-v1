@@ -161,8 +161,8 @@ test.describe
           db.exec(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
         }
 
-        // Re-running migration 0010 must be idempotent
-        const tagMigration = migrationFiles.find((f) => f.startsWith('0010_'));
+        // Re-running migration 0011 must be idempotent
+        const tagMigration = migrationFiles.find((f) => f.startsWith('0011_'));
         expect(tagMigration).toBeTruthy();
         db.exec(
           fs.readFileSync(path.join(MIGRATIONS_DIR, tagMigration!), 'utf8'),

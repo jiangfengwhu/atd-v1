@@ -3,7 +3,7 @@
  * Repeatable SQLite benchmark and EXPLAIN QUERY PLAN verifier for post_tags + topic_stats.
  *
  * Seeds an isolated SQLite database with 5,000 posts, applies all repo migrations
- * (including 0010_post_tags_and_topic_stats.sql backfill), compares query plans,
+ * (including 0011_post_tags_and_topic_stats.sql backfill), compares query plans,
  * verifies identical outputs, and records before-and-after p50/p95 latencies.
  *
  * Usage:
@@ -84,11 +84,14 @@ function main() {
     .filter((f) => f.endsWith('.sql'))
     .sort();
 
-  const preTagMigrations = migrationFiles.filter((f) => !f.startsWith('0010_'));
-  const tagMigration = migrationFiles.find((f) => f.startsWith('0010_'));
-  if (!tagMigration) {
-    throw new Error('Missing 0010_post_tags_and_topic_stats.sql migration');
+  const tagMigrationIndex = migrationFiles.findIndex((f) =>
+    f.startsWith('0011_'),
+  );
+  if (tagMigrationIndex === -1) {
+    throw new Error('Missing 0011_post_tags_and_topic_stats.sql migration');
   }
+  const preTagMigrations = migrationFiles.slice(0, tagMigrationIndex);
+  const tagMigration = migrationFiles[tagMigrationIndex];
 
   for (const file of preTagMigrations) {
     db.exec(fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
