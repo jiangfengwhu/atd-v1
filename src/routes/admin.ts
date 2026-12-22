@@ -31,6 +31,11 @@ import {
   OFFICIAL_FEEDBACK_USER_ID,
 } from '../lib/official';
 import {
+  buildDeletePostTagsStatements,
+  buildTopicHeatDeltaStatement,
+  TOPIC_HEAT_WEIGHTS,
+} from '../lib/post-tags';
+import {
   isValidFromEmail,
   makeContentPreview,
   maskApiKey,
@@ -393,8 +398,10 @@ adminRoutes.delete('/posts/:id', async (c) => {
     c.env.DB,
     postId,
   );
+  const nowIso = new Date().toISOString();
 
   await c.env.DB.batch([
+    ...buildDeletePostTagsStatements(c.env.DB, postId, nowIso),
     c.env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(
       postId,
     ),
@@ -574,6 +581,12 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
     c.env.DB.prepare(
       'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
     ).bind(ticket.post_id),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      ticket.post_id,
+      TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
   ]);
 
   const statusLabel = getFeedbackTicketStatusLabel(nextStatus);

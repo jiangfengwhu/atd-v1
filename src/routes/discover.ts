@@ -47,22 +47,12 @@ discoverRoutes.get('/topics', async (c) => {
 
   const rows = await c.env.DB.prepare(
     `SELECT
-       je.value AS tag,
-       COUNT(DISTINCT p.id) AS posts_count,
-       SUM(
-         10
-         + COALESCE(p.likes_count, 0) * 3
-         + COALESCE(p.comments_count, 0) * 4
-         + COALESCE(pm.views_count, 0)
-         + COALESCE(pm.bookmarks_count, 0) * 3
-         + COALESCE(pm.shares_count, 0) * 3
-       ) AS heat_score
-     FROM posts p
-     JOIN json_each(p.tags_json) je
-     LEFT JOIN post_metrics pm ON pm.post_id = p.id
-     WHERE je.type = 'text' AND trim(je.value) != ''
-     GROUP BY je.value
-     ORDER BY heat_score DESC, posts_count DESC, je.value ASC
+       tag,
+       posts_count,
+       heat_score
+     FROM topic_stats
+     WHERE posts_count > 0
+     ORDER BY heat_score DESC, posts_count DESC, tag ASC
      LIMIT ?`,
   )
     .bind(limit)
