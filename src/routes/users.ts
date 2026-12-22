@@ -5,10 +5,14 @@ import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
 } from '../lib/notifications';
+import {
+  buildPostSelectQuery,
+  hydratePosts,
+  type PostRow,
+} from '../lib/posts-query';
 import { escapeSqlLike, makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
-import { fetchPostEnrichments, type PostRow, serializePost } from './posts';
 
 const MATCHED_REPLIES_CTE = `WITH matched_replies AS (
   SELECT cr.id
@@ -34,92 +38,36 @@ SELECT COUNT(*) AS cnt
 FROM matched_replies mr
 JOIN comment_replies cr ON cr.id = mr.id
 JOIN comments cm ON cm.id = cr.comment_id`,
-  activityPostsListAuth: `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-        p.likes_count, p.comments_count, p.created_at,
-        COALESCE(pm.views_count, 0) AS views_count,
-        COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-        COALESCE(pm.shares_count, 0) AS shares_count,
-        u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-        COALESCE(up.avatar_url, '') AS author_avatar_url,
-        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-        COALESCE(oa.badge_label, '') AS author_official_badge,
-        CASE WHEN pl.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
-        CASE WHEN pb.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me
- FROM posts p
- JOIN users u ON u.id = p.author_id
- LEFT JOIN user_profiles up ON up.user_id = u.id
- LEFT JOIN official_accounts oa ON oa.user_id = u.id
- LEFT JOIN post_metrics pm ON pm.post_id = p.id
- LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
- LEFT JOIN post_bookmarks pb ON pb.post_id = p.id AND pb.user_id = ?
- WHERE p.author_id = ?
- ORDER BY p.created_at DESC
- LIMIT ? OFFSET ?`,
-  activityPostsListAnon: `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-        p.likes_count, p.comments_count, p.created_at,
-        COALESCE(pm.views_count, 0) AS views_count,
-        COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-        COALESCE(pm.shares_count, 0) AS shares_count,
-        u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-        COALESCE(up.avatar_url, '') AS author_avatar_url,
-        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-        COALESCE(oa.badge_label, '') AS author_official_badge,
-        0 AS liked_by_me,
-        0 AS bookmarked_by_me
- FROM posts p
- JOIN users u ON u.id = p.author_id
- LEFT JOIN user_profiles up ON up.user_id = u.id
- LEFT JOIN official_accounts oa ON oa.user_id = u.id
- LEFT JOIN post_metrics pm ON pm.post_id = p.id
- WHERE p.author_id = ?
- ORDER BY p.created_at DESC
- LIMIT ? OFFSET ?`,
+  activityPostsListAuth: buildPostSelectQuery({
+    includeViewerState: true,
+    whereClause: 'WHERE p.author_id = ?',
+    orderByClause: 'ORDER BY p.created_at DESC',
+    limitClause: 'LIMIT ? OFFSET ?',
+  }),
+  activityPostsListAnon: buildPostSelectQuery({
+    includeViewerState: false,
+    whereClause: 'WHERE p.author_id = ?',
+    orderByClause: 'ORDER BY p.created_at DESC',
+    limitClause: 'LIMIT ? OFFSET ?',
+  }),
   activityLikesCount: `SELECT COUNT(*) AS total
  FROM post_likes pl
  JOIN posts p ON p.id = pl.post_id
  WHERE pl.user_id = ?`,
-  activityLikesListAuth: `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-        p.likes_count, p.comments_count, p.created_at,
-        COALESCE(pm.views_count, 0) AS views_count,
-        COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-        COALESCE(pm.shares_count, 0) AS shares_count,
-        u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-        COALESCE(up.avatar_url, '') AS author_avatar_url,
-        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-        COALESCE(oa.badge_label, '') AS author_official_badge,
-        CASE WHEN pl_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
-        CASE WHEN pb_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me
- FROM post_likes pl
- JOIN posts p ON p.id = pl.post_id
- JOIN users u ON u.id = p.author_id
- LEFT JOIN user_profiles up ON up.user_id = u.id
- LEFT JOIN official_accounts oa ON oa.user_id = u.id
- LEFT JOIN post_metrics pm ON pm.post_id = p.id
- LEFT JOIN post_likes pl_me ON pl_me.post_id = p.id AND pl_me.user_id = ?
- LEFT JOIN post_bookmarks pb_me ON pb_me.post_id = p.id AND pb_me.user_id = ?
- WHERE pl.user_id = ?
- ORDER BY pl.created_at DESC
- LIMIT ? OFFSET ?`,
-  activityLikesListAnon: `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-        p.likes_count, p.comments_count, p.created_at,
-        COALESCE(pm.views_count, 0) AS views_count,
-        COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-        COALESCE(pm.shares_count, 0) AS shares_count,
-        u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-        COALESCE(up.avatar_url, '') AS author_avatar_url,
-        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-        COALESCE(oa.badge_label, '') AS author_official_badge,
-        0 AS liked_by_me,
-        0 AS bookmarked_by_me
- FROM post_likes pl
- JOIN posts p ON p.id = pl.post_id
- JOIN users u ON u.id = p.author_id
- LEFT JOIN user_profiles up ON up.user_id = u.id
- LEFT JOIN official_accounts oa ON oa.user_id = u.id
- LEFT JOIN post_metrics pm ON pm.post_id = p.id
- WHERE pl.user_id = ?
- ORDER BY pl.created_at DESC
- LIMIT ? OFFSET ?`,
+  activityLikesListAuth: buildPostSelectQuery({
+    fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
+    includeViewerState: true,
+    whereClause: 'WHERE pl.user_id = ?',
+    orderByClause: 'ORDER BY pl.created_at DESC',
+    limitClause: 'LIMIT ? OFFSET ?',
+  }),
+  activityLikesListAnon: buildPostSelectQuery({
+    fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
+    includeViewerState: false,
+    whereClause: 'WHERE pl.user_id = ?',
+    orderByClause: 'ORDER BY pl.created_at DESC',
+    limitClause: 'LIMIT ? OFFSET ?',
+  }),
   activityCommentsCount: `SELECT COUNT(*) AS total
  FROM comments cm
  JOIN posts p ON p.id = cm.post_id
@@ -182,6 +130,134 @@ interface MentionCandidateRow {
   official_handle: string;
 }
 
+interface OfficialMentionCandidateRow extends MentionCandidateRow {
+  is_feedback_account: number;
+  match_rank: number;
+  followers_count: number;
+  created_at: string;
+}
+
+export const MENTION_CANDIDATE_QUERIES = {
+  officialAll: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       1 AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       COALESCE(oa.handle, '') AS official_handle,
+       oa.is_feedback_account,
+       0 AS match_rank,
+       u.followers_count,
+       u.created_at
+FROM official_accounts oa
+CROSS JOIN users u ON u.id = oa.user_id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+ORDER BY oa.is_feedback_account DESC, u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+  officialMatch: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       1 AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       COALESCE(oa.handle, '') AS official_handle,
+       oa.is_feedback_account,
+       CASE WHEN (u.nickname_lower >= ? AND u.nickname_lower < ?)
+              OR (LOWER(oa.handle) >= ? AND LOWER(oa.handle) < ?)
+            THEN 0 ELSE 1 END AS match_rank,
+       u.followers_count,
+       u.created_at
+FROM official_accounts oa
+CROSS JOIN users u ON u.id = oa.user_id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE u.nickname_lower LIKE ? ESCAPE '\\'
+   OR LOWER(oa.handle) LIKE ? ESCAPE '\\'
+   OR LOWER(oa.badge_label) LIKE ? ESCAPE '\\'
+   OR LOWER(oa.description) LIKE ? ESCAPE '\\'
+ORDER BY oa.is_feedback_account DESC,
+         match_rank ASC,
+         u.followers_count DESC,
+         u.created_at DESC
+LIMIT ?`,
+  emptyTopUsers: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       0 AS is_official,
+       '' AS official_badge,
+       '' AS official_handle
+FROM users u
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE oa.user_id IS NULL
+ORDER BY u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+  prefixUsers: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       0 AS is_official,
+       '' AS official_badge,
+       '' AS official_handle
+FROM users u
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE u.nickname_lower >= ?
+  AND u.nickname_lower < ?
+  AND oa.user_id IS NULL
+ORDER BY u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+  infixUsers: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       0 AS is_official,
+       '' AS official_badge,
+       '' AS official_handle
+FROM users u
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE oa.user_id IS NULL
+  AND u.nickname_lower LIKE ? ESCAPE '\\'
+  AND (u.nickname_lower < ? OR u.nickname_lower >= ?)
+ORDER BY u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+} as const;
+
+const UNICODE_PREFIX_UPPER_SUFFIX = '\u{10FFFF}';
+
+function demoteSelf(
+  rows: MentionCandidateRow[],
+  viewerId: string,
+): MentionCandidateRow[] {
+  if (!viewerId) return rows;
+  const nonSelf: MentionCandidateRow[] = [];
+  const self: MentionCandidateRow[] = [];
+  for (const row of rows) {
+    if (row.id === viewerId) {
+      self.push(row);
+    } else {
+      nonSelf.push(row);
+    }
+  }
+  return self.length > 0 ? [...nonSelf, ...self] : rows;
+}
+
+function sortOfficialCandidates(
+  rows: OfficialMentionCandidateRow[],
+  viewerId: string,
+): OfficialMentionCandidateRow[] {
+  if (!viewerId || rows.length <= 1) return rows;
+  return [...rows].sort((a, b) => {
+    const fbDiff =
+      Number(b.is_feedback_account ?? 0) - Number(a.is_feedback_account ?? 0);
+    if (fbDiff !== 0) return fbDiff;
+    const rankDiff = Number(a.match_rank ?? 0) - Number(b.match_rank ?? 0);
+    if (rankDiff !== 0) return rankDiff;
+    const selfDiff = (a.id === viewerId ? 1 : 0) - (b.id === viewerId ? 1 : 0);
+    if (selfDiff !== 0) return selfDiff;
+    const followersDiff =
+      Number(b.followers_count ?? 0) - Number(a.followers_count ?? 0);
+    if (followersDiff !== 0) return followersDiff;
+    return b.created_at.localeCompare(a.created_at);
+  });
+}
+
 interface FollowUserRow {
   id: string;
   nickname: string;
@@ -225,8 +301,6 @@ interface ReplyActivityRow {
 export const userRoutes = new Hono<AppEnv>();
 
 userRoutes.get('/mention-candidates', async (c) => {
-  const sessionUser = await getSessionUser(c);
-
   const q = (c.req.query('q') || '').trim().slice(0, 30);
   const limitRaw = c.req.query('limit');
   const limit = limitRaw !== undefined ? Number(limitRaw) : 8;
@@ -235,58 +309,87 @@ userRoutes.get('/mention-candidates', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 20 的整数' }, 400);
   }
 
-  const viewerId = sessionUser?.id ?? '';
-  const whereConditions: string[] = [];
-  const filterParams: (string | number)[] = [];
+  const sessionPromise = getSessionUser(c);
+  const fetchLimit = limit + 1;
 
-  if (q) {
-    const likePattern = `%${escapeSqlLike(q)}%`;
-    whereConditions.push(
-      "(u.nickname LIKE ? ESCAPE '\\' OR COALESCE(oa.handle, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.badge_label, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.description, '') LIKE ? ESCAPE '\\')",
+  let candidates: MentionCandidateRow[];
+
+  if (!q) {
+    const [sessionUser, batchResults] = await Promise.all([
+      sessionPromise,
+      c.env.DB.batch([
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.officialAll).bind(limit),
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.emptyTopUsers).bind(
+          fetchLimit,
+        ),
+      ]),
+    ]);
+
+    const viewerId = sessionUser?.id ?? '';
+    const officialRows = sortOfficialCandidates(
+      (batchResults[0]?.results ?? []) as OfficialMentionCandidateRow[],
+      viewerId,
     );
-    filterParams.push(likePattern, likePattern, likePattern, likePattern);
+    const topUsers = demoteSelf(
+      (batchResults[1]?.results ?? []) as MentionCandidateRow[],
+      viewerId,
+    );
+    candidates = [...officialRows, ...topUsers].slice(0, limit);
+  } else {
+    const qLower = q.toLowerCase();
+    const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
+    const likePattern = `%${escapeSqlLike(qLower)}%`;
+
+    const [sessionUser, batchResults] = await Promise.all([
+      sessionPromise,
+      c.env.DB.batch([
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.officialMatch).bind(
+          qLower,
+          prefixUpper,
+          qLower,
+          prefixUpper,
+          likePattern,
+          likePattern,
+          likePattern,
+          likePattern,
+          limit,
+        ),
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.prefixUsers).bind(
+          qLower,
+          prefixUpper,
+          fetchLimit,
+        ),
+      ]),
+    ]);
+
+    const viewerId = sessionUser?.id ?? '';
+    const officialRows = sortOfficialCandidates(
+      (batchResults[0]?.results ?? []) as OfficialMentionCandidateRow[],
+      viewerId,
+    );
+    const prefixUsers = demoteSelf(
+      (batchResults[1]?.results ?? []) as MentionCandidateRow[],
+      viewerId,
+    );
+
+    candidates = [...officialRows, ...prefixUsers];
+
+    if (candidates.length < limit) {
+      const remaining = limit - candidates.length;
+      const infixRes = await c.env.DB.prepare(
+        MENTION_CANDIDATE_QUERIES.infixUsers,
+      )
+        .bind(likePattern, qLower, prefixUpper, remaining + 1)
+        .all<MentionCandidateRow>();
+      const infixUsers = demoteSelf(infixRes.results ?? [], viewerId);
+      candidates = [...candidates, ...infixUsers];
+    }
+
+    candidates = candidates.slice(0, limit);
   }
 
-  const whereSql =
-    whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
-  const prefixPattern = q ? `${escapeSqlLike(q.toLowerCase())}%` : '';
-
-  const orderSql = q
-    ? `ORDER BY is_official DESC,
-                COALESCE(oa.is_feedback_account, 0) DESC,
-                CASE WHEN LOWER(u.nickname) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(oa.handle, '')) LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END ASC,
-                CASE WHEN ? != '' AND u.id = ? THEN 1 ELSE 0 END ASC,
-                (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
-                u.created_at DESC`
-    : `ORDER BY is_official DESC,
-                COALESCE(oa.is_feedback_account, 0) DESC,
-                CASE WHEN ? != '' AND u.id = ? THEN 1 ELSE 0 END ASC,
-                (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
-                u.created_at DESC`;
-
-  const orderParams = q
-    ? [prefixPattern, prefixPattern, viewerId, viewerId]
-    : [viewerId, viewerId];
-
-  const rows = await c.env.DB.prepare(
-    `SELECT u.id, u.nickname, u.avatar_seed,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio,
-            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-            COALESCE(oa.badge_label, '') AS official_badge,
-            COALESCE(oa.handle, '') AS official_handle
-     FROM users u
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     ${whereSql}
-     ${orderSql}
-     LIMIT ?`,
-  )
-    .bind(...filterParams, ...orderParams, limit)
-    .all<MentionCandidateRow>();
-
   return c.json({
-    users: (rows.results ?? []).map((u) => {
+    users: candidates.map((u) => {
       const isOfficial = Boolean(u.is_official);
       return {
         id: u.id,
@@ -465,6 +568,11 @@ userRoutes.post('/:id/follow', async (c) => {
   let following = false;
   let backgroundAction: 'follow' | 'unfollow' | null = null;
   if (delRes.meta.changes && delRes.meta.changes > 0) {
+    await c.env.DB.prepare(
+      'UPDATE users SET followers_count = MAX(0, followers_count - 1) WHERE id = ?',
+    )
+      .bind(targetId)
+      .run();
     backgroundAction = 'unfollow';
     following = false;
   } else {
@@ -474,6 +582,11 @@ userRoutes.post('/:id/follow', async (c) => {
       .bind(sessionUser.id, targetId, new Date().toISOString())
       .run();
     if (insRes.meta.changes && insRes.meta.changes > 0) {
+      await c.env.DB.prepare(
+        'UPDATE users SET followers_count = followers_count + 1 WHERE id = ?',
+      )
+        .bind(targetId)
+        .run();
       backgroundAction = 'follow';
     }
     following = true;
@@ -655,6 +768,15 @@ userRoutes.get('/:id/activity', async (c) => {
   ).bind(targetId);
 
   if (tab === 'bookmarks') {
+    const bookmarksQuery = buildPostSelectQuery({
+      fromClause: 'FROM post_bookmarks pb JOIN posts p ON p.id = pb.post_id',
+      includeViewerState: true,
+      fixedBookmarkedByMe: true,
+      whereClause: 'WHERE pb.user_id = ?',
+      orderByClause: 'ORDER BY pb.created_at DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    });
+
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
       targetUserStmt,
       c.env.DB.prepare(
@@ -663,29 +785,12 @@ userRoutes.get('/:id/activity', async (c) => {
          JOIN posts p ON p.id = pb.post_id
          WHERE pb.user_id = ?`,
       ).bind(targetId),
-      c.env.DB.prepare(
-        `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-                p.likes_count, p.comments_count, p.created_at,
-                COALESCE(pm.views_count, 0) AS views_count,
-                COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-                COALESCE(pm.shares_count, 0) AS shares_count,
-                u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-                COALESCE(up.avatar_url, '') AS author_avatar_url,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                COALESCE(oa.badge_label, '') AS author_official_badge,
-                CASE WHEN pl.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
-                1 AS bookmarked_by_me
-         FROM post_bookmarks pb
-         JOIN posts p ON p.id = pb.post_id
-         JOIN users u ON u.id = p.author_id
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         LEFT JOIN post_metrics pm ON pm.post_id = p.id
-         LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
-         WHERE pb.user_id = ?
-         ORDER BY pb.created_at DESC
-         LIMIT ? OFFSET ?`,
-      ).bind(sessionUser!.id, targetId, limit, offset),
+      c.env.DB.prepare(bookmarksQuery).bind(
+        sessionUser!.id,
+        targetId,
+        limit,
+        offset,
+      ),
     ]);
 
     if (!targetUserRes.results?.[0]) {
@@ -695,21 +800,11 @@ userRoutes.get('/:id/activity', async (c) => {
     const countRow =
       (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
-    const postIds = postResults.map((r) => r.id);
-    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
-      c.env.DB,
-      postIds,
-    );
+    const items = await hydratePosts(c.env.DB, postResults);
 
     return c.json({
       tab,
-      items: postResults.map((r) =>
-        serializePost(
-          r,
-          mentionsMap.get(r.id) ?? [],
-          ticketsMap.get(r.id) ?? null,
-        ),
-      ),
+      items,
       total: Number(countRow?.total ?? 0),
     });
   }
@@ -744,21 +839,11 @@ userRoutes.get('/:id/activity', async (c) => {
     const countRow =
       (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
-    const postIds = postResults.map((r) => r.id);
-    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
-      c.env.DB,
-      postIds,
-    );
+    const items = await hydratePosts(c.env.DB, postResults);
 
     return c.json({
       tab,
-      items: postResults.map((r) =>
-        serializePost(
-          r,
-          mentionsMap.get(r.id) ?? [],
-          ticketsMap.get(r.id) ?? null,
-        ),
-      ),
+      items,
       total: Number(countRow?.total ?? 0),
     });
   }
@@ -793,21 +878,11 @@ userRoutes.get('/:id/activity', async (c) => {
     const countRow =
       (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
-    const postIds = postResults.map((r) => r.id);
-    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
-      c.env.DB,
-      postIds,
-    );
+    const items = await hydratePosts(c.env.DB, postResults);
 
     return c.json({
       tab,
-      items: postResults.map((r) =>
-        serializePost(
-          r,
-          mentionsMap.get(r.id) ?? [],
-          ticketsMap.get(r.id) ?? null,
-        ),
-      ),
+      items,
       total: Number(countRow?.total ?? 0),
     });
   }

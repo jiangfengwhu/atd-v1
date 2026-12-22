@@ -115,10 +115,9 @@ export function DiscoverCards({
   }, [isTopicsControlled, loadLocalTopics, refreshKey]);
 
   React.useEffect(() => {
-    void currentUser?.id;
     void refreshKey;
     loadUsers();
-  }, [loadUsers, currentUser?.id, refreshKey]);
+  }, [loadUsers, refreshKey]);
 
   const topics = isTopicsControlled ? sharedTopics : localTopics;
   const topicsLoading = isTopicsControlled
@@ -370,6 +369,7 @@ export function DiscoverCards({
 }
 
 interface DiscoverSidebarProps extends DiscoverCardsProps {
+  hidden?: boolean;
   searchInput: string;
   activeQuery: string;
   onSearchInputChange: (value: string) => void;
@@ -378,6 +378,7 @@ interface DiscoverSidebarProps extends DiscoverCardsProps {
 }
 
 export function DiscoverSidebar({
+  hidden = false,
   searchInput,
   activeQuery,
   onSearchInputChange,
@@ -388,7 +389,11 @@ export function DiscoverSidebar({
   return (
     <aside
       aria-label="发现导航"
-      className="hidden lg:block lg:w-[310px] lg:shrink-0 lg:h-full lg:overflow-y-auto py-5 space-y-4"
+      aria-hidden={hidden || undefined}
+      className={cn(
+        'hidden lg:w-[310px] lg:shrink-0 lg:h-full lg:overflow-y-auto py-5 space-y-4',
+        !hidden && 'lg:block',
+      )}
     >
       {/* Top Search Box */}
       <form onSubmit={onSearchSubmit} className="relative">

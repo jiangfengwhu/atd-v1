@@ -13,6 +13,26 @@ export interface ShareSyncState {
   seq: number;
 }
 
+export type PostSyncPatch = Partial<
+  Pick<
+    PostItem,
+    | 'viewsCount'
+    | 'likesCount'
+    | 'likedByMe'
+    | 'bookmarksCount'
+    | 'bookmarkedByMe'
+    | 'commentsCount'
+    | 'sharesCount'
+    | 'feedbackTicket'
+  >
+>;
+
+export interface PostSyncState {
+  postId: string;
+  patch: PostSyncPatch;
+  seq: number;
+}
+
 export interface LikeToggleResult {
   liked: boolean;
   likesCount: number;
@@ -26,11 +46,13 @@ export interface BookmarkToggleResult {
 export interface UsePostActionsOptions {
   currentUser: UserProfile | null;
   shareSync?: ShareSyncState | null;
+  postSync?: PostSyncState | null;
   onRequireAuth?: () => void;
   onUnauthorized?: () => void;
   onLikeToggled?: (postId: string, result: LikeToggleResult) => void;
   onBookmarkToggled?: (postId: string, result: BookmarkToggleResult) => void;
   onShareSynced?: (postId: string, sharesCount: number) => void;
+  onPostSynced?: (postId: string, patch: PostSyncPatch) => void;
   onPostShared?: (
     postId: string,
     sharesCount: number,
@@ -68,12 +90,17 @@ export function usePostActions(
   const optionsRef = React.useRef(options);
   optionsRef.current = options;
 
-  const { shareSync } = options;
+  const { shareSync, postSync } = options;
 
   React.useEffect(() => {
     if (!shareSync) return;
     optionsRef.current.onShareSynced?.(shareSync.postId, shareSync.sharesCount);
   }, [shareSync]);
+
+  React.useEffect(() => {
+    if (!postSync) return;
+    optionsRef.current.onPostSynced?.(postSync.postId, postSync.patch);
+  }, [postSync]);
 
   const handleToggleLike = React.useCallback(
     async (postId: string, e?: React.MouseEvent) => {

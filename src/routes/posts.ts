@@ -1,4 +1,3 @@
-import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { ensureAdminConfig } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
@@ -9,10 +8,10 @@ import {
   type CommentTicketEventRow,
   type FeedbackTicketRow,
   type FeedbackTicketSummary,
-  getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
   mapFeedbackTicketRows,
   mapTicketEventRows,
+  replyAndTransitionFeedbackTicket,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import {
@@ -33,19 +32,20 @@ import {
   getUnreadNotificationRecipientsForPost,
   pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
-import {
-  isOfficialUserId,
-  OFFICIAL_FEEDBACK_BADGE,
-  OFFICIAL_FEEDBACK_HANDLE,
-  OFFICIAL_FEEDBACK_NICKNAME,
-  OFFICIAL_FEEDBACK_USER_ID,
-} from '../lib/official';
+import { getOfficialFeedbackAuthor, isOfficialUserId } from '../lib/official';
 import {
   buildDeletePostTagsStatements,
   buildInsertPostTagsStatements,
   buildTopicHeatDeltaStatement,
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
+import {
+  buildPostSelectQuery,
+  fetchPostEnrichments,
+  hydratePosts,
+  type PostRow,
+  serializePost,
+} from '../lib/posts-query';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import {
   escapeSqlLike,
@@ -60,26 +60,7 @@ import { getSessionUser } from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
 import { tryPushToAutoDevStudio } from './signals';
 
-export interface PostRow {
-  id: string;
-  author_id: string;
-  content: string;
-  image_url: string;
-  tags_json: string;
-  likes_count: number;
-  comments_count: number;
-  views_count?: number | null;
-  bookmarks_count?: number | null;
-  shares_count?: number | null;
-  created_at: string;
-  author_nickname: string;
-  author_avatar_seed: string;
-  author_avatar_url?: string | null;
-  author_is_official?: number | null;
-  author_official_badge?: string | null;
-  liked_by_me?: number;
-  bookmarked_by_me?: number;
-}
+export { fetchPostEnrichments, type PostRow, serializePost };
 
 interface CommentRow {
   id: string;
@@ -110,86 +91,8 @@ interface CommentReplyRow {
   reply_to_nickname: string | null;
 }
 
-function parseTagsJson(raw: string): string[] {
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed)
-      ? parsed.filter((x): x is string => typeof x === 'string')
-      : [];
-  } catch {
-    return [];
-  }
-}
-
-export function serializePost(
-  row: PostRow,
-  mentions: ResolvedMention[] = [],
-  feedbackTicket: FeedbackTicketSummary | null = null,
-) {
-  const isOfficial = Boolean(row.author_is_official);
-  return {
-    id: row.id,
-    content: row.content,
-    imageUrl: row.image_url,
-    tags: parseTagsJson(row.tags_json),
-    mentions,
-    feedbackTicket,
-    likesCount: Number(row.likes_count),
-    commentsCount: Number(row.comments_count),
-    viewsCount: Number(row.views_count ?? 0),
-    bookmarksCount: Number(row.bookmarks_count ?? 0),
-    sharesCount: Number(row.shares_count ?? 0),
-    likedByMe: Boolean(row.liked_by_me),
-    bookmarkedByMe: Boolean(row.bookmarked_by_me),
-    author: {
-      id: row.author_id,
-      nickname: row.author_nickname,
-      avatarSeed: row.author_avatar_seed,
-      avatarUrl: row.author_avatar_url ?? '',
-      isOfficial,
-      ...(isOfficial
-        ? { officialBadge: row.author_official_badge || '官方' }
-        : {}),
-    },
-    createdAt: row.created_at,
-  };
-}
-
 const DEFAULT_POST_DETAIL_COMMENT_LIMIT = 200;
 const MAX_POST_DETAIL_COMMENT_LIMIT = 500;
-
-export async function fetchPostEnrichments(
-  db: D1Database,
-  postIds: string[],
-): Promise<{
-  mentionsMap: Map<string, ResolvedMention[]>;
-  ticketsMap: Map<string, FeedbackTicketSummary>;
-}> {
-  if (postIds.length === 0) {
-    return { mentionsMap: new Map(), ticketsMap: new Map() };
-  }
-
-  const mentionStmts = buildMentionsStatementsForPostIds(db, postIds);
-  const ticketStmts = buildFeedbackTicketsStatementsForPostIds(db, postIds);
-  const batchResults = await db.batch([...mentionStmts, ...ticketStmts]);
-
-  const mentionRows: PostMentionRow[] = [];
-  for (let i = 0; i < mentionStmts.length; i += 1) {
-    const rows = batchResults[i]?.results as PostMentionRow[] | undefined;
-    if (rows) mentionRows.push(...rows);
-  }
-
-  const ticketRows: FeedbackTicketRow[] = [];
-  for (let i = mentionStmts.length; i < batchResults.length; i += 1) {
-    const rows = batchResults[i]?.results as FeedbackTicketRow[] | undefined;
-    if (rows) ticketRows.push(...rows);
-  }
-
-  return {
-    mentionsMap: mapMentionRows(mentionRows),
-    ticketsMap: mapFeedbackTicketRows(ticketRows),
-  };
-}
 
 export const postRoutes = new Hono<AppEnv>();
 
@@ -259,47 +162,13 @@ postRoutes.get('/', async (c) => {
       ? 'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?'
       : `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
 
-  const listQuery = user
-    ? `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-              p.likes_count, p.comments_count, p.created_at,
-              COALESCE(pm.views_count, 0) AS views_count,
-              COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-              COALESCE(pm.shares_count, 0) AS shares_count,
-              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge,
-              CASE WHEN pl.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
-              CASE WHEN pb.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me
-       ${fromPostsSql}
-       JOIN users u ON u.id = p.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       LEFT JOIN post_metrics pm ON pm.post_id = p.id
-       LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
-       LEFT JOIN post_bookmarks pb ON pb.post_id = p.id AND pb.user_id = ?
-       ${whereSql}
-       ${orderSql}
-       LIMIT ? OFFSET ?`
-    : `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-              p.likes_count, p.comments_count, p.created_at,
-              COALESCE(pm.views_count, 0) AS views_count,
-              COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-              COALESCE(pm.shares_count, 0) AS shares_count,
-              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge,
-              0 AS liked_by_me,
-              0 AS bookmarked_by_me
-       ${fromPostsSql}
-       JOIN users u ON u.id = p.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       LEFT JOIN post_metrics pm ON pm.post_id = p.id
-       ${whereSql}
-       ${orderSql}
-       LIMIT ? OFFSET ?`;
+  const listQuery = buildPostSelectQuery({
+    fromClause: fromPostsSql,
+    includeViewerState: Boolean(user),
+    whereClause: whereSql,
+    orderByClause: orderSql,
+    limitClause: 'LIMIT ? OFFSET ?',
+  });
 
   const listBindings = user
     ? [user.id, user.id, ...filterParams, limit, offset]
@@ -320,20 +189,10 @@ postRoutes.get('/', async (c) => {
   const countRow =
     (countRes.results?.[0] as { total: number } | undefined) ?? null;
   const postResults = (listRes.results ?? []) as PostRow[];
-  const postIds = postResults.map((r) => r.id);
-  const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
-    c.env.DB,
-    postIds,
-  );
+  const posts = await hydratePosts(c.env.DB, postResults);
 
   return c.json({
-    posts: postResults.map((row) =>
-      serializePost(
-        row,
-        mentionsMap.get(row.id) ?? [],
-        ticketsMap.get(row.id) ?? null,
-      ),
-    ),
+    posts,
     total: Number(countRow?.total ?? 0),
     siteName,
   });
@@ -401,6 +260,9 @@ postRoutes.post('/', async (c) => {
       nowIso,
       nowIso,
     ),
+    c.env.DB.prepare(
+      'UPDATE users SET posts_count = posts_count + 1 WHERE id = ?',
+    ).bind(user.id),
     ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso),
     ...mentions.map((m) =>
       c.env.DB.prepare(
@@ -572,45 +434,11 @@ postRoutes.get('/:id', async (c) => {
 
   const user = await getSessionUser(c);
 
-  const postQuery = user
-    ? `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-              p.likes_count, p.comments_count, p.created_at,
-              COALESCE(pm.views_count, 0) AS views_count,
-              COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-              COALESCE(pm.shares_count, 0) AS shares_count,
-              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge,
-              CASE WHEN pl.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
-              CASE WHEN pb.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me
-       FROM posts p
-       JOIN users u ON u.id = p.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       LEFT JOIN post_metrics pm ON pm.post_id = p.id
-       LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
-       LEFT JOIN post_bookmarks pb ON pb.post_id = p.id AND pb.user_id = ?
-       WHERE p.id = ?
-       LIMIT 1`
-    : `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-              p.likes_count, p.comments_count, p.created_at,
-              COALESCE(pm.views_count, 0) AS views_count,
-              COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-              COALESCE(pm.shares_count, 0) AS shares_count,
-              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge,
-              0 AS liked_by_me,
-              0 AS bookmarked_by_me
-       FROM posts p
-       JOIN users u ON u.id = p.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       LEFT JOIN post_metrics pm ON pm.post_id = p.id
-       WHERE p.id = ?
-       LIMIT 1`;
+  const postQuery = buildPostSelectQuery({
+    includeViewerState: Boolean(user),
+    whereClause: 'WHERE p.id = ?',
+    limitClause: 'LIMIT 1',
+  });
 
   const postStmt = user
     ? c.env.DB.prepare(postQuery).bind(user.id, user.id, postId)
@@ -830,6 +658,12 @@ postRoutes.delete('/:id', async (c) => {
       postId,
     ),
     c.env.DB.prepare('DELETE FROM comments WHERE post_id = ?').bind(postId),
+    c.env.DB.prepare(
+      `UPDATE users
+       SET posts_count = MAX(0, posts_count - 1)
+       WHERE id = ?
+         AND EXISTS (SELECT 1 FROM posts WHERE id = ?)`,
+    ).bind(existing.author_id, postId),
     c.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
   ]);
 
@@ -1455,14 +1289,7 @@ postRoutes.post('/:id/comments', async (c) => {
   );
 
   const commentAuthor = actAsOfficial
-    ? {
-        id: OFFICIAL_FEEDBACK_USER_ID,
-        nickname: OFFICIAL_FEEDBACK_NICKNAME,
-        avatarSeed: OFFICIAL_FEEDBACK_HANDLE,
-        avatarUrl: '',
-        isOfficial: true,
-        officialBadge: OFFICIAL_FEEDBACK_BADGE,
-      }
+    ? getOfficialFeedbackAuthor()
     : {
         id: user!.id,
         nickname: user!.nickname,
@@ -1471,12 +1298,77 @@ postRoutes.post('/:id/comments', async (c) => {
         isOfficial: await isOfficialUserId(c.env.DB, user!.id),
       };
 
-  const commentId = crypto.randomUUID();
-  const nowIso = new Date().toISOString();
   const mentionTokens = extractMentionTokens(content);
   const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
+  const commentMentionRecipients = mentions.filter(
+    (m) =>
+      m.userId !== commentAuthor.id &&
+      m.userId !== post.author_id &&
+      !m.isOfficial &&
+      !m.isFeedbackAccount,
+  );
 
-  const statements = [
+  if (
+    hasTicketStatusUpdate &&
+    ticketRow &&
+    isValidFeedbackTicketStatus(rawTicketStatus)
+  ) {
+    const transition = await replyAndTransitionFeedbackTicket(c.env, {
+      ticket: ticketRow,
+      postAuthorId: post.author_id,
+      content,
+      toStatus: rawTicketStatus,
+      actorType: 'admin',
+      author: commentAuthor,
+      extraStatements: ({ commentId, nowIso }) =>
+        buildInsertCommentMentionsStatements(
+          c.env.DB,
+          'comment',
+          commentId,
+          postId,
+          mentions,
+          nowIso,
+        ),
+    });
+
+    if (commentMentionRecipients.length > 0) {
+      await Promise.all(
+        commentMentionRecipients.map((m) =>
+          createOrUpdateNotification(c.env, {
+            recipientId: m.userId,
+            actorId: commentAuthor.id,
+            type: 'mention',
+            postId,
+            commentId: transition.commentId,
+            contentPreview: transition.notificationPreview,
+          }),
+        ),
+      );
+    }
+
+    return c.json(
+      {
+        ok: true,
+        comment: {
+          id: transition.commentId,
+          postId,
+          content,
+          mentions,
+          author: transition.author,
+          ticketEvent: transition.ticketEvent,
+          replies: [],
+          createdAt: transition.nowIso,
+        },
+        feedbackTicket: transition.ticket,
+      },
+      201,
+    );
+  }
+
+  const commentId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+
+  await c.env.DB.batch([
     c.env.DB.prepare(
       'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
     ).bind(commentId, postId, commentAuthor.id, content, nowIso),
@@ -1497,81 +1389,7 @@ postRoutes.post('/:id/comments', async (c) => {
       mentions,
       nowIso,
     ),
-  ];
-
-  let ticketEventPayload: {
-    ticketId: string;
-    fromStatus: string;
-    toStatus: string;
-    fromStatusLabel: string;
-    toStatusLabel: string;
-  } | null = null;
-  let updatedTicketPayload: FeedbackTicketSummary | null = null;
-
-  if (
-    hasTicketStatusUpdate &&
-    ticketRow &&
-    isValidFeedbackTicketStatus(rawTicketStatus)
-  ) {
-    const fromStatus = isValidFeedbackTicketStatus(ticketRow.status)
-      ? ticketRow.status
-      : 'pending';
-    const toStatus = rawTicketStatus;
-    const eventId = crypto.randomUUID();
-
-    statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'admin', ?)`,
-      ).bind(
-        eventId,
-        commentId,
-        ticketRow.id,
-        postId,
-        fromStatus,
-        toStatus,
-        nowIso,
-      ),
-      c.env.DB.prepare(
-        `UPDATE feedback_tickets
-         SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
-         WHERE id = ?`,
-      ).bind(toStatus, content, commentId, nowIso, ticketRow.id),
-    );
-
-    ticketEventPayload = {
-      ticketId: ticketRow.id,
-      fromStatus,
-      toStatus,
-      fromStatusLabel: getFeedbackTicketStatusLabel(fromStatus),
-      toStatusLabel: getFeedbackTicketStatusLabel(toStatus),
-    };
-
-    updatedTicketPayload = serializeFeedbackTicket({
-      id: ticketRow.id,
-      post_id: ticketRow.post_id,
-      feedback_queue_id: ticketRow.feedback_queue_id,
-      status: toStatus,
-      status_note: content,
-      updated_by_admin: 1,
-      created_at: ticketRow.created_at,
-      updated_at: nowIso,
-    });
-  }
-
-  await c.env.DB.batch(statements);
-
-  const notifPreview = ticketEventPayload
-    ? `[工单${ticketEventPayload.toStatusLabel}] ${content}`
-    : content;
-
-  const commentMentionRecipients = mentions.filter(
-    (m) =>
-      m.userId !== commentAuthor.id &&
-      m.userId !== post.author_id &&
-      !m.isOfficial &&
-      !m.isFeedbackAccount,
-  );
+  ]);
 
   const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
   if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
@@ -1587,7 +1405,7 @@ postRoutes.post('/:id/comments', async (c) => {
               type: 'comment',
               postId,
               commentId,
-              contentPreview: notifPreview,
+              contentPreview: content,
             }),
           );
         }
@@ -1599,7 +1417,7 @@ postRoutes.post('/:id/comments', async (c) => {
               type: 'mention',
               postId,
               commentId,
-              contentPreview: notifPreview,
+              contentPreview: content,
             }),
           );
         }
@@ -1618,11 +1436,10 @@ postRoutes.post('/:id/comments', async (c) => {
         content,
         mentions,
         author: commentAuthor,
-        ticketEvent: ticketEventPayload,
+        ticketEvent: null,
         replies: [],
         createdAt: nowIso,
       },
-      ...(updatedTicketPayload ? { feedbackTicket: updatedTicketPayload } : {}),
     },
     201,
   );

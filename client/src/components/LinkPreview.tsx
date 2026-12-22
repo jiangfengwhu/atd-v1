@@ -12,16 +12,75 @@ interface LinkPreviewMeta {
   resolved: boolean;
 }
 
+const MAX_CONCURRENT_LINK_PREVIEWS = 4;
+const LINK_PREVIEW_ROOT_MARGIN = '200px 0px';
+
 const clientPreviewCache = new Map<string, LinkPreviewMeta>();
 const inFlightRequests = new Map<string, Promise<LinkPreviewMeta | null>>();
 
-function fetchLinkPreviewMeta(url: string): Promise<LinkPreviewMeta | null> {
-  const cached = clientPreviewCache.get(url);
-  if (cached) return Promise.resolve(cached);
+interface PreviewSubscriber {
+  cancelled: boolean;
+  resolve: (meta: LinkPreviewMeta | null) => void;
+}
 
+interface QueuedPreviewTask {
+  url: string;
+  subscribers: Set<PreviewSubscriber>;
+}
+
+interface PreviewRequestHandle {
+  cancel: () => void;
+  cancelIfQueued: () => boolean;
+}
+
+const pendingQueue: QueuedPreviewTask[] = [];
+const pendingByUrl = new Map<string, QueuedPreviewTask>();
+let activeRequestCount = 0;
+
+const observerListeners = new Map<Element, (isIntersecting: boolean) => void>();
+let sharedObserver: IntersectionObserver | null = null;
+
+function getSharedObserver(): IntersectionObserver | null {
+  if (typeof IntersectionObserver === 'undefined') {
+    return null;
+  }
+  if (!sharedObserver) {
+    sharedObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const listener = observerListeners.get(entry.target);
+          if (listener) {
+            listener(entry.isIntersecting);
+          }
+        }
+      },
+      { rootMargin: LINK_PREVIEW_ROOT_MARGIN },
+    );
+  }
+  return sharedObserver;
+}
+
+function observeLinkPreviewElement(
+  el: Element,
+  listener: (isIntersecting: boolean) => void,
+): boolean {
+  const observer = getSharedObserver();
+  if (!observer) return false;
+  observerListeners.set(el, listener);
+  observer.observe(el);
+  return true;
+}
+
+function unobserveLinkPreviewElement(el: Element): void {
+  observerListeners.delete(el);
+  sharedObserver?.unobserve(el);
+}
+
+function startLinkPreviewFetch(url: string): Promise<LinkPreviewMeta | null> {
   const existing = inFlightRequests.get(url);
   if (existing) return existing;
 
+  activeRequestCount += 1;
   const promise = fetch(`/api/link-preview?url=${encodeURIComponent(url)}`, {
     credentials: 'same-origin',
   })
@@ -52,10 +111,120 @@ function fetchLinkPreviewMeta(url: string): Promise<LinkPreviewMeta | null> {
     .catch(() => null)
     .finally(() => {
       inFlightRequests.delete(url);
+      activeRequestCount = Math.max(0, activeRequestCount - 1);
+      pumpLinkPreviewQueue();
     });
 
   inFlightRequests.set(url, promise);
   return promise;
+}
+
+function pumpLinkPreviewQueue(): void {
+  while (
+    activeRequestCount < MAX_CONCURRENT_LINK_PREVIEWS &&
+    pendingQueue.length > 0
+  ) {
+    const task = pendingQueue.shift();
+    if (!task) break;
+    pendingByUrl.delete(task.url);
+
+    if (task.subscribers.size === 0) continue;
+
+    const cached = clientPreviewCache.get(task.url);
+    if (cached) {
+      for (const subscriber of task.subscribers) {
+        if (!subscriber.cancelled) {
+          subscriber.resolve(cached);
+        }
+      }
+      continue;
+    }
+
+    startLinkPreviewFetch(task.url).then((meta) => {
+      for (const subscriber of task.subscribers) {
+        if (!subscriber.cancelled) {
+          subscriber.resolve(meta);
+        }
+      }
+    });
+  }
+}
+
+function removeSubscriberFromPendingTask(
+  url: string,
+  subscriber: PreviewSubscriber,
+): boolean {
+  const task = pendingByUrl.get(url);
+  if (!task?.subscribers.has(subscriber)) {
+    return false;
+  }
+  task.subscribers.delete(subscriber);
+  if (task.subscribers.size === 0) {
+    pendingByUrl.delete(url);
+    const idx = pendingQueue.indexOf(task);
+    if (idx !== -1) {
+      pendingQueue.splice(idx, 1);
+    }
+  }
+  return true;
+}
+
+function enqueueLinkPreviewMeta(
+  url: string,
+  onSettled: (meta: LinkPreviewMeta | null) => void,
+): PreviewRequestHandle {
+  const cached = clientPreviewCache.get(url);
+  if (cached) {
+    onSettled(cached);
+    return {
+      cancel: () => {},
+      cancelIfQueued: () => false,
+    };
+  }
+
+  const subscriber: PreviewSubscriber = {
+    cancelled: false,
+    resolve: onSettled,
+  };
+
+  const existingInFlight = inFlightRequests.get(url);
+  if (existingInFlight) {
+    existingInFlight.then((meta) => {
+      if (!subscriber.cancelled) {
+        subscriber.resolve(meta);
+      }
+    });
+    return {
+      cancel: () => {
+        subscriber.cancelled = true;
+      },
+      cancelIfQueued: () => false,
+    };
+  }
+
+  let task = pendingByUrl.get(url);
+  if (!task) {
+    task = { url, subscribers: new Set() };
+    pendingByUrl.set(url, task);
+    pendingQueue.push(task);
+  }
+  task.subscribers.add(subscriber);
+
+  pumpLinkPreviewQueue();
+
+  return {
+    cancel: () => {
+      subscriber.cancelled = true;
+      removeSubscriberFromPendingTask(url, subscriber);
+    },
+    cancelIfQueued: () => {
+      const removed = removeSubscriberFromPendingTask(url, subscriber);
+      if (removed) {
+        subscriber.cancelled = true;
+      }
+      return removed;
+    },
+  };
 }
 
 interface LinkPreviewProps {
@@ -69,6 +238,7 @@ export function LinkPreview({
   className,
   compact = false,
 }: LinkPreviewProps) {
+  const anchorRef = React.useRef<HTMLAnchorElement | null>(null);
   const summary = React.useMemo(() => buildUrlPreviewSummary(url), [url]);
   const [remoteMeta, setRemoteMeta] = React.useState<LinkPreviewMeta | null>(
     () => clientPreviewCache.get(url) ?? null,
@@ -86,14 +256,49 @@ export function LinkPreview({
 
     if (summary.isImage) return;
 
-    let cancelled = false;
-    fetchLinkPreviewMeta(url).then((meta) => {
-      if (!cancelled && meta) {
-        setRemoteMeta(meta);
+    let unmounted = false;
+    let hasLoaded = false;
+    let activeHandle: PreviewRequestHandle | null = null;
+    const el = anchorRef.current;
+
+    const triggerLoad = () => {
+      if (unmounted || hasLoaded || activeHandle) return;
+      const handle = enqueueLinkPreviewMeta(url, (meta) => {
+        hasLoaded = true;
+        activeHandle = null;
+        if (el) {
+          unobserveLinkPreviewElement(el);
+        }
+        if (!unmounted && meta) {
+          setRemoteMeta(meta);
+        }
+      });
+      if (!hasLoaded) {
+        activeHandle = handle;
       }
-    });
+    };
+
+    const observed =
+      el !== null &&
+      observeLinkPreviewElement(el, (isIntersecting) => {
+        if (isIntersecting) {
+          triggerLoad();
+        } else if (activeHandle?.cancelIfQueued()) {
+          activeHandle = null;
+        }
+      });
+
+    if (!observed) {
+      triggerLoad();
+    }
+
     return () => {
-      cancelled = true;
+      unmounted = true;
+      activeHandle?.cancel();
+      activeHandle = null;
+      if (el) {
+        unobserveLinkPreviewElement(el);
+      }
     };
   }, [url, summary.isImage]);
 
@@ -116,6 +321,7 @@ export function LinkPreview({
 
   return (
     <a
+      ref={anchorRef}
       href={url}
       target="_blank"
       rel="noopener noreferrer"

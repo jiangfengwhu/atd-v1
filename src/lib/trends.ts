@@ -415,13 +415,14 @@ async function ensureOfficialTrendsAccount(db: D1Database): Promise<void> {
   await db.batch([
     db
       .prepare(
-        `INSERT OR IGNORE INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         OFFICIAL_TRENDS_USER_ID,
         OFFICIAL_TRENDS_EMAIL,
         OFFICIAL_TRENDS_NICKNAME,
+        OFFICIAL_TRENDS_NICKNAME.toLowerCase(),
         OFFICIAL_TRENDS_HANDLE,
         seedTime,
         seedTime,
@@ -1007,6 +1008,11 @@ export async function runTrendsSync(
             itemNowIso,
             itemNowIso,
           ),
+        db
+          .prepare(
+            'UPDATE users SET posts_count = posts_count + 1 WHERE id = ?',
+          )
+          .bind(OFFICIAL_TRENDS_USER_ID),
         ...buildInsertPostTagsStatements(db, postId, draft.tags, itemNowIso),
         db
           .prepare(
