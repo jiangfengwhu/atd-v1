@@ -111,7 +111,7 @@ function serializeSharedPost(row: DmThreadRow): SharedPostSummary | null {
 export const messageRoutes = new Hono<AppEnv>();
 
 messageRoutes.get('/share-recipients', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -206,7 +206,7 @@ messageRoutes.get('/share-recipients', async (c) => {
 });
 
 messageRoutes.get('/conversations', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -310,7 +310,7 @@ messageRoutes.get('/conversations', async (c) => {
 });
 
 messageRoutes.get('/with/:peerId', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -429,7 +429,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
 });
 
 messageRoutes.post('/with/:peerId/read', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -466,7 +466,7 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
 });
 
 messageRoutes.post('/with/:peerId', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再发送私信' }, 401);
   }
