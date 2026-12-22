@@ -7,6 +7,7 @@ import {
   MessageCircle,
   MoreHorizontal,
   Pencil,
+  Repeat2,
   Trash2,
 } from 'lucide-react';
 import * as React from 'react';
@@ -14,6 +15,8 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { QuotedPostCard } from '@/components/QuotedPostCard';
+import { RepostMenu } from '@/components/RepostMenu';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
@@ -37,6 +40,12 @@ interface PostCardProps {
   onEdit?: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
+  onToggleRepost?: (
+    postId: string,
+    currentlyReposted: boolean,
+    e?: React.MouseEvent,
+  ) => void;
+  onQuotePost?: (post: PostItem) => void;
   onShareViaDm?: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -61,6 +70,8 @@ export const PostCard = React.memo(function PostCard({
   onEdit,
   onToggleLike,
   onToggleBookmark,
+  onToggleRepost,
+  onQuotePost,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -162,6 +173,27 @@ export const PostCard = React.memo(function PostCard({
       }}
       className="relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft"
     >
+      {post.repostedBy && (
+        <div
+          data-testid="reposted-by-banner"
+          className="mb-2 flex items-center gap-1.5 pl-1 text-xs font-medium text-ink-muted"
+        >
+          <Repeat2 className="h-3.5 w-3.5 shrink-0 text-success-fg" />
+          <a
+            href={buildUserHref(post.repostedBy.userId)}
+            onClick={(e) => {
+              if (!onOpenAuthor || !post.repostedBy) return;
+              e.stopPropagation();
+              handleClientNavigation(e, () =>
+                onOpenAuthor(post.repostedBy!.userId),
+              );
+            }}
+            className="truncate hover:text-ink-primary hover:underline"
+          >
+            由 {post.repostedBy.nickname} 转发
+          </a>
+        </div>
+      )}
       <div className="flex gap-3">
         {/* Left Avatar Gutter (X.com timeline style) */}
         <a
@@ -371,6 +403,11 @@ export const PostCard = React.memo(function PostCard({
             />
           ) : null}
 
+          {/* Embedded Quoted Post (Single-level) */}
+          {post.quotedPost && (
+            <QuotedPostCard quotedPost={post.quotedPost} onOpenPost={onOpen} />
+          )}
+
           {/* X.com Style Bottom Action Bar */}
           <div className="flex items-center justify-between pt-0.5 text-xs text-ink-muted">
             <button
@@ -385,6 +422,15 @@ export const PostCard = React.memo(function PostCard({
               <MessageCircle className="h-4 w-4" />
               <span className="tabular-nums">{post.commentsCount}</span>
             </button>
+
+            <RepostMenu
+              post={post}
+              placement="down"
+              align="left"
+              triggerVariant="card"
+              onToggleRepost={onToggleRepost}
+              onQuotePost={onQuotePost}
+            />
 
             <button
               type="button"

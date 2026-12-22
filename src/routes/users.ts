@@ -31,6 +31,63 @@ const MATCHED_REPLIES_CTE = `WITH matched_replies AS (
   WHERE cm.author_id = ?
 )`;
 
+const PROFILE_POSTS_EVENTS_CTE = `WITH profile_events AS (
+  SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+  FROM posts p
+  WHERE p.author_id = ?
+  UNION ALL
+  SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+  FROM post_reposts pr
+  JOIN posts p ON p.id = pr.post_id
+  WHERE pr.user_id = ?
+),
+ranked_events AS (
+  SELECT post_id, event_at, repost_user_id,
+         ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+  FROM profile_events
+),
+deduped_events AS (
+  SELECT post_id, event_at, repost_user_id
+  FROM ranked_events
+  WHERE rn = 1
+)`;
+
+const PROFILE_POSTS_WITH_REPOSTS_COUNT = `${PROFILE_POSTS_EVENTS_CTE}
+SELECT COUNT(*) AS total FROM deduped_events`;
+
+const PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT = [
+  'de.repost_user_id AS reposted_by_id,',
+  'ru.nickname AS reposted_by_nickname,',
+  'ru.avatar_seed AS reposted_by_avatar_seed,',
+  "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
+  'CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at',
+].join('\n       ');
+
+const PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN = [
+  'LEFT JOIN users ru ON ru.id = de.repost_user_id',
+  'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+].join('\n');
+
+const PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH = `${PROFILE_POSTS_EVENTS_CTE}
+${buildPostSelectQuery({
+  fromClause: 'FROM deduped_events de JOIN posts p ON p.id = de.post_id',
+  includeViewerState: true,
+  extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
+  extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
+  orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+  limitClause: 'LIMIT ? OFFSET ?',
+})}`;
+
+const PROFILE_POSTS_WITH_REPOSTS_LIST_ANON = `${PROFILE_POSTS_EVENTS_CTE}
+${buildPostSelectQuery({
+  fromClause: 'FROM deduped_events de JOIN posts p ON p.id = de.post_id',
+  includeViewerState: false,
+  extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
+  extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
+  orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+  limitClause: 'LIMIT ? OFFSET ?',
+})}`;
+
 export const PROFILE_ACTIVITY_QUERIES = {
   profileLikesCount: 'SELECT COUNT(*) AS cnt FROM post_likes WHERE user_id = ?',
   profileCommentsCount:
@@ -531,8 +588,15 @@ userRoutes.get('/:id', async (c) => {
        LIMIT 1`,
     ).bind(targetId),
     c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?',
-    ).bind(targetId),
+      `SELECT COUNT(*) AS cnt FROM (
+         SELECT id AS post_id FROM posts WHERE author_id = ?
+         UNION
+         SELECT pr.post_id AS post_id
+         FROM post_reposts pr
+         JOIN posts p ON p.id = pr.post_id
+         WHERE pr.user_id = ?
+       )`,
+    ).bind(targetId, targetId),
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
     ).bind(targetId),
@@ -1151,7 +1215,7 @@ userRoutes.get('/:id/activity', async (c) => {
     const countRow =
       (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
-    const items = await hydratePosts(c.env.DB, postResults);
+    const items = await hydratePosts(c.env.DB, postResults, sessionUser?.id);
 
     return c.json({
       tab,
@@ -1162,14 +1226,16 @@ userRoutes.get('/:id/activity', async (c) => {
 
   if (tab === 'posts') {
     const listStmt = sessionUser
-      ? c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityPostsListAuth).bind(
-          sessionUser.id,
-          sessionUser.id,
+      ? c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH).bind(
           targetId,
+          targetId,
+          sessionUser.id,
+          sessionUser.id,
           limit,
           offset,
         )
-      : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityPostsListAnon).bind(
+      : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_ANON).bind(
+          targetId,
           targetId,
           limit,
           offset,
@@ -1177,9 +1243,10 @@ userRoutes.get('/:id/activity', async (c) => {
 
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
       targetUserStmt,
-      c.env.DB.prepare(
-        'SELECT COUNT(*) AS total FROM posts WHERE author_id = ?',
-      ).bind(targetId),
+      c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_COUNT).bind(
+        targetId,
+        targetId,
+      ),
       listStmt,
     ]);
 
@@ -1190,7 +1257,7 @@ userRoutes.get('/:id/activity', async (c) => {
     const countRow =
       (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
-    const items = await hydratePosts(c.env.DB, postResults);
+    const items = await hydratePosts(c.env.DB, postResults, sessionUser?.id);
 
     return c.json({
       tab,
@@ -1229,7 +1296,7 @@ userRoutes.get('/:id/activity', async (c) => {
     const countRow =
       (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
-    const items = await hydratePosts(c.env.DB, postResults);
+    const items = await hydratePosts(c.env.DB, postResults, sessionUser?.id);
 
     return c.json({
       tab,

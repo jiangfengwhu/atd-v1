@@ -77,6 +77,7 @@ interface ProfileViewProps {
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onStartMessage: (peerId: string) => void;
+  onQuotePost?: (post: PostItem) => void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -108,6 +109,7 @@ export function ProfileView({
   onOpenPost,
   onOpenUserProfile,
   onStartMessage,
+  onQuotePost,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -477,6 +479,7 @@ export function ProfileView({
   const {
     handleToggleLike: handleTogglePostLike,
     handleToggleBookmark: handleTogglePostBookmark,
+    handleToggleRepost: handleTogglePostRepost,
     handlePostShared: handlePostSharedLocal,
   } = usePostActions({
     currentUser,
@@ -675,6 +678,35 @@ export function ProfileView({
         bookmarked: res.bookmarked,
       };
       onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
+    },
+    onRepostToggled: (postId, res) => {
+      if (
+        loadedTab === 'posts' &&
+        !res.reposted &&
+        profile?.isSelf &&
+        (activity.items as PostItem[]).some(
+          (item) =>
+            item.id === postId &&
+            item.repostedBy?.userId === currentUser?.id &&
+            item.author.id !== currentUser?.id,
+        )
+      ) {
+        activity.removeItem(postId, true);
+        setProfile((prev) =>
+          prev && prev.isSelf
+            ? { ...prev, postsCount: Math.max(0, prev.postsCount - 1) }
+            : prev,
+        );
+      } else if (isPostTab) {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            repostedByMe: res.reposted,
+            repostsCount: res.repostsCount,
+            quotesCount: res.quotesCount,
+          }),
+        );
+      }
+      onToast?.(res.reposted ? '已转发到主页' : '已取消转发');
     },
     onShareSynced: (postId, sharesCount) => {
       if (isPostTab) {
@@ -1234,6 +1266,8 @@ export function ProfileView({
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
+                      onToggleRepost={handleTogglePostRepost}
+                      onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
                       onToast={onToast}
@@ -1266,6 +1300,8 @@ export function ProfileView({
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
+                      onToggleRepost={handleTogglePostRepost}
+                      onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
                       onToast={onToast}
@@ -1299,6 +1335,8 @@ export function ProfileView({
                         onOpen={onOpenPost}
                         onToggleLike={handleTogglePostLike}
                         onToggleBookmark={handleTogglePostBookmark}
+                        onToggleRepost={handleTogglePostRepost}
+                        onQuotePost={onQuotePost}
                         onShareViaDm={onShareViaDm}
                         onPostShared={handlePostSharedLocal}
                         onToast={onToast}

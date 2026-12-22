@@ -11,6 +11,10 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import {
+  QuotedPostCard,
+  toQuotedPostSummary,
+} from '@/components/QuotedPostCard';
 import { UserHoverCard } from '@/components/UserHoverCard';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
@@ -108,6 +112,7 @@ function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
 
 interface PostComposerProps {
   currentUser?: UserProfile | null;
+  quotedPost?: PostItem | null;
   compact?: boolean;
   placeholder?: string;
   submitLabel?: string;
@@ -118,6 +123,7 @@ interface PostComposerProps {
 
 export function PostComposer({
   currentUser,
+  quotedPost = null,
   compact = false,
   placeholder = '有什么技术灵感或开发日常？#话题 自动打标，点击选择、拖拽或粘贴图片，粘贴外链自动识别...',
   submitLabel = '发布',
@@ -602,6 +608,7 @@ export function PostComposer({
       const res = await api.createPost({
         content: trimmedContent,
         imageUrl: finalImageUrl || undefined,
+        ...(quotedPost ? { quotedPostId: quotedPost.id } : {}),
       });
 
       resetForm();
@@ -962,6 +969,13 @@ export function PostComposer({
                   </button>
                 </div>
               </div>
+            )}
+
+            {quotedPost && (
+              <QuotedPostCard
+                quotedPost={toQuotedPostSummary(quotedPost)}
+                interactive={false}
+              />
             )}
 
             {error && (

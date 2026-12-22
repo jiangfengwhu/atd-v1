@@ -255,6 +255,7 @@ export function CommunityPage() {
   >(null);
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
+  const [quotingPost, setQuotingPost] = React.useState<PostItem | null>(null);
   const [feedReportTarget, setFeedReportTarget] =
     React.useState<ReportTarget | null>(null);
   const [feedMuteTarget, setFeedMuteTarget] = React.useState<MuteTarget | null>(
@@ -874,6 +875,19 @@ export function CommunityPage() {
 
   const handlePostCreated = (newPost: PostItem) => {
     prependPost(newPost, true);
+    if (newPost.quotedPost?.id) {
+      const targetId = newPost.quotedPost.id;
+      setPosts((prev) =>
+        prev.map((p) => {
+          if (p.id !== targetId) return p;
+          const nextQuotesCount = (p.quotesCount ?? 0) + 1;
+          emitPostSync(targetId, { quotesCount: nextQuotesCount });
+          return { ...p, quotesCount: nextQuotesCount };
+        }),
+      );
+      showToast('已发布引用转发');
+    }
+    setQuotingPost(null);
     setProfileRefreshKey((k) => k + 1);
     setDiscoverRefreshKey((k) => k + 1);
   };
@@ -881,6 +895,7 @@ export function CommunityPage() {
   const {
     handleToggleLike,
     handleToggleBookmark,
+    handleToggleRepost,
     handlePostShared: handlePostSharedCount,
   } = usePostActions({
     currentUser: user,
@@ -950,6 +965,17 @@ export function CommunityPage() {
       setPosts((prev) => patchPostInList(prev, postId, patch));
       emitPostSync(postId, patch);
     },
+    onRepostToggled: (postId, res) => {
+      const patch = {
+        repostedByMe: res.reposted,
+        repostsCount: res.repostsCount,
+        quotesCount: res.quotesCount,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
+      setProfileRefreshKey((k) => k + 1);
+      showToast(res.reposted ? '已转发到主页' : '已取消转发');
+    },
     onPostShared: (postId, sharesCount) => {
       setPosts((prev) => patchPostInList(prev, postId, { sharesCount }));
       setShareSync((prev) => ({
@@ -960,6 +986,21 @@ export function CommunityPage() {
       emitPostSync(postId, { sharesCount });
     },
   });
+
+  const handleRequestQuotePost = React.useCallback(
+    (post: PostItem) => {
+      if (!userRef.current) {
+        requireAuthThen(() => {
+          setQuotingPost(post);
+          setComposeOpen(true);
+        });
+        return;
+      }
+      setQuotingPost(post);
+      setComposeOpen(true);
+    },
+    [requireAuthThen],
+  );
 
   const handleRequestShareViaDm = React.useCallback(
     (post: PostItem) => {
@@ -1799,6 +1840,8 @@ export function CommunityPage() {
                           onEdit={openPostForEdit}
                           onToggleLike={handleToggleLike}
                           onToggleBookmark={handleToggleBookmark}
+                          onToggleRepost={handleToggleRepost}
+                          onQuotePost={handleRequestQuotePost}
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
@@ -1907,6 +1950,9 @@ export function CommunityPage() {
                         bookmarkedByMe: updated.bookmarkedByMe,
                         commentsCount: updated.commentsCount,
                         sharesCount: updated.sharesCount,
+                        repostsCount: updated.repostsCount,
+                        quotesCount: updated.quotesCount,
+                        repostedByMe: updated.repostedByMe,
                         feedbackTicket: updated.feedbackTicket,
                       });
                       setDiscoverRefreshKey((k) => k + 1);
@@ -1917,6 +1963,7 @@ export function CommunityPage() {
                       setProfileRefreshKey((k) => k + 1);
                       setDiscoverRefreshKey((k) => k + 1);
                     }}
+                    onQuotePost={handleRequestQuotePost}
                     onShareViaDm={handleRequestShareViaDm}
                     onPostShared={handlePostSharedCount}
                     onToast={showToast}
@@ -1952,6 +1999,7 @@ export function CommunityPage() {
                         onOpenPost={openPostDetail}
                         onOpenAuthor={goUserProfile}
                         onSelectTag={handleSelectTagFromAnyView}
+                        onQuotePost={handleRequestQuotePost}
                         onShareViaDm={handleRequestShareViaDm}
                         onPostShared={handlePostSharedCount}
                         onToast={showToast}
@@ -2084,6 +2132,7 @@ export function CommunityPage() {
                         onOpenPost={openPostDetail}
                         onOpenUserProfile={goUserProfile}
                         onStartMessage={(peerId) => goMessages(peerId)}
+                        onQuotePost={handleRequestQuotePost}
                         onShareViaDm={handleRequestShareViaDm}
                         onPostShared={handlePostSharedCount}
                         onToast={showToast}
@@ -2293,7 +2342,11 @@ export function CommunityPage() {
           <ComposeDialog
             open={composeOpen}
             currentUser={user}
-            onOpenChange={setComposeOpen}
+            quotedPost={quotingPost}
+            onOpenChange={(open) => {
+              setComposeOpen(open);
+              if (!open) setQuotingPost(null);
+            }}
             onCreated={handlePostCreated}
           />
         </React.Suspense>

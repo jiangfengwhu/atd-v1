@@ -11,6 +11,8 @@ export const TOPIC_HEAT_WEIGHTS = {
   view: 1,
   bookmark: 3,
   share: 3,
+  repost: 4,
+  quote: 5,
 } as const;
 
 export function buildInsertPostTagsStatements(
@@ -96,6 +98,8 @@ export function buildDeletePostTagsStatements(
                        + COALESCE(pm.views_count, 0) * ${TOPIC_HEAT_WEIGHTS.view}
                        + COALESCE(pm.bookmarks_count, 0) * ${TOPIC_HEAT_WEIGHTS.bookmark}
                        + COALESCE(pm.shares_count, 0) * ${TOPIC_HEAT_WEIGHTS.share}
+                       + COALESCE(pm.reposts_count, 0) * ${TOPIC_HEAT_WEIGHTS.repost}
+                       + COALESCE(pm.quotes_count, 0) * ${TOPIC_HEAT_WEIGHTS.quote}
                      FROM posts p
                      LEFT JOIN post_metrics pm ON pm.post_id = p.id
                      WHERE p.id = ?
@@ -127,6 +131,8 @@ const POST_HEAT_SUBQUERY_SQL = `(
     + COALESCE(pm.views_count, 0) * ${TOPIC_HEAT_WEIGHTS.view}
     + COALESCE(pm.bookmarks_count, 0) * ${TOPIC_HEAT_WEIGHTS.bookmark}
     + COALESCE(pm.shares_count, 0) * ${TOPIC_HEAT_WEIGHTS.share}
+    + COALESCE(pm.reposts_count, 0) * ${TOPIC_HEAT_WEIGHTS.repost}
+    + COALESCE(pm.quotes_count, 0) * ${TOPIC_HEAT_WEIGHTS.quote}
   FROM posts p
   LEFT JOIN post_metrics pm ON pm.post_id = p.id
   WHERE p.id = ?

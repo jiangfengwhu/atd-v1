@@ -26,6 +26,7 @@ interface BookmarksViewProps {
   onOpenPost: (postId: string) => void;
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string) => void;
+  onQuotePost?: (post: PostItem) => void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (
     postId: string,
@@ -51,6 +52,7 @@ export function BookmarksView({
   onOpenPost,
   onOpenAuthor,
   onSelectTag,
+  onQuotePost,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -95,91 +97,105 @@ export function BookmarksView({
     loadBookmarks();
   }, [loadBookmarks, currentUser.id, refreshKey]);
 
-  const { handleToggleLike, handleToggleBookmark, handlePostShared } =
-    usePostActions({
-      currentUser,
-      shareSync,
-      postSync,
-      onRequireAuth,
-      onActionError: onToast,
-      onLikeOptimistic: (postId) => {
-        const target = items.find((post) => post.id === postId);
-        if (!target) return undefined;
-        const prevLiked = target.likedByMe;
-        const prevCount = target.likesCount;
-        const nextLiked = !prevLiked;
-        const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+  const {
+    handleToggleLike,
+    handleToggleBookmark,
+    handleToggleRepost,
+    handlePostShared,
+  } = usePostActions({
+    currentUser,
+    shareSync,
+    postSync,
+    onRequireAuth,
+    onActionError: onToast,
+    onLikeOptimistic: (postId) => {
+      const target = items.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevLiked = target.likedByMe;
+      const prevCount = target.likesCount;
+      const nextLiked = !prevLiked;
+      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          likedByMe: nextLiked,
+          likesCount: nextCount,
+        }),
+      );
+      return () => {
         setItems((prev) =>
           patchPostInList(prev, postId, {
-            likedByMe: nextLiked,
-            likesCount: nextCount,
+            likedByMe: prevLiked,
+            likesCount: prevCount,
           }),
         );
-        return () => {
-          setItems((prev) =>
-            patchPostInList(prev, postId, {
-              likedByMe: prevLiked,
-              likesCount: prevCount,
-            }),
-          );
-        };
-      },
-      onBookmarkOptimistic: (postId) => {
-        const target = items.find((post) => post.id === postId);
-        if (!target) return undefined;
-        const prevBookmarked = target.bookmarkedByMe;
-        const prevCount = target.bookmarksCount;
-        const nextBookmarked = !prevBookmarked;
-        const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+      };
+    },
+    onBookmarkOptimistic: (postId) => {
+      const target = items.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevBookmarked = target.bookmarkedByMe;
+      const prevCount = target.bookmarksCount;
+      const nextBookmarked = !prevBookmarked;
+      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          bookmarkedByMe: nextBookmarked,
+          bookmarksCount: nextCount,
+        }),
+      );
+      return () => {
         setItems((prev) =>
           patchPostInList(prev, postId, {
-            bookmarkedByMe: nextBookmarked,
-            bookmarksCount: nextCount,
+            bookmarkedByMe: prevBookmarked,
+            bookmarksCount: prevCount,
           }),
         );
-        return () => {
-          setItems((prev) =>
-            patchPostInList(prev, postId, {
-              bookmarkedByMe: prevBookmarked,
-              bookmarksCount: prevCount,
-            }),
-          );
-        };
-      },
-      onLikeToggled: (postId, res) => {
+      };
+    },
+    onLikeToggled: (postId, res) => {
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          likedByMe: res.liked,
+          likesCount: res.likesCount,
+        }),
+      );
+      onLikeChanged?.(postId, res.liked, res.likesCount);
+    },
+    onBookmarkToggled: (postId, res) => {
+      if (!res.bookmarked) {
+        removeItem(postId, true);
+      } else {
         setItems((prev) =>
           patchPostInList(prev, postId, {
-            likedByMe: res.liked,
-            likesCount: res.likesCount,
+            bookmarkedByMe: res.bookmarked,
+            bookmarksCount: res.bookmarksCount,
           }),
         );
-        onLikeChanged?.(postId, res.liked, res.likesCount);
-      },
-      onBookmarkToggled: (postId, res) => {
-        if (!res.bookmarked) {
-          removeItem(postId, true);
-        } else {
-          setItems((prev) =>
-            patchPostInList(prev, postId, {
-              bookmarkedByMe: res.bookmarked,
-              bookmarksCount: res.bookmarksCount,
-            }),
-          );
-        }
-        onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
-      },
-      onShareSynced: (postId, sharesCount) => {
-        setItems((prev) => patchPostInList(prev, postId, { sharesCount }));
-      },
-      onPostSynced: (postId, patch) => {
-        if (patch.bookmarkedByMe === false) {
-          removeItem(postId, true);
-          return;
-        }
-        setItems((prev) => patchPostInList(prev, postId, patch));
-      },
-      onPostShared,
-    });
+      }
+      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
+    },
+    onRepostToggled: (postId, res) => {
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          repostedByMe: res.reposted,
+          repostsCount: res.repostsCount,
+          quotesCount: res.quotesCount,
+        }),
+      );
+      onToast?.(res.reposted ? '已转发到主页' : '已取消转发');
+    },
+    onShareSynced: (postId, sharesCount) => {
+      setItems((prev) => patchPostInList(prev, postId, { sharesCount }));
+    },
+    onPostSynced: (postId, patch) => {
+      if (patch.bookmarkedByMe === false) {
+        removeItem(postId, true);
+        return;
+      }
+      setItems((prev) => patchPostInList(prev, postId, patch));
+    },
+    onPostShared,
+  });
 
   return (
     <div className="space-y-4">
@@ -256,6 +272,8 @@ export function BookmarksView({
               onOpen={onOpenPost}
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
+              onToggleRepost={handleToggleRepost}
+              onQuotePost={onQuotePost}
               onShareViaDm={onShareViaDm}
               onPostShared={handlePostShared}
               onToast={onToast}

@@ -23,6 +23,8 @@ export interface RealtimeUnreadByType {
   like: number;
   follow: number;
   mention: number;
+  repost: number;
+  quote: number;
 }
 
 export type RealtimeServerEvent =
@@ -38,7 +40,7 @@ export type RealtimeServerEvent =
       unreadByType?: RealtimeUnreadByType;
       ids?: string[];
       all?: boolean;
-      category?: 'comment' | 'like' | 'follow' | 'mention';
+      category?: 'comment' | 'like' | 'follow' | 'mention' | 'repost' | 'quote';
     }
   | {
       type: 'dm:new';
