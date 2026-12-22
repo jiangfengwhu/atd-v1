@@ -28,9 +28,13 @@ import { AuthDialog } from '@/components/AuthDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { BookmarksView } from '@/components/BookmarksView';
 import { ComposeDialog } from '@/components/ComposeDialog';
-import { DiscoverSidebar } from '@/components/DiscoverSidebar';
+import {
+  DiscoverSidebar,
+  MobileDiscoverDrawer,
+} from '@/components/DiscoverSidebar';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MessagesView } from '@/components/MessagesView';
+import { MobileAccountDialog } from '@/components/MobileAccountDialog';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
 import { NotificationsView } from '@/components/NotificationsView';
 import { PostCard } from '@/components/PostCard';
@@ -156,6 +160,8 @@ export function CommunityPage() {
   const feedLoadedKeyRef = React.useRef<string | null>(null);
   const mainRef = React.useRef<HTMLElement | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
+  const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
+  const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
   >(null);
@@ -793,6 +799,7 @@ export function CommunityPage() {
 
   const handleSwitchAccount = async (targetUserId: string) => {
     setAccountMenuOpen(false);
+    setMobileAccountOpen(false);
     if (!user || targetUserId === user.id) return;
     setSwitchingAccountId(targetUserId);
     const previousUserId = user.id;
@@ -811,6 +818,7 @@ export function CommunityPage() {
 
   const handleLogout = async (options?: { userId?: string; all?: boolean }) => {
     setAccountMenuOpen(false);
+    setMobileAccountOpen(false);
     const previousUserId = user?.id;
     realtimeClient.disconnect();
     try {
@@ -1260,11 +1268,19 @@ export function CommunityPage() {
               {user ? (
                 <button
                   type="button"
-                  onClick={() => handleLogout({})}
-                  aria-label="退出登录"
-                  className="rounded-full border border-slate-200 bg-white p-1.5 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  data-testid="mobile-account-trigger"
+                  aria-haspopup="dialog"
+                  aria-expanded={mobileAccountOpen}
+                  aria-label={`账号菜单 ${user.nickname}`}
+                  onClick={() => setMobileAccountOpen(true)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full ring-offset-white transition active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:ring-offset-slate-900"
                 >
-                  <LogOut className="h-4 w-4" />
+                  <AvatarBadge
+                    nickname={user.nickname}
+                    seed={user.avatarSeed}
+                    avatarUrl={user.avatarUrl}
+                    size="md"
+                  />
                 </button>
               ) : (
                 <Button
@@ -1391,6 +1407,7 @@ export function CommunityPage() {
                     activeTag={activeTag}
                     sort={sort}
                     onSelectTag={selectTopicTag}
+                    onOpenDiscover={() => setDiscoverDrawerOpen(true)}
                   />
 
                   {/* X.com Inline Titleless Post Composer */}
@@ -1511,24 +1528,35 @@ export function CommunityPage() {
                       </h2>
                       <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                         {sort === 'following'
-                          ? '去「最新」或右侧「推荐关注」发现更多值得关注的创作者吧。'
+                          ? '去「最新」或「推荐关注」发现更多值得关注的创作者吧。'
                           : activeQuery || activeTag
                             ? '换个关键词或标签试试看，或者发布一条相关动态。'
                             : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
                       </p>
-                      <div className="mt-5 flex gap-2.5">
+                      <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                         {(activeQuery || activeTag) && (
                           <Button variant="outline" onClick={resetAllFilters}>
                             清除筛选
                           </Button>
                         )}
                         {sort === 'following' ? (
-                          <Button
-                            variant="outline"
-                            onClick={() => changeFeedSort('latest')}
-                          >
-                            浏览最新动态
-                          </Button>
+                          <>
+                            <Button
+                              variant="gradient"
+                              data-testid="empty-following-discover-btn"
+                              onClick={() => setDiscoverDrawerOpen(true)}
+                              className="lg:hidden"
+                            >
+                              <Users className="h-4 w-4" />
+                              查看推荐关注
+                            </Button>
+                            <Button
+                              variant="outline"
+                              onClick={() => changeFeedSort('latest')}
+                            >
+                              浏览最新动态
+                            </Button>
+                          </>
                         ) : (
                           <Button
                             variant="gradient"
@@ -1951,6 +1979,44 @@ export function CommunityPage() {
           setDiscoverRefreshKey((k) => k + 1);
           feedLoadedKeyRef.current = null;
           if (activeNav === 'feed') {
+            void loadPosts();
+          }
+        }}
+      />
+
+      <MobileAccountDialog
+        open={mobileAccountOpen}
+        onOpenChange={setMobileAccountOpen}
+        user={user}
+        accounts={accounts}
+        switchingAccountId={switchingAccountId}
+        onSwitchAccount={handleSwitchAccount}
+        onAddAccount={() => {
+          setAuthMode('add');
+          setAuthOpen(true);
+        }}
+        onViewProfile={goMyProfile}
+        onEditProfile={() => setProfileOpen(true)}
+        onLogout={handleLogout}
+      />
+
+      <MobileDiscoverDrawer
+        open={discoverDrawerOpen}
+        onOpenChange={setDiscoverDrawerOpen}
+        currentUser={user}
+        activeTag={activeTag}
+        sort={sort}
+        refreshKey={discoverRefreshKey}
+        topics={discoverTopics}
+        topicsLoading={discoverTopicsLoading}
+        topicsError={discoverTopicsError}
+        onReloadTopics={loadDiscoverTopics}
+        onSelectTag={selectTopicTag}
+        onOpenUserProfile={goUserProfile}
+        onRequireAuth={() => requireAuthThen()}
+        onFollowChanged={() => {
+          if (activeNav === 'feed' && sort === 'following') {
+            feedLoadedKeyRef.current = null;
             void loadPosts();
           }
         }}
