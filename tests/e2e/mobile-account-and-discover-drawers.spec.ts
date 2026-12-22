@@ -220,7 +220,7 @@ test.describe('Mobile account dialog & discover drawer', () => {
 
     // Clear tag filter and check Following empty state
     await page.getByRole('button', { name: '清除全部' }).click();
-    await page.getByRole('tab', { name: '我的关注' }).click();
+    await page.getByRole('button', { name: '我的关注' }).click();
 
     await expect(page.getByText('关注的作者暂未发布动态')).toBeVisible();
     await expect(page.getByText(/右侧/)).toHaveCount(0);
@@ -241,7 +241,7 @@ test.describe('Mobile account dialog & discover drawer', () => {
     await expect(drawer).toBeHidden();
 
     // 3) Dark mode visual check at 390px
-    await page.getByRole('tab', { name: '最新' }).click();
+    await page.getByRole('link', { name: '最新' }).click();
     await page.getByTestId('mobile-theme-toggle').click();
     await page.waitForTimeout(150);
     if (shouldCapture) {

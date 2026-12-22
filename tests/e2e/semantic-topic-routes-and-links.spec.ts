@@ -182,6 +182,36 @@ test.describe
         await discoverAside.locator('a[href^="/users/"]').count(),
       ).toBeGreaterThan(0);
 
+      // Verify feed sort bar uses semantic <a href> links for 最新 / 最热 and <button> for 我的关注
+      const sortBar = page.getByTestId('feed-sort-bar');
+      const latestLink = sortBar.locator('a[href="/"]');
+      const hotLink = sortBar.locator('a[href="/?sort=hot"]');
+      await expect(latestLink).toBeVisible();
+      await expect(latestLink).toHaveAttribute('aria-current', 'page');
+      await expect(hotLink).toBeVisible();
+      await expect(
+        sortBar.getByRole('button', { name: '我的关注' }),
+      ).toBeVisible();
+
+      // Click 最热 -> SPA switch updates URL, aria-current, title, and canonical without reload
+      await hotLink.click();
+      await expect(page).toHaveURL(/\/\?sort=hot$/);
+      await expect(hotLink).toHaveAttribute('aria-current', 'page');
+      await expect(page).toHaveTitle(/最热动态/);
+      const hotCanonical = await page
+        .locator('link[rel="canonical"]')
+        .getAttribute('href');
+      expect(hotCanonical).toMatch(/\/\?sort=hot$/);
+
+      // Click 最新 -> returns to / and updates canonical back to root
+      await latestLink.click();
+      await expect(page).toHaveURL(/\/$/);
+      await expect(latestLink).toHaveAttribute('aria-current', 'page');
+      const latestCanonical = await page
+        .locator('link[rel="canonical"]')
+        .getAttribute('href');
+      expect(latestCanonical).toMatch(/\/$/);
+
       // Verify ZERO nested <a> tags anywhere in DOM
       expect(await page.locator('a a').count()).toBe(0);
 
@@ -297,7 +327,7 @@ test.describe
       expect(canonicalHref).toContain(`/topics/${encodedTag}?page=2`);
 
       // Private view (sort=following) must NOT emit crawlable pagination links with sort=following
-      await page.getByRole('tab', { name: '我的关注' }).click();
+      await page.getByRole('button', { name: '我的关注' }).click();
       expect(await page.locator('a[href*="sort=following"]').count()).toBe(0);
     });
 

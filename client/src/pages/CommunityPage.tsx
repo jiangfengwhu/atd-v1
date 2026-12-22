@@ -1441,16 +1441,21 @@ export function CommunityPage() {
                     data-testid="feed-sort-bar"
                     className="sticky top-14 z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
                   >
-                    <div
-                      role="tablist"
+                    <nav
                       aria-label="动态流排序"
                       className="grid w-full grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
                     >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={sort === 'latest'}
-                        onClick={() => changeFeedSort('latest')}
+                      <a
+                        href={buildFeedHref({
+                          tag: activeTag,
+                          sort: 'latest',
+                        })}
+                        aria-current={sort === 'latest' ? 'page' : undefined}
+                        onClick={(e) =>
+                          handleClientNavigation(e, () =>
+                            changeFeedSort('latest'),
+                          )
+                        }
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'latest'
@@ -1460,12 +1465,13 @@ export function CommunityPage() {
                       >
                         <Clock className="h-3.5 w-3.5" />
                         <span>最新</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={sort === 'hot'}
-                        onClick={() => changeFeedSort('hot')}
+                      </a>
+                      <a
+                        href={buildFeedHref({ tag: activeTag, sort: 'hot' })}
+                        aria-current={sort === 'hot' ? 'page' : undefined}
+                        onClick={(e) =>
+                          handleClientNavigation(e, () => changeFeedSort('hot'))
+                        }
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'hot'
@@ -1475,11 +1481,10 @@ export function CommunityPage() {
                       >
                         <Flame className="h-3.5 w-3.5" />
                         <span>最热</span>
-                      </button>
+                      </a>
                       <button
                         type="button"
-                        role="tab"
-                        aria-selected={sort === 'following'}
+                        aria-pressed={sort === 'following'}
                         onClick={() => changeFeedSort('following')}
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
@@ -1491,7 +1496,7 @@ export function CommunityPage() {
                         <Users className="h-3.5 w-3.5" />
                         <span>我的关注</span>
                       </button>
-                    </div>
+                    </nav>
                   </div>
 
                   {/* Mobile / Tablet Search Fallback (desktop search lives at top of right sidebar) */}

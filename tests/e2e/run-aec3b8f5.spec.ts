@@ -200,11 +200,13 @@ test.describe
 
         // 3) 吸顶 Tab（最新 / 最热 / 我的关注）可见且与动态卡片同宽
         const latestTab = page
-          .getByRole('tab', { name: /最新/ })
+          .getByRole('link', { name: /^最新$/ })
+          .or(page.getByRole('tab', { name: /最新/ }))
           .or(page.getByRole('button', { name: /^最新$/ }))
           .first();
         const hotTab = page
-          .getByRole('tab', { name: /最热/ })
+          .getByRole('link', { name: /^最热$/ })
+          .or(page.getByRole('tab', { name: /最热/ }))
           .or(page.getByRole('button', { name: /^最热$/ }))
           .first();
         const followTab = page

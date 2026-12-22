@@ -24,6 +24,15 @@ const PUBLIC_CACHE_CONTROL =
 const PRIVATE_CACHE_CONTROL = 'private, no-store';
 const NOT_FOUND_CACHE_CONTROL = 'no-store';
 const NOINDEX_ROBOTS = 'noindex, nofollow';
+const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
+export const HOME_SEO_PAGE_SIZE = 12;
+
+export type HomeSeoSort = 'latest' | 'hot';
+
+export interface HomeSeoQuery {
+  sort: HomeSeoSort;
+  page: number;
+}
 
 export type SeoRouteMatch =
   | { kind: 'home' }
@@ -38,6 +47,8 @@ export interface SeoDocument {
   title: string;
   description: string;
   canonicalUrl?: string;
+  prevUrl?: string;
+  nextUrl?: string;
   robots?: string;
   ogType?: 'website' | 'article' | 'profile';
   ogSiteName: string;
@@ -269,28 +280,109 @@ function renderParagraphsHtml(content: string): string {
     .join('');
 }
 
-async function buildHomeSeoDocument(
+export function parseHomeSeoQuery(searchParams: URLSearchParams): HomeSeoQuery {
+  const sort: HomeSeoSort =
+    searchParams.get('sort') === 'hot' ? 'hot' : 'latest';
+  const rawPage = searchParams.get('page');
+  let page = 1;
+  if (rawPage && /^\d+$/.test(rawPage)) {
+    const parsed = Number.parseInt(rawPage, 10);
+    if (
+      Number.isSafeInteger(parsed) &&
+      parsed >= 1 &&
+      Number.isSafeInteger((parsed - 1) * HOME_SEO_PAGE_SIZE)
+    ) {
+      page = parsed;
+    }
+  }
+  return { sort, page };
+}
+
+function buildHomeSeoPath(sort: HomeSeoSort, page: number): string {
+  const params = new URLSearchParams();
+  if (sort === 'hot') {
+    params.set('sort', 'hot');
+  }
+  if (Number.isSafeInteger(page) && page > 1) {
+    params.set('page', String(page));
+  }
+  const query = params.toString();
+  return query ? `/?${query}` : '/';
+}
+
+export function buildHomeSeoUrl(
+  origin: string,
+  sort: HomeSeoSort,
+  page: number,
+): string {
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  return `${normalizedOrigin}${buildHomeSeoPath(sort, page)}`;
+}
+
+export async function buildHomeSeoDocument(
   db: D1Database,
   origin: string,
+  searchParams?: URLSearchParams,
 ): Promise<SeoDocument> {
-  const [siteResult, postsResult] = await db.batch([
+  const { sort, page } = parseHomeSeoQuery(
+    searchParams ?? new URLSearchParams(),
+  );
+  const offset = (page - 1) * HOME_SEO_PAGE_SIZE;
+  const orderByClause =
+    sort === 'hot'
+      ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
+      : 'ORDER BY p.created_at DESC';
+
+  const [siteResult, countResult, postsResult] = await db.batch([
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    db.prepare(
-      `SELECT p.id, p.author_id, p.content, p.tags_json,
+    db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
+    db
+      .prepare(
+        `SELECT p.id, p.author_id, p.content, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM posts p
          JOIN users u ON u.id = p.author_id
-         ORDER BY p.created_at DESC
-         LIMIT 12`,
-    ),
+         ${orderByClause}
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(HOME_SEO_PAGE_SIZE, offset),
   ]);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
   );
-  const posts = (postsResult?.results ?? []) as SeoHomePostRow[];
-  const canonicalUrl = `${origin}/`;
+  const totalPosts = Number(
+    (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+  );
+  const totalPages = Math.max(1, Math.ceil(totalPosts / HOME_SEO_PAGE_SIZE));
+  const isOutOfRange = page > 1 && page > totalPages;
+  const posts = isOutOfRange
+    ? []
+    : ((postsResult?.results ?? []) as SeoHomePostRow[]);
+
+  const canonicalUrl = buildHomeSeoUrl(origin, sort, page);
+  const prevUrl =
+    !isOutOfRange && page > 1
+      ? buildHomeSeoUrl(origin, sort, page - 1)
+      : undefined;
+  const nextUrl =
+    !isOutOfRange && page < totalPages
+      ? buildHomeSeoUrl(origin, sort, page + 1)
+      : undefined;
+
+  let title: string;
+  if (sort === 'hot') {
+    title =
+      page > 1
+        ? `最热动态 - 第 ${page} 页 - ${siteName}`
+        : `最热动态 - ${siteName}`;
+  } else if (page > 1) {
+    title = `第 ${page} 页 - ${siteName}`;
+  } else {
+    title = siteName;
+  }
+
   const description = `${siteName} - 面向开发者的技术交流、实践心得与动态分享社区。`;
 
   const postListHtml = posts
@@ -311,23 +403,66 @@ async function buildHomeSeoDocument(
     })
     .join('');
 
+  const sortNavHtml = [
+    '<nav aria-label="动态流排序" class="mb-4 flex items-center gap-3 text-sm">',
+    `<a href="/"${sort === 'latest' ? ' aria-current="page"' : ''}>最新</a>`,
+    `<a href="/?sort=hot"${sort === 'hot' ? ' aria-current="page"' : ''}>最热</a>`,
+    '</nav>',
+  ].join('');
+
+  let paginationNavHtml = '';
+  if (isOutOfRange) {
+    const lastValidPath = buildHomeSeoPath(sort, totalPages);
+    const links: string[] = [];
+    if (lastValidPath !== '/') {
+      links.push(
+        `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
+      );
+    }
+    links.push('<a href="/">返回首页</a>');
+    paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
+  } else if (prevUrl || nextUrl) {
+    const parts: string[] = [];
+    if (page > 1) {
+      const prevPath = buildHomeSeoPath(sort, page - 1);
+      parts.push(`<a href="${escapeHtml(prevPath)}" rel="prev">上一页</a>`);
+    }
+    parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
+    if (page < totalPages) {
+      const nextPath = buildHomeSeoPath(sort, page + 1);
+      parts.push(`<a href="${escapeHtml(nextPath)}" rel="next">下一页</a>`);
+    }
+    paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
+  }
+
+  const sectionAriaLabel = sort === 'hot' ? '最热公开帖子' : '最新公开帖子';
+  const sectionHeading = sort === 'hot' ? '最热动态' : '最新动态';
+  const emptyText = isOutOfRange
+    ? '当前页码超出范围，暂无动态'
+    : '暂无公开动态';
+
   const fallbackHtml = [
     '<main data-edge-seo="home" class="mx-auto max-w-3xl px-4 py-8">',
     `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p></header>`,
-    '<section aria-label="最新公开帖子">',
-    '<h2 class="mb-4 text-lg font-semibold">最新动态</h2>',
+    sortNavHtml,
+    `<section aria-label="${escapeHtml(sectionAriaLabel)}">`,
+    `<h2 class="mb-4 text-lg font-semibold">${escapeHtml(sectionHeading)}</h2>`,
     postListHtml
       ? `<ul class="space-y-4">${postListHtml}</ul>`
-      : '<p>暂无公开动态</p>',
+      : `<p>${emptyText}</p>`,
     '</section>',
+    paginationNavHtml,
     '</main>',
   ].join('');
 
   return {
     status: 200,
-    title: siteName,
+    title,
     description,
     canonicalUrl,
+    prevUrl,
+    nextUrl,
+    robots: isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'website',
     ogSiteName: siteName,
     twitterCard: 'summary',
@@ -855,6 +990,14 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
     );
   }
 
+  if (doc.prevUrl) {
+    tags.push(`<link rel="prev" href="${escapeHtml(doc.prevUrl)}" />`);
+  }
+
+  if (doc.nextUrl) {
+    tags.push(`<link rel="next" href="${escapeHtml(doc.nextUrl)}" />`);
+  }
+
   if (doc.ogType && doc.canonicalUrl) {
     tags.push(
       `<meta property="og:site_name" content="${escapeHtml(doc.ogSiteName)}" />`,
@@ -1007,7 +1150,11 @@ export async function handleEdgeSeoRequest(
   try {
     let doc: SeoDocument;
     if (routeMatch.kind === 'home') {
-      doc = await buildHomeSeoDocument(c.env.DB, reqUrl.origin);
+      doc = await buildHomeSeoDocument(
+        c.env.DB,
+        reqUrl.origin,
+        reqUrl.searchParams,
+      );
     } else if (routeMatch.kind === 'post') {
       doc = await buildPostSeoDocument(c.env.DB, reqUrl.origin, routeMatch.id);
     } else if (routeMatch.kind === 'user') {
