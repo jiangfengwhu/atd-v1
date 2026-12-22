@@ -1,11 +1,14 @@
 name: AutoDev Auto-Merge & Deploy
 
 # Option B (No extra PAT required):
-# 1. Triggered via workflow_run after the PR "CI" workflow completes.
+# 1. Triggered via workflow_run after the PR "CI" workflow completes, OR manually via
+#    workflow_dispatch (one-click batch scan for existing open trusted Stitch PRs, with
+#    optional dry_run and pr_number parameters).
 # 2. Strictly validates same-repo (non-fork) trusted PRs (google-labs-stitch[bot] or stitch/*).
 # 3. Uses built-in GITHUB_TOKEN to squash-merge & delete source branch, then chains
 #    autodev-deploy-cf.yml via workflow_call + secrets: inherit (bypassing GitHub's
-#    restriction that GITHUB_TOKEN merges do not trigger push workflows).
+#    restriction that GITHUB_TOKEN merges do not trigger push workflows). In batch mode,
+#    Cloudflare Workers deployment runs once after all eligible PRs in the batch are merged.
 # 4. Handles BEHIND branches (auto update-branch with loop guard), merge conflicts (DIRTY),
 #    and CI failures with idempotent Chinese PR comments.
 # 5. Keeps autodev-agy.yml completely independent to preserve its jiangfengwhu-only
@@ -15,6 +18,18 @@ on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '仅演练并输出待处理 PR 列表及状态（不实际合并、更新分支、评论或部署）'
+        required: false
+        default: false
+        type: boolean
+      pr_number:
+        description: '可选：指定单个 PR 编号；留空时扫描所有符合条件的存量开放 Stitch PR'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -29,14 +44,19 @@ jobs:
   auto-merge:
     name: Evaluate PR & Auto-Merge
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.actor.login == 'google-labs-stitch[bot]' ||
-       github.event.workflow_run.actor.login == 'jiangfengwhu' ||
-       github.event.workflow_run.actor.login == 'github-actions[bot]' ||
-       startsWith(github.event.workflow_run.head_branch, 'stitch/'))
+      (github.event_name == 'workflow_dispatch' &&
+       (github.actor == 'jiangfengwhu' ||
+        github.actor == 'google-labs-stitch[bot]' ||
+        github.actor == 'github-actions[bot]')) ||
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.actor.login == 'google-labs-stitch[bot]' ||
+        github.event.workflow_run.actor.login == 'jiangfengwhu' ||
+        github.event.workflow_run.actor.login == 'github-actions[bot]' ||
+        startsWith(github.event.workflow_run.head_branch, 'stitch/')))
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
       pull-requests: write
@@ -44,15 +64,20 @@ jobs:
       statuses: read
     outputs:
       merged: ${{ steps.process.outputs.merged }}
+      merged_count: ${{ steps.process.outputs.merged_count }}
+      merged_prs: ${{ steps.process.outputs.merged_prs }}
       pr_number: ${{ steps.process.outputs.pr_number }}
 
     steps:
-      - name: Process CI Result, Auto-Merge, or Notify PR
+      - name: Process CI Result / Batch Scan, Auto-Merge, or Notify PR
         id: process
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
           WORKFLOW_RUN_NAME: ${{ github.event.workflow_run.name }}
           WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
@@ -68,6 +93,9 @@ jobs:
 
           const token = process.env.GH_TOKEN || '';
           const repo = process.env.REPO || '';
+          const eventName = process.env.EVENT_NAME || 'workflow_run';
+          const dryRun = String(process.env.DRY_RUN || '').trim().toLowerCase() === 'true';
+          const inputPrNumber = String(process.env.INPUT_PR_NUMBER || '').trim();
           const runId = process.env.WORKFLOW_RUN_ID || '';
           const runName = process.env.WORKFLOW_RUN_NAME || 'CI';
           const conclusion = process.env.WORKFLOW_RUN_CONCLUSION || '';
@@ -82,6 +110,12 @@ jobs:
           function setOutput(key, value) {
             if (process.env.GITHUB_OUTPUT) {
               fs.appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
+            }
+          }
+
+          function appendStepSummary(markdown) {
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
             }
           }
 
@@ -198,8 +232,10 @@ jobs:
             }
           }
 
-          async function postCiFailureComment(prNumber, extraDetails = []) {
-            const failedJobs = await fetchFailedJobNames();
+          async function postCiFailureComment(prNumber, targetSha, options = {}) {
+            const { extraDetails = [], includeWorkflowRun = false } = options;
+            const targetShortSha = targetSha.slice(0, 7);
+            const failedJobs = includeWorkflowRun ? await fetchFailedJobNames() : [];
             const details = [...failedJobs, ...extraDetails];
             const detailSection = details.length > 0
               ? `\n**失败检查项**：\n${details.join('\n')}\n`
@@ -207,26 +243,29 @@ jobs:
             const body = [
               '### 自动合并已暂停：CI 检查未通过',
               '',
-              `- **触发提交**：\`${shortSha}\`（\`${headSha}\`）`,
-              `- **工作流**：\`${runName}\`（结论：\`${conclusion}\`）`,
-              ...(runUrl ? [`- **CI 运行日志**：[查看详情](${runUrl})`] : []),
+              `- **触发提交**：\`${targetShortSha}\`（\`${targetSha}\`）`,
+              ...(includeWorkflowRun
+                ? [`- **工作流**：\`${runName}\`（结论：\`${conclusion}\`）`]
+                : ['- **触发模式**：手动批量扫描（`workflow_dispatch`）']),
+              ...(includeWorkflowRun && runUrl ? [`- **CI 运行日志**：[查看详情](${runUrl})`] : []),
               detailSection,
-              '请根据上方 CI 日志修复问题后重新推送提交；待所有检查通过后，工作流将自动完成合并并触发 Cloudflare Workers 部署。',
+              '请根据上方检查项修复问题后重新推送提交；待所有检查通过后，工作流将自动完成合并并触发 Cloudflare Workers 部署。',
             ].join('\n');
             await postIdempotentComment(
               prNumber,
-              `<!-- autodev-auto-merge:ci-failure:${headSha} -->`,
+              `<!-- autodev-auto-merge:ci-failure:${targetSha} -->`,
               body
             );
           }
 
-          async function postConflictComment(prNumber, branchName, errorSummary = '') {
+          async function postConflictComment(prNumber, branchName, targetSha, errorSummary = '') {
+            const targetShortSha = targetSha.slice(0, 7);
             const body = [
               '### 自动合并已暂停：存在合并冲突',
               '',
               `- **源分支**：\`${branchName}\``,
               '- **目标分支**：`main`',
-              `- **当前提交**：\`${shortSha}\`（\`${headSha}\`）`,
+              `- **当前提交**：\`${targetShortSha}\`（\`${targetSha}\`）`,
               ...(errorSummary ? [`- **详情**：\`${errorSummary}\``] : []),
               '',
               '请先同步最新 `main` 分支并手动解决冲突：',
@@ -241,7 +280,7 @@ jobs:
             ].join('\n');
             await postIdempotentComment(
               prNumber,
-              `<!-- autodev-auto-merge:conflict:${headSha} -->`,
+              `<!-- autodev-auto-merge:conflict:${targetSha} -->`,
               body
             );
           }
@@ -259,20 +298,32 @@ jobs:
             return pr;
           }
 
-          async function verifyAllChecksPassed(prNumber) {
-            const checkRunsRes = await ghApi(`/repos/${repo}/commits/${headSha}/check-runs?per_page=100`);
-            const checkRuns = Array.isArray(checkRunsRes?.check_runs) ? checkRunsRes.check_runs : [];
-            if (checkRuns.length === 0) {
-              console.log(`No check runs found for ${shortSha}; skipping merge for safety.`);
+          async function verifyAllChecksPassed(prNumber, targetSha) {
+            const targetShortSha = targetSha.slice(0, 7);
+            const checkRunsRes = await ghApi(`/repos/${repo}/commits/${targetSha}/check-runs?per_page=100`);
+            const rawCheckRuns = Array.isArray(checkRunsRes?.check_runs) ? checkRunsRes.check_runs : [];
+            if (rawCheckRuns.length === 0) {
+              console.log(`No check runs found for PR #${prNumber} (${targetShortSha}); skipping merge for safety.`);
               return { ok: false, reason: 'no_checks' };
             }
+
+            // Deduplicate check runs by app + name, keeping the latest run (highest id)
+            const latestByKey = new Map();
+            for (const cr of rawCheckRuns) {
+              const key = `${cr.app?.id || 'unknown'}:${cr.name}`;
+              const prev = latestByKey.get(key);
+              if (!prev || (cr.id || 0) > (prev.id || 0)) {
+                latestByKey.set(key, cr);
+              }
+            }
+            const checkRuns = Array.from(latestByKey.values());
 
             const pending = checkRuns.filter((cr) => cr.status !== 'completed');
             if (pending.length > 0) {
               console.log(
                 `PR #${prNumber} still has ${pending.length} pending check run(s): ${pending.map((c) => c.name).join(', ')}`
               );
-              return { ok: false, reason: 'pending' };
+              return { ok: false, reason: 'pending', pendingNames: pending.map((c) => c.name) };
             }
 
             const failed = checkRuns.filter((cr) => !PASSING_CONCLUSIONS.has(cr.conclusion));
@@ -283,27 +334,43 @@ jobs:
               return {
                 ok: false,
                 reason: 'failed',
-                failedDetails: failed.map((c) => `- \`${c.name}\`（状态：\`${c.conclusion}\`）`),
+                failedDetails: failed.map((c) =>
+                  c.html_url
+                    ? `- [\`${c.name}\`](${c.html_url})（状态：\`${c.conclusion}\`）`
+                    : `- \`${c.name}\`（状态：\`${c.conclusion}\`）`
+                ),
               };
             }
 
-            const statusRes = await ghApi(`/repos/${repo}/commits/${headSha}/status`);
+            const statusRes = await ghApi(`/repos/${repo}/commits/${targetSha}/status`);
             const statuses = Array.isArray(statusRes?.statuses) ? statusRes.statuses : [];
             if (statuses.length > 0 && statusRes.state !== 'success') {
               console.log(`PR #${prNumber} commit status is "${statusRes.state}" (${statuses.length} status(es)).`);
-              return { ok: false, reason: statusRes.state === 'pending' ? 'pending' : 'failed' };
+              if (statusRes.state === 'pending') {
+                return { ok: false, reason: 'pending' };
+              }
+              const failedStatuses = statuses
+                .filter((s) => s.state !== 'success')
+                .map((s) =>
+                  s.target_url
+                    ? `- [\`${s.context}\`](${s.target_url})（状态：\`${s.state}\`）`
+                    : `- \`${s.context}\`（状态：\`${s.state}\`）`
+                );
+              return { ok: false, reason: 'failed', failedDetails: failedStatuses };
             }
 
             return { ok: true };
           }
 
-          async function handleBehindBranch(pr) {
-            const marker = `<!-- autodev-auto-merge:update-branch:${headSha} -->`;
+          async function handleBehindBranch(pr, targetSha, options = {}) {
+            const { useGhCli = false } = options;
+            const targetShortSha = targetSha.slice(0, 7);
+            const marker = `<!-- autodev-auto-merge:update-branch:${targetSha} -->`;
             const comments = await listPrComments(pr.number);
 
             if (comments.some((c) => typeof c.body === 'string' && c.body.includes(marker))) {
-              console.log(`Already attempted update-branch for ${shortSha}; skipping to prevent loops.`);
-              return;
+              console.log(`Already attempted update-branch for PR #${pr.number} (${targetShortSha}); skipping to prevent loops.`);
+              return { status: 'update_branch_already_attempted' };
             }
 
             const updateCount = comments.filter(
@@ -314,7 +381,7 @@ jobs:
               console.log(`PR #${pr.number} reached max auto update-branch attempts (${MAX_AUTO_UPDATES}).`);
               await postIdempotentComment(
                 pr.number,
-                `<!-- autodev-auto-merge:update-branch-limit:${headSha} -->`,
+                `<!-- autodev-auto-merge:update-branch-limit:${targetSha} -->`,
                 [
                   '### 自动同步分支次数已达上限',
                   '',
@@ -322,143 +389,475 @@ jobs:
                   '请手动更新分支并重新触发 CI 检查。',
                 ].join('\n')
               );
-              return;
+              return { status: 'update_branch_limit' };
             }
 
-            console.log(`PR #${pr.number} is BEHIND main; attempting update-branch via GitHub API...`);
+            console.log(
+              `PR #${pr.number} is BEHIND main; attempting ${useGhCli ? 'gh pr update-branch' : 'GitHub API update-branch'}...`
+            );
             try {
-              await ghApi(`/repos/${repo}/pulls/${pr.number}/update-branch`, {
-                method: 'PUT',
-                body: JSON.stringify({ expected_head_sha: headSha }),
-              });
+              if (useGhCli) {
+                const out = execFileSync(
+                  'gh',
+                  ['pr', 'update-branch', String(pr.number), '--repo', repo],
+                  {
+                    encoding: 'utf8',
+                    stdio: ['ignore', 'pipe', 'pipe'],
+                  }
+                );
+                if (out) console.log(out.trim());
+              } else {
+                await ghApi(`/repos/${repo}/pulls/${pr.number}/update-branch`, {
+                  method: 'PUT',
+                  body: JSON.stringify({ expected_head_sha: targetSha }),
+                });
+              }
               await postIdempotentComment(
                 pr.number,
                 marker,
                 [
                   '### 已自动同步最新 `main` 分支',
                   '',
-                  `检测到源分支 \`${pr.head.ref}\` 落后于 \`main\`（提交 \`${shortSha}\`），已自动同步最新 \`main\` 代码到该 PR 分支。`,
-                  '若使用默认 `GITHUB_TOKEN` 同步后未自动重新触发 CI，请手动重新运行 CI 或推送一次更新以继续自动合并。',
+                  `检测到源分支 \`${pr.head.ref}\` 落后于 \`main\`（提交 \`${targetShortSha}\`），已自动同步最新 \`main\` 代码到该 PR 分支。`,
+                  '注意：使用默认 `GITHUB_TOKEN` 更新分支可能不会自动触发新一轮 CI 检查。为避免误合并未通过最新检查的 PR，本次不会直接合并；请确认最新提交的 CI 重新运行并通过后，再等待自动合并或重新执行批量扫描。',
                 ].join('\n')
               );
+              return { status: 'updated_branch' };
             } catch (err) {
-              const errMsg = String(err.message || '').trim().slice(0, 300);
+              const errMsg = String(err.stderr || err.stdout || err.message || '').trim().slice(0, 300);
               console.warn(`update-branch failed for PR #${pr.number}: ${errMsg}`);
-              await postConflictComment(pr.number, pr.head.ref, errMsg);
+              await postConflictComment(pr.number, pr.head.ref, targetSha, errMsg);
+              return { status: 'update_branch_failed', detail: errMsg };
             }
           }
 
-          async function main() {
-            let merged = false;
-            try {
-              const pr = await resolvePr();
-              if (!pr) {
-                console.log(`No open PR found for branch "${headBranch}" (${shortSha}); exiting.`);
-                return;
+          function squashMergePr(prNumber, targetSha) {
+            return execFileSync(
+              'gh',
+              [
+                'pr',
+                'merge',
+                String(prNumber),
+                '--repo',
+                repo,
+                '--squash',
+                '--delete-branch',
+                '--match-head-commit',
+                targetSha,
+              ],
+              {
+                encoding: 'utf8',
+                stdio: ['ignore', 'pipe', 'pipe'],
               }
+            );
+          }
 
-              setOutput('pr_number', String(pr.number));
+          async function runWorkflowRunMode() {
+            const mergedPrs = [];
+            const pr = await resolvePr();
+            if (!pr) {
+              console.log(`No open PR found for branch "${headBranch}" (${shortSha}); exiting.`);
+              return mergedPrs;
+            }
 
+            setOutput('pr_number', String(pr.number));
+
+            if (!isTrustedPr(pr)) {
+              console.log(
+                `PR #${pr.number} (author=${pr.user?.login}, head=${pr.head?.repo?.full_name}:${pr.head?.ref}, base=${pr.base?.ref}) is not eligible for auto-merge; skipping.`
+              );
+              return mergedPrs;
+            }
+
+            if (pr.head?.sha !== headSha) {
+              console.log(
+                `PR #${pr.number} head SHA (${pr.head?.sha}) has moved past CI run SHA (${headSha}); ignoring stale run.`
+              );
+              return mergedPrs;
+            }
+
+            if (conclusion === 'failure' || conclusion === 'timed_out') {
+              console.log(`CI run ${runId} concluded with "${conclusion}" on PR #${pr.number}; posting notice.`);
+              await postCiFailureComment(pr.number, headSha, { includeWorkflowRun: true });
+              return mergedPrs;
+            }
+
+            if (conclusion !== 'success') {
+              console.log(`CI run ${runId} concluded with "${conclusion}"; no action taken.`);
+              return mergedPrs;
+            }
+
+            if (pr.draft) {
+              console.log(`PR #${pr.number} is a Draft PR; skipping auto-merge.`);
+              return mergedPrs;
+            }
+
+            const freshPr = await waitForMergeability(pr.number, pr);
+            console.log(
+              `PR #${freshPr.number} state=${freshPr.state}, draft=${freshPr.draft}, mergeable=${freshPr.mergeable}, mergeable_state=${freshPr.mergeable_state}`
+            );
+
+            if (freshPr.state !== 'open' || freshPr.draft) {
+              console.log(`PR #${freshPr.number} is no longer open/ready; skipping.`);
+              return mergedPrs;
+            }
+
+            if (freshPr.mergeable === false || freshPr.mergeable_state === 'dirty') {
+              await postConflictComment(freshPr.number, freshPr.head.ref, headSha);
+              return mergedPrs;
+            }
+
+            if (freshPr.mergeable_state === 'behind') {
+              await handleBehindBranch(freshPr, headSha, { useGhCli: false });
+              return mergedPrs;
+            }
+
+            if (freshPr.mergeable !== true) {
+              console.log(`PR #${freshPr.number} is not currently mergeable (mergeable_state=${freshPr.mergeable_state}); skipping.`);
+              return mergedPrs;
+            }
+
+            const checks = await verifyAllChecksPassed(freshPr.number, headSha);
+            if (!checks.ok) {
+              if (checks.reason === 'failed') {
+                await postCiFailureComment(freshPr.number, headSha, {
+                  extraDetails: checks.failedDetails || [],
+                  includeWorkflowRun: true,
+                });
+              }
+              return mergedPrs;
+            }
+
+            console.log(`All checks passed for PR #${freshPr.number} (${shortSha}); executing squash merge...`);
+            try {
+              const mergeOut = squashMergePr(freshPr.number, headSha);
+              if (mergeOut) console.log(mergeOut.trim());
+              mergedPrs.push(freshPr.number);
+              console.log(`Successfully squash-merged PR #${freshPr.number} and deleted branch ${freshPr.head.ref}.`);
+            } catch (err) {
+              const errMsg = String(err.stderr || err.stdout || err.message || '').trim().slice(0, 400);
+              console.error(`Failed to merge PR #${freshPr.number}: ${errMsg}`);
+              try {
+                const recheck = await ghApi(`/repos/${repo}/pulls/${freshPr.number}`);
+                if (recheck && (recheck.mergeable === false || recheck.mergeable_state === 'dirty')) {
+                  await postConflictComment(freshPr.number, freshPr.head.ref, headSha, errMsg);
+                  return mergedPrs;
+                }
+              } catch {}
+              process.exitCode = 1;
+            }
+            return mergedPrs;
+          }
+
+          async function collectBatchCandidates() {
+            if (inputPrNumber) {
+              if (!/^\d+$/.test(inputPrNumber) || Number(inputPrNumber) <= 0) {
+                throw new Error(`Invalid pr_number input "${inputPrNumber}": must be a positive integer.`);
+              }
+              const prNum = Number(inputPrNumber);
+              setOutput('pr_number', String(prNum));
+              const pr = await ghApi(`/repos/${repo}/pulls/${prNum}`);
+              if (!pr || pr.state !== 'open') {
+                console.log(`PR #${prNum} is not open (state=${pr?.state}); skipping.`);
+                return [];
+              }
+              if (pr.draft) {
+                console.log(`PR #${prNum} is a Draft PR; skipping.`);
+                return [];
+              }
               if (!isTrustedPr(pr)) {
                 console.log(
-                  `PR #${pr.number} (author=${pr.user?.login}, head=${pr.head?.repo?.full_name}:${pr.head?.ref}, base=${pr.base?.ref}) is not eligible for auto-merge; skipping.`
+                  `PR #${prNum} (author=${pr.user?.login}, head=${pr.head?.repo?.full_name}:${pr.head?.ref}, base=${pr.base?.ref}) is not a trusted same-repo Stitch PR; skipping.`
                 );
-                return;
+                return [];
               }
+              return [pr];
+            }
 
-              if (pr.head?.sha !== headSha) {
-                console.log(
-                  `PR #${pr.number} head SHA (${pr.head?.sha}) has moved past CI run SHA (${headSha}); ignoring stale run.`
-                );
-                return;
+            const openPrs = [];
+            for (let page = 1; page <= 5; page += 1) {
+              const batch = await ghApi(
+                `/repos/${repo}/pulls?state=open&base=main&per_page=100&page=${page}`
+              );
+              if (!Array.isArray(batch) || batch.length === 0) break;
+              openPrs.push(...batch);
+              if (batch.length < 100) break;
+            }
+
+            const trustedOpen = openPrs.filter((pr) => pr.state === 'open' && !pr.draft && isTrustedPr(pr));
+            console.log(
+              `Scanned ${openPrs.length} open PR(s) targeting main; ${trustedOpen.length} eligible trusted non-draft Stitch PR(s) found.`
+            );
+
+            // Fetch full PR metadata (changed_files, mergeable, mergeable_state) for sorting
+            const detailed = [];
+            for (const item of trustedOpen) {
+              try {
+                const fullPr = await ghApi(`/repos/${repo}/pulls/${item.number}`);
+                if (fullPr && fullPr.state === 'open' && !fullPr.draft && isTrustedPr(fullPr)) {
+                  detailed.push(fullPr);
+                }
+              } catch (err) {
+                console.warn(`Failed to fetch full details for PR #${item.number}: ${err.message}`);
               }
+            }
 
-              if (conclusion === 'failure' || conclusion === 'timed_out') {
-                console.log(`CI run ${runId} concluded with "${conclusion}" on PR #${pr.number}; posting notice.`);
-                await postCiFailureComment(pr.number);
-                return;
-              }
+            // Sort serially: fewer changed_files first (normal/CI PRs first, large/formatting PRs last),
+            // tie-break by PR number ascending to minimize merge conflicts.
+            detailed.sort((a, b) => {
+              const filesA = typeof a.changed_files === 'number' ? a.changed_files : Number.MAX_SAFE_INTEGER;
+              const filesB = typeof b.changed_files === 'number' ? b.changed_files : Number.MAX_SAFE_INTEGER;
+              if (filesA !== filesB) return filesA - filesB;
+              return a.number - b.number;
+            });
 
-              if (conclusion !== 'success') {
-                console.log(`CI run ${runId} concluded with "${conclusion}"; no action taken.`);
-                return;
-              }
+            return detailed;
+          }
 
-              if (pr.draft) {
-                console.log(`PR #${pr.number} is a Draft PR; skipping auto-merge.`);
-                return;
-              }
+          async function runWorkflowDispatchMode() {
+            console.log(
+              `Starting workflow_dispatch batch scan (dry_run=${dryRun}, pr_number=${inputPrNumber || '<all>'})...`
+            );
+            const candidates = await collectBatchCandidates();
+            const mergedPrs = [];
+            const reportRows = [];
 
-              const freshPr = await waitForMergeability(pr.number, pr);
+            if (candidates.length === 0) {
+              console.log('No eligible open trusted Stitch PRs to process.');
+              appendStepSummary(
+                `### AutoDev 批量扫描结果（dry_run=${dryRun}）\n\n未发现符合条件的存量开放受信任 Stitch PR。`
+              );
+              return mergedPrs;
+            }
+
+            console.log('Planned serial processing order (sorted by changed_files asc, PR number asc):');
+            for (const c of candidates) {
               console.log(
-                `PR #${freshPr.number} state=${freshPr.state}, draft=${freshPr.draft}, mergeable=${freshPr.mergeable}, mergeable_state=${freshPr.mergeable_state}`
+                `  - PR #${c.number} (changed_files=${c.changed_files ?? 'unknown'}, branch=${c.head?.ref}): ${c.title}`
+              );
+            }
+
+            for (const candidate of candidates) {
+              console.log(`\n--- Processing PR #${candidate.number}: ${candidate.title} ---`);
+              let currentPr = candidate;
+              // Re-fetch right before processing if earlier merges advanced main
+              if (mergedPrs.length > 0) {
+                try {
+                  currentPr = await ghApi(`/repos/${repo}/pulls/${candidate.number}`);
+                } catch (err) {
+                  console.warn(`Failed to refresh PR #${candidate.number}: ${err.message}`);
+                }
+              }
+
+              const freshPr = await waitForMergeability(currentPr.number, currentPr);
+              const prSha = freshPr.head?.sha || '';
+              const prShortSha = prSha.slice(0, 7);
+              const changedFiles = freshPr.changed_files ?? candidate.changed_files ?? '?';
+              const mergeState = freshPr.mergeable_state || 'unknown';
+
+              console.log(
+                `PR #${freshPr.number} (${prShortSha}) state=${freshPr.state}, draft=${freshPr.draft}, mergeable=${freshPr.mergeable}, mergeable_state=${mergeState}, changed_files=${changedFiles}`
               );
 
-              if (freshPr.state !== 'open' || freshPr.draft) {
-                console.log(`PR #${freshPr.number} is no longer open/ready; skipping.`);
-                return;
+              if (freshPr.state !== 'open' || freshPr.draft || !isTrustedPr(freshPr)) {
+                console.log(`PR #${freshPr.number} is no longer eligible; skipping.`);
+                reportRows.push({
+                  number: freshPr.number,
+                  files: changedFiles,
+                  mergeState,
+                  checks: '-',
+                  action: 'skipped_ineligible',
+                });
+                continue;
               }
 
-              if (freshPr.mergeable === false || freshPr.mergeable_state === 'dirty') {
-                await postConflictComment(freshPr.number, freshPr.head.ref);
-                return;
+              // 1. Merge conflict (CONFLICTING / DIRTY)
+              if (freshPr.mergeable === false || mergeState === 'dirty') {
+                if (dryRun) {
+                  console.log(`[DRY RUN] PR #${freshPr.number} 存在合并冲突 (${mergeState})，将跳过并发表中文冲突提醒评论。`);
+                  reportRows.push({
+                    number: freshPr.number,
+                    files: changedFiles,
+                    mergeState,
+                    checks: '-',
+                    action: 'dry_run:conflict_skip',
+                  });
+                } else {
+                  await postConflictComment(freshPr.number, freshPr.head.ref, prSha);
+                  reportRows.push({
+                    number: freshPr.number,
+                    files: changedFiles,
+                    mergeState,
+                    checks: '-',
+                    action: 'skipped_conflict_commented',
+                  });
+                }
+                continue;
               }
 
-              if (freshPr.mergeable_state === 'behind') {
-                await handleBehindBranch(freshPr);
-                return;
+              // 2. Branch behind main (BEHIND)
+              if (mergeState === 'behind') {
+                if (dryRun) {
+                  console.log(
+                    `[DRY RUN] PR #${freshPr.number} 落后于 main (behind)，将尝试执行 gh pr update-branch 同步分支（不会在最新检查通过前直接合并）。`
+                  );
+                  reportRows.push({
+                    number: freshPr.number,
+                    files: changedFiles,
+                    mergeState,
+                    checks: 'requires_ci_after_update',
+                    action: 'dry_run:would_update_branch',
+                  });
+                } else {
+                  const res = await handleBehindBranch(freshPr, prSha, { useGhCli: true });
+                  reportRows.push({
+                    number: freshPr.number,
+                    files: changedFiles,
+                    mergeState,
+                    checks: 'requires_ci_after_update',
+                    action: res.status,
+                  });
+                }
+                continue;
               }
 
-              if (freshPr.mergeable !== true) {
-                console.log(`PR #${freshPr.number} is not currently mergeable (mergeable_state=${freshPr.mergeable_state}); skipping.`);
-                return;
-              }
-
-              const checks = await verifyAllChecksPassed(freshPr.number);
+              // 3. Verify CI checks on current head commit
+              const checks = await verifyAllChecksPassed(freshPr.number, prSha);
               if (!checks.ok) {
                 if (checks.reason === 'failed') {
-                  await postCiFailureComment(freshPr.number, checks.failedDetails || []);
+                  if (dryRun) {
+                    console.log(`[DRY RUN] PR #${freshPr.number} 当前提交 CI 检查失败，将跳过并发表中文失败提醒评论。`);
+                    reportRows.push({
+                      number: freshPr.number,
+                      files: changedFiles,
+                      mergeState,
+                      checks: 'failed',
+                      action: 'dry_run:ci_failed_skip',
+                    });
+                  } else {
+                    await postCiFailureComment(freshPr.number, prSha, {
+                      extraDetails: checks.failedDetails || [],
+                      includeWorkflowRun: false,
+                    });
+                    reportRows.push({
+                      number: freshPr.number,
+                      files: changedFiles,
+                      mergeState,
+                      checks: 'failed',
+                      action: 'skipped_ci_failed_commented',
+                    });
+                  }
+                } else {
+                  console.log(
+                    `PR #${freshPr.number} checks not ready (${checks.reason}); skipping merge to avoid merging unverified code.`
+                  );
+                  reportRows.push({
+                    number: freshPr.number,
+                    files: changedFiles,
+                    mergeState,
+                    checks: checks.reason,
+                    action: dryRun ? `dry_run:skip_${checks.reason}` : `skipped_${checks.reason}`,
+                  });
                 }
-                return;
+                continue;
               }
 
-              console.log(`All checks passed for PR #${freshPr.number} (${shortSha}); executing squash merge...`);
-              try {
-                const mergeOut = execFileSync(
-                  'gh',
-                  [
-                    'pr',
-                    'merge',
-                    String(freshPr.number),
-                    '--repo',
-                    repo,
-                    '--squash',
-                    '--delete-branch',
-                    '--match-head-commit',
-                    headSha,
-                  ],
-                  {
-                    encoding: 'utf8',
-                    stdio: ['ignore', 'pipe', 'pipe'],
-                  }
+              // 4. Verify mergeable & clean (not blocked/unknown)
+              if (freshPr.mergeable !== true || mergeState === 'blocked' || mergeState === 'unknown') {
+                console.log(
+                  `PR #${freshPr.number} checks passed but PR is not currently mergeable (mergeable=${freshPr.mergeable}, mergeable_state=${mergeState}); skipping.`
                 );
+                reportRows.push({
+                  number: freshPr.number,
+                  files: changedFiles,
+                  mergeState,
+                  checks: 'success',
+                  action: dryRun ? 'dry_run:skip_not_mergeable' : 'skipped_not_mergeable',
+                });
+                continue;
+              }
+
+              // 5. Mergeable + all checks passed -> squash merge!
+              if (dryRun) {
+                console.log(
+                  `[DRY RUN] PR #${freshPr.number} (${prShortSha}) 可合并且全部 CI 检查通过，将执行 gh pr merge --squash --delete-branch --match-head-commit ${prSha}。`
+                );
+                reportRows.push({
+                  number: freshPr.number,
+                  files: changedFiles,
+                  mergeState,
+                  checks: 'success',
+                  action: 'dry_run:would_merge',
+                });
+                continue;
+              }
+
+              console.log(`All checks passed for PR #${freshPr.number} (${prShortSha}); executing squash merge...`);
+              try {
+                const mergeOut = squashMergePr(freshPr.number, prSha);
                 if (mergeOut) console.log(mergeOut.trim());
-                merged = true;
+                mergedPrs.push(freshPr.number);
                 console.log(`Successfully squash-merged PR #${freshPr.number} and deleted branch ${freshPr.head.ref}.`);
+                reportRows.push({
+                  number: freshPr.number,
+                  files: changedFiles,
+                  mergeState,
+                  checks: 'success',
+                  action: 'merged',
+                });
               } catch (err) {
                 const errMsg = String(err.stderr || err.stdout || err.message || '').trim().slice(0, 400);
                 console.error(`Failed to merge PR #${freshPr.number}: ${errMsg}`);
+                let action = 'merge_failed';
                 try {
                   const recheck = await ghApi(`/repos/${repo}/pulls/${freshPr.number}`);
                   if (recheck && (recheck.mergeable === false || recheck.mergeable_state === 'dirty')) {
-                    await postConflictComment(freshPr.number, freshPr.head.ref, errMsg);
-                    return;
+                    await postConflictComment(freshPr.number, freshPr.head.ref, prSha, errMsg);
+                    action = 'skipped_conflict_commented';
                   }
                 } catch {}
-                process.exitCode = 1;
+                reportRows.push({
+                  number: freshPr.number,
+                  files: changedFiles,
+                  mergeState,
+                  checks: 'success',
+                  action,
+                });
+              }
+            }
+
+            const summaryLines = [
+              `### AutoDev 批量扫描结果（dry_run=${dryRun}）`,
+              '',
+              `- 扫描受信任 PR 数：${candidates.length}`,
+              `- 本轮成功合并数：${mergedPrs.length}${mergedPrs.length > 0 ? `（#${mergedPrs.join(', #')}）` : ''}`,
+              `- 触发 Cloudflare Workers 部署：${!dryRun && mergedPrs.length > 0 ? '是（合并后统一部署最新 main）' : '否'}`,
+              '',
+              '| PR | 变更文件数 | 合并状态 | CI 检查 | 处理结果 |',
+              '| --- | ---: | --- | --- | --- |',
+              ...reportRows.map(
+                (r) => `| #${r.number} | ${r.files} | \`${r.mergeState}\` | \`${r.checks}\` | \`${r.action}\` |`
+              ),
+            ];
+            const summaryMd = summaryLines.join('\n');
+            console.log(`\n${summaryMd}`);
+            appendStepSummary(summaryMd);
+            return mergedPrs;
+          }
+
+          async function main() {
+            let mergedPrs = [];
+            try {
+              if (eventName === 'workflow_dispatch') {
+                mergedPrs = await runWorkflowDispatchMode();
+              } else {
+                mergedPrs = await runWorkflowRunMode();
               }
             } finally {
-              setOutput('merged', merged ? 'true' : 'false');
+              const didMerge = !dryRun && mergedPrs.length > 0;
+              setOutput('merged', didMerge ? 'true' : 'false');
+              setOutput('merged_count', String(mergedPrs.length));
+              setOutput('merged_prs', mergedPrs.join(','));
             }
           }
 
