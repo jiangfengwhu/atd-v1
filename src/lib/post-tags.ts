@@ -133,15 +133,20 @@ const POST_HEAT_SUBQUERY_SQL = `(
 )`;
 
 /**
- * Returns statements that atomically sync post_tags and topic_stats when a post's
- * tags are edited, removing dropped tags and adding new tags with the post's current heat.
+ * Returns statements that differentially sync post_tags and topic_stats when a post's
+ * tags are edited:
+ * - Newly added tags are inserted into post_tags (preserving postCreatedAt) and
+ *   increment topic_stats.posts_count (+1) and heat_score (+TOPIC_BASE_HEAT).
+ * - Removed tags decrement topic_stats.posts_count (-1) and subtract this post's
+ *   current heat contribution (clamped to >= 0), prune zero-post topic_stats rows,
+ *   and delete the removed post_tags rows.
  */
 export function buildSyncPostTagsStatements(
   db: D1Database,
   postId: string,
+  existingTags: readonly string[],
+  nextTags: readonly string[],
   postCreatedAt: string,
-  oldTags: readonly string[],
-  newTags: readonly string[],
   updatedAt: string,
 ): D1PreparedStatement[] {
   const normalize = (list: readonly string[]): string[] => {
@@ -156,8 +161,8 @@ export function buildSyncPostTagsStatements(
     return out;
   };
 
-  const prevList = normalize(oldTags);
-  const nextList = normalize(newTags);
+  const prevList = normalize(existingTags);
+  const nextList = normalize(nextTags);
   const prevSet = new Set(prevList);
   const nextSet = new Set(nextList);
 
@@ -204,13 +209,13 @@ export function buildSyncPostTagsStatements(
       db
         .prepare(
           `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
-           VALUES (?, 1, COALESCE(${POST_HEAT_SUBQUERY_SQL}, ${TOPIC_BASE_HEAT}), ?)
+           VALUES (?, 1, ?, ?)
            ON CONFLICT(tag) DO UPDATE SET
              posts_count = topic_stats.posts_count + 1,
              heat_score = topic_stats.heat_score + excluded.heat_score,
              updated_at = excluded.updated_at`,
         )
-        .bind(tag, postId, updatedAt),
+        .bind(tag, TOPIC_BASE_HEAT, updatedAt),
     );
   }
 

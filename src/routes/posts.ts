@@ -29,7 +29,6 @@ import {
 import {
   clearUnreadLikeNotification,
   createOrUpdateNotification,
-  pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
 import { getOfficialFeedbackAuthor, isOfficialUserId } from '../lib/official';
 import {
@@ -38,7 +37,11 @@ import {
   buildTopicHeatDeltaStatement,
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
-import { deletePostCascade } from '../lib/posts';
+import {
+  deleteCommentCascade,
+  deleteCommentReplyCascade,
+  deletePostCascade,
+} from '../lib/posts';
 import {
   buildPostSelectQuery,
   fetchPostEnrichments,
@@ -755,7 +758,7 @@ postRoutes.patch('/:id', async (c) => {
     return c.json({ error: '话题标签格式无效' }, 400);
   }
 
-  const tags = mergePostTags(content, extraTags);
+  const nextTags = mergePostTags(content, extraTags);
   let previousTags: string[] = [];
   try {
     const parsed = JSON.parse(existing.tags_json);
@@ -769,12 +772,15 @@ postRoutes.patch('/:id', async (c) => {
   const hasChanged =
     content !== existing.content ||
     imageUrl !== existing.image_url ||
-    JSON.stringify(tags) !== JSON.stringify(previousTags);
+    JSON.stringify(nextTags) !== JSON.stringify(previousTags);
 
   if (hasChanged) {
     const mentionTokens = extractMentionTokens(content);
-    const [mentions, existingMentionsRes] = await Promise.all([
+    const [mentions, existingTagRows, existingMentionRows] = await Promise.all([
       resolveMentionedUsers(c.env.DB, mentionTokens),
+      c.env.DB.prepare('SELECT tag FROM post_tags WHERE post_id = ?')
+        .bind(postId)
+        .all<{ tag: string }>(),
       c.env.DB.prepare(
         'SELECT mentioned_user_id FROM post_mentions WHERE post_id = ?',
       )
@@ -782,10 +788,19 @@ postRoutes.patch('/:id', async (c) => {
         .all<{ mentioned_user_id: string }>(),
     ]);
 
-    const existingMentionUserIds = new Set(
-      (existingMentionsRes.results ?? []).map((r) => r.mentioned_user_id),
+    const existingTags =
+      (existingTagRows.results ?? []).length > 0
+        ? (existingTagRows.results ?? []).map((r) => r.tag)
+        : previousTags;
+    const existingMentionIds = new Set(
+      (existingMentionRows.results ?? []).map((r) => r.mentioned_user_id),
     );
-    const nowIso = new Date().toISOString();
+
+    const createdAtMs = Date.parse(existing.created_at);
+    const nowMs = Date.now();
+    const updatedAtIso = Number.isFinite(createdAtMs)
+      ? new Date(Math.max(nowMs, createdAtMs + 1)).toISOString()
+      : new Date(nowMs).toISOString();
     const historyId = crypto.randomUUID();
 
     await c.env.DB.batch([
@@ -800,20 +815,27 @@ postRoutes.patch('/:id', async (c) => {
         existing.content,
         existing.image_url,
         existing.tags_json,
-        nowIso,
+        updatedAtIso,
       ),
       c.env.DB.prepare(
         `UPDATE posts
          SET content = ?, image_url = ?, tags_json = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
-      ).bind(content, imageUrl, JSON.stringify(tags), nowIso, nowIso, postId),
+      ).bind(
+        content,
+        imageUrl,
+        JSON.stringify(nextTags),
+        updatedAtIso,
+        updatedAtIso,
+        postId,
+      ),
       ...buildSyncPostTagsStatements(
         c.env.DB,
         postId,
+        existingTags,
+        nextTags,
         existing.created_at,
-        previousTags,
-        tags,
-        nowIso,
+        updatedAtIso,
       ),
       c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
         postId,
@@ -822,25 +844,24 @@ postRoutes.patch('/:id', async (c) => {
         c.env.DB.prepare(
           `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
            VALUES (?, ?, ?, ?)`,
-        ).bind(postId, m.userId, m.matchedText, nowIso),
+        ).bind(postId, m.userId, m.matchedText, updatedAtIso),
       ),
     ]);
 
-    const newlyMentionedRecipients = mentions.filter(
+    const newMentionRecipients = mentions.filter(
       (m) =>
+        !existingMentionIds.has(m.userId) &&
         m.userId !== user.id &&
         !m.isOfficial &&
-        !m.isFeedbackAccount &&
-        !existingMentionUserIds.has(m.userId),
+        !m.isFeedbackAccount,
     );
-
-    if (newlyMentionedRecipients.length > 0) {
+    if (newMentionRecipients.length > 0) {
       const mentionPreview = makeContentPreview(content, 160);
       runInBackground(
         c,
         async () => {
           await Promise.all(
-            newlyMentionedRecipients.map((m) =>
+            newMentionRecipients.map((m) =>
               createOrUpdateNotification(c.env, {
                 recipientId: m.userId,
                 actorId: user.id,
@@ -1839,7 +1860,7 @@ postRoutes.delete('/:id/comments/:commentId', async (c) => {
   const postId = c.req.param('id');
   const commentId = c.req.param('commentId');
 
-  const [post, comment, ticketEvent, replyCountRow] = await Promise.all([
+  const [post, comment, ticketEvent] = await Promise.all([
     c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
       .bind(postId)
       .first<{ id: string; author_id: string }>(),
@@ -1849,15 +1870,10 @@ postRoutes.delete('/:id/comments/:commentId', async (c) => {
       .bind(commentId, postId)
       .first<{ id: string; post_id: string; author_id: string }>(),
     c.env.DB.prepare(
-      'SELECT id, ticket_id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
+      'SELECT id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
     )
       .bind(commentId)
-      .first<{ id: string; ticket_id: string }>(),
-    c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM comment_replies WHERE comment_id = ? AND post_id = ?',
-    )
-      .bind(commentId, postId)
-      .first<{ cnt: number }>(),
+      .first<{ id: string }>(),
   ]);
 
   if (!post || !comment) {
@@ -1865,104 +1881,29 @@ postRoutes.delete('/:id/comments/:commentId', async (c) => {
   }
 
   if (ticketEvent && !isAdmin) {
-    return c.json({ error: '该评论关联工单状态变更记录，仅管理员可删除' }, 403);
+    return c.json(
+      { error: '该评论关联了官方工单状态记录，仅管理员可删除' },
+      403,
+    );
   }
 
   const canDelete =
     isAdmin ||
-    (user !== null &&
-      (comment.author_id === user.id || post.author_id === user.id));
+    Boolean(
+      user && (user.id === comment.author_id || user.id === post.author_id),
+    );
   if (!canDelete) {
     return c.json({ error: '无权删除该评论' }, 403);
   }
 
-  const replyCount = Math.max(0, Number(replyCountRow?.cnt ?? 0));
-  const decrement = 1 + replyCount;
-
-  const unreadRecipientsRes = await c.env.DB.prepare(
-    `SELECT DISTINCT recipient_id
-     FROM notifications
-     WHERE post_id = ? AND comment_id = ? AND is_read = 0`,
-  )
-    .bind(postId, commentId)
-    .all<{ recipient_id: string }>();
-  const affectedRecipients = (unreadRecipientsRes.results ?? []).map(
-    (r) => r.recipient_id,
-  );
-
-  const nowIso = new Date().toISOString();
-  const statements = [
-    c.env.DB.prepare(
-      `DELETE FROM comment_mentions
-       WHERE post_id = ?
-         AND (
-           (target_type = 'comment' AND target_id = ?)
-           OR (
-             target_type = 'reply'
-             AND target_id IN (
-               SELECT id FROM comment_replies WHERE comment_id = ? AND post_id = ?
-             )
-           )
-         )`,
-    ).bind(postId, commentId, commentId, postId),
-    c.env.DB.prepare(
-      'DELETE FROM notifications WHERE post_id = ? AND comment_id = ?',
-    ).bind(postId, commentId),
-    ...(ticketEvent
-      ? [
-          c.env.DB.prepare(
-            'DELETE FROM comment_ticket_events WHERE comment_id = ?',
-          ).bind(commentId),
-          c.env.DB.prepare(
-            `UPDATE feedback_tickets
-             SET last_reply_comment_id = NULL
-             WHERE id = ? AND last_reply_comment_id = ?`,
-          ).bind(ticketEvent.ticket_id, commentId),
-        ]
-      : []),
-    c.env.DB.prepare(
-      'DELETE FROM comment_replies WHERE comment_id = ? AND post_id = ?',
-    ).bind(commentId, postId),
-    c.env.DB.prepare('DELETE FROM comments WHERE id = ? AND post_id = ?').bind(
-      commentId,
-      postId,
-    ),
-    c.env.DB.prepare(
-      `UPDATE posts
-       SET comments_count = MAX(0, comments_count - ?)
-       WHERE id = ?
-       RETURNING comments_count`,
-    ).bind(decrement, postId),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      postId,
-      -decrement * TOPIC_HEAT_WEIGHTS.comment,
-      nowIso,
-    ),
-  ];
-
-  const batchRes = await c.env.DB.batch(statements);
-  const updateIdx = statements.length - 2;
-  const updatedPostRow = batchRes[updateIdx]?.results?.[0] as
-    | { comments_count: number }
-    | undefined;
-  const commentsCount = Math.max(
-    0,
-    Number(updatedPostRow?.comments_count ?? 0),
-  );
-
-  if (affectedRecipients.length > 0) {
-    runInBackground(
-      c,
-      () => pushNotificationReadSyncForUsers(c.env, affectedRecipients),
-      'comment-delete-notification-sync',
-    );
-  }
+  const { deletedCount, deletedRepliesCount, commentsCount } =
+    await deleteCommentCascade(c.env, postId, commentId, c);
 
   return c.json({
     ok: true,
+    deletedCount,
     deletedCommentId: commentId,
-    deletedRepliesCount: replyCount,
+    deletedRepliesCount,
     commentsCount,
   });
 });
@@ -2007,80 +1948,28 @@ postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
 
   const canDelete =
     isAdmin ||
-    (user !== null &&
-      (reply.author_id === user.id || post.author_id === user.id));
+    Boolean(
+      user && (user.id === reply.author_id || user.id === post.author_id),
+    );
   if (!canDelete) {
     return c.json({ error: '无权删除该回复' }, 403);
   }
 
-  const contentPreview = reply.content.slice(0, 160);
-  const unreadRecipientsRes = await c.env.DB.prepare(
-    `SELECT DISTINCT recipient_id
-     FROM notifications
-     WHERE post_id = ?
-       AND comment_id = ?
-       AND actor_id = ?
-       AND type IN ('comment', 'mention')
-       AND content_preview = ?
-       AND is_read = 0`,
-  )
-    .bind(postId, commentId, reply.author_id, contentPreview)
-    .all<{ recipient_id: string }>();
-  const affectedRecipients = (unreadRecipientsRes.results ?? []).map(
-    (r) => r.recipient_id,
-  );
-
-  const nowIso = new Date().toISOString();
-  const statements = [
-    c.env.DB.prepare(
-      `DELETE FROM comment_mentions
-       WHERE target_type = 'reply' AND target_id = ? AND post_id = ?`,
-    ).bind(replyId, postId),
-    c.env.DB.prepare(
-      `DELETE FROM notifications
-       WHERE post_id = ?
-         AND comment_id = ?
-         AND actor_id = ?
-         AND type IN ('comment', 'mention')
-         AND content_preview = ?`,
-    ).bind(postId, commentId, reply.author_id, contentPreview),
-    c.env.DB.prepare(
-      `DELETE FROM comment_replies
-       WHERE id = ? AND comment_id = ? AND post_id = ?`,
-    ).bind(replyId, commentId, postId),
-    c.env.DB.prepare(
-      `UPDATE posts
-       SET comments_count = MAX(0, comments_count - 1)
-       WHERE id = ?
-       RETURNING comments_count`,
-    ).bind(postId),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
+  const { deletedCount, commentsCount } = await deleteCommentReplyCascade(
+    c.env,
+    {
       postId,
-      -TOPIC_HEAT_WEIGHTS.comment,
-      nowIso,
-    ),
-  ];
-
-  const batchRes = await c.env.DB.batch(statements);
-  const updatedPostRow = batchRes[3]?.results?.[0] as
-    | { comments_count: number }
-    | undefined;
-  const commentsCount = Math.max(
-    0,
-    Number(updatedPostRow?.comments_count ?? 0),
+      commentId,
+      replyId,
+      replyAuthorId: reply.author_id,
+      replyContent: reply.content,
+    },
+    c,
   );
-
-  if (affectedRecipients.length > 0) {
-    runInBackground(
-      c,
-      () => pushNotificationReadSyncForUsers(c.env, affectedRecipients),
-      'reply-delete-notification-sync',
-    );
-  }
 
   return c.json({
     ok: true,
+    deletedCount,
     deletedReplyId: replyId,
     commentId,
     commentsCount,

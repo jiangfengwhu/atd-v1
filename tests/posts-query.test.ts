@@ -151,6 +151,12 @@ describe('posts-query helper', () => {
       updatedAt: '2026-01-01T00:00:00.000Z',
       editedAt: null,
     });
+
+    const edited = serializePost({
+      ...row,
+      updated_at: '2026-01-02T03:04:05.000Z',
+    });
+    assert.equal(edited.updatedAt, '2026-01-02T03:04:05.000Z');
   });
 
   it('hydratePosts short-circuits on empty input without touching D1', async () => {

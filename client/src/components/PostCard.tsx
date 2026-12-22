@@ -27,12 +27,13 @@ import {
   isModifiedClick,
 } from '@/lib/routes';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 interface PostCardProps {
   post: PostItem;
   currentUserId?: string | null;
   onOpen: (postId: string) => void;
+  onEdit?: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
   onShareViaDm?: (post: PostItem) => void;
@@ -53,6 +54,7 @@ export const PostCard = React.memo(function PostCard({
   post,
   currentUserId,
   onOpen,
+  onEdit,
   onToggleLike,
   onToggleBookmark,
   onShareViaDm,
@@ -119,6 +121,10 @@ export const PostCard = React.memo(function PostCard({
 
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
+  const edited = isPostEdited(post);
+  const canEdit = Boolean(
+    currentUserId && currentUserId === post.author.id && onEdit,
+  );
 
   return (
     <article
@@ -204,7 +210,7 @@ export const PostCard = React.memo(function PostCard({
                   {formatRelativeTime(post.createdAt)}
                 </time>
               </a>
-              {post.editedAt && (
+              {(edited || Boolean(post.editedAt)) && (
                 <button
                   type="button"
                   data-testid="post-card-edited-badge"
@@ -216,17 +222,36 @@ export const PostCard = React.memo(function PostCard({
                       onOpen(post.id);
                     }
                   }}
-                  title={`最近编辑于 ${formatRelativeTime(post.editedAt)}，点击查看编辑历史`}
+                  title={
+                    post.editedAt || post.updatedAt
+                      ? `最近编辑于 ${formatRelativeTime(post.editedAt || post.updatedAt || post.createdAt)}，点击查看编辑历史`
+                      : '已编辑，点击查看编辑历史'
+                  }
                   className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text"
                 >
                   <History className="h-2.5 w-2.5" />
-                  <span>已编辑</span>
+                  <span data-testid="post-edited-badge">已编辑</span>
                 </button>
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {post.feedbackTicket && (
                 <TicketStatusBadge status={post.feedbackTicket.status} />
+              )}
+              {canEdit && onEdit && (
+                <button
+                  type="button"
+                  data-testid="post-card-edit-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEdit(post.id);
+                  }}
+                  aria-label="编辑动态"
+                  className="relative z-[1] inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-accent-soft hover:text-accent-text"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>编辑</span>
+                </button>
               )}
               {hasAuthorActions && (
                 <div ref={menuRef} className="relative">

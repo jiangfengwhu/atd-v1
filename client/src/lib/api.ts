@@ -670,6 +670,7 @@ export const api = {
   deleteComment: (postId: string, commentId: string) =>
     requestJson<{
       ok: true;
+      deletedCount: number;
       deletedCommentId: string;
       deletedRepliesCount: number;
       commentsCount: number;
@@ -683,6 +684,7 @@ export const api = {
   deleteReply: (postId: string, commentId: string, replyId: string) =>
     requestJson<{
       ok: true;
+      deletedCount: number;
       deletedReplyId: string;
       commentId: string;
       commentsCount: number;

@@ -8,17 +8,19 @@ import {
   Heart,
   History,
   Home,
+  Image as ImageIcon,
   Loader2,
   MessageCircle,
   Pencil,
+  Plus,
   Send,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { EditPostDialog } from '@/components/EditPostDialog';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -53,7 +55,7 @@ import {
   handleClientNavigation,
 } from '@/lib/routes';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 export function getPostSummaryTitle(post: PostItem): string {
   const firstNonEmptyLine = post.content
@@ -79,6 +81,8 @@ export function getPostSummaryTitle(post: PostItem): string {
 interface PostDetailViewProps {
   postId: string;
   currentUser: UserProfile | null;
+  initialEditMode?: boolean;
+  onEditModeConsumed?: () => void;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
   topics?: TrendingTopicItem[];
@@ -103,6 +107,8 @@ interface PostDetailViewProps {
 export function PostDetailView({
   postId,
   currentUser,
+  initialEditMode = false,
+  onEditModeConsumed,
   shareSync,
   postSync,
   topics: sharedTopics,
@@ -134,7 +140,14 @@ export function PostDetailView({
   const [deleting, setDeleting] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
-  const [editDialogOpen, setEditDialogOpen] = React.useState(false);
+  const [isEditingPost, setIsEditingPost] = React.useState(false);
+  const [editContent, setEditContent] = React.useState('');
+  const [editImageUrl, setEditImageUrl] = React.useState('');
+  const [editTags, setEditTags] = React.useState<string[]>([]);
+  const [addingTag, setAddingTag] = React.useState(false);
+  const [newTagInput, setNewTagInput] = React.useState('');
+  const [savingPost, setSavingPost] = React.useState(false);
+  const [editError, setEditError] = React.useState<string | null>(null);
   const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
   const [deleteCommentTarget, setDeleteCommentTarget] = React.useState<{
     id: string;
@@ -181,7 +194,10 @@ export function PostDetailView({
     setActionError(null);
     setConfirmDeleteOpen(false);
     setDeleteError(null);
-    setEditDialogOpen(false);
+    setIsEditingPost(false);
+    setEditError(null);
+    setAddingTag(false);
+    setNewTagInput('');
     setHistoryDialogOpen(false);
     setDeleteCommentTarget(null);
     setDeleteCommentError(null);
@@ -534,6 +550,101 @@ export function PostDetailView({
     }
   };
 
+  const openEditMode = React.useCallback((targetPost: PostItem) => {
+    setEditContent(targetPost.content);
+    setEditImageUrl(targetPost.imageUrl ?? '');
+    setEditTags(targetPost.tags ?? []);
+    setEditError(null);
+    setAddingTag(false);
+    setNewTagInput('');
+    setIsEditingPost(true);
+  }, []);
+
+  const onEditModeConsumedRef = React.useRef(onEditModeConsumed);
+  onEditModeConsumedRef.current = onEditModeConsumed;
+
+  React.useEffect(() => {
+    if (
+      initialEditMode &&
+      post &&
+      post.id === postId &&
+      currentUser?.id === post.author.id &&
+      !isEditingPost
+    ) {
+      openEditMode(post);
+      onEditModeConsumedRef.current?.();
+    }
+  }, [
+    initialEditMode,
+    post,
+    postId,
+    currentUser?.id,
+    isEditingPost,
+    openEditMode,
+  ]);
+
+  const handleAddEditTag = () => {
+    const clean = newTagInput.trim().replace(/^#+/, '').slice(0, 24);
+    if (!clean) {
+      setAddingTag(false);
+      setNewTagInput('');
+      return;
+    }
+    if (!editTags.includes(clean) && editTags.length < 8) {
+      setEditTags((prev) => [...prev, clean]);
+    }
+    setAddingTag(false);
+    setNewTagInput('');
+  };
+
+  const handleRemoveEditTag = (tagToRemove: string) => {
+    setEditTags((prev) => prev.filter((t) => t !== tagToRemove));
+    const escaped = tagToRemove.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const inlineTagPattern = new RegExp(
+      `(^|\\s)#${escaped}(?=\\s|$|[.,!?;:，。！？；：])`,
+      'g',
+    );
+    setEditContent((prev) =>
+      prev.replace(inlineTagPattern, '$1').replace(/[ \t]{2,}/g, ' '),
+    );
+  };
+
+  const handleSavePostEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (
+      !post ||
+      !currentUser ||
+      currentUser.id !== post.author.id ||
+      savingPost
+    )
+      return;
+    const trimmedContent = editContent.trim();
+    if (trimmedContent.length < 1 || trimmedContent.length > 5000) {
+      setEditError('正文长度需在 1 到 5000 个字符之间');
+      return;
+    }
+
+    setSavingPost(true);
+    setEditError(null);
+    try {
+      const res = await api.updatePost(post.id, {
+        content: trimmedContent,
+        imageUrl: editImageUrl.trim(),
+        tags: editTags,
+      });
+      setPost(res.post);
+      onPostUpdated(res.post);
+      setIsEditingPost(false);
+      onToast?.('动态已更新');
+    } catch (err) {
+      setEditError(
+        err instanceof ApiError ? err.message : '保存修改失败，请稍后重试',
+      );
+    } finally {
+      setSavingPost(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (
       !post ||
@@ -731,14 +842,18 @@ export function PostDetailView({
                     <time dateTime={post.createdAt}>
                       {formatRelativeTime(post.createdAt)}
                     </time>
-                    {post.editedAt && (
+                    {(Boolean(post.editedAt) || isPostEdited(post)) && (
                       <>
                         <span aria-hidden="true">·</span>
                         <button
                           type="button"
                           data-testid="post-edited-badge"
                           onClick={() => setHistoryDialogOpen(true)}
-                          title={`最近编辑于 ${formatRelativeTime(post.editedAt)}，点击查看编辑历史`}
+                          title={
+                            post.editedAt || post.updatedAt
+                              ? `最近编辑于 ${formatRelativeTime(post.editedAt || post.updatedAt || post.createdAt)}，点击查看编辑历史`
+                              : '已编辑，点击查看编辑历史'
+                          }
                           className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
                         >
                           <History className="h-3 w-3" />
@@ -751,15 +866,27 @@ export function PostDetailView({
               </div>
 
               {currentUser?.id === post.author.id && (
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
                     data-testid="edit-post-button"
-                    onClick={() => setEditDialogOpen(true)}
-                    disabled={deleting}
-                    className="shrink-0 text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
+                    onClick={() => {
+                      if (isEditingPost) {
+                        setIsEditingPost(false);
+                        setEditError(null);
+                      } else {
+                        openEditMode(post);
+                      }
+                    }}
+                    disabled={deleting || savingPost}
+                    className={cn(
+                      'shrink-0',
+                      isEditingPost
+                        ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                        : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                    )}
                   >
                     <Pencil className="h-3.5 w-3.5" />
                     编辑
@@ -772,7 +899,7 @@ export function PostDetailView({
                       setDeleteError(null);
                       setConfirmDeleteOpen(true);
                     }}
-                    disabled={deleting}
+                    disabled={deleting || savingPost}
                     className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -782,7 +909,7 @@ export function PostDetailView({
               )}
             </header>
 
-            {/* Article Body */}
+            {/* Article Body or Inline Edit Panel */}
             <div className="px-5 py-5 space-y-4">
               {post.feedbackTicket && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5">
@@ -793,49 +920,204 @@ export function PostDetailView({
                 </div>
               )}
 
-              <h1 className="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-ink-primary break-words">
-                {headingTitle}
-              </h1>
+              {isEditingPost ? (
+                <form
+                  onSubmit={handleSavePostEdit}
+                  data-testid="inline-post-edit-form"
+                  className="rounded-xl border border-line-strong bg-surface-subtle p-4 sm:p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-ink-primary">
+                      编辑帖子内容
+                    </span>
+                    <span className="text-xs text-ink-muted">
+                      支持 #话题标签 与 @提及 · {editContent.trim().length}/5000
+                    </span>
+                  </div>
 
-              {post.content.trim().length > 0 && (
-                <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-ink-primary break-words">
-                  <HashtagText
-                    content={post.content}
-                    mentions={post.mentions}
-                    onSelectTag={(tag) => handleTagLinkClick(tag)}
-                    onSelectMention={(mention) =>
-                      handleAuthorLinkClick(mention.userId)
-                    }
+                  <textarea
+                    data-testid="edit-post-content-input"
+                    value={editContent}
+                    onChange={(e) => setEditContent(e.target.value)}
+                    rows={6}
+                    maxLength={5000}
+                    placeholder="输入动态正文，支持 #话题标签..."
+                    className="w-full resize-y rounded-lg border border-line-strong bg-surface p-3.5 text-sm leading-relaxed text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent-soft transition-colors"
                   />
-                </p>
-              )}
 
-              {post.imageUrl ? (
-                <div className="overflow-hidden rounded-2xl border border-line-subtle bg-black/95">
-                  <img
-                    src={post.imageUrl}
-                    alt={headingTitle || '动态配图'}
-                    className="mx-auto max-h-[560px] w-full object-contain"
-                  />
-                </div>
-              ) : primaryPreviewUrl ? (
-                <LinkPreview url={primaryPreviewUrl} />
-              ) : null}
+                  {/* Editable Topic Tag Chips */}
+                  <div className="space-y-2">
+                    <span className="block text-xs font-medium text-ink-secondary">
+                      话题标签
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {editTags.map((tag) => (
+                        <span
+                          key={tag}
+                          data-testid={`edit-tag-chip-${tag}`}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text"
+                        >
+                          <span>{tag}</span>
+                          <button
+                            type="button"
+                            aria-label={`移除标签 ${tag}`}
+                            onClick={() => handleRemoveEditTag(tag)}
+                            className="rounded-full p-0.5 transition-colors hover:bg-accent/20"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                      {addingTag ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <Input
+                            data-testid="edit-add-tag-input"
+                            value={newTagInput}
+                            onChange={(e) => setNewTagInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddEditTag();
+                              } else if (e.key === 'Escape') {
+                                setAddingTag(false);
+                                setNewTagInput('');
+                              }
+                            }}
+                            placeholder="输入标签名"
+                            maxLength={24}
+                            autoFocus
+                            className="h-7 w-28 rounded-full px-2.5 text-xs"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={handleAddEditTag}
+                            className="h-7 rounded-full px-2.5 text-xs"
+                          >
+                            确定
+                          </Button>
+                        </div>
+                      ) : (
+                        editTags.length < 8 && (
+                          <button
+                            type="button"
+                            data-testid="edit-add-tag-btn"
+                            onClick={() => setAddingTag(true)}
+                            className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-3 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary"
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>添加标签</span>
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
 
-              {(post.tags.length > 0 || fallbackTags.length > 0) && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {post.tags.map((tag) => (
-                    <a
-                      key={tag}
-                      href={buildTopicHref(tag)}
-                      onClick={(e) => handleTagLinkClick(tag, e)}
-                      className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
+                  {/* Optional Image URL Input */}
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="edit-post-image-url"
+                      className="block text-xs font-medium text-ink-secondary"
                     >
-                      <Hash className="h-3 w-3" />
-                      {tag}
-                    </a>
-                  ))}
-                </div>
+                      配图链接（可选）
+                    </label>
+                    <div className="relative">
+                      <ImageIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+                      <Input
+                        id="edit-post-image-url"
+                        data-testid="edit-post-image-input"
+                        type="text"
+                        value={editImageUrl}
+                        onChange={(e) => setEditImageUrl(e.target.value)}
+                        placeholder="输入图片 URL 或站内上传路径..."
+                        className="h-9 pl-9 text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  {editError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-fg"
+                    >
+                      {editError}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2.5 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={savingPost}
+                      onClick={() => {
+                        setIsEditingPost(false);
+                        setEditError(null);
+                      }}
+                    >
+                      取消
+                    </Button>
+                    <Button
+                      type="submit"
+                      size="sm"
+                      data-testid="save-post-edit-btn"
+                      disabled={savingPost || !editContent.trim()}
+                    >
+                      {savingPost && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      保存修改
+                    </Button>
+                  </div>
+                </form>
+              ) : (
+                <>
+                  <h1 className="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-ink-primary break-words">
+                    {headingTitle}
+                  </h1>
+
+                  {post.content.trim().length > 0 && (
+                    <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-ink-primary break-words">
+                      <HashtagText
+                        content={post.content}
+                        mentions={post.mentions}
+                        onSelectTag={(tag) => handleTagLinkClick(tag)}
+                        onSelectMention={(mention) =>
+                          handleAuthorLinkClick(mention.userId)
+                        }
+                      />
+                    </p>
+                  )}
+
+                  {post.imageUrl ? (
+                    <div className="overflow-hidden rounded-2xl border border-line-subtle bg-black/95">
+                      <img
+                        src={post.imageUrl}
+                        alt={headingTitle || '动态配图'}
+                        className="mx-auto max-h-[560px] w-full object-contain"
+                      />
+                    </div>
+                  ) : primaryPreviewUrl ? (
+                    <LinkPreview url={primaryPreviewUrl} />
+                  ) : null}
+
+                  {(post.tags.length > 0 || fallbackTags.length > 0) && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {post.tags.map((tag) => (
+                        <a
+                          key={tag}
+                          href={buildTopicHref(tag)}
+                          onClick={(e) => handleTagLinkClick(tag, e)}
+                          className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
+                        >
+                          <Hash className="h-3 w-3" />
+                          {tag}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
@@ -1354,8 +1636,8 @@ export function PostDetailView({
         title="确认删除这条评论？"
         description={
           deleteCommentTarget && deleteCommentTarget.repliesCount > 0
-            ? `删除后将同时移除其下属的 ${deleteCommentTarget.repliesCount} 条回复，此操作无法撤销。`
-            : '删除后该评论将被永久移除，此操作无法撤销。'
+            ? `确定删除该评论吗？该评论包含 ${deleteCommentTarget.repliesCount} 条回复，删除后将一并移除。`
+            : '确定删除该评论吗？删除后将无法恢复。'
         }
         confirmLabel="确认删除"
         cancelLabel="取消"
@@ -1375,7 +1657,7 @@ export function PostDetailView({
           }
         }}
         title="确认删除这条回复？"
-        description="删除后该回复将被永久移除，此操作无法撤销。"
+        description="确定删除该条回复吗？删除后将无法恢复。"
         confirmLabel="确认删除"
         cancelLabel="取消"
         variant="destructive"
@@ -1383,17 +1665,6 @@ export function PostDetailView({
         error={deleteReplyError}
         onConfirm={handleConfirmDeleteReply}
         testId="delete-reply-confirm-dialog"
-      />
-
-      <EditPostDialog
-        open={editDialogOpen}
-        post={post}
-        onOpenChange={setEditDialogOpen}
-        onSaved={(updated) => {
-          setPost(updated);
-          onPostUpdated(updated);
-          onToast?.('动态已更新');
-        }}
       />
 
       <PostEditHistoryDialog
