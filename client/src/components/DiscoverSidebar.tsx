@@ -21,12 +21,24 @@ import {
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  buildFeedHref,
+  buildTopicHref,
+  buildUserHref,
+  type FeedSort,
+  handleClientNavigation,
+} from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
 interface DiscoverSidebarProps {
   currentUser: UserProfile | null;
   activeTag: string;
+  sort?: FeedSort;
   refreshKey: number;
+  topics?: TrendingTopicItem[];
+  topicsLoading?: boolean;
+  topicsError?: string | null;
+  onReloadTopics?: () => void;
   searchInput: string;
   activeQuery: string;
   onSearchInputChange: (value: string) => void;
@@ -40,7 +52,12 @@ interface DiscoverSidebarProps {
 export function DiscoverSidebar({
   currentUser,
   activeTag,
+  sort = 'latest',
   refreshKey,
+  topics: sharedTopics,
+  topicsLoading: sharedTopicsLoading,
+  topicsError: sharedTopicsError,
+  onReloadTopics,
   searchInput,
   activeQuery,
   onSearchInputChange,
@@ -50,9 +67,12 @@ export function DiscoverSidebar({
   onOpenUserProfile,
   onRequireAuth,
 }: DiscoverSidebarProps) {
-  const [topics, setTopics] = React.useState<TrendingTopicItem[]>([]);
-  const [topicsLoading, setTopicsLoading] = React.useState(true);
-  const [topicsError, setTopicsError] = React.useState<string | null>(null);
+  const isTopicsControlled = sharedTopics !== undefined;
+  const [localTopics, setLocalTopics] = React.useState<TrendingTopicItem[]>([]);
+  const [localTopicsLoading, setLocalTopicsLoading] = React.useState(true);
+  const [localTopicsError, setLocalTopicsError] = React.useState<string | null>(
+    null,
+  );
 
   const [users, setUsers] = React.useState<RecommendedUserItem[]>([]);
   const [usersLoading, setUsersLoading] = React.useState(true);
@@ -61,18 +81,18 @@ export function DiscoverSidebar({
     null,
   );
 
-  const loadTopics = React.useCallback(async () => {
-    setTopicsLoading(true);
-    setTopicsError(null);
+  const loadLocalTopics = React.useCallback(async () => {
+    setLocalTopicsLoading(true);
+    setLocalTopicsError(null);
     try {
       const res = await api.getDiscoverTopics(8);
-      setTopics(res.topics);
+      setLocalTopics(res.topics);
     } catch (err) {
-      setTopicsError(
+      setLocalTopicsError(
         err instanceof ApiError ? err.message : '加载热门话题失败',
       );
     } finally {
-      setTopicsLoading(false);
+      setLocalTopicsLoading(false);
     }
   }, []);
 
@@ -90,15 +110,26 @@ export function DiscoverSidebar({
   }, []);
 
   React.useEffect(() => {
+    if (isTopicsControlled) return;
     void refreshKey;
-    loadTopics();
-  }, [loadTopics, refreshKey]);
+    loadLocalTopics();
+  }, [isTopicsControlled, loadLocalTopics, refreshKey]);
 
   React.useEffect(() => {
     void currentUser?.id;
     void refreshKey;
     loadUsers();
   }, [loadUsers, currentUser?.id, refreshKey]);
+
+  const topics = isTopicsControlled ? sharedTopics : localTopics;
+  const topicsLoading = isTopicsControlled
+    ? Boolean(sharedTopicsLoading)
+    : localTopicsLoading;
+  const topicsError = isTopicsControlled
+    ? (sharedTopicsError ?? null)
+    : localTopicsError;
+  const reloadTopics = onReloadTopics ?? loadLocalTopics;
+  const effectiveSort: FeedSort = sort === 'hot' ? 'hot' : 'latest';
 
   const handleToggleFollow = async (targetId: string) => {
     if (!currentUser) {
@@ -165,13 +196,13 @@ export function DiscoverSidebar({
             <span>热门话题</span>
           </h2>
           {activeTag && (
-            <button
-              type="button"
-              onClick={() => onSelectTag('')}
+            <a
+              href={buildFeedHref({ sort: effectiveSort })}
+              onClick={(e) => handleClientNavigation(e, () => onSelectTag(''))}
               className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
             >
               重置筛选
-            </button>
+            </a>
           )}
         </div>
 
@@ -192,7 +223,7 @@ export function DiscoverSidebar({
             <Button
               variant="outline"
               size="sm"
-              onClick={loadTopics}
+              onClick={reloadTopics}
               className="mt-2 h-7 text-xs"
             >
               <RefreshCw className="h-3 w-3" />
@@ -207,11 +238,19 @@ export function DiscoverSidebar({
           <div className="space-y-1">
             {topics.map((topic, idx) => {
               const isSelected = activeTag === topic.tag;
+              const topicHref = isSelected
+                ? buildFeedHref({ sort: effectiveSort })
+                : buildTopicHref(topic.tag, { sort: effectiveSort });
               return (
-                <button
+                <a
                   key={topic.tag}
-                  type="button"
-                  onClick={() => onSelectTag(isSelected ? '' : topic.tag)}
+                  href={topicHref}
+                  aria-current={isSelected ? 'page' : undefined}
+                  onClick={(e) =>
+                    handleClientNavigation(e, () =>
+                      onSelectTag(isSelected ? '' : topic.tag),
+                    )
+                  }
                   className={cn(
                     'flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition',
                     isSelected
@@ -240,7 +279,7 @@ export function DiscoverSidebar({
                       ? `${topic.postsCount} 篇动态`
                       : '推荐'}
                   </span>
-                </button>
+                </a>
               );
             })}
           </div>
@@ -298,9 +337,11 @@ export function DiscoverSidebar({
                   key={u.id}
                   className="flex items-center justify-between gap-2.5"
                 >
-                  <button
-                    type="button"
-                    onClick={() => onOpenUserProfile(u.id)}
+                  <a
+                    href={buildUserHref(u.id)}
+                    onClick={(e) =>
+                      handleClientNavigation(e, () => onOpenUserProfile(u.id))
+                    }
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left transition-opacity hover:opacity-80"
                   >
                     <AvatarBadge
@@ -323,7 +364,7 @@ export function DiscoverSidebar({
                           `${u.followersCount} 粉丝 · ${u.postsCount} 动态`}
                       </p>
                     </div>
-                  </button>
+                  </a>
 
                   <Button
                     type="button"

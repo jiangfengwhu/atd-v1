@@ -22,6 +22,7 @@ export interface UsePaginatedListOptions<T> {
 export interface UsePaginatedListReturn<T> {
   items: T[];
   total: number;
+  baseOffset: number;
   hasMore: boolean;
   loading: boolean;
   loadingMore: boolean;
@@ -33,6 +34,7 @@ export interface UsePaginatedListReturn<T> {
       limit: number,
       isCurrent: () => boolean,
     ) => Promise<PaginatedPageResult<T>>,
+    initialOffset?: number,
   ) => Promise<void>;
   loadMore: () => Promise<void>;
   reset: () => void;
@@ -70,6 +72,7 @@ export function usePaginatedList<T>({
 }: UsePaginatedListOptions<T>): UsePaginatedListReturn<T> {
   const [items, setItemsState] = React.useState<T[]>([]);
   const [total, setTotalState] = React.useState(0);
+  const [baseOffset, setBaseOffset] = React.useState(0);
   const [hasMore, setHasMore] = React.useState(false);
   const [loading, setLoading] = React.useState(initialLoading);
   const [loadingMore, setLoadingMore] = React.useState(false);
@@ -78,6 +81,7 @@ export function usePaginatedList<T>({
 
   const itemsRef = React.useRef<T[]>([]);
   const totalRef = React.useRef(0);
+  const baseOffsetRef = React.useRef(0);
   const hasMoreRef = React.useRef(false);
   const loadingRef = React.useRef(initialLoading);
   const loadingMoreRef = React.useRef(false);
@@ -120,11 +124,13 @@ export function usePaginatedList<T>({
     requestSeqRef.current += 1;
     itemsRef.current = [];
     totalRef.current = 0;
+    baseOffsetRef.current = 0;
     hasMoreRef.current = false;
     loadingRef.current = false;
     loadingMoreRef.current = false;
     setItemsState([]);
     setTotalState(0);
+    setBaseOffset(0);
     setHasMore(false);
     setLoading(false);
     setLoadingMore(false);
@@ -139,16 +145,20 @@ export function usePaginatedList<T>({
         limit: number,
         isCurrent: () => boolean,
       ) => Promise<PaginatedPageResult<T>>,
+      initialOffset = 0,
     ) => {
       const seq = ++requestSeqRef.current;
       const isCurrent = () => seq === requestSeqRef.current;
+      const safeOffset = Math.max(0, Math.floor(initialOffset));
       loadingRef.current = true;
       loadingMoreRef.current = false;
       itemsRef.current = [];
       totalRef.current = 0;
+      baseOffsetRef.current = safeOffset;
       hasMoreRef.current = false;
       setItemsState([]);
       setTotalState(0);
+      setBaseOffset(safeOffset);
       setHasMore(false);
       setLoading(true);
       setLoadingMore(false);
@@ -157,15 +167,15 @@ export function usePaginatedList<T>({
 
       try {
         const fetcher = overrideFetch ?? fetchPageRef.current;
-        const res = await fetcher(0, pageSize, isCurrent);
+        const res = await fetcher(safeOffset, pageSize, isCurrent);
         if (!isCurrent()) return;
 
         const deduped = deduplicateItems([], res.items, getIdRef.current);
-        const nextTotal = Math.max(res.total, deduped.length);
+        const nextTotal = Math.max(res.total, safeOffset + deduped.length);
         const nextHasMore =
           res.hasMore !== undefined
             ? res.hasMore && res.items.length > 0
-            : res.items.length > 0 && res.items.length < nextTotal;
+            : res.items.length > 0 && safeOffset + res.items.length < nextTotal;
 
         itemsRef.current = deduped;
         totalRef.current = nextTotal;
@@ -195,7 +205,7 @@ export function usePaginatedList<T>({
 
     const seq = requestSeqRef.current;
     const isCurrent = () => seq === requestSeqRef.current;
-    const offset = itemsRef.current.length;
+    const offset = baseOffsetRef.current + itemsRef.current.length;
     loadingMoreRef.current = true;
     setLoadingMore(true);
     setLoadMoreError(null);
@@ -209,7 +219,10 @@ export function usePaginatedList<T>({
         res.items,
         getIdRef.current,
       );
-      const nextTotal = Math.max(res.total, merged.length);
+      const nextTotal = Math.max(
+        res.total,
+        baseOffsetRef.current + merged.length,
+      );
       const nextHasMore =
         res.hasMore !== undefined
           ? res.hasMore && res.items.length > 0
@@ -267,7 +280,7 @@ export function usePaginatedList<T>({
       const nextTotal = Math.max(0, totalRef.current - 1);
       totalRef.current = nextTotal;
       setTotalState(nextTotal);
-      if (nextItems.length >= nextTotal) {
+      if (baseOffsetRef.current + nextItems.length >= nextTotal) {
         hasMoreRef.current = false;
         setHasMore(false);
       }
@@ -277,6 +290,7 @@ export function usePaginatedList<T>({
   return {
     items,
     total,
+    baseOffset,
     hasMore,
     loading,
     loadingMore,

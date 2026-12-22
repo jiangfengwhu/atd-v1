@@ -15,8 +15,12 @@ import {
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import {
+  buildCommentMentionsStatementForPostId,
+  buildInsertCommentMentionsStatements,
   buildMentionsStatementsForPostIds,
+  type CommentMentionRow,
   extractMentionTokens,
+  mapCommentMentionRows,
   mapMentionRows,
   type PostMentionRow,
   type ResolvedMention,
@@ -476,6 +480,25 @@ postRoutes.post('/', async (c) => {
 
   await c.env.DB.batch(statements);
 
+  const postMentionRecipients = mentions.filter(
+    (m) => m.userId !== user.id && !m.isOfficial && !m.isFeedbackAccount,
+  );
+  if (postMentionRecipients.length > 0) {
+    const mentionPreview = makeContentPreview(content, 160);
+    await Promise.all(
+      postMentionRecipients.map((m) =>
+        createOrUpdateNotification(c.env, {
+          recipientId: m.userId,
+          actorId: user.id,
+          type: 'mention',
+          postId,
+          commentId: null,
+          contentPreview: mentionPreview,
+        }),
+      ),
+    );
+  }
+
   if (feedbackQueuePush) {
     try {
       c.executionCtx.waitUntil(
@@ -625,6 +648,10 @@ postRoutes.get('/:id', async (c) => {
   ).bind(postId);
 
   const [mentionsStmt] = buildMentionsStatementsForPostIds(c.env.DB, [postId]);
+  const commentMentionsStmt = buildCommentMentionsStatementForPostId(
+    c.env.DB,
+    postId,
+  );
   const [ticketStmt] = buildFeedbackTicketsStatementsForPostIds(c.env.DB, [
     postId,
   ]);
@@ -638,6 +665,7 @@ postRoutes.get('/:id', async (c) => {
     commentRows,
     replyRows,
     mentionRows,
+    commentMentionRows,
     ticketRows,
     ticketEventRows,
   ] = await c.env.DB.batch([
@@ -645,6 +673,7 @@ postRoutes.get('/:id', async (c) => {
     commentsStmt,
     repliesStmt,
     mentionsStmt,
+    commentMentionsStmt,
     ticketStmt,
     ticketEventsStmt,
   ]);
@@ -654,6 +683,10 @@ postRoutes.get('/:id', async (c) => {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
+  const { commentMentions, replyMentions } = mapCommentMentionRows(
+    (commentMentionRows.results ?? []) as CommentMentionRow[],
+  );
+
   const repliesByComment = new Map<
     string,
     Array<{
@@ -661,6 +694,7 @@ postRoutes.get('/:id', async (c) => {
       commentId: string;
       postId: string;
       content: string;
+      mentions: ResolvedMention[];
       author: {
         id: string;
         nickname: string;
@@ -682,6 +716,7 @@ postRoutes.get('/:id', async (c) => {
       commentId: r.comment_id,
       postId: r.post_id,
       content: r.content,
+      mentions: replyMentions.get(r.id) ?? [],
       author: {
         id: r.author_id,
         nickname: r.author_nickname,
@@ -723,6 +758,7 @@ postRoutes.get('/:id', async (c) => {
       return {
         id: cm.id,
         content: cm.content,
+        mentions: commentMentions.get(cm.id) ?? [],
         author: {
           id: cm.author_id,
           nickname: cm.author_nickname,
@@ -776,6 +812,9 @@ postRoutes.delete('/:id', async (c) => {
       'DELETE FROM comment_ticket_events WHERE post_id = ?',
     ).bind(postId),
     c.env.DB.prepare('DELETE FROM feedback_tickets WHERE post_id = ?').bind(
+      postId,
+    ),
+    c.env.DB.prepare('DELETE FROM comment_mentions WHERE post_id = ?').bind(
       postId,
     ),
     c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
@@ -1410,6 +1449,8 @@ postRoutes.post('/:id/comments', async (c) => {
 
   const commentId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
+  const mentionTokens = extractMentionTokens(content);
+  const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
 
   const statements = [
     c.env.DB.prepare(
@@ -1422,6 +1463,14 @@ postRoutes.post('/:id/comments', async (c) => {
       c.env.DB,
       postId,
       TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
+    ...buildInsertCommentMentionsStatements(
+      c.env.DB,
+      'comment',
+      commentId,
+      postId,
+      mentions,
       nowIso,
     ),
   ];
@@ -1492,14 +1541,34 @@ postRoutes.post('/:id/comments', async (c) => {
     ? `[工单${ticketEventPayload.toStatusLabel}] ${content}`
     : content;
 
-  await createOrUpdateNotification(c.env, {
-    recipientId: post.author_id,
-    actorId: commentAuthor.id,
-    type: 'comment',
-    postId,
-    commentId,
-    contentPreview: notifPreview,
-  });
+  const commentMentionRecipients = mentions.filter(
+    (m) =>
+      m.userId !== commentAuthor.id &&
+      m.userId !== post.author_id &&
+      !m.isOfficial &&
+      !m.isFeedbackAccount,
+  );
+
+  await Promise.all([
+    createOrUpdateNotification(c.env, {
+      recipientId: post.author_id,
+      actorId: commentAuthor.id,
+      type: 'comment',
+      postId,
+      commentId,
+      contentPreview: notifPreview,
+    }),
+    ...commentMentionRecipients.map((m) =>
+      createOrUpdateNotification(c.env, {
+        recipientId: m.userId,
+        actorId: commentAuthor.id,
+        type: 'mention',
+        postId,
+        commentId,
+        contentPreview: notifPreview,
+      }),
+    ),
+  ]);
 
   return c.json(
     {
@@ -1508,6 +1577,7 @@ postRoutes.post('/:id/comments', async (c) => {
         id: commentId,
         postId,
         content,
+        mentions,
         author: commentAuthor,
         ticketEvent: ticketEventPayload,
         replies: [],
@@ -1572,6 +1642,8 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
 
   const replyId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
+  const mentionTokens = extractMentionTokens(content);
+  const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
 
   await c.env.DB.batch([
     c.env.DB.prepare(
@@ -1595,6 +1667,14 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
       TOPIC_HEAT_WEIGHTS.comment,
       nowIso,
     ),
+    ...buildInsertCommentMentionsStatements(
+      c.env.DB,
+      'reply',
+      replyId,
+      postId,
+      mentions,
+      nowIso,
+    ),
   ]);
 
   const recipientIds = new Set<string>();
@@ -1603,8 +1683,16 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   recipientIds.add(post.author_id);
   recipientIds.delete(user.id);
 
-  await Promise.all(
-    Array.from(recipientIds).map((recipientId) =>
+  const replyMentionRecipients = mentions.filter(
+    (m) =>
+      m.userId !== user.id &&
+      !m.isOfficial &&
+      !m.isFeedbackAccount &&
+      !recipientIds.has(m.userId),
+  );
+
+  await Promise.all([
+    ...Array.from(recipientIds).map((recipientId) =>
       createOrUpdateNotification(c.env, {
         recipientId,
         actorId: user.id,
@@ -1614,7 +1702,17 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         contentPreview: content,
       }),
     ),
-  );
+    ...replyMentionRecipients.map((m) =>
+      createOrUpdateNotification(c.env, {
+        recipientId: m.userId,
+        actorId: user.id,
+        type: 'mention',
+        postId,
+        commentId,
+        contentPreview: content,
+      }),
+    ),
+  ]);
 
   return c.json(
     {
@@ -1624,6 +1722,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         commentId,
         postId,
         content,
+        mentions,
         author: {
           id: user.id,
           nickname: user.nickname,

@@ -357,6 +357,8 @@ export function PostDetailDialog({
     }
   };
 
+  const hasImage = Boolean(post?.imageUrl);
+
   return (
     <>
       <Dialog
@@ -367,7 +369,14 @@ export function PostDetailDialog({
           }
         }}
       >
-        <DialogContent className="max-w-5xl w-[calc(100vw-2rem)] p-0 max-h-[90vh] overflow-y-auto md:overflow-hidden md:h-[min(86vh,760px)]">
+        <DialogContent
+          className={cn(
+            'w-[calc(100vw-2rem)] p-0 max-h-[90vh] md:h-[min(86vh,760px)]',
+            hasImage
+              ? 'max-w-5xl overflow-y-auto md:overflow-hidden'
+              : 'max-w-2xl flex flex-col overflow-hidden',
+          )}
+        >
           {loading ? (
             <div className="flex h-72 md:h-full items-center justify-center">
               <DialogHeader className="sr-only">
@@ -376,10 +385,15 @@ export function PostDetailDialog({
               <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
             </div>
           ) : post ? (
-            <div className="flex flex-col md:flex-row md:h-full">
-              {/* Left Media / Clean Text Card */}
-              <div className="md:w-[58%] md:h-full md:shrink-0">
-                {post.imageUrl ? (
+            <div
+              className={cn(
+                'flex flex-col',
+                hasImage ? 'md:flex-row md:h-full' : 'flex-1 min-h-0',
+              )}
+            >
+              {/* Left Media Pane (Image Posts Only) */}
+              {hasImage && post.imageUrl && (
+                <div className="md:w-[58%] md:h-full md:shrink-0">
                   <div className="flex min-h-[240px] max-h-[46vh] md:max-h-none md:h-full w-full items-center justify-center overflow-hidden bg-slate-950">
                     <img
                       src={post.imageUrl}
@@ -387,52 +401,16 @@ export function PostDetailDialog({
                       className="max-h-[46vh] md:max-h-full max-w-full object-contain"
                     />
                   </div>
-                ) : (
-                  <div className="flex min-h-[200px] md:h-full w-full flex-col justify-between overflow-y-auto bg-slate-50 p-6 sm:p-10 border-b md:border-b-0 md:border-r border-slate-200/80 dark:bg-slate-950/80 dark:border-slate-800">
-                    <div className="inline-flex w-fit items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
-                      dev社区 · 动态详情
-                    </div>
-                    <div className="my-6 space-y-4">
-                      <p className="whitespace-pre-wrap text-base sm:text-lg leading-relaxed text-slate-800 dark:text-slate-100">
-                        <HashtagText
-                          content={post.content}
-                          mentions={post.mentions}
-                          onSelectTag={(tag) => handleTagClick(tag)}
-                          onSelectMention={(mention) =>
-                            navigateToUser(mention.userId)
-                          }
-                        />
-                      </p>
-                      {primaryPreviewUrl && (
-                        <LinkPreview url={primaryPreviewUrl} />
-                      )}
-                    </div>
-                    {post.tags.length > 0 ? (
-                      <div className="flex flex-wrap gap-1.5">
-                        {post.tags.map((tag) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() => handleTagClick(tag)}
-                            className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-blue-600 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-400 dark:hover:bg-slate-800"
-                          >
-                            <Hash className="h-3 w-3" />
-                            {tag}
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-xs text-slate-400 dark:text-slate-500">
-                        {post.author.nickname} ·{' '}
-                        {formatRelativeTime(post.createdAt)}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              {/* Right 3-Part Interaction Column */}
-              <div className="flex flex-col bg-white min-w-0 md:w-[42%] md:h-full dark:bg-slate-900">
+              {/* Right / Single-Column 3-Part Interaction Column */}
+              <div
+                className={cn(
+                  'flex flex-col bg-white min-w-0 dark:bg-slate-900',
+                  hasImage ? 'md:w-[42%] md:h-full' : 'w-full flex-1 min-h-0',
+                )}
+              >
                 {/* Fixed Top Author Header */}
                 <div className="shrink-0 flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-3.5 pr-12 dark:border-slate-800">
                   <DialogHeader className="sr-only">
@@ -493,7 +471,12 @@ export function PostDetailDialog({
                     </div>
                   )}
 
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                  <p
+                    className={cn(
+                      'whitespace-pre-wrap leading-relaxed text-slate-800 dark:text-slate-200',
+                      hasImage ? 'text-sm' : 'text-base',
+                    )}
+                  >
                     <HashtagText
                       content={post.content}
                       mentions={post.mentions}
@@ -503,6 +486,8 @@ export function PostDetailDialog({
                       }
                     />
                   </p>
+
+                  {primaryPreviewUrl && <LinkPreview url={primaryPreviewUrl} />}
 
                   {fallbackTags.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
@@ -611,7 +596,14 @@ export function PostDetailDialog({
                                     </div>
                                   )}
                                   <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                                    {cm.content}
+                                    <HashtagText
+                                      content={cm.content}
+                                      mentions={cm.mentions}
+                                      onSelectTag={(tag) => handleTagClick(tag)}
+                                      onSelectMention={(mention) =>
+                                        navigateToUser(mention.userId)
+                                      }
+                                    />
                                   </p>
                                 </div>
                               </div>
@@ -675,7 +667,16 @@ export function PostDetailDialog({
                                           </div>
                                         </div>
                                         <p className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                                          {rp.content}
+                                          <HashtagText
+                                            content={rp.content}
+                                            mentions={rp.mentions}
+                                            onSelectTag={(tag) =>
+                                              handleTagClick(tag)
+                                            }
+                                            onSelectMention={(mention) =>
+                                              navigateToUser(mention.userId)
+                                            }
+                                          />
                                         </p>
                                       </div>
                                     </li>

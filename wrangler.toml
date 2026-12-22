@@ -6,7 +6,7 @@ compatibility_date = "2025-02-04"
 directory = "dist/client"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/robots.txt", "/sitemap.xml", "/admin", "/admin/*"]
 
 [[d1_databases]]
 binding = "DB"
@@ -21,3 +21,6 @@ class_name = "UserRealtimeHub"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["UserRealtimeHub"]
+
+[triggers]
+crons = ["0 */4 * * *"]
