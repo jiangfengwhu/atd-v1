@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { ensureAdminConfig } from '../lib/admin-config';
+import { runInBackground } from '../lib/background';
 import { sha256Hex } from '../lib/crypto';
 import {
   buildFeedbackTicketsStatementsForPostIds,
@@ -833,7 +834,11 @@ postRoutes.delete('/:id', async (c) => {
   ]);
 
   if (affectedRecipients.length > 0) {
-    await pushNotificationReadSyncForUsers(c.env, affectedRecipients);
+    runInBackground(
+      c,
+      () => pushNotificationReadSyncForUsers(c.env, affectedRecipients),
+      'post-delete-notification-sync',
+    );
   }
 
   return c.json({ ok: true });
@@ -846,47 +851,55 @@ postRoutes.post('/:id/like', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ id: string; author_id: string; content: string }>();
+  const [postRes, delRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'SELECT id, author_id, content, likes_count FROM posts WHERE id = ? LIMIT 1',
+    ).bind(postId),
+    c.env.DB.prepare(
+      'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
+    ).bind(postId, user.id),
+  ]);
+
+  const post =
+    (postRes.results?.[0] as
+      | { id: string; author_id: string; content: string; likes_count: number }
+      | undefined) ?? null;
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const existingLike = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM post_likes WHERE post_id = ? AND user_id = ? LIMIT 1',
-  )
-    .bind(postId, user.id)
-    .first<{ ok: number }>();
-
   let liked = false;
+  let likesCount = Number(post.likes_count ?? 0);
   const nowIso = new Date().toISOString();
-  if (existingLike) {
-    const delRes = await c.env.DB.prepare(
-      'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
-    )
-      .bind(postId, user.id)
-      .run();
-    if (delRes.meta.changes && delRes.meta.changes > 0) {
-      await c.env.DB.batch([
-        c.env.DB.prepare(
-          'UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?',
-        ).bind(postId),
-        buildTopicHeatDeltaStatement(
-          c.env.DB,
-          postId,
-          -TOPIC_HEAT_WEIGHTS.like,
-          nowIso,
-        ),
-      ]);
-      await clearUnreadLikeNotification(c.env, {
-        recipientId: post.author_id,
-        actorId: user.id,
+
+  if (delRes.meta.changes && delRes.meta.changes > 0) {
+    const [updateRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ? RETURNING likes_count',
+      ).bind(postId),
+      buildTopicHeatDeltaStatement(
+        c.env.DB,
         postId,
-      });
+        -TOPIC_HEAT_WEIGHTS.like,
+        nowIso,
+      ),
+    ]);
+    const updatedRow = updateRes.results?.[0] as
+      | { likes_count: number }
+      | undefined;
+    likesCount = Number(updatedRow?.likes_count ?? Math.max(0, likesCount - 1));
+    if (post.author_id !== user.id) {
+      runInBackground(
+        c,
+        () =>
+          clearUnreadLikeNotification(c.env, {
+            recipientId: post.author_id,
+            actorId: user.id,
+            postId,
+          }),
+        'post-unlike-notification',
+      );
     }
     liked = false;
   } else {
@@ -896,9 +909,9 @@ postRoutes.post('/:id/like', async (c) => {
       .bind(postId, user.id, nowIso)
       .run();
     if (insRes.meta.changes && insRes.meta.changes > 0) {
-      await c.env.DB.batch([
+      const [updateRes] = await c.env.DB.batch([
         c.env.DB.prepare(
-          'UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?',
+          'UPDATE posts SET likes_count = likes_count + 1 WHERE id = ? RETURNING likes_count',
         ).bind(postId),
         buildTopicHeatDeltaStatement(
           c.env.DB,
@@ -907,27 +920,33 @@ postRoutes.post('/:id/like', async (c) => {
           nowIso,
         ),
       ]);
-      await createOrUpdateNotification(c.env, {
-        recipientId: post.author_id,
-        actorId: user.id,
-        type: 'like',
-        postId,
-        contentPreview: makeContentPreview(post.content, 80),
-      });
+      const updatedRow = updateRes.results?.[0] as
+        | { likes_count: number }
+        | undefined;
+      likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
+      if (post.author_id !== user.id) {
+        const preview = makeContentPreview(post.content, 80);
+        runInBackground(
+          c,
+          () =>
+            createOrUpdateNotification(c.env, {
+              recipientId: post.author_id,
+              actorId: user.id,
+              type: 'like',
+              postId,
+              contentPreview: preview,
+            }),
+          'post-like-notification',
+        );
+      }
     }
     liked = true;
   }
 
-  const updated = await c.env.DB.prepare(
-    'SELECT likes_count FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ likes_count: number }>();
-
   return c.json({
     ok: true,
     liked,
-    likesCount: Number(updated?.likes_count ?? 0),
+    likesCount,
   });
 });
 
@@ -1318,30 +1337,36 @@ postRoutes.post('/:id/share-dm', async (c) => {
     bio: user.bio,
   };
 
-  const [senderUnread, ...receiverUnreads] = await Promise.all([
-    getMessagesUnreadCount(c.env.DB, user.id),
-    ...createdMessages.map((m) =>
-      getMessagesUnreadCount(c.env.DB, m.receiverId),
-    ),
-  ]);
+  runInBackground(
+    c,
+    async () => {
+      const [senderUnread, ...receiverUnreads] = await Promise.all([
+        getMessagesUnreadCount(c.env.DB, user.id),
+        ...createdMessages.map((m) =>
+          getMessagesUnreadCount(c.env.DB, m.receiverId),
+        ),
+      ]);
 
-  await Promise.all(
-    createdMessages.flatMap((msg, idx) => [
-      pushUserEvent(c.env, msg.receiverId, {
-        type: 'dm:new',
-        message: msg,
-        sender: senderPayload,
-        receiverId: msg.receiverId,
-        totalUnread: receiverUnreads[idx] ?? 1,
-      }),
-      pushUserEvent(c.env, user.id, {
-        type: 'dm:new',
-        message: msg,
-        sender: senderPayload,
-        receiverId: msg.receiverId,
-        totalUnread: senderUnread,
-      }),
-    ]),
+      await Promise.all(
+        createdMessages.flatMap((msg, idx) => [
+          pushUserEvent(c.env, msg.receiverId, {
+            type: 'dm:new',
+            message: msg,
+            sender: senderPayload,
+            receiverId: msg.receiverId,
+            totalUnread: receiverUnreads[idx] ?? 1,
+          }),
+          pushUserEvent(c.env, user.id, {
+            type: 'dm:new',
+            message: msg,
+            sender: senderPayload,
+            receiverId: msg.receiverId,
+            totalUnread: senderUnread,
+          }),
+        ]),
+      );
+    },
+    'share-dm-realtime-fanout',
   );
 
   return c.json(
@@ -1549,26 +1574,41 @@ postRoutes.post('/:id/comments', async (c) => {
       !m.isFeedbackAccount,
   );
 
-  await Promise.all([
-    createOrUpdateNotification(c.env, {
-      recipientId: post.author_id,
-      actorId: commentAuthor.id,
-      type: 'comment',
-      postId,
-      commentId,
-      contentPreview: notifPreview,
-    }),
-    ...commentMentionRecipients.map((m) =>
-      createOrUpdateNotification(c.env, {
-        recipientId: m.userId,
-        actorId: commentAuthor.id,
-        type: 'mention',
-        postId,
-        commentId,
-        contentPreview: notifPreview,
-      }),
-    ),
-  ]);
+  const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
+  if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
+    runInBackground(
+      c,
+      async () => {
+        const tasks: Array<Promise<void>> = [];
+        if (shouldNotifyAuthor) {
+          tasks.push(
+            createOrUpdateNotification(c.env, {
+              recipientId: post.author_id,
+              actorId: commentAuthor.id,
+              type: 'comment',
+              postId,
+              commentId,
+              contentPreview: notifPreview,
+            }),
+          );
+        }
+        for (const m of commentMentionRecipients) {
+          tasks.push(
+            createOrUpdateNotification(c.env, {
+              recipientId: m.userId,
+              actorId: commentAuthor.id,
+              type: 'mention',
+              postId,
+              commentId,
+              contentPreview: notifPreview,
+            }),
+          );
+        }
+        await Promise.all(tasks);
+      },
+      'comment-notifications',
+    );
+  }
 
   return c.json(
     {
@@ -1691,28 +1731,37 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
       !recipientIds.has(m.userId),
   );
 
-  await Promise.all([
-    ...Array.from(recipientIds).map((recipientId) =>
-      createOrUpdateNotification(c.env, {
-        recipientId,
-        actorId: user.id,
-        type: 'comment',
-        postId,
-        commentId,
-        contentPreview: content,
-      }),
-    ),
-    ...replyMentionRecipients.map((m) =>
-      createOrUpdateNotification(c.env, {
-        recipientId: m.userId,
-        actorId: user.id,
-        type: 'mention',
-        postId,
-        commentId,
-        contentPreview: content,
-      }),
-    ),
-  ]);
+  if (recipientIds.size > 0 || replyMentionRecipients.length > 0) {
+    const commentRecipientList = Array.from(recipientIds);
+    runInBackground(
+      c,
+      async () => {
+        await Promise.all([
+          ...commentRecipientList.map((recipientId) =>
+            createOrUpdateNotification(c.env, {
+              recipientId,
+              actorId: user.id,
+              type: 'comment',
+              postId,
+              commentId,
+              contentPreview: content,
+            }),
+          ),
+          ...replyMentionRecipients.map((m) =>
+            createOrUpdateNotification(c.env, {
+              recipientId: m.userId,
+              actorId: user.id,
+              type: 'mention',
+              postId,
+              commentId,
+              contentPreview: content,
+            }),
+          ),
+        ]);
+      },
+      'reply-notifications',
+    );
+  }
 
   return c.json(
     {

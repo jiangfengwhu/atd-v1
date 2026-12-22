@@ -1,0 +1,273 @@
+import { type APIRequestContext, expect, test } from '@playwright/test';
+
+function makeEmail(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `${prefix}-${Date.now()}-${rand}@example.com`;
+}
+
+async function loginUser(
+  request: APIRequestContext,
+  email: string,
+  nickname: string,
+): Promise<{ id: string; email: string; nickname: string }> {
+  const sendRes = await request.post('/api/auth/send-code', {
+    data: { email },
+  });
+  expect(sendRes.status()).toBe(200);
+  const sendJson = await sendRes.json();
+  expect(sendJson.devCode).toMatch(/^\d{6}$/);
+
+  const verifyRes = await request.post('/api/auth/verify-code', {
+    data: { email, code: sendJson.devCode, nickname },
+  });
+  expect(verifyRes.status()).toBe(200);
+  const verifyJson = await verifyRes.json();
+  expect(verifyJson.ok).toBe(true);
+  return verifyJson.user;
+}
+
+const shouldCapture = process.env.CAPTURE_SCREENSHOTS === '1';
+
+test.describe('Mobile account dialog & discover drawer', () => {
+  test('390px mobile header replaces 1-tap logout with avatar account dialog supporting multi-account switch and scoped logout', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    // Log in two accounts in the same browser context
+    const acc1 = await loginUser(
+      page.request,
+      makeEmail('mob-acc1'),
+      'Alice陈',
+    );
+    const acc2 = await loginUser(page.request, makeEmail('mob-acc2'), 'Bob林');
+    expect(acc1.id).not.toBe(acc2.id);
+
+    await page.goto('/');
+
+    const mobileHeader = page.getByTestId('mobile-top-bar');
+    await expect(mobileHeader).toBeVisible();
+
+    // No 1-tap logout button in the mobile top bar
+    await expect(
+      mobileHeader.getByRole('button', { name: '退出登录' }),
+    ).toHaveCount(0);
+
+    // Avatar trigger is shown next to 发布动态
+    const accountTrigger = page.getByTestId('mobile-account-trigger');
+    await expect(accountTrigger).toBeVisible();
+    await expect(accountTrigger).toHaveAttribute(
+      'aria-label',
+      `账号菜单 ${acc2.nickname}`,
+    );
+
+    // Open mobile account dialog
+    await accountTrigger.click();
+    const dialog = page.getByTestId('mobile-account-dialog');
+    await expect(dialog).toBeVisible();
+
+    // Lists both accounts and all required actions
+    await expect(dialog.getByText('切换账号 (2/5)')).toBeVisible();
+    await expect(dialog.getByText(acc1.nickname).first()).toBeVisible();
+    await expect(dialog.getByText(acc2.nickname).first()).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: '添加其他账号' }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: '查看主页' }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: '编辑资料' }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: '退出当前账号' }),
+    ).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: '退出全部账号' }),
+    ).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/mobile-account-dialog-light.png' });
+    }
+
+    // Switch to acc1
+    await dialog
+      .getByRole('button', { name: new RegExp(acc1.nickname) })
+      .click();
+    await expect(dialog).toBeHidden();
+    await expect(accountTrigger).toHaveAttribute(
+      'aria-label',
+      `账号菜单 ${acc1.nickname}`,
+    );
+
+    // Reopen and log out current account -> switches back to acc2
+    await accountTrigger.click();
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: '退出当前账号' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(accountTrigger).toHaveAttribute(
+      'aria-label',
+      `账号菜单 ${acc2.nickname}`,
+    );
+
+    // Reopen with 1 remaining account -> shows single 退出登录 button
+    await accountTrigger.click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByText('切换账号 (1/5)')).toBeVisible();
+    await expect(
+      dialog.getByRole('button', { name: '退出登录' }),
+    ).toBeVisible();
+    await dialog.getByRole('button', { name: '退出登录' }).click();
+    await expect(dialog).toBeHidden();
+
+    // Logged out -> mobile top bar shows 登录 button
+    await expect(
+      mobileHeader.getByRole('button', { name: '登录' }),
+    ).toBeVisible();
+    await expect(accountTrigger).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('390px and 768px show discovery strip, discover drawer with topics & recommended users, follow toggle, and updated following empty state', async ({
+    page,
+    browser,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const suffix = Date.now().toString().slice(-5);
+    const topicTag = `移动发现${suffix}`;
+
+    // Seed a creator with a tagged post so both trending topics & recommended users exist
+    const ctxCreator = await browser.newContext();
+    let creatorNickname = '';
+    try {
+      const creator = await loginUser(
+        ctxCreator.request,
+        makeEmail('mob-creator'),
+        `创作者${suffix}`,
+      );
+      creatorNickname = creator.nickname;
+      const postRes = await ctxCreator.request.post('/api/posts', {
+        data: {
+          content: `这是一条用于验证移动端发现抽屉与热门话题筛选的动态 #${topicTag} #前端架构`,
+        },
+      });
+      expect(postRes.status()).toBe(201);
+    } finally {
+      await ctxCreator.close();
+    }
+
+    // 1) Guest at 390px: clicking follow in discover drawer triggers auth dialog
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+
+    const topicsBar = page.getByTestId('mobile-topics-bar');
+    const discoverTrigger = page.getByTestId('mobile-discover-trigger');
+    await expect(topicsBar).toBeVisible();
+    await expect(discoverTrigger).toBeVisible();
+
+    await discoverTrigger.click();
+    const drawer = page.getByTestId('mobile-discover-drawer');
+    await expect(drawer).toBeVisible();
+    await expect(
+      drawer.getByRole('heading', { name: '热门话题' }),
+    ).toBeVisible();
+    await expect(
+      drawer.getByRole('heading', { name: '推荐关注' }),
+    ).toBeVisible();
+
+    // Clicking follow while logged out opens login dialog
+    const followBtnGuest = drawer.getByRole('button', { name: '关注' }).first();
+    await expect(followBtnGuest).toBeVisible({ timeout: 10_000 });
+    await followBtnGuest.click();
+    await expect(drawer).toBeHidden();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 2) Logged-in user at 390px: capture light/dark screenshots, filter topic, follow creator, check following empty state
+    await loginUser(page.request, makeEmail('mob-reader'), '读者小李');
+    await page.goto('/');
+    await expect(topicsBar).toBeVisible();
+    await expect(discoverTrigger).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/mobile-feed-discover-light.png' });
+    }
+
+    // Open discover drawer and capture screenshot
+    await discoverTrigger.click();
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByText(topicTag)).toBeVisible({ timeout: 10_000 });
+    await expect(drawer.getByText(creatorNickname)).toBeVisible({
+      timeout: 10_000,
+    });
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/mobile-discover-drawer-light.png' });
+    }
+
+    // Select topic inside drawer -> updates activeTag, filters feed, closes drawer
+    await drawer.getByRole('link', { name: new RegExp(topicTag) }).click();
+    await expect(drawer).toBeHidden();
+    await expect(page).toHaveURL(
+      new RegExp(`/topics/${encodeURIComponent(topicTag)}$`),
+    );
+
+    // Clear tag filter and check Following empty state
+    await page.getByRole('button', { name: '清除全部' }).click();
+    await page.getByRole('tab', { name: '我的关注' }).click();
+
+    await expect(page.getByText('关注的作者暂未发布动态')).toBeVisible();
+    await expect(page.getByText(/右侧/)).toHaveCount(0);
+    const emptyDiscoverBtn = page.getByTestId('empty-following-discover-btn');
+    await expect(emptyDiscoverBtn).toBeVisible();
+
+    // Clicking 查看推荐关注 opens discover drawer and following toggles button state
+    await emptyDiscoverBtn.click();
+    await expect(drawer).toBeVisible();
+    const creatorRow = drawer.locator('li', { hasText: creatorNickname });
+    await expect(creatorRow).toBeVisible({ timeout: 10_000 });
+    const followBtn = creatorRow.getByRole('button', { name: '关注' });
+    await followBtn.click();
+    await expect(
+      creatorRow.getByRole('button', { name: '已关注' }),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+
+    // 3) Dark mode visual check at 390px
+    await page.getByRole('tab', { name: '最新' }).click();
+    await page.getByTestId('mobile-theme-toggle').click();
+    await page.waitForTimeout(150);
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/mobile-feed-discover-dark.png' });
+      await discoverTrigger.click();
+      await expect(drawer).toBeVisible();
+      await page.screenshot({ path: '/tmp/mobile-discover-drawer-dark.png' });
+      await page.keyboard.press('Escape');
+      await expect(drawer).toBeHidden();
+    }
+
+    // 4) Tablet 768px also displays discovery strip and discover drawer
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await expect(topicsBar).toBeVisible();
+    await expect(discoverTrigger).toBeVisible();
+    await discoverTrigger.click();
+    await expect(drawer).toBeVisible();
+    await expect(
+      drawer.getByRole('heading', { name: '热门话题' }),
+    ).toBeVisible();
+    await expect(
+      drawer.getByRole('heading', { name: '推荐关注' }),
+    ).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+
+    expect(pageErrors).toEqual([]);
+  });
+});

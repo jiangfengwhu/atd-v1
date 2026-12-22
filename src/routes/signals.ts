@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { constantTimeEqual, sha256Hex } from '../lib/crypto';
 import {
   getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
@@ -22,27 +23,6 @@ export const signalsRoutes = new Hono<AppEnv>();
 
 const APP_VERSION = '1.0.0';
 
-async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function timingSafeEqualStr(a: string, b: string): boolean {
-  const aBytes = new TextEncoder().encode(a);
-  const bBytes = new TextEncoder().encode(b);
-  if (aBytes.length !== bBytes.length || aBytes.length === 0) {
-    return false;
-  }
-  let diff = 0;
-  for (let i = 0; i < aBytes.length; i++) {
-    diff |= aBytes[i] ^ bBytes[i];
-  }
-  return diff === 0;
-}
-
 function isAuthorizedSyncRequest(
   env: Bindings,
   headerToken: string | undefined,
@@ -52,7 +32,7 @@ function isAuthorizedSyncRequest(
     return { ok: false, status: 503 };
   }
   const provided = (headerToken || '').trim();
-  if (!provided || !timingSafeEqualStr(provided, expected)) {
+  if (!provided || !constantTimeEqual(provided, expected)) {
     return { ok: false, status: 401 };
   }
   return { ok: true, status: 401 };
