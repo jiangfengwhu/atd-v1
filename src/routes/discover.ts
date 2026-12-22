@@ -39,6 +39,43 @@ interface RecommendedUserRow {
   posts_count: number;
 }
 
+export const DISCOVER_RECOMMENDED_USERS_QUERIES = {
+  guest: `SELECT
+       u.id,
+       u.nickname,
+       u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       u.followers_count,
+       u.posts_count
+     FROM users u
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     ORDER BY u.followers_count DESC, u.posts_count DESC, u.created_at DESC
+     LIMIT ?`,
+  authenticated: `SELECT
+       u.id,
+       u.nickname,
+       u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       u.followers_count,
+       u.posts_count
+     FROM users u
+     LEFT JOIN user_follows uf2
+       ON uf2.follower_id = ? AND uf2.following_id = u.id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     WHERE u.id != ?
+       AND uf2.following_id IS NULL
+     ORDER BY u.followers_count DESC, u.posts_count DESC, u.created_at DESC
+     LIMIT ?`,
+} as const;
+
 export const discoverRoutes = new Hono<AppEnv>();
 
 discoverRoutes.get('/topics', async (c) => {
@@ -127,30 +164,13 @@ discoverRoutes.get('/recommended-users', async (c) => {
   const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
   const viewerId = sessionUser?.id ?? '';
 
-  const rows = await c.env.DB.prepare(
-    `SELECT
-       u.id,
-       u.nickname,
-       u.avatar_seed,
-       COALESCE(up.avatar_url, '') AS avatar_url,
-       COALESCE(up.bio, '') AS bio,
-       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-       COALESCE(oa.badge_label, '') AS official_badge,
-       (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) AS followers_count,
-       (SELECT COUNT(*) FROM posts p WHERE p.author_id = u.id) AS posts_count
-     FROM users u
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE (? = '' OR u.id != ?)
-       AND (? = '' OR NOT EXISTS (
-         SELECT 1 FROM user_follows uf2
-         WHERE uf2.follower_id = ? AND uf2.following_id = u.id
-       ))
-     ORDER BY followers_count DESC, posts_count DESC, u.created_at DESC
-     LIMIT ?`,
-  )
-    .bind(viewerId, viewerId, viewerId, viewerId, limit)
-    .all<RecommendedUserRow>();
+  const rows = viewerId
+    ? await c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.authenticated)
+        .bind(viewerId, viewerId, limit)
+        .all<RecommendedUserRow>()
+    : await c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.guest)
+        .bind(limit)
+        .all<RecommendedUserRow>();
 
   return c.json({
     users: (rows.results ?? []).map((u) => {

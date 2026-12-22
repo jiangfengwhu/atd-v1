@@ -181,6 +181,134 @@ interface MentionCandidateRow {
   official_handle: string;
 }
 
+interface OfficialMentionCandidateRow extends MentionCandidateRow {
+  is_feedback_account: number;
+  match_rank: number;
+  followers_count: number;
+  created_at: string;
+}
+
+export const MENTION_CANDIDATE_QUERIES = {
+  officialAll: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       1 AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       COALESCE(oa.handle, '') AS official_handle,
+       oa.is_feedback_account,
+       0 AS match_rank,
+       u.followers_count,
+       u.created_at
+FROM official_accounts oa
+CROSS JOIN users u ON u.id = oa.user_id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+ORDER BY oa.is_feedback_account DESC, u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+  officialMatch: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       1 AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       COALESCE(oa.handle, '') AS official_handle,
+       oa.is_feedback_account,
+       CASE WHEN (u.nickname_lower >= ? AND u.nickname_lower < ?)
+              OR (LOWER(oa.handle) >= ? AND LOWER(oa.handle) < ?)
+            THEN 0 ELSE 1 END AS match_rank,
+       u.followers_count,
+       u.created_at
+FROM official_accounts oa
+CROSS JOIN users u ON u.id = oa.user_id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE u.nickname_lower LIKE ? ESCAPE '\\'
+   OR LOWER(oa.handle) LIKE ? ESCAPE '\\'
+   OR LOWER(oa.badge_label) LIKE ? ESCAPE '\\'
+   OR LOWER(oa.description) LIKE ? ESCAPE '\\'
+ORDER BY oa.is_feedback_account DESC,
+         match_rank ASC,
+         u.followers_count DESC,
+         u.created_at DESC
+LIMIT ?`,
+  emptyTopUsers: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       0 AS is_official,
+       '' AS official_badge,
+       '' AS official_handle
+FROM users u
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE oa.user_id IS NULL
+ORDER BY u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+  prefixUsers: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       0 AS is_official,
+       '' AS official_badge,
+       '' AS official_handle
+FROM users u
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE u.nickname_lower >= ?
+  AND u.nickname_lower < ?
+  AND oa.user_id IS NULL
+ORDER BY u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+  infixUsers: `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       0 AS is_official,
+       '' AS official_badge,
+       '' AS official_handle
+FROM users u
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE oa.user_id IS NULL
+  AND u.nickname_lower LIKE ? ESCAPE '\\'
+  AND (u.nickname_lower < ? OR u.nickname_lower >= ?)
+ORDER BY u.followers_count DESC, u.created_at DESC
+LIMIT ?`,
+} as const;
+
+const UNICODE_PREFIX_UPPER_SUFFIX = '\u{10FFFF}';
+
+function demoteSelf(
+  rows: MentionCandidateRow[],
+  viewerId: string,
+): MentionCandidateRow[] {
+  if (!viewerId) return rows;
+  const nonSelf: MentionCandidateRow[] = [];
+  const self: MentionCandidateRow[] = [];
+  for (const row of rows) {
+    if (row.id === viewerId) {
+      self.push(row);
+    } else {
+      nonSelf.push(row);
+    }
+  }
+  return self.length > 0 ? [...nonSelf, ...self] : rows;
+}
+
+function sortOfficialCandidates(
+  rows: OfficialMentionCandidateRow[],
+  viewerId: string,
+): OfficialMentionCandidateRow[] {
+  if (!viewerId || rows.length <= 1) return rows;
+  return [...rows].sort((a, b) => {
+    const fbDiff =
+      Number(b.is_feedback_account ?? 0) - Number(a.is_feedback_account ?? 0);
+    if (fbDiff !== 0) return fbDiff;
+    const rankDiff = Number(a.match_rank ?? 0) - Number(b.match_rank ?? 0);
+    if (rankDiff !== 0) return rankDiff;
+    const selfDiff = (a.id === viewerId ? 1 : 0) - (b.id === viewerId ? 1 : 0);
+    if (selfDiff !== 0) return selfDiff;
+    const followersDiff =
+      Number(b.followers_count ?? 0) - Number(a.followers_count ?? 0);
+    if (followersDiff !== 0) return followersDiff;
+    return b.created_at.localeCompare(a.created_at);
+  });
+}
+
 interface FollowUserRow {
   id: string;
   nickname: string;
@@ -224,8 +352,6 @@ interface ReplyActivityRow {
 export const userRoutes = new Hono<AppEnv>();
 
 userRoutes.get('/mention-candidates', async (c) => {
-  const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
-
   const q = (c.req.query('q') || '').trim().slice(0, 30);
   const limitRaw = c.req.query('limit');
   const limit = limitRaw !== undefined ? Number(limitRaw) : 8;
@@ -234,58 +360,88 @@ userRoutes.get('/mention-candidates', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 20 的整数' }, 400);
   }
 
-  const viewerId = sessionUser?.id ?? '';
-  const whereConditions: string[] = [];
-  const filterParams: (string | number)[] = [];
+  const cookieHeader = c.req.header('cookie');
+  const sessionPromise = getSessionUser(c.env.DB, cookieHeader);
+  const fetchLimit = limit + 1;
 
-  if (q) {
-    const likePattern = `%${escapeSqlLike(q)}%`;
-    whereConditions.push(
-      "(u.nickname LIKE ? ESCAPE '\\' OR COALESCE(oa.handle, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.badge_label, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.description, '') LIKE ? ESCAPE '\\')",
+  let candidates: MentionCandidateRow[];
+
+  if (!q) {
+    const [sessionUser, batchResults] = await Promise.all([
+      sessionPromise,
+      c.env.DB.batch([
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.officialAll).bind(limit),
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.emptyTopUsers).bind(
+          fetchLimit,
+        ),
+      ]),
+    ]);
+
+    const viewerId = sessionUser?.id ?? '';
+    const officialRows = sortOfficialCandidates(
+      (batchResults[0]?.results ?? []) as OfficialMentionCandidateRow[],
+      viewerId,
     );
-    filterParams.push(likePattern, likePattern, likePattern, likePattern);
+    const topUsers = demoteSelf(
+      (batchResults[1]?.results ?? []) as MentionCandidateRow[],
+      viewerId,
+    );
+    candidates = [...officialRows, ...topUsers].slice(0, limit);
+  } else {
+    const qLower = q.toLowerCase();
+    const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
+    const likePattern = `%${escapeSqlLike(qLower)}%`;
+
+    const [sessionUser, batchResults] = await Promise.all([
+      sessionPromise,
+      c.env.DB.batch([
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.officialMatch).bind(
+          qLower,
+          prefixUpper,
+          qLower,
+          prefixUpper,
+          likePattern,
+          likePattern,
+          likePattern,
+          likePattern,
+          limit,
+        ),
+        c.env.DB.prepare(MENTION_CANDIDATE_QUERIES.prefixUsers).bind(
+          qLower,
+          prefixUpper,
+          fetchLimit,
+        ),
+      ]),
+    ]);
+
+    const viewerId = sessionUser?.id ?? '';
+    const officialRows = sortOfficialCandidates(
+      (batchResults[0]?.results ?? []) as OfficialMentionCandidateRow[],
+      viewerId,
+    );
+    const prefixUsers = demoteSelf(
+      (batchResults[1]?.results ?? []) as MentionCandidateRow[],
+      viewerId,
+    );
+
+    candidates = [...officialRows, ...prefixUsers];
+
+    if (candidates.length < limit) {
+      const remaining = limit - candidates.length;
+      const infixRes = await c.env.DB.prepare(
+        MENTION_CANDIDATE_QUERIES.infixUsers,
+      )
+        .bind(likePattern, qLower, prefixUpper, remaining + 1)
+        .all<MentionCandidateRow>();
+      const infixUsers = demoteSelf(infixRes.results ?? [], viewerId);
+      candidates = [...candidates, ...infixUsers];
+    }
+
+    candidates = candidates.slice(0, limit);
   }
 
-  const whereSql =
-    whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
-  const prefixPattern = q ? `${escapeSqlLike(q.toLowerCase())}%` : '';
-
-  const orderSql = q
-    ? `ORDER BY is_official DESC,
-                COALESCE(oa.is_feedback_account, 0) DESC,
-                CASE WHEN LOWER(u.nickname) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(oa.handle, '')) LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END ASC,
-                CASE WHEN ? != '' AND u.id = ? THEN 1 ELSE 0 END ASC,
-                (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
-                u.created_at DESC`
-    : `ORDER BY is_official DESC,
-                COALESCE(oa.is_feedback_account, 0) DESC,
-                CASE WHEN ? != '' AND u.id = ? THEN 1 ELSE 0 END ASC,
-                (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
-                u.created_at DESC`;
-
-  const orderParams = q
-    ? [prefixPattern, prefixPattern, viewerId, viewerId]
-    : [viewerId, viewerId];
-
-  const rows = await c.env.DB.prepare(
-    `SELECT u.id, u.nickname, u.avatar_seed,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio,
-            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-            COALESCE(oa.badge_label, '') AS official_badge,
-            COALESCE(oa.handle, '') AS official_handle
-     FROM users u
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     ${whereSql}
-     ${orderSql}
-     LIMIT ?`,
-  )
-    .bind(...filterParams, ...orderParams, limit)
-    .all<MentionCandidateRow>();
-
   return c.json({
-    users: (rows.results ?? []).map((u) => {
+    users: candidates.map((u) => {
       const isOfficial = Boolean(u.is_official);
       return {
         id: u.id,
@@ -469,6 +625,11 @@ userRoutes.post('/:id/follow', async (c) => {
       .bind(sessionUser.id, targetId)
       .run();
     if (delRes.meta.changes && delRes.meta.changes > 0) {
+      await c.env.DB.prepare(
+        'UPDATE users SET followers_count = MAX(0, followers_count - 1) WHERE id = ?',
+      )
+        .bind(targetId)
+        .run();
       await clearUnreadFollowNotification(c.env, {
         recipientId: targetId,
         actorId: sessionUser.id,
@@ -482,6 +643,11 @@ userRoutes.post('/:id/follow', async (c) => {
       .bind(sessionUser.id, targetId, new Date().toISOString())
       .run();
     if (insRes.meta.changes && insRes.meta.changes > 0) {
+      await c.env.DB.prepare(
+        'UPDATE users SET followers_count = followers_count + 1 WHERE id = ?',
+      )
+        .bind(targetId)
+        .run();
       await createOrUpdateNotification(c.env, {
         recipientId: targetId,
         actorId: sessionUser.id,
