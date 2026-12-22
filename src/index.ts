@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { handleEdgeSeoRequest } from './lib/edge-seo';
 import { adminRoutes } from './routes/admin';
 import { authRoutes, getSessionUser } from './routes/auth';
 import { discoverRoutes } from './routes/discover';
@@ -116,10 +117,7 @@ app.all('/api/*', (c) => {
 });
 
 app.all('*', async (c) => {
-  if (c.env.ASSETS) {
-    return await c.env.ASSETS.fetch(c.req.raw);
-  }
-  return c.text('Not Found', 404);
+  return await handleEdgeSeoRequest(c);
 });
 
 export default app;

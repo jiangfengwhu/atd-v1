@@ -63,6 +63,25 @@ interface RouteState {
   detailPostId: string | null;
 }
 
+function extractClientPostHeadline(content: string, maxLength = 50): string {
+  const cleaned = content.replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return '社区动态';
+  const firstLine =
+    cleaned
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) ?? cleaned;
+  const firstSentence =
+    firstLine.split(/(?<=[。！？.!?])\s+/u)[0]?.trim() || firstLine;
+  const sentenceByCjkPunct =
+    firstSentence.split(/[。！？]/u)[0]?.trim() || firstSentence;
+  const candidate =
+    sentenceByCjkPunct.length >= 6 ? sentenceByCjkPunct : firstSentence;
+  const normalized = candidate.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, maxLength)}...`;
+}
+
 function parsePathname(pathname: string): RouteState {
   if (pathname === '/bookmarks') {
     return { view: 'bookmarks', profileUserId: null, detailPostId: null };
@@ -133,6 +152,16 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
+  const [detailPostMeta, setDetailPostMeta] = React.useState<{
+    postId: string;
+    title: string | null;
+    notFound: boolean;
+  } | null>(null);
+  const [viewingProfileMeta, setViewingProfileMeta] = React.useState<{
+    userId: string;
+    nickname: string | null;
+    notFound: boolean;
+  } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
@@ -278,7 +307,6 @@ export function CommunityPage() {
       });
       if (res.siteName) {
         setSiteName(res.siteName);
-        document.title = res.siteName;
       }
       return {
         items: res.posts,
@@ -297,6 +325,89 @@ export function CommunityPage() {
     }
     await loadInitialPosts();
   }, [sort, authLoaded, user?.id, resetPosts, loadInitialPosts]);
+
+  React.useEffect(() => {
+    setDetailPostMeta((prev) =>
+      prev && prev.postId === detailPostId ? prev : null,
+    );
+  }, [detailPostId]);
+
+  React.useEffect(() => {
+    setViewingProfileMeta((prev) =>
+      prev && prev.userId === viewingUserId ? prev : null,
+    );
+  }, [viewingUserId]);
+
+  React.useEffect(() => {
+    if (detailPostId) {
+      if (detailPostMeta && detailPostMeta.postId === detailPostId) {
+        if (detailPostMeta.title) {
+          document.title = `${detailPostMeta.title} | ${siteName}`;
+          return;
+        }
+        if (detailPostMeta.notFound) {
+          document.title = `帖子不存在 - ${siteName}`;
+          return;
+        }
+      }
+      const cachedPost = posts.find((p) => p.id === detailPostId);
+      if (cachedPost) {
+        const headline = extractClientPostHeadline(cachedPost.content, 50);
+        document.title = `${headline} - ${cachedPost.author.nickname} | ${siteName}`;
+      }
+      return;
+    }
+
+    if (activeNav === 'profile') {
+      const targetProfileId =
+        viewingUserId === 'me' ? (user?.id ?? 'me') : viewingUserId;
+      if (
+        viewingProfileMeta &&
+        targetProfileId &&
+        viewingProfileMeta.userId === targetProfileId
+      ) {
+        if (viewingProfileMeta.nickname) {
+          document.title = `${viewingProfileMeta.nickname}的主页 - ${siteName}`;
+          return;
+        }
+        if (viewingProfileMeta.notFound) {
+          document.title = `用户不存在 - ${siteName}`;
+          return;
+        }
+      }
+      if (
+        user &&
+        (!viewingUserId || viewingUserId === 'me' || viewingUserId === user.id)
+      ) {
+        document.title = `${user.nickname}的主页 - ${siteName}`;
+      }
+      return;
+    }
+
+    if (activeNav === 'bookmarks') {
+      document.title = `我的收藏 - ${siteName}`;
+      return;
+    }
+    if (activeNav === 'notifications') {
+      document.title = `消息通知 - ${siteName}`;
+      return;
+    }
+    if (activeNav === 'messages') {
+      document.title = `站内私信 - ${siteName}`;
+      return;
+    }
+
+    document.title = siteName;
+  }, [
+    activeNav,
+    detailPostId,
+    detailPostMeta,
+    posts,
+    siteName,
+    user,
+    viewingProfileMeta,
+    viewingUserId,
+  ]);
 
   React.useEffect(() => {
     loadUser();
@@ -1464,6 +1575,13 @@ export function CommunityPage() {
                         setProfileRefreshKey((k) => k + 1);
                         loadPosts();
                       }}
+                      onProfileLoaded={(loadedProfile, loadErr) => {
+                        setViewingProfileMeta({
+                          userId: resolvedProfileId,
+                          nickname: loadedProfile?.nickname ?? null,
+                          notFound: Boolean(!loadedProfile && loadErr),
+                        });
+                      }}
                     />
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
@@ -1647,6 +1765,16 @@ export function CommunityPage() {
         onToast={showToast}
         onOpenAuthor={goUserProfile}
         onSelectTag={handleSelectTagFromAnyView}
+        onPostLoaded={(loadedPost, loadErr) => {
+          if (!detailPostId) return;
+          setDetailPostMeta({
+            postId: detailPostId,
+            title: loadedPost
+              ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
+              : null,
+            notFound: Boolean(!loadedPost && loadErr),
+          });
+        }}
       />
 
       <ShareViaDmDialog
