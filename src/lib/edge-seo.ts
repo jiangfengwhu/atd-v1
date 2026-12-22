@@ -29,6 +29,7 @@ export type SeoRouteMatch =
   | { kind: 'home' }
   | { kind: 'post'; id: string }
   | { kind: 'user'; id: string }
+  | { kind: 'topic'; tag: string }
   | { kind: 'private'; label: string }
   | { kind: 'passthrough' };
 
@@ -102,6 +103,13 @@ interface SeoUserPostRow {
   likes_count: number;
   comments_count: number;
   created_at: string;
+}
+
+interface SeoTopicStatsRow {
+  tag: string;
+  posts_count: number;
+  heat_score: number;
+  updated_at: string;
 }
 
 interface CountRow {
@@ -223,6 +231,12 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
     return { kind: 'user', id: id ?? '' };
   }
 
+  if (normalized.startsWith('/topics/')) {
+    const rawTag = normalized.slice('/topics/'.length).split('/')[0] ?? '';
+    const tag = safeDecodeParam(rawTag);
+    return { kind: 'topic', tag: tag ?? '' };
+  }
+
   return { kind: 'passthrough' };
 }
 
@@ -231,9 +245,15 @@ function normalizeSiteName(row: SiteNameRow | undefined): string {
   return value || DEFAULT_SITE_NAME;
 }
 
-function renderTagsHtml(tags: string[]): string {
-  if (tags.length === 0) return '';
-  const items = tags.map((tag) => `<li>#${escapeHtml(tag)}</li>`).join('');
+export function renderTagsHtml(tags: string[]): string {
+  const normalizedTags = tags.map((tag) => tag.trim()).filter(Boolean);
+  if (normalizedTags.length === 0) return '';
+  const items = normalizedTags
+    .map((tag) => {
+      const topicPath = `/topics/${encodeURIComponent(tag)}`;
+      return `<li><a href="${escapeHtml(topicPath)}">#${escapeHtml(tag)}</a></li>`;
+    })
+    .join('');
   return `<ul aria-label="话题标签">${items}</ul>`;
 }
 
@@ -325,7 +345,7 @@ async function buildHomeSeoDocument(
 
 function buildNotFoundSeoDocument(
   siteName: string,
-  entityLabel: '帖子' | '用户',
+  entityLabel: '帖子' | '用户' | '话题',
 ): SeoDocument {
   const title = `${entityLabel}不存在 - ${siteName}`;
   const description = `您访问的${entityLabel}不存在或已被删除。`;
@@ -680,6 +700,131 @@ async function buildUserSeoDocument(
   };
 }
 
+export async function buildTopicSeoDocument(
+  db: D1Database,
+  origin: string,
+  tag: string,
+): Promise<SeoDocument> {
+  const normalizedTag = tag.trim();
+  if (!normalizedTag) {
+    const siteRow = await db
+      .prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1')
+      .first<SiteNameRow>();
+    return buildNotFoundSeoDocument(
+      normalizeSiteName(siteRow ?? undefined),
+      '话题',
+    );
+  }
+
+  const [siteResult, statsResult, postsResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT tag, posts_count, heat_score, updated_at
+         FROM topic_stats
+         WHERE tag = ?
+         LIMIT 1`,
+      )
+      .bind(normalizedTag),
+    db
+      .prepare(
+        `SELECT p.id, p.author_id, p.content, p.tags_json,
+                p.likes_count, p.comments_count, p.created_at,
+                u.nickname AS author_nickname
+         FROM post_tags pt
+         JOIN posts p ON p.id = pt.post_id
+         JOIN users u ON u.id = p.author_id
+         WHERE pt.tag = ?
+         ORDER BY pt.post_created_at DESC, pt.post_id ASC
+         LIMIT 12`,
+      )
+      .bind(normalizedTag),
+  ]);
+
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const topicStats = statsResult?.results?.[0] as SeoTopicStatsRow | undefined;
+  const posts = (postsResult?.results ?? []) as SeoHomePostRow[];
+
+  if (posts.length === 0) {
+    return buildNotFoundSeoDocument(siteName, '话题');
+  }
+
+  const postsCount = Math.max(
+    Number(topicStats?.posts_count ?? 0),
+    posts.length,
+  );
+  const title = `#${normalizedTag} - ${siteName}`;
+  const canonicalUrl = `${origin}/topics/${encodeURIComponent(normalizedTag)}`;
+  const latestExcerpt = posts[0]
+    ? makeContentPreview(posts[0].content, 80)
+    : '';
+  const description = latestExcerpt
+    ? `浏览 ${siteName} #${normalizedTag} 话题下的 ${postsCount} 条公开动态，最新内容：${latestExcerpt}`
+    : `浏览 ${siteName} #${normalizedTag} 话题下的 ${postsCount} 条公开技术讨论与实践分享。`;
+
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: `#${normalizedTag}`,
+    url: canonicalUrl,
+    description,
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: postsCount,
+      itemListElement: posts.map((post, index) => ({
+        '@type': 'ListItem',
+        position: index + 1,
+        url: `${origin}/posts/${encodeURIComponent(post.id)}`,
+        name: extractPostHeadline(post.content, 60),
+      })),
+    },
+  };
+
+  const postListHtml = posts
+    .map((post) => {
+      const postPath = `/posts/${encodeURIComponent(post.id)}`;
+      const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
+      const headline = extractPostHeadline(post.content, 60);
+      const excerpt = makeContentPreview(post.content, 140);
+      const tags = parseTagsJson(post.tags_json);
+      return [
+        '<li class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">',
+        `<h3 class="text-base font-semibold"><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
+        `<p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(excerpt)}</p>`,
+        renderTagsHtml(tags),
+        `<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a> · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
+        '</li>',
+      ].join('');
+    })
+    .join('');
+
+  const fallbackHtml = [
+    '<main data-edge-seo="topic" class="mx-auto max-w-3xl px-4 py-8">',
+    `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${postsCount} 条公开动态</p></header>`,
+    '<section aria-label="话题动态列表">',
+    '<h2 class="mb-4 text-lg font-semibold">最新动态</h2>',
+    `<ul class="space-y-4">${postListHtml}</ul>`,
+    '</section>',
+    '<p class="mt-6"><a href="/">返回社区首页</a></p>',
+    '</main>',
+  ].join('');
+
+  return {
+    status: 200,
+    title,
+    description,
+    canonicalUrl,
+    ogType: 'website',
+    ogSiteName: siteName,
+    twitterCard: 'summary',
+    jsonLd,
+    fallbackHtml,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+  };
+}
+
 function buildPrivateSeoDocument(label: string): SeoDocument {
   const title = `${label} - ${DEFAULT_SITE_NAME}`;
   return {
@@ -865,8 +1010,14 @@ export async function handleEdgeSeoRequest(
       doc = await buildHomeSeoDocument(c.env.DB, reqUrl.origin);
     } else if (routeMatch.kind === 'post') {
       doc = await buildPostSeoDocument(c.env.DB, reqUrl.origin, routeMatch.id);
-    } else {
+    } else if (routeMatch.kind === 'user') {
       doc = await buildUserSeoDocument(c.env.DB, reqUrl.origin, routeMatch.id);
+    } else {
+      doc = await buildTopicSeoDocument(
+        c.env.DB,
+        reqUrl.origin,
+        routeMatch.tag,
+      );
     }
     return applySeoRewriter(baseResponse, doc, method);
   } catch (err) {
