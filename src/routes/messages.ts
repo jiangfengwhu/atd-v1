@@ -39,15 +39,62 @@ interface ShareRecipientRow {
   last_dm_at: string | null;
 }
 
+export const DM_CONVERSATIONS_QUERY = `WITH per_direction AS (
+  SELECT
+    conversation_key,
+    MAX(created_at || '|' || id) AS max_sort_key,
+    0 AS unread_count
+  FROM direct_messages
+  WHERE sender_id = ?
+  GROUP BY conversation_key
+  UNION ALL
+  SELECT
+    conversation_key,
+    MAX(created_at || '|' || id) AS max_sort_key,
+    SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_count
+  FROM direct_messages
+  WHERE receiver_id = ?
+  GROUP BY conversation_key
+),
+conv_agg AS (
+  SELECT
+    conversation_key,
+    SUBSTR(MAX(max_sort_key), INSTR(MAX(max_sort_key), '|') + 1) AS last_message_id,
+    SUM(unread_count) AS unread_count
+  FROM per_direction
+  GROUP BY conversation_key
+)
+SELECT
+  dm.id,
+  dm.sender_id,
+  dm.content,
+  dmps.post_id AS shared_post_id,
+  dm.created_at,
+  ca.unread_count,
+  u.id AS peer_id,
+  u.nickname AS peer_nickname,
+  u.avatar_seed AS peer_avatar_seed,
+  COALESCE(up.avatar_url, '') AS peer_avatar_url,
+  COALESCE(up.bio, '') AS peer_bio
+FROM conv_agg ca
+INNER JOIN direct_messages dm ON dm.id = ca.last_message_id
+LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+INNER JOIN users u ON u.id = CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END
+LEFT JOIN user_profiles up ON up.user_id = u.id
+ORDER BY dm.created_at DESC, dm.id DESC`;
+
 interface DmConversationRow {
   id: string;
-  conversation_key: string;
   sender_id: string;
-  receiver_id: string;
   content: string;
   shared_post_id: string | null;
-  is_read: number;
   created_at: string;
+  unread_count: number;
+  peer_id: string;
+  peer_nickname: string;
+  peer_avatar_seed: string;
+  peer_avatar_url: string;
+  peer_bio: string;
 }
 
 interface DmThreadRow {
@@ -211,97 +258,30 @@ messageRoutes.get('/conversations', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const allMsgs = await c.env.DB.prepare(
-    `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content,
-            dmps.post_id AS shared_post_id,
-            dm.is_read, dm.created_at
-     FROM direct_messages dm
-     LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
-     WHERE dm.sender_id = ? OR dm.receiver_id = ?
-     ORDER BY dm.created_at DESC`,
-  )
-    .bind(user.id, user.id)
-    .all<DmConversationRow>();
+  const [convRows, totalUnread] = await Promise.all([
+    c.env.DB.prepare(DM_CONVERSATIONS_QUERY)
+      .bind(user.id, user.id, user.id)
+      .all<DmConversationRow>(),
+    getMessagesUnreadCount(c.env.DB, user.id),
+  ]);
 
-  const convMap = new Map<
-    string,
-    {
-      peerId: string;
-      lastMessage: {
-        id: string;
-        senderId: string;
-        content: string;
-        sharedPostId: string | null;
-        createdAt: string;
-      };
-      unreadCount: number;
-    }
-  >();
-
-  let totalUnread = 0;
-  for (const row of allMsgs.results ?? []) {
-    const peerId = row.sender_id === user.id ? row.receiver_id : row.sender_id;
-    const isUnreadForMe = row.receiver_id === user.id && row.is_read === 0;
-    if (isUnreadForMe) {
-      totalUnread += 1;
-    }
-
-    const existing = convMap.get(row.conversation_key);
-    if (!existing) {
-      convMap.set(row.conversation_key, {
-        peerId,
-        lastMessage: {
-          id: row.id,
-          senderId: row.sender_id,
-          content: row.content,
-          sharedPostId: row.shared_post_id ?? null,
-          createdAt: row.created_at,
-        },
-        unreadCount: isUnreadForMe ? 1 : 0,
-      });
-    } else if (isUnreadForMe) {
-      existing.unreadCount += 1;
-    }
-  }
-
-  const peerIds = Array.from(
-    new Set(Array.from(convMap.values()).map((v) => v.peerId)),
-  );
-  const peerMap = new Map<string, PeerRow>();
-  if (peerIds.length > 0) {
-    const placeholders = peerIds.map(() => '?').join(', ');
-    const peerRows = await c.env.DB.prepare(
-      `SELECT u.id, u.nickname, u.avatar_seed,
-              COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio
-       FROM users u
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       WHERE u.id IN (${placeholders})`,
-    )
-      .bind(...peerIds)
-      .all<PeerRow>();
-    for (const p of peerRows.results ?? []) {
-      peerMap.set(p.id, p);
-    }
-  }
-
-  const conversations = Array.from(convMap.values())
-    .map((entry) => {
-      const peer = peerMap.get(entry.peerId);
-      if (!peer) return null;
-      return {
-        peer: {
-          id: peer.id,
-          nickname: peer.nickname,
-          avatarSeed: peer.avatar_seed,
-          avatarUrl: peer.avatar_url ?? '',
-          bio: peer.bio ?? '',
-        },
-        lastMessage: entry.lastMessage,
-        unreadCount: entry.unreadCount,
-      };
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null);
+  const conversations = (convRows.results ?? []).map((row) => ({
+    peer: {
+      id: row.peer_id,
+      nickname: row.peer_nickname,
+      avatarSeed: row.peer_avatar_seed,
+      avatarUrl: row.peer_avatar_url ?? '',
+      bio: row.peer_bio ?? '',
+    },
+    lastMessage: {
+      id: row.id,
+      senderId: row.sender_id,
+      content: row.content,
+      sharedPostId: row.shared_post_id ?? null,
+      createdAt: row.created_at,
+    },
+    unreadCount: Number(row.unread_count ?? 0),
+  }));
 
   return c.json({
     conversations,
