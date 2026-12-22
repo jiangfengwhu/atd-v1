@@ -3,7 +3,7 @@ name: AutoDev Daily Feedback Triage
 on:
   schedule:
     # Runs daily at 01:00 UTC (09:00 Asia/Shanghai)
-    - cron: "0 1 * * *"
+    - cron: '0 1 * * *'
   workflow_dispatch:
 
 concurrency:
