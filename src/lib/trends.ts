@@ -63,6 +63,7 @@ export interface TrendNewsItem {
   url: string;
   source: string;
   snippet: string;
+  picture: string;
 }
 
 export interface ParsedTrendItem {
@@ -72,6 +73,7 @@ export interface ParsedTrendItem {
   pubDate: string;
   link: string;
   description: string;
+  picture: string;
   newsItems: TrendNewsItem[];
 }
 
@@ -505,6 +507,52 @@ export function parseApproxTrafficNumber(raw: string): number {
   return Math.round(base);
 }
 
+export const MAX_TREND_IMAGE_URL_LENGTH = 1024;
+export const MAX_TREND_NEWS_URL_LENGTH = 500;
+const MAX_TREND_POST_CONTENT_LENGTH = 4900;
+
+/**
+ * Strictly validate that a URL uses the https: protocol and fits within maxLength.
+ * Rejects http:, javascript:, data:, malformed, whitespace-containing, or overlong URLs.
+ */
+export function sanitizeHttpsUrl(raw: string, maxLength: number): string {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > maxLength || /\s/.test(trimmed)) {
+    return '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || !parsed.hostname) {
+      return '';
+    }
+    return trimmed;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Resolve preferred HTTPS image URL for a trend item:
+ * prefers item-level <ht:picture>, falling back to the first valid <ht:news_item_picture>.
+ */
+export function resolveTrendImageUrl(
+  item: Pick<ParsedTrendItem, 'picture' | 'newsItems'>,
+): string {
+  const itemPic = sanitizeHttpsUrl(
+    item.picture ?? '',
+    MAX_TREND_IMAGE_URL_LENGTH,
+  );
+  if (itemPic) return itemPic;
+  for (const news of item.newsItems) {
+    const newsPic = sanitizeHttpsUrl(
+      news.picture ?? '',
+      MAX_TREND_IMAGE_URL_LENGTH,
+    );
+    if (newsPic) return newsPic;
+  }
+  return '';
+}
+
 /**
  * Defensive, Workers-compatible XML parser for Google Trends RSS feeds.
  */
@@ -523,7 +571,10 @@ export function parseGoogleTrendsRss(xml: string): ParsedTrendItem[] {
       if (!newsTitle) continue;
       newsItems.push({
         title: newsTitle.slice(0, 160),
-        url: extractFirstTagText(newsXml, 'ht:news_item_url').slice(0, 500),
+        url: sanitizeHttpsUrl(
+          extractFirstTagText(newsXml, 'ht:news_item_url'),
+          MAX_TREND_NEWS_URL_LENGTH,
+        ),
         source: extractFirstTagText(newsXml, 'ht:news_item_source').slice(
           0,
           80,
@@ -532,11 +583,15 @@ export function parseGoogleTrendsRss(xml: string): ParsedTrendItem[] {
           0,
           240,
         ),
+        picture: sanitizeHttpsUrl(
+          extractFirstTagText(newsXml, 'ht:news_item_picture'),
+          MAX_TREND_IMAGE_URL_LENGTH,
+        ),
       });
       if (newsItems.length >= 5) break;
     }
 
-    // Remove nested <ht:news_item> blocks before extracting item-level title/link
+    // Remove nested <ht:news_item> blocks before extracting item-level title/link/picture
     const itemHeaderXml = rawItemXml.replace(newsPattern, '');
     const title = extractFirstTagText(itemHeaderXml, 'title');
     if (!title) continue;
@@ -548,6 +603,10 @@ export function parseGoogleTrendsRss(xml: string): ParsedTrendItem[] {
     const pubDate = extractFirstTagText(itemHeaderXml, 'pubDate');
     const link = extractFirstTagText(itemHeaderXml, 'link');
     const description = extractFirstTagText(itemHeaderXml, 'description');
+    const picture = sanitizeHttpsUrl(
+      extractFirstTagText(itemHeaderXml, 'ht:picture'),
+      MAX_TREND_IMAGE_URL_LENGTH,
+    );
 
     items.push({
       title: title.slice(0, 120),
@@ -556,6 +615,7 @@ export function parseGoogleTrendsRss(xml: string): ParsedTrendItem[] {
       pubDate: pubDate.slice(0, 80),
       link: link.slice(0, 500),
       description: description.slice(0, 300),
+      picture,
       newsItems,
     });
   }
@@ -727,10 +787,11 @@ export function scoreAndFilterTrendItems(
 export function buildTrendPostDraft(
   item: ScoredTrendItem,
   geo: TrendGeo,
-): { content: string; tags: string[] } {
+): { content: string; imageUrl: string; tags: string[] } {
   const geoLabel = GEO_LABELS[geo] ?? geo;
   const trafficText = item.approxTraffic || '热度飙升';
   const rawTags = ['热点观察', item.normalizedTag, item.categoryTag];
+  const imageUrl = resolveTrendImageUrl(item);
 
   const lines: string[] = [
     `【热点观察】${item.title}`,
@@ -743,7 +804,15 @@ export function buildTrendPostDraft(
     lines.push('', '参考资讯要点：');
     for (const news of topNews) {
       const sourceSuffix = news.source ? `（${news.source}）` : '';
-      lines.push(`- ${news.title}${sourceSuffix}`);
+      const safeUrl = sanitizeHttpsUrl(
+        news.url ?? '',
+        MAX_TREND_NEWS_URL_LENGTH,
+      );
+      lines.push(
+        safeUrl
+          ? `- ${news.title}${sourceSuffix} ${safeUrl}`
+          : `- ${news.title}${sourceSuffix}`,
+      );
     }
   }
 
@@ -754,14 +823,26 @@ export function buildTrendPostDraft(
     `数据来源：Google Trends 实时趋势（${geo}） · 官方热点观察自动同步`,
   );
 
-  const prelimContent = lines.join('\n');
+  const prelimContent = lines.join('\n').trim();
   const mergedTags = mergePostTags(prelimContent, rawTags);
   const hashtagLine = mergedTags.map((t) => `#${t}`).join(' ');
-  const finalContent = `${prelimContent}\n${hashtagLine}`.slice(0, 4900).trim();
+  const hashtagSuffix = hashtagLine ? `\n${hashtagLine}` : '';
+  const maxBodyLength = Math.max(
+    0,
+    MAX_TREND_POST_CONTENT_LENGTH - hashtagSuffix.length,
+  );
+  const trimmedBody =
+    prelimContent.length > maxBodyLength
+      ? prelimContent.slice(0, maxBodyLength).trimEnd()
+      : prelimContent;
+  const finalContent = `${trimmedBody}${hashtagSuffix}`
+    .slice(0, MAX_TREND_POST_CONTENT_LENGTH)
+    .trim();
   const finalTags = mergePostTags(finalContent, mergedTags);
 
   return {
     content: finalContent,
+    imageUrl,
     tags: finalTags,
   };
 }
@@ -902,62 +983,92 @@ export async function runTrendsSync(
 
       const itemNowIso = new Date().toISOString();
       const newsJson = JSON.stringify(item.newsItems);
+      const preferredImageUrl = resolveTrendImageUrl(item);
 
       if (existing) {
-        // Idempotent update: refresh traffic snapshot and related news without creating a duplicate post
-        await db
-          .prepare(
-            `UPDATE trend_topics
-             SET approx_traffic = ?,
-                 approx_traffic_num = ?,
-                 relevance_score = ?,
-                 news_items_json = ?,
-                 last_seen_at = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .bind(
-            item.approxTraffic,
-            item.approxTrafficNum,
-            item.relevanceScore,
-            newsJson,
-            itemNowIso,
-            itemNowIso,
-            existing.id,
-          )
-          .run();
+        // Idempotent update: refresh traffic snapshot and related news without creating a duplicate post,
+        // and backfill image_url only if the existing post currently has no image.
+        const updateStatements = [
+          db
+            .prepare(
+              `UPDATE trend_topics
+               SET approx_traffic = ?,
+                   approx_traffic_num = ?,
+                   relevance_score = ?,
+                   news_items_json = ?,
+                   last_seen_at = ?,
+                   updated_at = ?
+               WHERE id = ?`,
+            )
+            .bind(
+              item.approxTraffic,
+              item.approxTrafficNum,
+              item.relevanceScore,
+              newsJson,
+              itemNowIso,
+              itemNowIso,
+              existing.id,
+            ),
+        ];
+        if (existing.post_id && preferredImageUrl) {
+          updateStatements.push(
+            db
+              .prepare(
+                `UPDATE posts
+                 SET image_url = ?, updated_at = ?
+                 WHERE id = ? AND (image_url IS NULL OR image_url = '')`,
+              )
+              .bind(preferredImageUrl, itemNowIso, existing.post_id),
+          );
+        }
+        await db.batch(updateStatements);
         updatedCount += 1;
         continue;
       }
 
       const trendKey = `${geo}:${item.normalizedSlug}:${windowBucket}`;
       const existingByKey = await db
-        .prepare('SELECT id FROM trend_topics WHERE trend_key = ? LIMIT 1')
+        .prepare(
+          'SELECT id, post_id FROM trend_topics WHERE trend_key = ? LIMIT 1',
+        )
         .bind(trendKey)
-        .first<{ id: string }>();
+        .first<{ id: string; post_id: string | null }>();
 
       if (existingByKey) {
-        await db
-          .prepare(
-            `UPDATE trend_topics
-             SET approx_traffic = ?,
-                 approx_traffic_num = ?,
-                 relevance_score = ?,
-                 news_items_json = ?,
-                 last_seen_at = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .bind(
-            item.approxTraffic,
-            item.approxTrafficNum,
-            item.relevanceScore,
-            newsJson,
-            itemNowIso,
-            itemNowIso,
-            existingByKey.id,
-          )
-          .run();
+        const updateStatements = [
+          db
+            .prepare(
+              `UPDATE trend_topics
+               SET approx_traffic = ?,
+                   approx_traffic_num = ?,
+                   relevance_score = ?,
+                   news_items_json = ?,
+                   last_seen_at = ?,
+                   updated_at = ?
+               WHERE id = ?`,
+            )
+            .bind(
+              item.approxTraffic,
+              item.approxTrafficNum,
+              item.relevanceScore,
+              newsJson,
+              itemNowIso,
+              itemNowIso,
+              existingByKey.id,
+            ),
+        ];
+        if (existingByKey.post_id && preferredImageUrl) {
+          updateStatements.push(
+            db
+              .prepare(
+                `UPDATE posts
+                 SET image_url = ?, updated_at = ?
+                 WHERE id = ? AND (image_url IS NULL OR image_url = '')`,
+              )
+              .bind(preferredImageUrl, itemNowIso, existingByKey.post_id),
+          );
+        }
+        await db.batch(updateStatements);
         updatedCount += 1;
         continue;
       }
@@ -998,12 +1109,13 @@ export async function runTrendsSync(
         db
           .prepare(
             `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-             VALUES (?, ?, ?, '', ?, 0, 0, ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
           )
           .bind(
             postId,
             OFFICIAL_TRENDS_USER_ID,
             draft.content,
+            draft.imageUrl,
             JSON.stringify(draft.tags),
             itemNowIso,
             itemNowIso,
