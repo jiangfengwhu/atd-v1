@@ -2,7 +2,6 @@ import type { D1Database } from '@cloudflare/workers-types';
 import {
   OFFICIAL_FEEDBACK_ALIASES,
   OFFICIAL_FEEDBACK_USER_ID,
-  ensureOfficialFeedbackAccount,
 } from './official';
 
 const URL_MASK_PATTERN = /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fa5\uff00-\uffef]+/gi;
@@ -64,8 +63,6 @@ export async function resolveMentionedUsers(
   tokens: string[]
 ): Promise<ResolvedMention[]> {
   if (tokens.length === 0) return [];
-
-  await ensureOfficialFeedbackAccount(db);
 
   const loweredTokens = Array.from(new Set(tokens.map((t) => t.toLowerCase())));
   const includesOfficialAlias = loweredTokens.some((t) => OFFICIAL_ALIAS_SET.has(t));

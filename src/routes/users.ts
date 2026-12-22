@@ -9,7 +9,6 @@ import {
 import { makeContentPreview, escapeSqlLike } from '../lib/validation';
 import { fetchMentionsForPostIds } from '../lib/mentions';
 import { fetchFeedbackTicketsForPostIds } from '../lib/feedback-tickets';
-import { ensureOfficialFeedbackAccount } from '../lib/official';
 
 interface UserProfileRow {
   id: string;
@@ -78,7 +77,6 @@ interface ReplyActivityRow {
 export const userRoutes = new Hono<AppEnv>();
 
 userRoutes.get('/mention-candidates', async (c) => {
-  await ensureOfficialFeedbackAccount(c.env.DB);
   const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
 
   const q = (c.req.query('q') || '').trim().slice(0, 30);
@@ -152,7 +150,6 @@ userRoutes.get('/mention-candidates', async (c) => {
 });
 
 userRoutes.get('/:id', async (c) => {
-  await ensureOfficialFeedbackAccount(c.env.DB);
   const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
   const rawId = c.req.param('id');
   if (rawId === 'me' && !sessionUser) {

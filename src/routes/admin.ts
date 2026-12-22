@@ -31,7 +31,6 @@ import {
   OFFICIAL_FEEDBACK_HANDLE,
   OFFICIAL_FEEDBACK_NICKNAME,
   OFFICIAL_FEEDBACK_USER_ID,
-  ensureOfficialFeedbackAccount,
 } from '../lib/official';
 
 const ADMIN_SESSION_TTL_SECONDS = 24 * 60 * 60;
@@ -472,8 +471,6 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
   if (!ticket) {
     return c.json({ error: '反馈工单或关联帖子不存在' }, 404);
   }
-
-  await ensureOfficialFeedbackAccount(c.env.DB);
 
   const nextStatus = body.status;
   const fromStatus = isValidFeedbackTicketStatus(ticket.status) ? ticket.status : 'pending';

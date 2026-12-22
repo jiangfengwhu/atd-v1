@@ -26,7 +26,6 @@ import {
   OFFICIAL_FEEDBACK_HANDLE,
   OFFICIAL_FEEDBACK_NICKNAME,
   OFFICIAL_FEEDBACK_USER_ID,
-  ensureOfficialFeedbackAccount,
   isOfficialUserId,
 } from '../lib/official';
 import {
@@ -1150,9 +1149,6 @@ postRoutes.post('/:id/comments', async (c) => {
   }
 
   const actAsOfficial = Boolean(hasTicketStatusUpdate && (!user || body.asOfficial === true));
-  if (actAsOfficial) {
-    await ensureOfficialFeedbackAccount(c.env.DB);
-  }
 
   const commentAuthor = actAsOfficial
     ? {
