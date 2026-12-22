@@ -47,6 +47,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  type PostSyncPatch,
+  type PostSyncState,
   patchPostInList,
   type ShareSyncState,
   usePostActions,
@@ -103,6 +105,7 @@ export function CommunityPage() {
   const [user, setUser] = React.useState<UserProfile | null>(null);
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [authLoaded, setAuthLoaded] = React.useState(false);
+  const [authRevision, setAuthRevision] = React.useState(0);
   const [siteName, setSiteName] = React.useState('dev社区');
 
   const [activeNav, setActiveNav] = React.useState<ActiveNav>(
@@ -153,6 +156,10 @@ export function CommunityPage() {
     nickname: string | null;
     notFound: boolean;
   } | null>(null);
+  const [returnRoute, setReturnRoute] = React.useState<{
+    view: Exclude<ActiveNav, 'post'>;
+    profileUserId: string | null;
+  }>({ view: 'feed', profileUserId: null });
   const returnRouteRef = React.useRef<{
     view: Exclude<ActiveNav, 'post'>;
     profileUserId: string | null;
@@ -168,7 +175,19 @@ export function CommunityPage() {
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
   const [shareSync, setShareSync] = React.useState<ShareSyncState | null>(null);
+  const [postSync, setPostSync] = React.useState<PostSyncState | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
+
+  const emitPostSync = React.useCallback(
+    (postId: string, patch: PostSyncPatch) => {
+      setPostSync((prev) => ({
+        postId,
+        patch,
+        seq: (prev?.seq ?? 0) + 1,
+      }));
+    },
+    [],
+  );
 
   const showToast = React.useCallback((msg: string) => {
     setToastMessage(msg);
@@ -349,14 +368,19 @@ export function CommunityPage() {
     },
   });
 
-  const currentFeedKey = `${sort}|${activeQuery}|${activeTag}|${page}|${
-    sort === 'following' ? (user?.id ?? '') : ''
-  }`;
+  const followingAuthKey =
+    sort === 'following'
+      ? authLoaded
+        ? (user?.id ?? 'guest')
+        : 'loading'
+      : '';
+
+  const currentFeedKey = `${sort}|${activeQuery}|${activeTag}|${page}|${authRevision}|${followingAuthKey}`;
 
   const loadPosts = React.useCallback(async () => {
     if (sort === 'following') {
-      if (!authLoaded) return;
-      if (!user?.id) {
+      if (followingAuthKey === 'loading') return;
+      if (followingAuthKey === 'guest') {
         feedLoadedKeyRef.current = currentFeedKey;
         resetPosts();
         return;
@@ -367,8 +391,7 @@ export function CommunityPage() {
     await loadInitialPosts(undefined, initialOffset);
   }, [
     sort,
-    authLoaded,
-    user?.id,
+    followingAuthKey,
     page,
     currentFeedKey,
     resetPosts,
@@ -531,10 +554,12 @@ export function CommunityPage() {
 
   const openPostDetail = (postId: string) => {
     if (activeNav !== 'post') {
-      returnRouteRef.current = {
+      const nextReturn = {
         view: activeNav,
         profileUserId: viewingUserId,
       };
+      returnRouteRef.current = nextReturn;
+      setReturnRoute(nextReturn);
     }
     setDetailPostId(postId);
     setActiveNav('post');
@@ -737,15 +762,12 @@ export function CommunityPage() {
       );
     },
     onBookmarkToggled: (postId, res) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          bookmarkedByMe: res.bookmarked,
-          bookmarksCount: res.bookmarksCount,
-        }),
-      );
-      setBookmarksRefreshKey((k) => k + 1);
-      setProfileRefreshKey((k) => k + 1);
-      setDiscoverRefreshKey((k) => k + 1);
+      const patch = {
+        bookmarkedByMe: res.bookmarked,
+        bookmarksCount: res.bookmarksCount,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
     },
     onPostShared: (postId, sharesCount) => {
       setPosts((prev) => patchPostInList(prev, postId, { sharesCount }));
@@ -754,7 +776,7 @@ export function CommunityPage() {
         sharesCount,
         seq: (prev?.seq ?? 0) + 1,
       }));
-      setDiscoverRefreshKey((k) => k + 1);
+      emitPostSync(postId, { sharesCount });
     },
   });
 
@@ -775,6 +797,7 @@ export function CommunityPage() {
     setAccounts(nextAccounts);
     setMessagePeerId(null);
     loadUnreadSummary(nextUser);
+    setAuthRevision((r) => r + 1);
     setDiscoverRefreshKey((k) => k + 1);
     setProfileRefreshKey((k) => k + 1);
     setBookmarksRefreshKey((k) => k + 1);
@@ -834,6 +857,16 @@ export function CommunityPage() {
 
   const resolvedProfileId =
     viewingUserId === 'me' ? (user?.id ?? null) : viewingUserId;
+
+  const isProfileMounted =
+    activeNav === 'profile' ||
+    (activeNav === 'post' && returnRoute.view === 'profile');
+  const isBookmarksMounted =
+    activeNav === 'bookmarks' ||
+    (activeNav === 'post' && returnRoute.view === 'bookmarks');
+  const isDiscoverSidebarMounted =
+    activeNav === 'feed' ||
+    (activeNav === 'post' && returnRoute.view === 'feed');
 
   const nextPageHref = React.useMemo(() => {
     if (
@@ -1606,6 +1639,8 @@ export function CommunityPage() {
                   postId={detailPostId}
                   currentUser={user}
                   shareSync={shareSync}
+                  postSync={postSync}
+                  topics={discoverTopics}
                   onBack={closePostDetail}
                   onGoFeed={() => goFeed()}
                   onOpenPost={openPostDetail}
@@ -1614,9 +1649,16 @@ export function CommunityPage() {
                     setPosts((prev) =>
                       prev.map((p) => (p.id === updated.id ? updated : p)),
                     );
-                    setBookmarksRefreshKey((k) => k + 1);
-                    setProfileRefreshKey((k) => k + 1);
-                    setDiscoverRefreshKey((k) => k + 1);
+                    emitPostSync(updated.id, {
+                      viewsCount: updated.viewsCount,
+                      likesCount: updated.likesCount,
+                      likedByMe: updated.likedByMe,
+                      bookmarksCount: updated.bookmarksCount,
+                      bookmarkedByMe: updated.bookmarkedByMe,
+                      commentsCount: updated.commentsCount,
+                      sharesCount: updated.sharesCount,
+                      feedbackTicket: updated.feedbackTicket,
+                    });
                   }}
                   onPostDeleted={(deletedId) => {
                     removePost(deletedId, true);
@@ -1641,13 +1683,16 @@ export function CommunityPage() {
                 />
               )}
 
-              {activeNav === 'bookmarks' && (
-                <div className="pt-5">
+              {isBookmarksMounted && (
+                <div
+                  className={cn('pt-5', activeNav !== 'bookmarks' && 'hidden')}
+                >
                   {user ? (
                     <BookmarksView
                       currentUser={user}
                       refreshKey={bookmarksRefreshKey}
                       shareSync={shareSync}
+                      postSync={postSync}
                       onRequireAuth={() => requireAuthThen()}
                       onOpenPost={openPostDetail}
                       onOpenAuthor={goUserProfile}
@@ -1661,22 +1706,24 @@ export function CommunityPage() {
                         bookmarked,
                         bookmarksCount,
                       ) => {
+                        const patch = {
+                          bookmarkedByMe: bookmarked,
+                          bookmarksCount,
+                        };
                         setPosts((prev) =>
-                          patchPostInList(prev, postId, {
-                            bookmarkedByMe: bookmarked,
-                            bookmarksCount,
-                          }),
+                          patchPostInList(prev, postId, patch),
                         );
-                        setProfileRefreshKey((k) => k + 1);
-                        setDiscoverRefreshKey((k) => k + 1);
+                        emitPostSync(postId, patch);
                       }}
                       onLikeChanged={(postId, liked, likesCount) => {
+                        const patch = {
+                          likedByMe: liked,
+                          likesCount,
+                        };
                         setPosts((prev) =>
-                          patchPostInList(prev, postId, {
-                            likedByMe: liked,
-                            likesCount,
-                          }),
+                          patchPostInList(prev, postId, patch),
                         );
+                        emitPostSync(postId, patch);
                       }}
                     />
                   ) : authLoaded ? (
@@ -1760,14 +1807,17 @@ export function CommunityPage() {
                 </div>
               )}
 
-              {activeNav === 'profile' && (
-                <div className="pt-5">
+              {isProfileMounted && (
+                <div
+                  className={cn('pt-5', activeNav !== 'profile' && 'hidden')}
+                >
                   {resolvedProfileId ? (
                     <ProfileView
                       userId={resolvedProfileId}
                       currentUser={user}
                       refreshKey={profileRefreshKey}
                       shareSync={shareSync}
+                      postSync={postSync}
                       onRequireAuth={() => requireAuthThen()}
                       onOpenEditProfile={() => setProfileOpen(true)}
                       onOpenPost={openPostDetail}
@@ -1779,7 +1829,7 @@ export function CommunityPage() {
                       onCurrentUserUpdated={(updated) => {
                         setUser(updated);
                         setProfileRefreshKey((k) => k + 1);
-                        feedLoadedKeyRef.current = null;
+                        setAuthRevision((r) => r + 1);
                       }}
                       onProfileLoaded={(loadedProfile, loadErr) => {
                         setViewingProfileMeta({
@@ -1811,8 +1861,9 @@ export function CommunityPage() {
               )}
             </main>
 
-            {activeNav === 'feed' && (
+            {isDiscoverSidebarMounted && (
               <DiscoverSidebar
+                hidden={activeNav !== 'feed'}
                 currentUser={user}
                 activeTag={activeTag}
                 sort={sort}
@@ -1931,6 +1982,7 @@ export function CommunityPage() {
           setUser(loggedUser);
           refreshAccounts();
           loadUnreadSummary(loggedUser);
+          setAuthRevision((r) => r + 1);
           setDiscoverRefreshKey((k) => k + 1);
           setProfileRefreshKey((k) => k + 1);
           setBookmarksRefreshKey((k) => k + 1);
@@ -1977,10 +2029,7 @@ export function CommunityPage() {
           refreshAccounts();
           setProfileRefreshKey((k) => k + 1);
           setDiscoverRefreshKey((k) => k + 1);
-          feedLoadedKeyRef.current = null;
-          if (activeNav === 'feed') {
-            void loadPosts();
-          }
+          setAuthRevision((r) => r + 1);
         }}
       />
 

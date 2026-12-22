@@ -26,7 +26,11 @@ import {
 } from '@/components/TicketStatusBadge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { type ShareSyncState, usePostActions } from '@/hooks/usePostActions';
+import {
+  type PostSyncState,
+  type ShareSyncState,
+  usePostActions,
+} from '@/hooks/usePostActions';
 import {
   ApiError,
   api,
@@ -72,6 +76,8 @@ interface PostDetailViewProps {
   postId: string;
   currentUser: UserProfile | null;
   shareSync?: ShareSyncState | null;
+  postSync?: PostSyncState | null;
+  topics?: TrendingTopicItem[];
   onBack: () => void;
   onGoFeed: () => void;
   onOpenPost: (postId: string) => void;
@@ -94,6 +100,8 @@ export function PostDetailView({
   postId,
   currentUser,
   shareSync,
+  postSync,
+  topics: sharedTopics,
   onBack,
   onGoFeed,
   onOpenPost,
@@ -213,6 +221,8 @@ export function PostDetailView({
   const loadedAuthorNickname = post?.author.nickname ?? '';
   const loadedPrimaryTag = post?.tags[0] ?? null;
 
+  const hasSharedTopics = sharedTopics !== undefined;
+
   // Load lightweight related posts (same tag or same author) and hot topics
   React.useEffect(() => {
     if (!loadedPostId || !loadedAuthorId) return;
@@ -266,6 +276,7 @@ export function PostDetailView({
     };
 
     const loadTopics = async () => {
+      if (hasSharedTopics) return;
       try {
         const res = await api.getDiscoverTopics(6);
         if (!cancelled) {
@@ -282,12 +293,19 @@ export function PostDetailView({
     return () => {
       cancelled = true;
     };
-  }, [loadedPostId, loadedAuthorId, loadedAuthorNickname, loadedPrimaryTag]);
+  }, [
+    loadedPostId,
+    loadedAuthorId,
+    loadedAuthorNickname,
+    loadedPrimaryTag,
+    hasSharedTopics,
+  ]);
 
   const { handleToggleLike, handleToggleBookmark, handlePostShared } =
     usePostActions({
       currentUser,
       shareSync,
+      postSync,
       onRequireAuth,
       onLikeToggled: (targetPostId, res) => {
         if (!post || post.id !== targetPostId) return;
@@ -312,6 +330,11 @@ export function PostDetailView({
       onShareSynced: (sharedPostId, sharesCount) => {
         setPost((prev) =>
           prev && prev.id === sharedPostId ? { ...prev, sharesCount } : prev,
+        );
+      },
+      onPostSynced: (syncedPostId, patch) => {
+        setPost((prev) =>
+          prev && prev.id === syncedPostId ? { ...prev, ...patch } : prev,
         );
       },
       onPostShared: (sharedPostId, sharesCount, channel) => {
@@ -340,6 +363,8 @@ export function PostDetailView({
 
   const primaryTag = post?.tags[0] ?? null;
 
+  const effectiveTopics = sharedTopics ?? relatedTopics;
+
   const displayTopics = React.useMemo(() => {
     const merged: string[] = [];
     const seen = new Set<string>();
@@ -349,14 +374,14 @@ export function PostDetailView({
         merged.push(tag);
       }
     }
-    for (const item of relatedTopics) {
+    for (const item of effectiveTopics) {
       if (!seen.has(item.tag)) {
         seen.add(item.tag);
         merged.push(item.tag);
       }
     }
     return merged.slice(0, 8);
-  }, [post?.tags, relatedTopics]);
+  }, [post?.tags, effectiveTopics]);
 
   const handleTagLinkClick = (tag: string, e?: React.MouseEvent) => {
     if (!onSelectTag) return;
