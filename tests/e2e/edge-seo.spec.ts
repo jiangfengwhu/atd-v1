@@ -208,6 +208,18 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(jsAssetRes.status()).toBe(200);
     expect(jsAssetRes.headers()['content-type']).toContain('javascript');
 
+    // Verify Google Search Console ownership verification file is served verbatim without redirect
+    const gscRes = await request.get('/googled7a1630d9561df79.html', {
+      maxRedirects: 0,
+    });
+    expect(gscRes.status()).toBe(200);
+    expect(gscRes.headers()['x-robots-tag']).toBeUndefined();
+    const gscBody = await gscRes.text();
+    expect(gscBody).toBe(
+      'google-site-verification: googled7a1630d9561df79.html',
+    );
+    expect(gscBody).not.toContain('<!doctype html>');
+
     // 7. Verify browser React takeover, zero console/page errors, XSS safety, and dynamic title updates
     const consoleErrors: string[] = [];
     const pageErrors: string[] = [];
