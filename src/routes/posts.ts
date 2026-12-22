@@ -1,17 +1,24 @@
+import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { ensureAdminConfig } from '../lib/admin-config';
 import { sha256Hex } from '../lib/crypto';
 import {
+  buildFeedbackTicketsStatementsForPostIds,
+  buildTicketEventsStatementForPostId,
+  type CommentTicketEventRow,
+  type FeedbackTicketRow,
   type FeedbackTicketSummary,
-  fetchFeedbackTicketsForPostIds,
-  fetchTicketEventsForCommentIds,
   getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
+  mapFeedbackTicketRows,
+  mapTicketEventRows,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import {
+  buildMentionsStatementsForPostIds,
   extractMentionTokens,
-  fetchMentionsForPostIds,
+  mapMentionRows,
+  type PostMentionRow,
   type ResolvedMention,
   resolveMentionedUsers,
 } from '../lib/mentions';
@@ -143,6 +150,42 @@ export function serializePost(
   };
 }
 
+const DEFAULT_POST_DETAIL_COMMENT_LIMIT = 200;
+const MAX_POST_DETAIL_COMMENT_LIMIT = 500;
+
+export async function fetchPostEnrichments(
+  db: D1Database,
+  postIds: string[],
+): Promise<{
+  mentionsMap: Map<string, ResolvedMention[]>;
+  ticketsMap: Map<string, FeedbackTicketSummary>;
+}> {
+  if (postIds.length === 0) {
+    return { mentionsMap: new Map(), ticketsMap: new Map() };
+  }
+
+  const mentionStmts = buildMentionsStatementsForPostIds(db, postIds);
+  const ticketStmts = buildFeedbackTicketsStatementsForPostIds(db, postIds);
+  const batchResults = await db.batch([...mentionStmts, ...ticketStmts]);
+
+  const mentionRows: PostMentionRow[] = [];
+  for (let i = 0; i < mentionStmts.length; i += 1) {
+    const rows = batchResults[i]?.results as PostMentionRow[] | undefined;
+    if (rows) mentionRows.push(...rows);
+  }
+
+  const ticketRows: FeedbackTicketRow[] = [];
+  for (let i = mentionStmts.length; i < batchResults.length; i += 1) {
+    const rows = batchResults[i]?.results as FeedbackTicketRow[] | undefined;
+    if (rows) ticketRows.push(...rows);
+  }
+
+  return {
+    mentionsMap: mapMentionRows(mentionRows),
+    ticketsMap: mapFeedbackTicketRows(ticketRows),
+  };
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -170,8 +213,6 @@ postRoutes.get('/', async (c) => {
   if (sort === 'following' && !user) {
     return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
   }
-
-  const config = await ensureAdminConfig(c.env.DB);
 
   const conditions: string[] = [];
   const filterParams: (string | number)[] = [];
@@ -212,10 +253,6 @@ postRoutes.get('/', async (c) => {
     tag && !q && sort !== 'following'
       ? 'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?'
       : `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
-
-  const countRow = await c.env.DB.prepare(countQuery)
-    .bind(...filterParams)
-    .first<{ total: number }>();
 
   const listQuery = user
     ? `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
@@ -263,16 +300,26 @@ postRoutes.get('/', async (c) => {
     ? [user.id, user.id, ...filterParams, limit, offset]
     : [...filterParams, limit, offset];
 
-  const rows = await c.env.DB.prepare(listQuery)
-    .bind(...listBindings)
-    .all<PostRow>();
-
-  const postResults = rows.results ?? [];
-  const postIds = postResults.map((r) => r.id);
-  const [mentionsMap, ticketsMap] = await Promise.all([
-    fetchMentionsForPostIds(c.env.DB, postIds),
-    fetchFeedbackTicketsForPostIds(c.env.DB, postIds),
+  const [adminConfigRes, countRes, listRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    c.env.DB.prepare(countQuery).bind(...filterParams),
+    c.env.DB.prepare(listQuery).bind(...listBindings),
   ]);
+
+  const adminConfigRow =
+    (adminConfigRes.results?.[0] as { site_name: string } | undefined) ?? null;
+  const siteName = adminConfigRow
+    ? adminConfigRow.site_name
+    : (await ensureAdminConfig(c.env.DB)).site_name;
+
+  const countRow =
+    (countRes.results?.[0] as { total: number } | undefined) ?? null;
+  const postResults = (listRes.results ?? []) as PostRow[];
+  const postIds = postResults.map((r) => r.id);
+  const { mentionsMap, ticketsMap } = await fetchPostEnrichments(
+    c.env.DB,
+    postIds,
+  );
 
   return c.json({
     posts: postResults.map((row) =>
@@ -283,7 +330,7 @@ postRoutes.get('/', async (c) => {
       ),
     ),
     total: Number(countRow?.total ?? 0),
-    siteName: config.site_name,
+    siteName,
   });
 });
 
@@ -478,6 +525,27 @@ postRoutes.post('/', async (c) => {
 
 postRoutes.get('/:id', async (c) => {
   const postId = c.req.param('id');
+  const commentLimitRaw = c.req.query('commentLimit');
+  const commentOffsetRaw = c.req.query('commentOffset');
+  const commentLimit =
+    commentLimitRaw !== undefined
+      ? Number(commentLimitRaw)
+      : DEFAULT_POST_DETAIL_COMMENT_LIMIT;
+  const commentOffset =
+    commentOffsetRaw !== undefined ? Number(commentOffsetRaw) : 0;
+
+  if (
+    commentLimitRaw === '' ||
+    commentOffsetRaw === '' ||
+    !Number.isInteger(commentLimit) ||
+    commentLimit < 1 ||
+    commentLimit > MAX_POST_DETAIL_COMMENT_LIMIT ||
+    !Number.isInteger(commentOffset) ||
+    commentOffset < 0
+  ) {
+    return c.json({ error: '评论分页参数无效' }, 400);
+  }
+
   const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
 
   const postQuery = user
@@ -520,51 +588,71 @@ postRoutes.get('/:id', async (c) => {
        WHERE p.id = ?
        LIMIT 1`;
 
-  const row = user
-    ? await c.env.DB.prepare(postQuery)
-        .bind(user.id, user.id, postId)
-        .first<PostRow>()
-    : await c.env.DB.prepare(postQuery).bind(postId).first<PostRow>();
+  const postStmt = user
+    ? c.env.DB.prepare(postQuery).bind(user.id, user.id, postId)
+    : c.env.DB.prepare(postQuery).bind(postId);
 
+  const commentsStmt = c.env.DB.prepare(
+    `SELECT c.id, c.post_id, c.content, c.created_at,
+            u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+            COALESCE(up.avatar_url, '') AS author_avatar_url,
+            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+            COALESCE(oa.badge_label, '') AS author_official_badge
+     FROM comments c
+     JOIN users u ON u.id = c.author_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     WHERE c.post_id = ?
+     ORDER BY c.created_at ASC
+     LIMIT ? OFFSET ?`,
+  ).bind(postId, commentLimit, commentOffset);
+
+  const repliesStmt = c.env.DB.prepare(
+    `SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at,
+            u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+            COALESCE(up.avatar_url, '') AS author_avatar_url,
+            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+            COALESCE(oa.badge_label, '') AS author_official_badge,
+            r.reply_to_user_id,
+            ru.nickname AS reply_to_nickname
+     FROM comment_replies r
+     JOIN users u ON u.id = r.author_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     LEFT JOIN users ru ON ru.id = r.reply_to_user_id
+     WHERE r.post_id = ?
+     ORDER BY r.created_at ASC`,
+  ).bind(postId);
+
+  const [mentionsStmt] = buildMentionsStatementsForPostIds(c.env.DB, [postId]);
+  const [ticketStmt] = buildFeedbackTicketsStatementsForPostIds(c.env.DB, [
+    postId,
+  ]);
+  const ticketEventsStmt = buildTicketEventsStatementForPostId(
+    c.env.DB,
+    postId,
+  );
+
+  const [
+    postRes,
+    commentRows,
+    replyRows,
+    mentionRows,
+    ticketRows,
+    ticketEventRows,
+  ] = await c.env.DB.batch([
+    postStmt,
+    commentsStmt,
+    repliesStmt,
+    mentionsStmt,
+    ticketStmt,
+    ticketEventsStmt,
+  ]);
+
+  const row = (postRes.results?.[0] as PostRow | undefined) ?? null;
   if (!row) {
     return c.json({ error: '帖子不存在' }, 404);
   }
-
-  const [commentRows, replyRows] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT c.id, c.post_id, c.content, c.created_at,
-              u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge
-       FROM comments c
-       JOIN users u ON u.id = c.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE c.post_id = ?
-       ORDER BY c.created_at ASC`,
-    )
-      .bind(postId)
-      .all<CommentRow>(),
-    c.env.DB.prepare(
-      `SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at,
-              u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge,
-              r.reply_to_user_id,
-              ru.nickname AS reply_to_nickname
-       FROM comment_replies r
-       JOIN users u ON u.id = r.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       LEFT JOIN users ru ON ru.id = r.reply_to_user_id
-       WHERE r.post_id = ?
-       ORDER BY r.created_at ASC`,
-    )
-      .bind(postId)
-      .all<CommentReplyRow>(),
-  ]);
 
   const repliesByComment = new Map<
     string,
@@ -586,7 +674,7 @@ postRoutes.get('/:id', async (c) => {
     }>
   >();
 
-  for (const r of replyRows.results ?? []) {
+  for (const r of (replyRows.results ?? []) as CommentReplyRow[]) {
     const isOfficial = Boolean(r.author_is_official);
     const list = repliesByComment.get(r.comment_id) ?? [];
     list.push({
@@ -613,15 +701,16 @@ postRoutes.get('/:id', async (c) => {
     repliesByComment.set(r.comment_id, list);
   }
 
-  const commentList = commentRows.results ?? [];
-  const [mentionsMap, ticketsMap, ticketEventsMap] = await Promise.all([
-    fetchMentionsForPostIds(c.env.DB, [postId]),
-    fetchFeedbackTicketsForPostIds(c.env.DB, [postId]),
-    fetchTicketEventsForCommentIds(
-      c.env.DB,
-      commentList.map((cm) => cm.id),
-    ),
-  ]);
+  const commentList = (commentRows.results ?? []) as CommentRow[];
+  const mentionsMap = mapMentionRows(
+    (mentionRows.results ?? []) as PostMentionRow[],
+  );
+  const ticketsMap = mapFeedbackTicketRows(
+    (ticketRows.results ?? []) as FeedbackTicketRow[],
+  );
+  const ticketEventsMap = mapTicketEventRows(
+    (ticketEventRows.results ?? []) as CommentTicketEventRow[],
+  );
 
   return c.json({
     post: serializePost(
