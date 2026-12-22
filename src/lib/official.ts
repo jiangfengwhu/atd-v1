@@ -1,4 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
+import { OFFICIAL_FEEDBACK_ALIASES } from '../../shared/mentions';
+
+export { OFFICIAL_FEEDBACK_ALIASES };
 
 export const OFFICIAL_FEEDBACK_USER_ID = 'official_feedback';
 export const OFFICIAL_FEEDBACK_EMAIL = 'official_feedback@system.local';
@@ -11,15 +14,6 @@ export const OFFICIAL_TRENDS_EMAIL = 'official_trends@system.local';
 export const OFFICIAL_TRENDS_NICKNAME = '热点观察';
 export const OFFICIAL_TRENDS_HANDLE = 'official_trends';
 export const OFFICIAL_TRENDS_BADGE = '官方';
-
-export const OFFICIAL_FEEDBACK_ALIASES = [
-  OFFICIAL_FEEDBACK_USER_ID.toLowerCase(),
-  OFFICIAL_FEEDBACK_HANDLE.toLowerCase(),
-  OFFICIAL_FEEDBACK_NICKNAME.toLowerCase(),
-  '官方',
-  '官方账号',
-  'official',
-];
 
 export const OFFICIAL_TRENDS_ALIASES = [
   OFFICIAL_TRENDS_USER_ID.toLowerCase(),
