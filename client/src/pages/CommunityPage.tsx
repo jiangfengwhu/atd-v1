@@ -351,13 +351,13 @@ export function CommunityPage() {
     if (!user) {
       requireAuthThen(() => {
         setActiveNav('messages');
-        if (peerId) setMessagePeerId(peerId);
+        setMessagePeerId(peerId ?? null);
         syncUrl('/messages');
       });
       return;
     }
     setActiveNav('messages');
-    if (peerId) setMessagePeerId(peerId);
+    setMessagePeerId(peerId ?? null);
     syncUrl('/messages');
   };
 
@@ -883,7 +883,10 @@ export function CommunityPage() {
         {/* Center + Right Columns */}
         <div className="flex min-w-0 flex-1 flex-col md:h-full md:min-h-0 pb-20 md:pb-0">
           {/* Mobile Top Bar */}
-          <header className="sticky top-0 z-20 flex items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-4 py-3 backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-slate-900/95">
+          <header
+            data-testid="mobile-top-bar"
+            className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-slate-900/95"
+          >
             <button type="button" onClick={goFeed} className="flex items-center gap-2 text-left">
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-blue-600">
                 <Terminal className="h-4 w-4" />
@@ -952,7 +955,10 @@ export function CommunityPage() {
               {activeNav === 'feed' && (
                 <>
                   {/* Sticky Full-Width X.com Style Tab Bar */}
-                  <div className="sticky top-0 z-20 w-full bg-[#F8FAFC]/95 pt-5 pb-2.5 backdrop-blur-md dark:bg-[#0B1120]/95">
+                  <div
+                    data-testid="feed-sort-bar"
+                    className="sticky top-14 z-20 w-full bg-[#F8FAFC]/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5 dark:bg-[#0B1120]/95"
+                  >
                     <div
                       role="tablist"
                       aria-label="动态流排序"
@@ -1271,7 +1277,7 @@ export function CommunityPage() {
               )}
 
               {activeNav === 'messages' && (
-                <div className="pt-5">
+                <div className="pt-3 md:pt-5">
                   {user ? (
                     <MessagesView
                       currentUser={user}
