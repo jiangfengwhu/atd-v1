@@ -10,7 +10,7 @@ import { pushUserEvent } from '../lib/realtime';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
-const VALID_TYPES = new Set(['all', 'comment', 'like', 'follow']);
+const VALID_TYPES = new Set(['all', 'comment', 'like', 'follow', 'mention']);
 
 export const notificationRoutes = new Hono<AppEnv>();
 

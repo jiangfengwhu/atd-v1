@@ -1,15 +1,17 @@
 import { Loader2, RefreshCw } from 'lucide-react';
-import * as React from 'react';
-import { Button } from '@/components/ui/button';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { handleClientNavigation } from '@/lib/routes';
 import { cn } from '@/lib/utils';
 
 interface LoadMoreFooterProps {
   loadedCount: number;
   total: number;
+  baseOffset?: number;
   hasMore: boolean;
   loadingMore: boolean;
   error?: string | null;
   onLoadMore: () => void;
+  nextPageHref?: string | null;
   compact?: boolean;
   className?: string;
 }
@@ -17,16 +19,19 @@ interface LoadMoreFooterProps {
 export function LoadMoreFooter({
   loadedCount,
   total,
+  baseOffset = 0,
   hasMore,
   loadingMore,
   error,
   onLoadMore,
+  nextPageHref,
   compact = false,
   className,
 }: LoadMoreFooterProps) {
   if (loadedCount === 0) return null;
 
-  const displayTotal = Math.max(total, loadedCount);
+  const loadedThrough = baseOffset + loadedCount;
+  const displayTotal = Math.max(total, loadedThrough);
 
   if (error) {
     return (
@@ -74,28 +79,58 @@ export function LoadMoreFooter({
         )}
       >
         <p className="text-xs text-slate-400 tabular-nums dark:text-slate-500">
-          已加载 {loadedCount} / {displayTotal}
+          已加载 {loadedThrough} / {displayTotal}
         </p>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={loadingMore}
-          onClick={onLoadMore}
-          className={cn(
-            'rounded-full font-semibold',
-            compact ? 'h-8 px-4 text-xs' : 'h-9 px-6 text-xs',
-          )}
-        >
-          {loadingMore ? (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              加载中...
-            </>
-          ) : (
-            '加载更多'
-          )}
-        </Button>
+        {nextPageHref ? (
+          <a
+            href={nextPageHref}
+            rel="next"
+            aria-disabled={loadingMore || undefined}
+            onClick={(e) => {
+              if (loadingMore) {
+                e.preventDefault();
+                return;
+              }
+              handleClientNavigation(e, onLoadMore);
+            }}
+            className={cn(
+              buttonVariants({ variant: 'outline', size: 'sm' }),
+              'rounded-full font-semibold',
+              compact ? 'h-8 px-4 text-xs' : 'h-9 px-6 text-xs',
+              loadingMore && 'pointer-events-none opacity-50',
+            )}
+          >
+            {loadingMore ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                加载中...
+              </>
+            ) : (
+              '加载更多'
+            )}
+          </a>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loadingMore}
+            onClick={onLoadMore}
+            className={cn(
+              'rounded-full font-semibold',
+              compact ? 'h-8 px-4 text-xs' : 'h-9 px-6 text-xs',
+            )}
+          >
+            {loadingMore ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                加载中...
+              </>
+            ) : (
+              '加载更多'
+            )}
+          </Button>
+        )}
       </div>
     );
   }

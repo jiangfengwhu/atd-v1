@@ -50,13 +50,13 @@ test.describe
 
       await page.goto('/');
       // Filter by our unique tag
-      await page.getByRole('button', { name: tag }).first().click();
+      await page.getByRole('link', { name: tag }).first().click();
 
-      // Wait for page 1 (36 items) and Load More button
+      // Wait for page 1 (36 items) and Load More link
       await expect(page.getByText('已加载 36 / 40')).toBeVisible({
         timeout: 15_000,
       });
-      const loadMoreBtn = page.getByRole('button', { name: '加载更多' });
+      const loadMoreBtn = page.getByRole('link', { name: '加载更多' });
       await expect(loadMoreBtn).toBeVisible();
 
       // Capture screenshot of paginated feed with load-more footer
