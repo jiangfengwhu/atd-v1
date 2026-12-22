@@ -5,6 +5,11 @@ import { PostCard } from '@/components/PostCard';
 import { Button } from '@/components/ui/button';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  patchPostInList,
+  type ShareSyncState,
+  usePostActions,
+} from '@/hooks/usePostActions';
+import {
   api,
   type PostItem,
   type ShareChannel,
@@ -14,7 +19,8 @@ import {
 interface BookmarksViewProps {
   currentUser: UserProfile;
   refreshKey?: number;
-  shareSync?: { postId: string; sharesCount: number; seq: number } | null;
+  shareSync?: ShareSyncState | null;
+  onRequireAuth?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string) => void;
@@ -38,6 +44,7 @@ export function BookmarksView({
   currentUser,
   refreshKey = 0,
   shareSync,
+  onRequireAuth,
   onOpenPost,
   onOpenAuthor,
   onSelectTag,
@@ -85,58 +92,38 @@ export function BookmarksView({
     loadBookmarks();
   }, [loadBookmarks, currentUser.id, refreshKey]);
 
-  React.useEffect(() => {
-    if (!shareSync) return;
-    setItems((prev) =>
-      prev.map((p) =>
-        p.id === shareSync.postId
-          ? { ...p, sharesCount: shareSync.sharesCount }
-          : p,
-      ),
-    );
-  }, [shareSync, setItems]);
-
-  const handleToggleLike = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      const res = await api.toggleLike(postId);
-      setItems((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
-            : p,
-        ),
-      );
-      onLikeChanged?.(postId, res.liked, res.likesCount);
-    } catch {
-      // Ignore transient errors
-    }
-  };
-
-  const handleToggleBookmark = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      const res = await api.toggleBookmark(postId);
-      if (!res.bookmarked) {
-        removeItem(postId, true);
-      } else {
+  const { handleToggleLike, handleToggleBookmark, handlePostShared } =
+    usePostActions({
+      currentUser,
+      shareSync,
+      onRequireAuth,
+      onLikeToggled: (postId, res) => {
         setItems((prev) =>
-          prev.map((p) =>
-            p.id === postId
-              ? {
-                  ...p,
-                  bookmarkedByMe: res.bookmarked,
-                  bookmarksCount: res.bookmarksCount,
-                }
-              : p,
-          ),
+          patchPostInList(prev, postId, {
+            likedByMe: res.liked,
+            likesCount: res.likesCount,
+          }),
         );
-      }
-      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
-    } catch {
-      // Ignore transient errors
-    }
-  };
+        onLikeChanged?.(postId, res.liked, res.likesCount);
+      },
+      onBookmarkToggled: (postId, res) => {
+        if (!res.bookmarked) {
+          removeItem(postId, true);
+        } else {
+          setItems((prev) =>
+            patchPostInList(prev, postId, {
+              bookmarkedByMe: res.bookmarked,
+              bookmarksCount: res.bookmarksCount,
+            }),
+          );
+        }
+        onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
+      },
+      onShareSynced: (postId, sharesCount) => {
+        setItems((prev) => patchPostInList(prev, postId, { sharesCount }));
+      },
+      onPostShared,
+    });
 
   return (
     <div className="space-y-4">
@@ -216,14 +203,7 @@ export function BookmarksView({
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
               onShareViaDm={onShareViaDm}
-              onPostShared={(postId, sharesCount, channel) => {
-                setItems((prev) =>
-                  prev.map((p) =>
-                    p.id === postId ? { ...p, sharesCount } : p,
-                  ),
-                );
-                onPostShared(postId, sharesCount, channel);
-              }}
+              onPostShared={handlePostShared}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}
               onSelectTag={onSelectTag}
