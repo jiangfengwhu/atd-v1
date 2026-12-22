@@ -71,6 +71,8 @@ export interface PostRow {
   reposts_count?: number | null;
   quotes_count?: number | null;
   created_at: string;
+  updated_at?: string | null;
+  edited_at?: string | null;
   author_nickname: string;
   author_avatar_seed: string;
   author_avatar_url?: string | null;
@@ -114,6 +116,8 @@ export interface SerializedPost {
     officialBadge?: string;
   };
   createdAt: string;
+  updatedAt: string;
+  editedAt: string | null;
 }
 
 export interface BuildPostSelectQueryOptions {
@@ -225,6 +229,8 @@ export function serializePost(
         : {}),
     },
     createdAt: row.created_at,
+    updatedAt: row.updated_at || row.created_at,
+    editedAt: row.edited_at ?? null,
   };
 }
 
@@ -266,7 +272,7 @@ export function buildPostSelectQuery(
 
   const lines = [
     `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.tags_json, ${alias}.quoted_post_id,`,
-    `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at,`,
+    `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',
     '       COALESCE(pm.shares_count, 0) AS shares_count,',

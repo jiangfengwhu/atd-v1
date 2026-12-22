@@ -3,8 +3,12 @@ import {
   Eye,
   Hash,
   Heart,
+  History,
   MessageCircle,
+  MoreHorizontal,
+  Pencil,
   Repeat2,
+  Trash2,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -26,11 +30,13 @@ import {
   isModifiedClick,
 } from '@/lib/routes';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 interface PostCardProps {
   post: PostItem;
+  currentUserId?: string | null;
   onOpen: (postId: string) => void;
+  onEdit?: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
   onToggleRepost?: (
@@ -48,11 +54,16 @@ interface PostCardProps {
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
+  onEditPost?: (post: PostItem) => void;
+  onDeletePost?: (post: PostItem) => void;
+  onViewHistory?: (post: PostItem) => void;
 }
 
 export const PostCard = React.memo(function PostCard({
   post,
+  currentUserId,
   onOpen,
+  onEdit,
   onToggleLike,
   onToggleBookmark,
   onToggleRepost,
@@ -62,9 +73,44 @@ export const PostCard = React.memo(function PostCard({
   onToast,
   onOpenAuthor,
   onSelectTag,
+  onEditPost,
+  onDeletePost,
+  onViewHistory,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
-  const [imgError, setImgError] = React.useState(false);
+  const [failedImageUrl, setFailedImageUrl] = React.useState<string | null>(
+    null,
+  );
+  const imgError = Boolean(post.imageUrl && failedImageUrl === post.imageUrl);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+
+  const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
+  const hasAuthorActions = isAuthor && Boolean(onEditPost || onDeletePost);
+
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        menuRef.current &&
+        event.target instanceof Node &&
+        !menuRef.current.contains(event.target)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [menuOpen]);
 
   const handleSelectMention = React.useCallback(
     (mention: PostMentionItem) => {
@@ -86,6 +132,10 @@ export const PostCard = React.memo(function PostCard({
 
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
+  const edited = isPostEdited(post);
+  const canEdit = Boolean(
+    currentUserId && currentUserId === post.author.id && onEdit,
+  );
 
   return (
     <article
@@ -192,12 +242,108 @@ export const PostCard = React.memo(function PostCard({
                   {formatRelativeTime(post.createdAt)}
                 </time>
               </a>
+              {(edited || Boolean(post.editedAt)) && (
+                <button
+                  type="button"
+                  data-testid="post-card-edited-badge"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onViewHistory) {
+                      onViewHistory(post);
+                    } else {
+                      onOpen(post.id);
+                    }
+                  }}
+                  title={
+                    post.editedAt || post.updatedAt
+                      ? `最近编辑于 ${formatRelativeTime(post.editedAt || post.updatedAt || post.createdAt)}，点击查看编辑历史`
+                      : '已编辑，点击查看编辑历史'
+                  }
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-surface-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text"
+                >
+                  <History className="h-2.5 w-2.5" />
+                  <span data-testid="post-edited-badge">已编辑</span>
+                </button>
+              )}
             </div>
-            {post.feedbackTicket && (
-              <div className="shrink-0">
+            <div className="flex shrink-0 items-center gap-1.5">
+              {post.feedbackTicket && (
                 <TicketStatusBadge status={post.feedbackTicket.status} />
-              </div>
-            )}
+              )}
+              {canEdit && onEdit && (
+                <button
+                  type="button"
+                  data-testid="post-card-edit-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onEdit(post.id);
+                  }}
+                  aria-label="编辑动态"
+                  className="relative z-[1] inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-accent-soft hover:text-accent-text"
+                >
+                  <Pencil className="h-3 w-3" />
+                  <span>编辑</span>
+                </button>
+              )}
+              {hasAuthorActions && (
+                <div ref={menuRef} className="relative">
+                  <button
+                    type="button"
+                    data-testid="post-card-more-menu"
+                    aria-label="更多操作"
+                    aria-haspopup="menu"
+                    aria-expanded={menuOpen}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuOpen((prev) => !prev);
+                    }}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary"
+                  >
+                    <MoreHorizontal className="h-4 w-4" />
+                  </button>
+                  {menuOpen && (
+                    <div
+                      role="menu"
+                      data-testid="post-card-more-dropdown"
+                      className="absolute right-0 top-full z-20 mt-1 w-28 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
+                    >
+                      {onEditPost && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="post-card-edit-action"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuOpen(false);
+                            onEditPost(post);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted"
+                        >
+                          <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
+                          <span>编辑</span>
+                        </button>
+                      )}
+                      {onDeletePost && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="post-card-delete-action"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuOpen(false);
+                            onDeletePost(post);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-danger-fg transition-colors hover:bg-danger-bg"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>删除</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Post Body with inline clickable #hashtags and @mentions */}
@@ -238,7 +384,7 @@ export const PostCard = React.memo(function PostCard({
                 src={post.imageUrl}
                 alt={post.content.slice(0, 40) || '动态配图'}
                 loading="lazy"
-                onError={() => setImgError(true)}
+                onError={() => setFailedImageUrl(post.imageUrl)}
                 className="w-full max-h-[400px] object-cover transition-transform duration-300 group-hover:scale-[1.01]"
               />
             </div>

@@ -4,7 +4,7 @@ import {
   getUnreadNotificationRecipientsForPost,
   pushNotificationReadSyncForUsers,
 } from './notifications';
-import { buildDeletePostTagsStatements } from './post-tags';
+import { buildDeletePostTagsStatements, TOPIC_HEAT_WEIGHTS } from './post-tags';
 
 export async function deletePostCascade(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
@@ -27,6 +27,9 @@ export async function deletePostCascade(
       postId,
     ),
     env.DB.prepare('DELETE FROM comment_mentions WHERE post_id = ?').bind(
+      postId,
+    ),
+    env.DB.prepare('DELETE FROM post_edit_history WHERE post_id = ?').bind(
       postId,
     ),
     env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(postId),
@@ -70,4 +73,246 @@ export async function deletePostCascade(
       await pushNotificationReadSyncForUsers(env, affectedRecipients);
     }
   }
+}
+
+export async function deleteCommentCascade(
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  postId: string,
+  commentId: string,
+  backgroundCtx?: BackgroundContext,
+): Promise<{
+  deletedCount: number;
+  deletedRepliesCount: number;
+  commentsCount: number;
+}> {
+  const [replyCountRow, recipientRows] = await Promise.all([
+    env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM comment_replies WHERE comment_id = ? AND post_id = ?',
+    )
+      .bind(commentId, postId)
+      .first<{ cnt: number }>(),
+    env.DB.prepare(
+      `SELECT DISTINCT recipient_id
+       FROM notifications
+       WHERE post_id = ? AND comment_id = ? AND is_read = 0`,
+    )
+      .bind(postId, commentId)
+      .all<{ recipient_id: string }>(),
+  ]);
+
+  const affectedRecipients = (recipientRows.results ?? []).map(
+    (r) => r.recipient_id,
+  );
+  const nowIso = new Date().toISOString();
+
+  const [updatePostRes, , , , , , , delRepliesRes, delCommentRes] =
+    await env.DB.batch([
+      env.DB.prepare(
+        `UPDATE posts
+         SET comments_count = MAX(
+           0,
+           comments_count - (
+             1 + (SELECT COUNT(*) FROM comment_replies WHERE comment_id = ? AND post_id = ?)
+           )
+         )
+         WHERE id = ?
+           AND EXISTS (SELECT 1 FROM comments WHERE id = ? AND post_id = ?)
+         RETURNING comments_count`,
+      ).bind(commentId, postId, postId, commentId, postId),
+      env.DB.prepare(
+        `UPDATE topic_stats
+         SET heat_score = MAX(
+               0,
+               heat_score - (
+                 ? * (
+                   1 + (SELECT COUNT(*) FROM comment_replies WHERE comment_id = ? AND post_id = ?)
+                 )
+               )
+             ),
+             updated_at = ?
+         WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)
+           AND EXISTS (SELECT 1 FROM comments WHERE id = ? AND post_id = ?)`,
+      ).bind(
+        TOPIC_HEAT_WEIGHTS.comment,
+        commentId,
+        postId,
+        nowIso,
+        postId,
+        commentId,
+        postId,
+      ),
+      env.DB.prepare(
+        `DELETE FROM comment_mentions
+         WHERE target_type = 'reply'
+           AND target_id IN (
+             SELECT id FROM comment_replies WHERE comment_id = ? AND post_id = ?
+           )`,
+      ).bind(commentId, postId),
+      env.DB.prepare(
+        `DELETE FROM comment_mentions
+         WHERE target_type = 'comment' AND target_id = ?`,
+      ).bind(commentId),
+      env.DB.prepare(
+        'DELETE FROM comment_ticket_events WHERE comment_id = ?',
+      ).bind(commentId),
+      env.DB.prepare(
+        `UPDATE feedback_tickets
+         SET last_reply_comment_id = NULL
+         WHERE post_id = ? AND last_reply_comment_id = ?`,
+      ).bind(postId, commentId),
+      env.DB.prepare(
+        'DELETE FROM notifications WHERE post_id = ? AND comment_id = ?',
+      ).bind(postId, commentId),
+      env.DB.prepare(
+        'DELETE FROM comment_replies WHERE comment_id = ? AND post_id = ?',
+      ).bind(commentId, postId),
+      env.DB.prepare('DELETE FROM comments WHERE id = ? AND post_id = ?').bind(
+        commentId,
+        postId,
+      ),
+    ]);
+
+  const deletedComments = Number(delCommentRes.meta.changes ?? 0);
+  const deletedReplies = Number(
+    delRepliesRes.meta.changes ?? replyCountRow?.cnt ?? 0,
+  );
+  const deletedCount =
+    deletedComments > 0 ? deletedComments + deletedReplies : 0;
+
+  let commentsCount = Number(
+    (updatePostRes.results?.[0] as { comments_count: number } | undefined)
+      ?.comments_count ?? -1,
+  );
+  if (commentsCount < 0) {
+    const postRow = await env.DB.prepare(
+      'SELECT comments_count FROM posts WHERE id = ? LIMIT 1',
+    )
+      .bind(postId)
+      .first<{ comments_count: number }>();
+    commentsCount = Number(postRow?.comments_count ?? 0);
+  }
+
+  if (affectedRecipients.length > 0 && deletedCount > 0) {
+    if (backgroundCtx) {
+      runInBackground(
+        backgroundCtx,
+        () => pushNotificationReadSyncForUsers(env, affectedRecipients),
+        'comment-delete-notification-sync',
+      );
+    } else {
+      await pushNotificationReadSyncForUsers(env, affectedRecipients);
+    }
+  }
+
+  return {
+    deletedCount,
+    deletedRepliesCount: deletedComments > 0 ? deletedReplies : 0,
+    commentsCount,
+  };
+}
+
+export async function deleteCommentReplyCascade(
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  params: {
+    postId: string;
+    commentId: string;
+    replyId: string;
+    replyAuthorId: string;
+    replyContent: string;
+  },
+  backgroundCtx?: BackgroundContext,
+): Promise<{ deletedCount: number; commentsCount: number }> {
+  const { postId, commentId, replyId, replyAuthorId, replyContent } = params;
+  const contentPreview = replyContent.slice(0, 160);
+
+  const recipientRows = await env.DB.prepare(
+    `SELECT DISTINCT recipient_id
+     FROM notifications
+     WHERE post_id = ?
+       AND comment_id = ?
+       AND actor_id = ?
+       AND content_preview = ?
+       AND type IN ('comment', 'mention')
+       AND is_read = 0`,
+  )
+    .bind(postId, commentId, replyAuthorId, contentPreview)
+    .all<{ recipient_id: string }>();
+
+  const affectedRecipients = (recipientRows.results ?? []).map(
+    (r) => r.recipient_id,
+  );
+  const nowIso = new Date().toISOString();
+
+  const [updatePostRes, , , , delReplyRes] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE posts
+       SET comments_count = MAX(0, comments_count - 1)
+       WHERE id = ?
+         AND EXISTS (
+           SELECT 1 FROM comment_replies
+           WHERE id = ? AND comment_id = ? AND post_id = ?
+         )
+       RETURNING comments_count`,
+    ).bind(postId, replyId, commentId, postId),
+    env.DB.prepare(
+      `UPDATE topic_stats
+       SET heat_score = MAX(0, heat_score - ?),
+           updated_at = ?
+       WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)
+         AND EXISTS (
+           SELECT 1 FROM comment_replies
+           WHERE id = ? AND comment_id = ? AND post_id = ?
+         )`,
+    ).bind(
+      TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+      postId,
+      replyId,
+      commentId,
+      postId,
+    ),
+    env.DB.prepare(
+      `DELETE FROM comment_mentions
+       WHERE target_type = 'reply' AND target_id = ?`,
+    ).bind(replyId),
+    env.DB.prepare(
+      `DELETE FROM notifications
+       WHERE post_id = ?
+         AND comment_id = ?
+         AND actor_id = ?
+         AND content_preview = ?
+         AND type IN ('comment', 'mention')`,
+    ).bind(postId, commentId, replyAuthorId, contentPreview),
+    env.DB.prepare(
+      'DELETE FROM comment_replies WHERE id = ? AND comment_id = ? AND post_id = ?',
+    ).bind(replyId, commentId, postId),
+  ]);
+
+  const deletedCount = Number(delReplyRes.meta.changes ?? 0);
+  let commentsCount = Number(
+    (updatePostRes.results?.[0] as { comments_count: number } | undefined)
+      ?.comments_count ?? -1,
+  );
+  if (commentsCount < 0) {
+    const postRow = await env.DB.prepare(
+      'SELECT comments_count FROM posts WHERE id = ? LIMIT 1',
+    )
+      .bind(postId)
+      .first<{ comments_count: number }>();
+    commentsCount = Number(postRow?.comments_count ?? 0);
+  }
+
+  if (affectedRecipients.length > 0 && deletedCount > 0) {
+    if (backgroundCtx) {
+      runInBackground(
+        backgroundCtx,
+        () => pushNotificationReadSyncForUsers(env, affectedRecipients),
+        'reply-delete-notification-sync',
+      );
+    } else {
+      await pushNotificationReadSyncForUsers(env, affectedRecipients);
+    }
+  }
+
+  return { deletedCount, commentsCount };
 }

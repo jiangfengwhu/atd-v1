@@ -152,7 +152,15 @@ describe('posts-query helper', () => {
         officialBadge: '官方',
       },
       createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      editedAt: null,
     });
+
+    const edited = serializePost({
+      ...row,
+      updated_at: '2026-01-02T03:04:05.000Z',
+    });
+    assert.equal(edited.updatedAt, '2026-01-02T03:04:05.000Z');
   });
 
   it('serializePost includes repostedBy metadata and quotedPost summary when provided', () => {
