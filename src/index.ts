@@ -6,6 +6,13 @@ import { linkPreviewRoutes } from './routes/link-preview';
 import { messageRoutes } from './routes/messages';
 import { notificationRoutes } from './routes/notifications';
 import { postRoutes } from './routes/posts';
+import {
+  handleAdminAsset,
+  isNoIndexPath,
+  noIndexApiMiddleware,
+  seoRoutes,
+  withNoIndexHeader,
+} from './routes/seo';
 import { captureServerErrorToAutoDev, signalsRoutes } from './routes/signals';
 import { uploadRoutes } from './routes/uploads';
 import { userRoutes } from './routes/users';
@@ -44,8 +51,16 @@ app.onError((err, c) => {
     err,
     reqUrl: c.req.url,
   });
-  return c.json({ error: '服务器内部错误，请稍后重试' }, 500);
+  const res = c.json({ error: '服务器内部错误，请稍后重试' }, 500);
+  if (isNoIndexPath(c.req.path)) {
+    return withNoIndexHeader(res);
+  }
+  return res;
 });
+
+app.use('/api/*', noIndexApiMiddleware);
+
+app.route('/', seoRoutes);
 
 app.get('/api/health', async (c) => {
   try {
@@ -114,6 +129,9 @@ app.get('/api/ws', async (c) => {
 app.all('/api/*', (c) => {
   return c.json({ error: 'API route not found' }, 404);
 });
+
+app.all('/admin', handleAdminAsset);
+app.all('/admin/*', handleAdminAsset);
 
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
