@@ -14,10 +14,29 @@ export interface LinkPreviewResponse {
 
 const PREVIEW_CACHE_MAX = 200;
 const PREVIEW_CACHE_TTL_MS = 10 * 60 * 1000;
+const PREVIEW_FALLBACK_CACHE_TTL_MS = 60 * 1000;
+const PREVIEW_FETCH_TIMEOUT_MS = 1800;
+const PREVIEW_RESOLVED_CACHE_CONTROL = 'public, max-age=600, s-maxage=600';
+const PREVIEW_FALLBACK_CACHE_CONTROL = 'public, max-age=60, s-maxage=60';
+
 const previewCache = new Map<
   string,
   { value: LinkPreviewResponse; expiresAt: number }
 >();
+const inFlightPreviews = new Map<string, Promise<LinkPreviewResponse>>();
+
+class BlockedPreviewHostError extends Error {
+  constructor() {
+    super('Blocked preview hostname');
+    this.name = 'BlockedPreviewHostError';
+  }
+}
+
+function getPreviewCacheControl(payload: LinkPreviewResponse): string {
+  return payload.resolved
+    ? PREVIEW_RESOLVED_CACHE_CONTROL
+    : PREVIEW_FALLBACK_CACHE_CONTROL;
+}
 
 function isPrivateOrBlockedHostname(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
@@ -133,10 +152,138 @@ function cachePreview(url: string, value: LinkPreviewResponse) {
     const firstKey = previewCache.keys().next().value;
     if (firstKey) previewCache.delete(firstKey);
   }
+  const ttlMs = value.resolved
+    ? PREVIEW_CACHE_TTL_MS
+    : PREVIEW_FALLBACK_CACHE_TTL_MS;
   previewCache.set(url, {
     value,
-    expiresAt: Date.now() + PREVIEW_CACHE_TTL_MS,
+    expiresAt: Date.now() + ttlMs,
   });
+}
+
+async function fetchLinkPreview(
+  rawUrl: string,
+  host: string,
+  fallback: LinkPreviewResponse,
+): Promise<LinkPreviewResponse> {
+  const controller = new AbortController();
+  let activeReader: { cancel: () => Promise<void> } | null = null;
+  let responseBody: Response['body'] = null;
+
+  const onAbort = () => {
+    if (activeReader) {
+      void activeReader.cancel().catch(() => {});
+    } else if (responseBody && !responseBody.locked) {
+      void responseBody.cancel().catch(() => {});
+    }
+  };
+  controller.signal.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), PREVIEW_FETCH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(rawUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'DevCommunityLinkPreviewBot/1.0',
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+      },
+    });
+    responseBody = res.body;
+
+    const finalUrlStr = res.url || rawUrl;
+    const finalParsed = new URL(finalUrlStr);
+    if (isPrivateOrBlockedHostname(finalParsed.hostname)) {
+      await res.body?.cancel().catch(() => {});
+      throw new BlockedPreviewHostError();
+    }
+
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (
+      !res.ok ||
+      (!contentType.includes('text/html') && !contentType.includes('xhtml'))
+    ) {
+      await res.body?.cancel().catch(() => {});
+      cachePreview(rawUrl, fallback);
+      return fallback;
+    }
+
+    // Read at most 64KB of HTML to keep Worker fast and memory-safe
+    const reader = res.body?.getReader();
+    let html = '';
+    if (reader) {
+      activeReader = reader;
+      try {
+        if (controller.signal.aborted) {
+          throw new Error('Link preview fetch aborted');
+        }
+        const decoder = new TextDecoder();
+        let totalBytes = 0;
+        while (totalBytes < 65_536) {
+          const { done, value } = await reader.read();
+          if (controller.signal.aborted) {
+            throw new Error('Link preview fetch aborted');
+          }
+          if (done) break;
+          if (value) {
+            totalBytes += value.byteLength;
+            html += decoder.decode(value, { stream: true });
+            if (html.includes('</head>')) break;
+          }
+        }
+      } finally {
+        activeReader = null;
+        void reader.cancel().catch(() => {});
+      }
+    } else {
+      html = (await res.text()).slice(0, 65_536);
+      if (controller.signal.aborted) {
+        throw new Error('Link preview fetch aborted');
+      }
+    }
+
+    const title =
+      extractMetaContent(html, ['og:title', 'twitter:title']) ||
+      extractTitleTag(html) ||
+      host;
+    const description = extractMetaContent(html, [
+      'og:description',
+      'twitter:description',
+      'description',
+    ]);
+    const rawImage = extractMetaContent(html, ['og:image', 'twitter:image']);
+    const imageUrl = resolvePreviewImageUrl(rawImage, finalUrlStr);
+    const siteName =
+      extractMetaContent(html, ['og:site_name']) ||
+      finalParsed.hostname.replace(/^www\./i, '') ||
+      host;
+
+    const payload: LinkPreviewResponse = {
+      ok: true,
+      resolved: Boolean(title || description || imageUrl),
+      url: rawUrl,
+      host,
+      title,
+      description,
+      imageUrl,
+      siteName,
+    };
+    cachePreview(rawUrl, payload);
+    return payload;
+  } catch (err) {
+    if (err instanceof BlockedPreviewHostError) {
+      throw err;
+    }
+    if (responseBody && !responseBody.locked) {
+      void responseBody.cancel().catch(() => {});
+    }
+    cachePreview(rawUrl, fallback);
+    return fallback;
+  } finally {
+    clearTimeout(timer);
+    controller.signal.removeEventListener('abort', onAbort);
+  }
 }
 
 export const linkPreviewRoutes = new Hono<AppEnv>();
@@ -176,92 +323,33 @@ linkPreviewRoutes.get('/', async (c) => {
 
   const cached = previewCache.get(rawUrl);
   if (cached && cached.expiresAt > Date.now()) {
-    return c.json(cached.value);
+    return c.json(cached.value, 200, {
+      'Cache-Control': getPreviewCacheControl(cached.value),
+    });
+  }
+
+  let promise = inFlightPreviews.get(rawUrl);
+  const isOwner = !promise;
+  if (!promise) {
+    promise = fetchLinkPreview(rawUrl, host, fallback);
+    inFlightPreviews.set(rawUrl, promise);
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
-    let res: Response;
-    try {
-      res = await fetch(rawUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'DevCommunityLinkPreviewBot/1.0',
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-        },
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const finalUrlStr = res.url || rawUrl;
-    const finalParsed = new URL(finalUrlStr);
-    if (isPrivateOrBlockedHostname(finalParsed.hostname)) {
+    const payload = await promise;
+    return c.json(payload, 200, {
+      'Cache-Control': getPreviewCacheControl(payload),
+    });
+  } catch (err) {
+    if (err instanceof BlockedPreviewHostError) {
       return c.json(fallback);
     }
-
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (
-      !res.ok ||
-      (!contentType.includes('text/html') && !contentType.includes('xhtml'))
-    ) {
-      cachePreview(rawUrl, fallback);
-      return c.json(fallback);
+    return c.json(fallback, 200, {
+      'Cache-Control': PREVIEW_FALLBACK_CACHE_CONTROL,
+    });
+  } finally {
+    if (isOwner && inFlightPreviews.get(rawUrl) === promise) {
+      inFlightPreviews.delete(rawUrl);
     }
-
-    // Read at most 64KB of HTML to keep Worker fast and memory-safe
-    const reader = res.body?.getReader();
-    let html = '';
-    if (reader) {
-      const decoder = new TextDecoder();
-      let totalBytes = 0;
-      while (totalBytes < 65_536) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (value) {
-          totalBytes += value.byteLength;
-          html += decoder.decode(value, { stream: true });
-          if (html.includes('</head>')) break;
-        }
-      }
-      reader.cancel().catch(() => {});
-    } else {
-      html = (await res.text()).slice(0, 65_536);
-    }
-
-    const title =
-      extractMetaContent(html, ['og:title', 'twitter:title']) ||
-      extractTitleTag(html) ||
-      host;
-    const description = extractMetaContent(html, [
-      'og:description',
-      'twitter:description',
-      'description',
-    ]);
-    const rawImage = extractMetaContent(html, ['og:image', 'twitter:image']);
-    const imageUrl = resolvePreviewImageUrl(rawImage, finalUrlStr);
-    const siteName =
-      extractMetaContent(html, ['og:site_name']) ||
-      finalParsed.hostname.replace(/^www\./i, '') ||
-      host;
-
-    const payload: LinkPreviewResponse = {
-      ok: true,
-      resolved: Boolean(title || description || imageUrl),
-      url: rawUrl,
-      host,
-      title,
-      description,
-      imageUrl,
-      siteName,
-    };
-    cachePreview(rawUrl, payload);
-    return c.json(payload);
-  } catch {
-    cachePreview(rawUrl, fallback);
-    return c.json(fallback);
   }
 });

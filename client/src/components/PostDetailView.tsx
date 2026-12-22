@@ -26,6 +26,7 @@ import {
 } from '@/components/TicketStatusBadge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { type ShareSyncState, usePostActions } from '@/hooks/usePostActions';
 import {
   ApiError,
   api,
@@ -70,7 +71,7 @@ export function getPostSummaryTitle(post: PostItem): string {
 interface PostDetailViewProps {
   postId: string;
   currentUser: UserProfile | null;
-  shareSync?: { postId: string; sharesCount: number; seq: number } | null;
+  shareSync?: ShareSyncState | null;
   onBack: () => void;
   onGoFeed: () => void;
   onOpenPost: (postId: string) => void;
@@ -283,14 +284,43 @@ export function PostDetailView({
     };
   }, [loadedPostId, loadedAuthorId, loadedAuthorNickname, loadedPrimaryTag]);
 
-  React.useEffect(() => {
-    if (!shareSync) return;
-    setPost((prev) =>
-      prev && prev.id === shareSync.postId
-        ? { ...prev, sharesCount: shareSync.sharesCount }
-        : prev,
-    );
-  }, [shareSync]);
+  const { handleToggleLike, handleToggleBookmark, handlePostShared } =
+    usePostActions({
+      currentUser,
+      shareSync,
+      onRequireAuth,
+      onLikeToggled: (targetPostId, res) => {
+        if (!post || post.id !== targetPostId) return;
+        const updated = {
+          ...post,
+          likedByMe: res.liked,
+          likesCount: res.likesCount,
+        };
+        setPost(updated);
+        onPostUpdated(updated);
+      },
+      onBookmarkToggled: (targetPostId, res) => {
+        if (!post || post.id !== targetPostId) return;
+        const updated = {
+          ...post,
+          bookmarkedByMe: res.bookmarked,
+          bookmarksCount: res.bookmarksCount,
+        };
+        setPost(updated);
+        onPostUpdated(updated);
+      },
+      onShareSynced: (sharedPostId, sharesCount) => {
+        setPost((prev) =>
+          prev && prev.id === sharedPostId ? { ...prev, sharesCount } : prev,
+        );
+      },
+      onPostShared: (sharedPostId, sharesCount, channel) => {
+        if (post && post.id === sharedPostId) {
+          onPostUpdated({ ...post, sharesCount });
+        }
+        onPostShared?.(sharedPostId, sharesCount, channel);
+      },
+    });
 
   const fallbackTags = React.useMemo(() => {
     if (!post?.tags || post.tags.length === 0) return [];
@@ -355,50 +385,6 @@ export function PostDetailView({
     e: React.MouseEvent,
   ) => {
     handleClientNavigation(e, () => onOpenPost(targetPostId));
-  };
-
-  const handleToggleLike = async () => {
-    if (!post) return;
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    try {
-      const res = await api.toggleLike(post.id);
-      const updated = {
-        ...post,
-        likedByMe: res.liked,
-        likesCount: res.likesCount,
-      };
-      setPost(updated);
-      onPostUpdated(updated);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    }
-  };
-
-  const handleToggleBookmark = async () => {
-    if (!post) return;
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    try {
-      const res = await api.toggleBookmark(post.id);
-      const updated = {
-        ...post,
-        bookmarkedByMe: res.bookmarked,
-        bookmarksCount: res.bookmarksCount,
-      };
-      setPost(updated);
-      onPostUpdated(updated);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    }
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
@@ -724,7 +710,7 @@ export function PostDetailView({
                   type="button"
                   size="sm"
                   variant="outline"
-                  onClick={handleToggleLike}
+                  onClick={() => handleToggleLike(post.id)}
                   aria-label="点赞"
                   className={cn(
                     'h-8 rounded-full gap-1.5 px-3 text-xs',
@@ -744,7 +730,7 @@ export function PostDetailView({
                   type="button"
                   size="sm"
                   variant={post.bookmarkedByMe ? 'default' : 'outline'}
-                  onClick={handleToggleBookmark}
+                  onClick={() => handleToggleBookmark(post.id)}
                   aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
                   className={cn(
                     'h-8 rounded-full gap-1.5 px-3 text-xs',
@@ -768,12 +754,7 @@ export function PostDetailView({
                   align="left"
                   triggerVariant="detail"
                   onShareViaDm={(targetPost) => onShareViaDm?.(targetPost)}
-                  onShareSuccess={(sharedPostId, sharesCount, channel) => {
-                    const updated = { ...post, sharesCount };
-                    setPost(updated);
-                    onPostUpdated(updated);
-                    onPostShared?.(sharedPostId, sharesCount, channel);
-                  }}
+                  onShareSuccess={handlePostShared}
                   onToast={onToast}
                 />
               </div>

@@ -15,7 +15,7 @@ const VALID_TYPES = new Set(['all', 'comment', 'like', 'follow', 'mention']);
 export const notificationRoutes = new Hono<AppEnv>();
 
 notificationRoutes.get('/', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -79,7 +79,7 @@ notificationRoutes.get('/', async (c) => {
 });
 
 notificationRoutes.get('/unread-count', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -104,7 +104,7 @@ notificationRoutes.get('/unread-count', async (c) => {
 });
 
 notificationRoutes.post('/read', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
