@@ -36,6 +36,15 @@ import {
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
 import {
+  getTrendsAdminStatus,
+  isValidTrendFilterMode,
+  isValidTrendGeo,
+  runTrendsSync,
+  type TrendFilterMode,
+  type TrendGeo,
+  updateTrendConfig,
+} from '../lib/trends';
+import {
   isValidFromEmail,
   makeContentPreview,
   maskApiKey,
@@ -411,6 +420,9 @@ adminRoutes.delete('/posts/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM feedback_tickets WHERE post_id = ?').bind(
       postId,
     ),
+    c.env.DB.prepare('DELETE FROM comment_mentions WHERE post_id = ?').bind(
+      postId,
+    ),
     c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
       postId,
     ),
@@ -423,6 +435,11 @@ adminRoutes.delete('/posts/:id', async (c) => {
       postId,
     ),
     c.env.DB.prepare('DELETE FROM comments WHERE post_id = ?').bind(postId),
+    c.env.DB.prepare(
+      `UPDATE trend_topics
+       SET status = 'removed', post_id = NULL, updated_at = ?
+       WHERE post_id = ?`,
+    ).bind(nowIso, postId),
     c.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
   ]);
 
@@ -637,4 +654,176 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
     },
     201,
   );
+});
+
+adminRoutes.get('/trends/status', async (c) => {
+  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  if (!authed) {
+    return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+
+  const status = await getTrendsAdminStatus(c.env.DB);
+  return c.json(status);
+});
+
+adminRoutes.put('/trends/config', async (c) => {
+  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  if (!authed) {
+    return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      enabled?: unknown;
+      geo?: unknown;
+      maxPostsPerRun?: unknown;
+      filterMode?: unknown;
+      dedupWindowHours?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: '请求体格式错误' }, 400);
+  }
+
+  const patch: {
+    enabled?: boolean;
+    geo?: TrendGeo;
+    maxPostsPerRun?: number;
+    filterMode?: TrendFilterMode;
+    dedupWindowHours?: number;
+  } = {};
+
+  if (body.enabled !== undefined) {
+    if (typeof body.enabled !== 'boolean') {
+      return c.json({ error: '自动采集开关参数无效' }, 400);
+    }
+    patch.enabled = body.enabled;
+  }
+
+  if (body.geo !== undefined) {
+    const normalizedGeo =
+      typeof body.geo === 'string' ? body.geo.trim().toUpperCase() : '';
+    if (!isValidTrendGeo(normalizedGeo)) {
+      return c.json({ error: '目标地区不支持（可选 US/TW/HK/JP/SG/GB）' }, 400);
+    }
+    patch.geo = normalizedGeo;
+  }
+
+  if (body.maxPostsPerRun !== undefined) {
+    const maxPosts = Number(body.maxPostsPerRun);
+    if (!Number.isInteger(maxPosts) || maxPosts < 1 || maxPosts > 10) {
+      return c.json({ error: '单次发帖上限需为 1 到 10 的整数' }, 400);
+    }
+    patch.maxPostsPerRun = maxPosts;
+  }
+
+  if (body.filterMode !== undefined) {
+    if (!isValidTrendFilterMode(body.filterMode)) {
+      return c.json(
+        { error: '过滤模式无效（可选 tech_only / balanced / all）' },
+        400,
+      );
+    }
+    patch.filterMode = body.filterMode;
+  }
+
+  if (body.dedupWindowHours !== undefined) {
+    const hours = Number(body.dedupWindowHours);
+    if (!Number.isInteger(hours) || hours < 24 || hours > 168) {
+      return c.json(
+        { error: '去重时间窗口需为 24 到 168 小时之间的整数' },
+        400,
+      );
+    }
+    patch.dedupWindowHours = hours;
+  }
+
+  const config = await updateTrendConfig(c.env.DB, patch);
+  return c.json({ ok: true, config });
+});
+
+adminRoutes.post('/trends/sync', async (c) => {
+  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  if (!authed) {
+    return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      geo?: unknown;
+      maxPostsPerRun?: unknown;
+      filterMode?: unknown;
+    }>()
+    .catch(() => ({}));
+
+  let geoOverride: TrendGeo | undefined;
+  if (
+    body &&
+    typeof body === 'object' &&
+    'geo' in body &&
+    body.geo !== undefined
+  ) {
+    const normalizedGeo =
+      typeof body.geo === 'string' ? body.geo.trim().toUpperCase() : '';
+    if (!isValidTrendGeo(normalizedGeo)) {
+      return c.json({ error: '目标地区不支持（可选 US/TW/HK/JP/SG/GB）' }, 400);
+    }
+    geoOverride = normalizedGeo;
+  }
+
+  let maxPostsOverride: number | undefined;
+  if (
+    body &&
+    typeof body === 'object' &&
+    'maxPostsPerRun' in body &&
+    body.maxPostsPerRun !== undefined
+  ) {
+    const maxPosts = Number(body.maxPostsPerRun);
+    if (!Number.isInteger(maxPosts) || maxPosts < 1 || maxPosts > 10) {
+      return c.json({ error: '单次发帖上限需为 1 到 10 的整数' }, 400);
+    }
+    maxPostsOverride = maxPosts;
+  }
+
+  let filterModeOverride: TrendFilterMode | undefined;
+  if (
+    body &&
+    typeof body === 'object' &&
+    'filterMode' in body &&
+    body.filterMode !== undefined
+  ) {
+    if (!isValidTrendFilterMode(body.filterMode)) {
+      return c.json(
+        { error: '过滤模式无效（可选 tech_only / balanced / all）' },
+        400,
+      );
+    }
+    filterModeOverride = body.filterMode;
+  }
+
+  const result = await runTrendsSync(c.env.DB, {
+    triggerSource: 'manual',
+    force: true,
+    geo: geoOverride,
+    maxPostsPerRun: maxPostsOverride,
+    filterMode: filterModeOverride,
+  });
+
+  if (result.run.status === 'failed') {
+    return c.json(
+      {
+        ok: false,
+        error: result.run.errorMessage || '同步 Google Trends 失败',
+        run: result.run,
+        publishedPostIds: result.publishedPostIds,
+      },
+      502,
+    );
+  }
+
+  return c.json({
+    ok: true,
+    run: result.run,
+    publishedPostIds: result.publishedPostIds,
+  });
 });

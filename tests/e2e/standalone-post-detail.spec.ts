@@ -110,7 +110,7 @@ test.describe('Standalone Semantic Post Detail Page (/posts/:id)', () => {
     await expect(breadcrumb).toBeVisible();
     await expect(breadcrumb.locator('a[href="/"]')).toBeVisible();
     await expect(
-      breadcrumb.locator(`a[href="/?tag=${encodeURIComponent(topicTag)}"]`),
+      breadcrumb.locator(`a[href="/topics/${encodeURIComponent(topicTag)}"]`),
     ).toBeVisible();
 
     // Author profile link & related post link use standard <a href>
@@ -216,13 +216,15 @@ test.describe('Standalone Semantic Post Detail Page (/posts/:id)', () => {
 
     // Return via back button -> filters preserved
     await detailView.getByRole('button', { name: '返回' }).click();
-    await expect(page).toHaveURL(/\/$/);
+    await expect(page).toHaveURL(
+      new RegExp(`/topics/${encodeURIComponent(filterTag)}\\?sort=hot$`),
+    );
     await expect(page.getByRole('tab', { name: '最热' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
     await expect(page.getByText('当前筛选：')).toBeVisible();
-    await expect(page.getByText(filterTag).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: filterTag })).toBeVisible();
 
     // Browser back/forward: goBack returns to /posts/:id, goBack again returns to feed, goForward returns to /posts/:id
     await page.goBack();
@@ -271,7 +273,9 @@ test.describe('Standalone Semantic Post Detail Page (/posts/:id)', () => {
 
     // Delete post returns to feed
     await detailView.getByRole('button', { name: '删除' }).click();
-    await expect(page).toHaveURL(/\/$/);
+    await expect(page).toHaveURL(
+      new RegExp(`/topics/${encodeURIComponent(filterTag)}\\?sort=hot$`),
+    );
     await expect(page.getByTestId('post-detail-view')).toHaveCount(0);
 
     // 3) Non-existent post shows standalone error state with <a href="/">

@@ -252,11 +252,13 @@ userRoutes.get('/mention-candidates', async (c) => {
 
   const orderSql = q
     ? `ORDER BY is_official DESC,
+                COALESCE(oa.is_feedback_account, 0) DESC,
                 CASE WHEN LOWER(u.nickname) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(oa.handle, '')) LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END ASC,
                 CASE WHEN ? != '' AND u.id = ? THEN 1 ELSE 0 END ASC,
                 (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
                 u.created_at DESC`
     : `ORDER BY is_official DESC,
+                COALESCE(oa.is_feedback_account, 0) DESC,
                 CASE WHEN ? != '' AND u.id = ? THEN 1 ELSE 0 END ASC,
                 (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
                 u.created_at DESC`;

@@ -36,6 +36,12 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import {
+  buildPostHref,
+  buildTopicHref,
+  buildUserHref,
+  handleClientNavigation,
+} from '@/lib/routes';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -58,10 +64,6 @@ export function getPostSummaryTitle(post: PostItem): string {
   return normalized.length > maxLength
     ? `${normalized.slice(0, maxLength)}…`
     : normalized;
-}
-
-function isPlainLeftClick(e: React.MouseEvent): boolean {
-  return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
 }
 
 interface PostDetailViewProps {
@@ -325,30 +327,32 @@ export function PostDetailView({
   }, [post?.tags, relatedTopics]);
 
   const handleTagLinkClick = (tag: string, e?: React.MouseEvent) => {
-    if (e && !isPlainLeftClick(e)) return;
-    e?.preventDefault();
-    onSelectTag?.(tag);
+    if (!onSelectTag) return;
+    if (e) {
+      handleClientNavigation(e, () => onSelectTag(tag));
+      return;
+    }
+    onSelectTag(tag);
   };
 
   const handleAuthorLinkClick = (userId: string, e?: React.MouseEvent) => {
-    if (e && !isPlainLeftClick(e)) return;
-    e?.preventDefault();
-    onOpenAuthor?.(userId);
+    if (!onOpenAuthor) return;
+    if (e) {
+      handleClientNavigation(e, () => onOpenAuthor(userId));
+      return;
+    }
+    onOpenAuthor(userId);
   };
 
   const handleHomeLinkClick = (e: React.MouseEvent) => {
-    if (!isPlainLeftClick(e)) return;
-    e.preventDefault();
-    onGoFeed();
+    handleClientNavigation(e, onGoFeed);
   };
 
   const handleRelatedPostClick = (
     targetPostId: string,
     e: React.MouseEvent,
   ) => {
-    if (!isPlainLeftClick(e)) return;
-    e.preventDefault();
-    onOpenPost(targetPostId);
+    handleClientNavigation(e, () => onOpenPost(targetPostId));
   };
 
   const handleToggleLike = async () => {
@@ -551,7 +555,7 @@ export function PostDetailView({
                   </li>
                   <li className="min-w-0 truncate max-w-[140px] sm:max-w-[200px]">
                     <a
-                      href={`/?tag=${encodeURIComponent(primaryTag)}`}
+                      href={buildTopicHref(primaryTag)}
                       onClick={(e) => handleTagLinkClick(primaryTag, e)}
                       className="font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
                     >
@@ -592,7 +596,7 @@ export function PostDetailView({
             <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
               <div className="flex min-w-0 items-center gap-3">
                 <a
-                  href={`/users/${encodeURIComponent(post.author.id)}`}
+                  href={buildUserHref(post.author.id)}
                   onClick={(e) => handleAuthorLinkClick(post.author.id, e)}
                   aria-label={`查看 ${post.author.nickname} 的主页`}
                   className="shrink-0 transition-opacity hover:opacity-80"
@@ -607,7 +611,7 @@ export function PostDetailView({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <a
-                      href={`/users/${encodeURIComponent(post.author.id)}`}
+                      href={buildUserHref(post.author.id)}
                       onClick={(e) => handleAuthorLinkClick(post.author.id, e)}
                       className="truncate text-sm font-bold text-slate-900 transition-colors hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
                     >
@@ -686,7 +690,7 @@ export function PostDetailView({
                   {post.tags.map((tag) => (
                     <a
                       key={tag}
-                      href={`/?tag=${encodeURIComponent(tag)}`}
+                      href={buildTopicHref(tag)}
                       onClick={(e) => handleTagLinkClick(tag, e)}
                       className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
                     >
@@ -853,7 +857,7 @@ export function PostDetailView({
                     >
                       <div className="flex gap-2.5">
                         <a
-                          href={`/users/${encodeURIComponent(cm.author.id)}`}
+                          href={buildUserHref(cm.author.id)}
                           onClick={(e) =>
                             handleAuthorLinkClick(cm.author.id, e)
                           }
@@ -871,7 +875,7 @@ export function PostDetailView({
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
                               <a
-                                href={`/users/${encodeURIComponent(cm.author.id)}`}
+                                href={buildUserHref(cm.author.id)}
                                 onClick={(e) =>
                                   handleAuthorLinkClick(cm.author.id, e)
                                 }
@@ -921,7 +925,14 @@ export function PostDetailView({
                             </div>
                           )}
                           <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300 break-words">
-                            {cm.content}
+                            <HashtagText
+                              content={cm.content}
+                              mentions={cm.mentions}
+                              onSelectTag={(tag) => handleTagLinkClick(tag)}
+                              onSelectMention={(mention) =>
+                                handleAuthorLinkClick(mention.userId)
+                              }
+                            />
                           </p>
                         </div>
                       </div>
@@ -931,7 +942,7 @@ export function PostDetailView({
                           {replies.map((rp) => (
                             <li key={rp.id} className="flex gap-2 text-xs">
                               <a
-                                href={`/users/${encodeURIComponent(rp.author.id)}`}
+                                href={buildUserHref(rp.author.id)}
                                 onClick={(e) =>
                                   handleAuthorLinkClick(rp.author.id, e)
                                 }
@@ -949,7 +960,7 @@ export function PostDetailView({
                                 <div className="flex items-center justify-between gap-2">
                                   <div className="flex flex-wrap items-center gap-1">
                                     <a
-                                      href={`/users/${encodeURIComponent(rp.author.id)}`}
+                                      href={buildUserHref(rp.author.id)}
                                       onClick={(e) =>
                                         handleAuthorLinkClick(rp.author.id, e)
                                       }
@@ -986,7 +997,16 @@ export function PostDetailView({
                                   </div>
                                 </div>
                                 <p className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300 break-words">
-                                  {rp.content}
+                                  <HashtagText
+                                    content={rp.content}
+                                    mentions={rp.mentions}
+                                    onSelectTag={(tag) =>
+                                      handleTagLinkClick(tag)
+                                    }
+                                    onSelectMention={(mention) =>
+                                      handleAuthorLinkClick(mention.userId)
+                                    }
+                                  />
                                 </p>
                               </div>
                             </li>
@@ -1054,7 +1074,7 @@ export function PostDetailView({
                     {displayTopics.map((tag) => (
                       <a
                         key={tag}
-                        href={`/?tag=${encodeURIComponent(tag)}`}
+                        href={buildTopicHref(tag)}
                         onClick={(e) => handleTagLinkClick(tag, e)}
                         className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-blue-600 transition-colors hover:border-blue-200 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
                       >
@@ -1081,7 +1101,7 @@ export function PostDetailView({
                           className="py-2.5 first:pt-0 last:pb-0"
                         >
                           <a
-                            href={`/posts/${encodeURIComponent(item.id)}`}
+                            href={buildPostHref(item.id)}
                             onClick={(e) => handleRelatedPostClick(item.id, e)}
                             className="group block rounded-xl px-2 py-1.5 -mx-2 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
                           >
