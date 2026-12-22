@@ -1,4 +1,4 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import {
   OFFICIAL_FEEDBACK_ALIASES,
   OFFICIAL_FEEDBACK_USER_ID,
@@ -10,6 +10,7 @@ const MENTION_PATTERN =
   /(?:^|(?<![a-zA-Z0-9._%+-/@]))@([\u4e00-\u9fa5a-zA-Z0-9_-]{1,30})(?!\.[a-zA-Z0-9])/g;
 
 const MAX_MENTIONS_PER_POST = 20;
+const D1_IN_CLAUSE_CHUNK_SIZE = 50;
 const OFFICIAL_ALIAS_SET = new Set(OFFICIAL_FEEDBACK_ALIASES);
 
 export interface ResolvedMention {
@@ -140,44 +141,55 @@ export async function resolveMentionedUsers(
   return resolved;
 }
 
-/**
- * Batch-load resolved mentions for a list of post IDs.
- */
-export async function fetchMentionsForPostIds(
+export interface PostMentionRow {
+  post_id: string;
+  mentioned_user_id: string;
+  matched_text: string;
+  nickname: string;
+  is_official: number;
+  is_feedback_account: number;
+  official_badge: string;
+}
+
+export function buildMentionsStatementsForPostIds(
   db: D1Database,
   postIds: string[]
-): Promise<Map<string, ResolvedMention[]>> {
-  const result = new Map<string, ResolvedMention[]>();
-  if (postIds.length === 0) return result;
-
+): D1PreparedStatement[] {
   const uniqueIds = Array.from(new Set(postIds));
-  const placeholders = uniqueIds.map(() => '?').join(', ');
+  if (uniqueIds.length === 0) return [];
 
-  const rows = await db
-    .prepare(
-      `SELECT pm.post_id, pm.mentioned_user_id, pm.matched_text,
-              u.nickname,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
-              COALESCE(oa.badge_label, '') AS official_badge
-       FROM post_mentions pm
-       JOIN users u ON u.id = pm.mentioned_user_id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE pm.post_id IN (${placeholders})
-       ORDER BY is_official DESC, pm.created_at ASC`
-    )
-    .bind(...uniqueIds)
-    .all<{
-      post_id: string;
-      mentioned_user_id: string;
-      matched_text: string;
-      nickname: string;
-      is_official: number;
-      is_feedback_account: number;
-      official_badge: string;
-    }>();
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < uniqueIds.length; i += D1_IN_CLAUSE_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + D1_IN_CLAUSE_CHUNK_SIZE);
+    const whereClause =
+      chunk.length === 1
+        ? 'pm.post_id = ?'
+        : `pm.post_id IN (${chunk.map(() => '?').join(', ')})`;
 
-  for (const row of rows.results ?? []) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT pm.post_id, pm.mentioned_user_id, pm.matched_text,
+                  u.nickname,
+                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                  COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+                  COALESCE(oa.badge_label, '') AS official_badge
+           FROM post_mentions pm
+           JOIN users u ON u.id = pm.mentioned_user_id
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           WHERE ${whereClause}
+           ORDER BY is_official DESC, pm.created_at ASC`
+        )
+        .bind(...chunk)
+    );
+  }
+
+  return statements;
+}
+
+export function mapMentionRows(rows: PostMentionRow[]): Map<string, ResolvedMention[]> {
+  const result = new Map<string, ResolvedMention[]>();
+  for (const row of rows) {
     const isOfficial = Boolean(row.is_official);
     const list = result.get(row.post_id) ?? [];
     list.push({
@@ -194,6 +206,30 @@ export async function fetchMentionsForPostIds(
     });
     result.set(row.post_id, list);
   }
-
   return result;
+}
+
+/**
+ * Batch-load resolved mentions for a list of post IDs with chunked parameter binding.
+ */
+export async function fetchMentionsForPostIds(
+  db: D1Database,
+  postIds: string[]
+): Promise<Map<string, ResolvedMention[]>> {
+  const statements = buildMentionsStatementsForPostIds(db, postIds);
+  if (statements.length === 0) return new Map();
+
+  if (statements.length === 1) {
+    const res = await statements[0].all<PostMentionRow>();
+    return mapMentionRows(res.results ?? []);
+  }
+
+  const batchResults = await db.batch<PostMentionRow>(statements);
+  const allRows: PostMentionRow[] = [];
+  for (const res of batchResults) {
+    if (res.results) {
+      allRows.push(...res.results);
+    }
+  }
+  return mapMentionRows(allRows);
 }

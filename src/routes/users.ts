@@ -1,15 +1,14 @@
 import { Hono } from 'hono';
+import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
-import { serializePost, type PostRow } from './posts';
+import { fetchPostEnrichments, serializePost, type PostRow } from './posts';
 import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
 } from '../lib/notifications';
 import { makeContentPreview, escapeSqlLike } from '../lib/validation';
-import { fetchMentionsForPostIds } from '../lib/mentions';
-import { fetchFeedbackTicketsForPostIds } from '../lib/feedback-tickets';
-import { ensureOfficialFeedbackAccount } from '../lib/official';
+import { OFFICIAL_FEEDBACK_USER_ID, ensureOfficialFeedbackAccount } from '../lib/official';
 
 interface UserProfileRow {
   id: string;
@@ -152,7 +151,6 @@ userRoutes.get('/mention-candidates', async (c) => {
 });
 
 userRoutes.get('/:id', async (c) => {
-  await ensureOfficialFeedbackAccount(c.env.DB);
   const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
   const rawId = c.req.param('id');
   if (rawId === 'me' && !sessionUser) {
@@ -160,79 +158,88 @@ userRoutes.get('/:id', async (c) => {
   }
   const targetId = rawId === 'me' ? sessionUser!.id : rawId;
 
-  const row = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio,
-            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-            COALESCE(oa.badge_label, '') AS official_badge,
-            COALESCE(oa.handle, '') AS official_handle
-     FROM users u
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE u.id = ?
-     LIMIT 1`
-  )
-    .bind(targetId)
-    .first<UserProfileRow>();
-
-  if (!row) {
-    return c.json({ error: '用户不存在' }, 404);
+  if (targetId === OFFICIAL_FEEDBACK_USER_ID) {
+    await ensureOfficialFeedbackAccount(c.env.DB);
   }
 
-  const isSelf = Boolean(sessionUser && sessionUser.id === row.id);
+  const isSelf = Boolean(sessionUser && sessionUser.id === targetId);
+  const checkFollowRel = Boolean(sessionUser && !isSelf);
 
-  const [
-    postsRow,
-    followingRow,
-    followersRow,
-    likesRow,
-    commentsRow,
-    repliesRow,
-    bookmarksRow,
-    followRel,
-  ] = await Promise.all([
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?')
-      .bind(targetId)
-      .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?')
-      .bind(targetId)
-      .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?')
-      .bind(targetId)
-      .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM post_likes WHERE user_id = ?')
-      .bind(targetId)
-      .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE author_id = ?')
-      .bind(targetId)
-      .first<{ cnt: number }>(),
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              COALESCE(oa.handle, '') AS official_handle
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`
+    ).bind(targetId),
+    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?').bind(targetId),
+    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?').bind(
+      targetId
+    ),
+    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?').bind(
+      targetId
+    ),
+    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM post_likes WHERE user_id = ?').bind(targetId),
+    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE author_id = ?').bind(targetId),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS cnt
        FROM comment_replies cr
        JOIN comments cm ON cm.id = cr.comment_id
        WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`
-    )
-      .bind(targetId, targetId, targetId)
-      .first<{ cnt: number }>(),
-    isSelf
-      ? c.env.DB.prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM post_bookmarks pb
-           JOIN posts p ON p.id = pb.post_id
-           WHERE pb.user_id = ?`
-        )
-          .bind(targetId)
-          .first<{ cnt: number }>()
-      : Promise.resolve(null),
-    sessionUser && !isSelf
-      ? c.env.DB.prepare(
-          'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1'
-        )
-          .bind(sessionUser.id, targetId)
-          .first<{ ok: number }>()
-      : Promise.resolve(null),
-  ]);
+    ).bind(targetId, targetId, targetId),
+  ];
+
+  let bookmarksIdx = -1;
+  if (isSelf) {
+    bookmarksIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM post_bookmarks pb
+         JOIN posts p ON p.id = pb.post_id
+         WHERE pb.user_id = ?`
+      ).bind(targetId)
+    );
+  }
+
+  let followRelIdx = -1;
+  if (checkFollowRel) {
+    followRelIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1'
+      ).bind(sessionUser!.id, targetId)
+    );
+  }
+
+  const batchResults = await c.env.DB.batch(statements);
+  const row = (batchResults[0]?.results?.[0] as UserProfileRow | undefined) ?? null;
+
+  if (!row) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  const postsRow = batchResults[1]?.results?.[0] as { cnt: number } | undefined;
+  const followingRow = batchResults[2]?.results?.[0] as { cnt: number } | undefined;
+  const followersRow = batchResults[3]?.results?.[0] as { cnt: number } | undefined;
+  const likesRow = batchResults[4]?.results?.[0] as { cnt: number } | undefined;
+  const commentsRow = batchResults[5]?.results?.[0] as { cnt: number } | undefined;
+  const repliesRow = batchResults[6]?.results?.[0] as { cnt: number } | undefined;
+  const bookmarksRow =
+    bookmarksIdx >= 0
+      ? (batchResults[bookmarksIdx]?.results?.[0] as { cnt: number } | undefined)
+      : undefined;
+  const followRel =
+    followRelIdx >= 0
+      ? (batchResults[followRelIdx]?.results?.[0] as { ok: number } | undefined)
+      : undefined;
 
   const isOfficial = Boolean(row.is_official);
   const userPayload: Record<string, unknown> = {
@@ -364,47 +371,46 @@ userRoutes.get('/:id/follows', async (c) => {
     return c.json({ error: '查询参数无效' }, 400);
   }
 
-  const targetUser = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
-    .bind(targetId)
-    .first<{ id: string }>();
+  const joinField = type === 'following' ? 'uf.following_id' : 'uf.follower_id';
+  const whereField = type === 'following' ? 'uf.follower_id' : 'uf.following_id';
+  const viewerId = sessionUser?.id ?? '';
+
+  const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(targetId),
+    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM user_follows uf WHERE ${whereField} = ?`).bind(
+      targetId
+    ),
+    c.env.DB.prepare(
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              uf.created_at AS followed_at,
+              CASE WHEN ? != '' AND EXISTS (
+                SELECT 1 FROM user_follows f2 WHERE f2.follower_id = ? AND f2.following_id = u.id
+              ) THEN 1 ELSE 0 END AS is_following
+       FROM user_follows uf
+       JOIN users u ON u.id = ${joinField}
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE ${whereField} = ?
+       ORDER BY uf.created_at DESC
+       LIMIT ? OFFSET ?`
+    ).bind(viewerId, viewerId, targetId, limit, offset),
+  ]);
+
+  const targetUser = (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
   if (!targetUser) {
     return c.json({ error: '用户不存在' }, 404);
   }
 
-  const joinField = type === 'following' ? 'uf.following_id' : 'uf.follower_id';
-  const whereField = type === 'following' ? 'uf.follower_id' : 'uf.following_id';
-
-  const countRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM user_follows uf WHERE ${whereField} = ?`
-  )
-    .bind(targetId)
-    .first<{ total: number }>();
-
-  const viewerId = sessionUser?.id ?? '';
-  const rows = await c.env.DB.prepare(
-    `SELECT u.id, u.nickname, u.avatar_seed,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio,
-            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-            COALESCE(oa.badge_label, '') AS official_badge,
-            uf.created_at AS followed_at,
-            CASE WHEN ? != '' AND EXISTS (
-              SELECT 1 FROM user_follows f2 WHERE f2.follower_id = ? AND f2.following_id = u.id
-            ) THEN 1 ELSE 0 END AS is_following
-     FROM user_follows uf
-     JOIN users u ON u.id = ${joinField}
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE ${whereField} = ?
-     ORDER BY uf.created_at DESC
-     LIMIT ? OFFSET ?`
-  )
-    .bind(viewerId, viewerId, targetId, limit, offset)
-    .all<FollowUserRow>();
+  const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+  const rows = (listRes.results ?? []) as FollowUserRow[];
 
   return c.json({
     type,
-    users: (rows.results ?? []).map((u) => {
+    users: rows.map((u) => {
       const isOfficial = Boolean(u.is_official);
       return {
         id: u.id,
@@ -460,55 +466,52 @@ userRoutes.get('/:id/activity', async (c) => {
     }
   }
 
-  const targetUser = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
-    .bind(targetId)
-    .first<{ id: string }>();
-  if (!targetUser) {
-    return c.json({ error: '用户不存在' }, 404);
-  }
+  const targetUserStmt = c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
+    targetId
+  );
 
   if (tab === 'bookmarks') {
-    const countRow = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS total
-       FROM post_bookmarks pb
-       JOIN posts p ON p.id = pb.post_id
-       WHERE pb.user_id = ?`
-    )
-      .bind(targetId)
-      .first<{ total: number }>();
-
-    const rows = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
-              p.likes_count, p.comments_count, p.created_at,
-              COALESCE(pm.views_count, 0) AS views_count,
-              COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
-              COALESCE(pm.shares_count, 0) AS shares_count,
-              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge,
-              CASE WHEN pl.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
-              1 AS bookmarked_by_me
-       FROM post_bookmarks pb
-       JOIN posts p ON p.id = pb.post_id
-       JOIN users u ON u.id = p.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       LEFT JOIN post_metrics pm ON pm.post_id = p.id
-       LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
-       WHERE pb.user_id = ?
-       ORDER BY pb.created_at DESC
-       LIMIT ? OFFSET ?`
-    )
-      .bind(sessionUser!.id, targetId, limit, offset)
-      .all<PostRow>();
-
-    const postResults = rows.results ?? [];
-    const postIds = postResults.map((r) => r.id);
-    const [mentionsMap, ticketsMap] = await Promise.all([
-      fetchMentionsForPostIds(c.env.DB, postIds),
-      fetchFeedbackTicketsForPostIds(c.env.DB, postIds),
+    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
+      targetUserStmt,
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS total
+         FROM post_bookmarks pb
+         JOIN posts p ON p.id = pb.post_id
+         WHERE pb.user_id = ?`
+      ).bind(targetId),
+      c.env.DB.prepare(
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
+                p.likes_count, p.comments_count, p.created_at,
+                COALESCE(pm.views_count, 0) AS views_count,
+                COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,
+                COALESCE(pm.shares_count, 0) AS shares_count,
+                u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+                COALESCE(up.avatar_url, '') AS author_avatar_url,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                COALESCE(oa.badge_label, '') AS author_official_badge,
+                CASE WHEN pl.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me,
+                1 AS bookmarked_by_me
+         FROM post_bookmarks pb
+         JOIN posts p ON p.id = pb.post_id
+         JOIN users u ON u.id = p.author_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         LEFT JOIN post_metrics pm ON pm.post_id = p.id
+         LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
+         WHERE pb.user_id = ?
+         ORDER BY pb.created_at DESC
+         LIMIT ? OFFSET ?`
+      ).bind(sessionUser!.id, targetId, limit, offset),
     ]);
+
+    if (!targetUserRes.results?.[0]) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+
+    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const postResults = (listRes.results ?? []) as PostRow[];
+    const postIds = postResults.map((r) => r.id);
+    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(c.env.DB, postIds);
 
     return c.json({
       tab,
@@ -520,14 +523,8 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'posts') {
-    const countRow = await c.env.DB.prepare(
-      'SELECT COUNT(*) AS total FROM posts WHERE author_id = ?'
-    )
-      .bind(targetId)
-      .first<{ total: number }>();
-
-    const rows = sessionUser
-      ? await c.env.DB.prepare(
+    const listStmt = sessionUser
+      ? c.env.DB.prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
                   p.likes_count, p.comments_count, p.created_at,
                   COALESCE(pm.views_count, 0) AS views_count,
@@ -549,10 +546,8 @@ userRoutes.get('/:id/activity', async (c) => {
            WHERE p.author_id = ?
            ORDER BY p.created_at DESC
            LIMIT ? OFFSET ?`
-        )
-          .bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
-          .all<PostRow>()
-      : await c.env.DB.prepare(
+        ).bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
+      : c.env.DB.prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
                   p.likes_count, p.comments_count, p.created_at,
                   COALESCE(pm.views_count, 0) AS views_count,
@@ -572,16 +567,22 @@ userRoutes.get('/:id/activity', async (c) => {
            WHERE p.author_id = ?
            ORDER BY p.created_at DESC
            LIMIT ? OFFSET ?`
-        )
-          .bind(targetId, limit, offset)
-          .all<PostRow>();
+        ).bind(targetId, limit, offset);
 
-    const postResults = rows.results ?? [];
-    const postIds = postResults.map((r) => r.id);
-    const [mentionsMap, ticketsMap] = await Promise.all([
-      fetchMentionsForPostIds(c.env.DB, postIds),
-      fetchFeedbackTicketsForPostIds(c.env.DB, postIds),
+    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
+      targetUserStmt,
+      c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts WHERE author_id = ?').bind(targetId),
+      listStmt,
     ]);
+
+    if (!targetUserRes.results?.[0]) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+
+    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const postResults = (listRes.results ?? []) as PostRow[];
+    const postIds = postResults.map((r) => r.id);
+    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(c.env.DB, postIds);
 
     return c.json({
       tab,
@@ -593,17 +594,8 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'likes') {
-    const countRow = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS total
-       FROM post_likes pl
-       JOIN posts p ON p.id = pl.post_id
-       WHERE pl.user_id = ?`
-    )
-      .bind(targetId)
-      .first<{ total: number }>();
-
-    const rows = sessionUser
-      ? await c.env.DB.prepare(
+    const listStmt = sessionUser
+      ? c.env.DB.prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
                   p.likes_count, p.comments_count, p.created_at,
                   COALESCE(pm.views_count, 0) AS views_count,
@@ -626,10 +618,8 @@ userRoutes.get('/:id/activity', async (c) => {
            WHERE pl.user_id = ?
            ORDER BY pl.created_at DESC
            LIMIT ? OFFSET ?`
-        )
-          .bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
-          .all<PostRow>()
-      : await c.env.DB.prepare(
+        ).bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
+      : c.env.DB.prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
                   p.likes_count, p.comments_count, p.created_at,
                   COALESCE(pm.views_count, 0) AS views_count,
@@ -650,16 +640,27 @@ userRoutes.get('/:id/activity', async (c) => {
            WHERE pl.user_id = ?
            ORDER BY pl.created_at DESC
            LIMIT ? OFFSET ?`
-        )
-          .bind(targetId, limit, offset)
-          .all<PostRow>();
+        ).bind(targetId, limit, offset);
 
-    const postResults = rows.results ?? [];
-    const postIds = postResults.map((r) => r.id);
-    const [mentionsMap, ticketsMap] = await Promise.all([
-      fetchMentionsForPostIds(c.env.DB, postIds),
-      fetchFeedbackTicketsForPostIds(c.env.DB, postIds),
+    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
+      targetUserStmt,
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS total
+         FROM post_likes pl
+         JOIN posts p ON p.id = pl.post_id
+         WHERE pl.user_id = ?`
+      ).bind(targetId),
+      listStmt,
     ]);
+
+    if (!targetUserRes.results?.[0]) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+
+    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const postResults = (listRes.results ?? []) as PostRow[];
+    const postIds = postResults.map((r) => r.id);
+    const { mentionsMap, ticketsMap } = await fetchPostEnrichments(c.env.DB, postIds);
 
     return c.json({
       tab,
@@ -671,33 +672,38 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'comments') {
-    const countRow = await c.env.DB.prepare(
-      `SELECT COUNT(*) AS total
-       FROM comments cm
-       JOIN posts p ON p.id = cm.post_id
-       WHERE cm.author_id = ?`
-    )
-      .bind(targetId)
-      .first<{ total: number }>();
+    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
+      targetUserStmt,
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS total
+         FROM comments cm
+         JOIN posts p ON p.id = cm.post_id
+         WHERE cm.author_id = ?`
+      ).bind(targetId),
+      c.env.DB.prepare(
+        `SELECT cm.id, cm.post_id, p.content AS post_content, cm.content, cm.created_at,
+                u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+                COALESCE(up.avatar_url, '') AS author_avatar_url
+         FROM comments cm
+         JOIN posts p ON p.id = cm.post_id
+         JOIN users u ON u.id = cm.author_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE cm.author_id = ?
+         ORDER BY cm.created_at DESC
+         LIMIT ? OFFSET ?`
+      ).bind(targetId, limit, offset),
+    ]);
 
-    const rows = await c.env.DB.prepare(
-      `SELECT cm.id, cm.post_id, p.content AS post_content, cm.content, cm.created_at,
-              u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url
-       FROM comments cm
-       JOIN posts p ON p.id = cm.post_id
-       JOIN users u ON u.id = cm.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       WHERE cm.author_id = ?
-       ORDER BY cm.created_at DESC
-       LIMIT ? OFFSET ?`
-    )
-      .bind(targetId, limit, offset)
-      .all<CommentActivityRow>();
+    if (!targetUserRes.results?.[0]) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+
+    const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    const rows = (listRes.results ?? []) as CommentActivityRow[];
 
     return c.json({
       tab,
-      items: (rows.results ?? []).map((cm) => ({
+      items: rows.map((cm) => ({
         id: cm.id,
         postId: cm.post_id,
         postContentPreview: makeContentPreview(cm.post_content, 80),
@@ -715,39 +721,44 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   // tab === 'replies'
-  const countRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS total
-     FROM comment_replies cr
-     JOIN comments cm ON cm.id = cr.comment_id
-     JOIN posts p ON p.id = cr.post_id
-     WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`
-  )
-    .bind(targetId, targetId, targetId)
-    .first<{ total: number }>();
+  const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
+    targetUserStmt,
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total
+       FROM comment_replies cr
+       JOIN comments cm ON cm.id = cr.comment_id
+       JOIN posts p ON p.id = cr.post_id
+       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`
+    ).bind(targetId, targetId, targetId),
+    c.env.DB.prepare(
+      `SELECT cr.id, cr.comment_id, cr.post_id, p.content AS post_content,
+              cm.content AS parent_comment_content,
+              cr.content, cr.created_at,
+              u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+              COALESCE(up.avatar_url, '') AS author_avatar_url,
+              cr.reply_to_user_id, ru.nickname AS reply_to_nickname
+       FROM comment_replies cr
+       JOIN comments cm ON cm.id = cr.comment_id
+       JOIN posts p ON p.id = cr.post_id
+       JOIN users u ON u.id = cr.author_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN users ru ON ru.id = cr.reply_to_user_id
+       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?
+       ORDER BY cr.created_at DESC
+       LIMIT ? OFFSET ?`
+    ).bind(targetId, targetId, targetId, limit, offset),
+  ]);
 
-  const rows = await c.env.DB.prepare(
-    `SELECT cr.id, cr.comment_id, cr.post_id, p.content AS post_content,
-            cm.content AS parent_comment_content,
-            cr.content, cr.created_at,
-            u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-            COALESCE(up.avatar_url, '') AS author_avatar_url,
-            cr.reply_to_user_id, ru.nickname AS reply_to_nickname
-     FROM comment_replies cr
-     JOIN comments cm ON cm.id = cr.comment_id
-     JOIN posts p ON p.id = cr.post_id
-     JOIN users u ON u.id = cr.author_id
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN users ru ON ru.id = cr.reply_to_user_id
-     WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?
-     ORDER BY cr.created_at DESC
-     LIMIT ? OFFSET ?`
-  )
-    .bind(targetId, targetId, targetId, limit, offset)
-    .all<ReplyActivityRow>();
+  if (!targetUserRes.results?.[0]) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  const countRow = (countRes.results?.[0] as { total: number } | undefined) ?? null;
+  const rows = (listRes.results ?? []) as ReplyActivityRow[];
 
   return c.json({
     tab,
-    items: (rows.results ?? []).map((r) => ({
+    items: rows.map((r) => ({
       id: r.id,
       commentId: r.comment_id,
       postId: r.post_id,
