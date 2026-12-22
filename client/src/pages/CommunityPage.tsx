@@ -24,25 +24,14 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
-import { AuthDialog } from '@/components/AuthDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { BookmarksView } from '@/components/BookmarksView';
-import { ComposeDialog } from '@/components/ComposeDialog';
 import {
   DiscoverSidebar,
   MobileDiscoverDrawer,
 } from '@/components/DiscoverSidebar';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
-import { MessagesView } from '@/components/MessagesView';
-import { MobileAccountDialog } from '@/components/MobileAccountDialog';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
-import { NotificationsView } from '@/components/NotificationsView';
 import { PostCard } from '@/components/PostCard';
-import { PostComposer } from '@/components/PostComposer';
-import { PostDetailView } from '@/components/PostDetailView';
-import { ProfileDialog } from '@/components/ProfileDialog';
-import { ProfileView } from '@/components/ProfileView';
-import { ShareViaDmDialog } from '@/components/ShareViaDmDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
@@ -71,6 +60,69 @@ import {
   parseRouteLocation,
 } from '@/lib/routes';
 import { cn } from '@/lib/utils';
+
+const AuthDialog = React.lazy(() =>
+  import('@/components/AuthDialog').then((m) => ({ default: m.AuthDialog })),
+);
+const BookmarksView = React.lazy(() =>
+  import('@/components/BookmarksView').then((m) => ({
+    default: m.BookmarksView,
+  })),
+);
+const ComposeDialog = React.lazy(() =>
+  import('@/components/ComposeDialog').then((m) => ({
+    default: m.ComposeDialog,
+  })),
+);
+const MessagesView = React.lazy(() =>
+  import('@/components/MessagesView').then((m) => ({
+    default: m.MessagesView,
+  })),
+);
+const MobileAccountDialog = React.lazy(() =>
+  import('@/components/MobileAccountDialog').then((m) => ({
+    default: m.MobileAccountDialog,
+  })),
+);
+const NotificationsView = React.lazy(() =>
+  import('@/components/NotificationsView').then((m) => ({
+    default: m.NotificationsView,
+  })),
+);
+const PostComposer = React.lazy(() =>
+  import('@/components/PostComposer').then((m) => ({
+    default: m.PostComposer,
+  })),
+);
+const PostDetailView = React.lazy(() =>
+  import('@/components/PostDetailView').then((m) => ({
+    default: m.PostDetailView,
+  })),
+);
+const ProfileDialog = React.lazy(() =>
+  import('@/components/ProfileDialog').then((m) => ({
+    default: m.ProfileDialog,
+  })),
+);
+const ProfileView = React.lazy(() =>
+  import('@/components/ProfileView').then((m) => ({ default: m.ProfileView })),
+);
+const ShareViaDmDialog = React.lazy(() =>
+  import('@/components/ShareViaDmDialog').then((m) => ({
+    default: m.ShareViaDmDialog,
+  })),
+);
+
+function ViewFallback() {
+  return (
+    <div
+      aria-busy="true"
+      className="flex items-center justify-center rounded-2xl border border-slate-200/70 bg-white/80 py-16 shadow-card dark:border-slate-800 dark:bg-slate-900/80"
+    >
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700 dark:border-slate-700 dark:border-t-slate-200" />
+    </div>
+  );
+}
 
 const FEED_PAGE_SIZE = 36;
 
@@ -1413,11 +1465,13 @@ export function CommunityPage() {
                   {/* X.com Inline Titleless Post Composer */}
                   {user && sort !== 'following' && (
                     <div className="mb-3">
-                      <PostComposer
-                        currentUser={user}
-                        compact
-                        onCreated={handlePostCreated}
-                      />
+                      <React.Suspense fallback={null}>
+                        <PostComposer
+                          currentUser={user}
+                          compact
+                          onCreated={handlePostCreated}
+                        />
+                      </React.Suspense>
                     </div>
                   )}
 
@@ -1602,83 +1656,87 @@ export function CommunityPage() {
               )}
 
               {activeNav === 'post' && detailPostId && (
-                <PostDetailView
-                  postId={detailPostId}
-                  currentUser={user}
-                  shareSync={shareSync}
-                  onBack={closePostDetail}
-                  onGoFeed={() => goFeed()}
-                  onOpenPost={openPostDetail}
-                  onRequireAuth={() => requireAuthThen()}
-                  onPostUpdated={(updated) => {
-                    setPosts((prev) =>
-                      prev.map((p) => (p.id === updated.id ? updated : p)),
-                    );
-                    setBookmarksRefreshKey((k) => k + 1);
-                    setProfileRefreshKey((k) => k + 1);
-                    setDiscoverRefreshKey((k) => k + 1);
-                  }}
-                  onPostDeleted={(deletedId) => {
-                    removePost(deletedId, true);
-                    setBookmarksRefreshKey((k) => k + 1);
-                    setProfileRefreshKey((k) => k + 1);
-                    setDiscoverRefreshKey((k) => k + 1);
-                  }}
-                  onShareViaDm={handleRequestShareViaDm}
-                  onPostShared={handlePostSharedCount}
-                  onToast={showToast}
-                  onOpenAuthor={goUserProfile}
-                  onSelectTag={handleSelectTagFromAnyView}
-                  onPostLoaded={(loadedPost, loadErr) => {
-                    setDetailPostMeta({
-                      postId: detailPostId,
-                      title: loadedPost
-                        ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
-                        : null,
-                      notFound: Boolean(!loadedPost && loadErr),
-                    });
-                  }}
-                />
+                <React.Suspense fallback={<ViewFallback />}>
+                  <PostDetailView
+                    postId={detailPostId}
+                    currentUser={user}
+                    shareSync={shareSync}
+                    onBack={closePostDetail}
+                    onGoFeed={() => goFeed()}
+                    onOpenPost={openPostDetail}
+                    onRequireAuth={() => requireAuthThen()}
+                    onPostUpdated={(updated) => {
+                      setPosts((prev) =>
+                        prev.map((p) => (p.id === updated.id ? updated : p)),
+                      );
+                      setBookmarksRefreshKey((k) => k + 1);
+                      setProfileRefreshKey((k) => k + 1);
+                      setDiscoverRefreshKey((k) => k + 1);
+                    }}
+                    onPostDeleted={(deletedId) => {
+                      removePost(deletedId, true);
+                      setBookmarksRefreshKey((k) => k + 1);
+                      setProfileRefreshKey((k) => k + 1);
+                      setDiscoverRefreshKey((k) => k + 1);
+                    }}
+                    onShareViaDm={handleRequestShareViaDm}
+                    onPostShared={handlePostSharedCount}
+                    onToast={showToast}
+                    onOpenAuthor={goUserProfile}
+                    onSelectTag={handleSelectTagFromAnyView}
+                    onPostLoaded={(loadedPost, loadErr) => {
+                      setDetailPostMeta({
+                        postId: detailPostId,
+                        title: loadedPost
+                          ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
+                          : null,
+                        notFound: Boolean(!loadedPost && loadErr),
+                      });
+                    }}
+                  />
+                </React.Suspense>
               )}
 
               {activeNav === 'bookmarks' && (
                 <div className="pt-5">
                   {user ? (
-                    <BookmarksView
-                      currentUser={user}
-                      refreshKey={bookmarksRefreshKey}
-                      shareSync={shareSync}
-                      onRequireAuth={() => requireAuthThen()}
-                      onOpenPost={openPostDetail}
-                      onOpenAuthor={goUserProfile}
-                      onSelectTag={handleSelectTagFromAnyView}
-                      onShareViaDm={handleRequestShareViaDm}
-                      onPostShared={handlePostSharedCount}
-                      onToast={showToast}
-                      onGoFeed={() => goFeed()}
-                      onBookmarkChanged={(
-                        postId,
-                        bookmarked,
-                        bookmarksCount,
-                      ) => {
-                        setPosts((prev) =>
-                          patchPostInList(prev, postId, {
-                            bookmarkedByMe: bookmarked,
-                            bookmarksCount,
-                          }),
-                        );
-                        setProfileRefreshKey((k) => k + 1);
-                        setDiscoverRefreshKey((k) => k + 1);
-                      }}
-                      onLikeChanged={(postId, liked, likesCount) => {
-                        setPosts((prev) =>
-                          patchPostInList(prev, postId, {
-                            likedByMe: liked,
-                            likesCount,
-                          }),
-                        );
-                      }}
-                    />
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <BookmarksView
+                        currentUser={user}
+                        refreshKey={bookmarksRefreshKey}
+                        shareSync={shareSync}
+                        onRequireAuth={() => requireAuthThen()}
+                        onOpenPost={openPostDetail}
+                        onOpenAuthor={goUserProfile}
+                        onSelectTag={handleSelectTagFromAnyView}
+                        onShareViaDm={handleRequestShareViaDm}
+                        onPostShared={handlePostSharedCount}
+                        onToast={showToast}
+                        onGoFeed={() => goFeed()}
+                        onBookmarkChanged={(
+                          postId,
+                          bookmarked,
+                          bookmarksCount,
+                        ) => {
+                          setPosts((prev) =>
+                            patchPostInList(prev, postId, {
+                              bookmarkedByMe: bookmarked,
+                              bookmarksCount,
+                            }),
+                          );
+                          setProfileRefreshKey((k) => k + 1);
+                          setDiscoverRefreshKey((k) => k + 1);
+                        }}
+                        onLikeChanged={(postId, liked, likesCount) => {
+                          setPosts((prev) =>
+                            patchPostInList(prev, postId, {
+                              likedByMe: liked,
+                              likesCount,
+                            }),
+                          );
+                        }}
+                      />
+                    </React.Suspense>
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
                       <Bookmark className="h-10 w-10 text-slate-300 dark:text-slate-600" />
@@ -1703,11 +1761,13 @@ export function CommunityPage() {
               {activeNav === 'notifications' && (
                 <div className="pt-5">
                   {user ? (
-                    <NotificationsView
-                      onUnreadUpdated={setNotificationsUnread}
-                      onOpenPost={openPostDetail}
-                      onOpenUserProfile={goUserProfile}
-                    />
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <NotificationsView
+                        onUnreadUpdated={setNotificationsUnread}
+                        onOpenPost={openPostDetail}
+                        onOpenUserProfile={goUserProfile}
+                      />
+                    </React.Suspense>
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
                       <Bell className="h-10 w-10 text-slate-300 dark:text-slate-600" />
@@ -1732,13 +1792,15 @@ export function CommunityPage() {
               {activeNav === 'messages' && (
                 <div className="pt-3 md:pt-5">
                   {user ? (
-                    <MessagesView
-                      currentUser={user}
-                      initialPeerId={messagePeerId}
-                      onOpenPost={openPostDetail}
-                      onOpenUserProfile={goUserProfile}
-                      onUnreadUpdated={setMessagesUnread}
-                    />
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <MessagesView
+                        currentUser={user}
+                        initialPeerId={messagePeerId}
+                        onOpenPost={openPostDetail}
+                        onOpenUserProfile={goUserProfile}
+                        onUnreadUpdated={setMessagesUnread}
+                      />
+                    </React.Suspense>
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
                       <MessageSquare className="h-10 w-10 text-slate-300 dark:text-slate-600" />
@@ -1763,32 +1825,34 @@ export function CommunityPage() {
               {activeNav === 'profile' && (
                 <div className="pt-5">
                   {resolvedProfileId ? (
-                    <ProfileView
-                      userId={resolvedProfileId}
-                      currentUser={user}
-                      refreshKey={profileRefreshKey}
-                      shareSync={shareSync}
-                      onRequireAuth={() => requireAuthThen()}
-                      onOpenEditProfile={() => setProfileOpen(true)}
-                      onOpenPost={openPostDetail}
-                      onOpenUserProfile={goUserProfile}
-                      onStartMessage={(peerId) => goMessages(peerId)}
-                      onShareViaDm={handleRequestShareViaDm}
-                      onPostShared={handlePostSharedCount}
-                      onToast={showToast}
-                      onCurrentUserUpdated={(updated) => {
-                        setUser(updated);
-                        setProfileRefreshKey((k) => k + 1);
-                        feedLoadedKeyRef.current = null;
-                      }}
-                      onProfileLoaded={(loadedProfile, loadErr) => {
-                        setViewingProfileMeta({
-                          userId: resolvedProfileId,
-                          nickname: loadedProfile?.nickname ?? null,
-                          notFound: Boolean(!loadedProfile && loadErr),
-                        });
-                      }}
-                    />
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <ProfileView
+                        userId={resolvedProfileId}
+                        currentUser={user}
+                        refreshKey={profileRefreshKey}
+                        shareSync={shareSync}
+                        onRequireAuth={() => requireAuthThen()}
+                        onOpenEditProfile={() => setProfileOpen(true)}
+                        onOpenPost={openPostDetail}
+                        onOpenUserProfile={goUserProfile}
+                        onStartMessage={(peerId) => goMessages(peerId)}
+                        onShareViaDm={handleRequestShareViaDm}
+                        onPostShared={handlePostSharedCount}
+                        onToast={showToast}
+                        onCurrentUserUpdated={(updated) => {
+                          setUser(updated);
+                          setProfileRefreshKey((k) => k + 1);
+                          feedLoadedKeyRef.current = null;
+                        }}
+                        onProfileLoaded={(loadedProfile, loadErr) => {
+                          setViewingProfileMeta({
+                            userId: resolvedProfileId,
+                            nickname: loadedProfile?.nickname ?? null,
+                            notFound: Boolean(!loadedProfile && loadErr),
+                          });
+                        }}
+                      />
+                    </React.Suspense>
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
                       <UserIcon className="h-10 w-10 text-slate-300 dark:text-slate-600" />
@@ -1918,87 +1982,107 @@ export function CommunityPage() {
         </a>
       </nav>
 
-      <AuthDialog
-        open={authOpen}
-        mode={authMode}
-        onOpenChange={(v) => {
-          setAuthOpen(v);
-          if (!v) setPendingAction(null);
-        }}
-        onSuccess={(loggedUser) => {
-          const previousUserId = user?.id;
-          realtimeClient.disconnect();
-          setUser(loggedUser);
-          refreshAccounts();
-          loadUnreadSummary(loggedUser);
-          setDiscoverRefreshKey((k) => k + 1);
-          setProfileRefreshKey((k) => k + 1);
-          setBookmarksRefreshKey((k) => k + 1);
-          if (
-            activeNav === 'profile' &&
-            (viewingUserId === 'me' || viewingUserId === previousUserId)
-          ) {
-            setViewingUserId(loggedUser.id);
-            syncUrl('/profile');
-          }
-          if (pendingAction) {
-            const act = pendingAction;
-            setPendingAction(null);
-            act();
-          }
-        }}
-      />
+      {authOpen && (
+        <React.Suspense fallback={null}>
+          <AuthDialog
+            open={authOpen}
+            mode={authMode}
+            onOpenChange={(v) => {
+              setAuthOpen(v);
+              if (!v) setPendingAction(null);
+            }}
+            onSuccess={(loggedUser) => {
+              const previousUserId = user?.id;
+              realtimeClient.disconnect();
+              setUser(loggedUser);
+              refreshAccounts();
+              loadUnreadSummary(loggedUser);
+              setDiscoverRefreshKey((k) => k + 1);
+              setProfileRefreshKey((k) => k + 1);
+              setBookmarksRefreshKey((k) => k + 1);
+              if (
+                activeNav === 'profile' &&
+                (viewingUserId === 'me' || viewingUserId === previousUserId)
+              ) {
+                setViewingUserId(loggedUser.id);
+                syncUrl('/profile');
+              }
+              if (pendingAction) {
+                const act = pendingAction;
+                setPendingAction(null);
+                act();
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <ComposeDialog
-        open={composeOpen}
-        currentUser={user}
-        onOpenChange={setComposeOpen}
-        onCreated={handlePostCreated}
-      />
+      {composeOpen && (
+        <React.Suspense fallback={null}>
+          <ComposeDialog
+            open={composeOpen}
+            currentUser={user}
+            onOpenChange={setComposeOpen}
+            onCreated={handlePostCreated}
+          />
+        </React.Suspense>
+      )}
 
-      <ShareViaDmDialog
-        post={shareDmPost}
-        open={Boolean(shareDmPost)}
-        onOpenChange={(open) => {
-          if (!open) setShareDmPost(null);
-        }}
-        onShared={(postId, sharesCount) => {
-          handlePostSharedCount(postId, sharesCount);
-        }}
-        onToast={showToast}
-      />
+      {Boolean(shareDmPost) && (
+        <React.Suspense fallback={null}>
+          <ShareViaDmDialog
+            post={shareDmPost}
+            open={Boolean(shareDmPost)}
+            onOpenChange={(open) => {
+              if (!open) setShareDmPost(null);
+            }}
+            onShared={(postId, sharesCount) => {
+              handlePostSharedCount(postId, sharesCount);
+            }}
+            onToast={showToast}
+          />
+        </React.Suspense>
+      )}
 
-      <ProfileDialog
-        open={profileOpen}
-        user={user}
-        onOpenChange={setProfileOpen}
-        onUpdated={(updated) => {
-          setUser(updated);
-          refreshAccounts();
-          setProfileRefreshKey((k) => k + 1);
-          setDiscoverRefreshKey((k) => k + 1);
-          feedLoadedKeyRef.current = null;
-          if (activeNav === 'feed') {
-            void loadPosts();
-          }
-        }}
-      />
+      {profileOpen && (
+        <React.Suspense fallback={null}>
+          <ProfileDialog
+            open={profileOpen}
+            user={user}
+            onOpenChange={setProfileOpen}
+            onUpdated={(updated) => {
+              setUser(updated);
+              refreshAccounts();
+              setProfileRefreshKey((k) => k + 1);
+              setDiscoverRefreshKey((k) => k + 1);
+              feedLoadedKeyRef.current = null;
+              if (activeNav === 'feed') {
+                void loadPosts();
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
 
-      <MobileAccountDialog
-        open={mobileAccountOpen}
-        onOpenChange={setMobileAccountOpen}
-        user={user}
-        accounts={accounts}
-        switchingAccountId={switchingAccountId}
-        onSwitchAccount={handleSwitchAccount}
-        onAddAccount={() => {
-          setAuthMode('add');
-          setAuthOpen(true);
-        }}
-        onViewProfile={goMyProfile}
-        onEditProfile={() => setProfileOpen(true)}
-        onLogout={handleLogout}
-      />
+      {mobileAccountOpen && (
+        <React.Suspense fallback={null}>
+          <MobileAccountDialog
+            open={mobileAccountOpen}
+            onOpenChange={setMobileAccountOpen}
+            user={user}
+            accounts={accounts}
+            switchingAccountId={switchingAccountId}
+            onSwitchAccount={handleSwitchAccount}
+            onAddAccount={() => {
+              setAuthMode('add');
+              setAuthOpen(true);
+            }}
+            onViewProfile={goMyProfile}
+            onEditProfile={() => setProfileOpen(true)}
+            onLogout={handleLogout}
+          />
+        </React.Suspense>
+      )}
 
       <MobileDiscoverDrawer
         open={discoverDrawerOpen}

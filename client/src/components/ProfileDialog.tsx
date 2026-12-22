@@ -1,7 +1,6 @@
 import { Camera, Loader2, UserCheck } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -12,6 +11,12 @@ import {
 } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { ApiError, api, type UserProfile } from '@/lib/api';
+
+const ImageCropDialog = React.lazy(() =>
+  import('@/components/ImageCropDialog').then((m) => ({
+    default: m.ImageCropDialog,
+  })),
+);
 
 interface ProfileDialogProps {
   open: boolean;
@@ -202,17 +207,21 @@ export function ProfileDialog({
         </DialogContent>
       </Dialog>
 
-      <ImageCropDialog
-        open={Boolean(cropSrc)}
-        imageSrc={cropSrc}
-        mode="avatar"
-        fileName={cropFileName}
-        onClose={() => {
-          if (cropSrc) URL.revokeObjectURL(cropSrc);
-          setCropSrc(null);
-        }}
-        onConfirm={handleCroppedAvatar}
-      />
+      {Boolean(cropSrc) && (
+        <React.Suspense fallback={null}>
+          <ImageCropDialog
+            open={Boolean(cropSrc)}
+            imageSrc={cropSrc}
+            mode="avatar"
+            fileName={cropFileName}
+            onClose={() => {
+              if (cropSrc) URL.revokeObjectURL(cropSrc);
+              setCropSrc(null);
+            }}
+            onConfirm={handleCroppedAvatar}
+          />
+        </React.Suspense>
+      )}
     </>
   );
 }
