@@ -263,11 +263,11 @@ test.describe
       await expect(mentionTag).toBeVisible();
       await expect(mentionTag).toContainText(`@${targetNick}`);
 
-      // 打开帖子详情弹窗，确认详情页同样渲染可点击高亮 @用户名
+      // 打开帖子独立详情页，确认详情页同样渲染可点击高亮 @用户名
       await card.click();
-      const dialog = page.getByRole('dialog').first();
-      await expect(dialog).toBeVisible({ timeout: 10000 });
-      const dialogMentionTag = dialog.getByTestId('mention-tag').first();
+      const detailView = page.getByTestId('post-detail-view');
+      await expect(detailView).toBeVisible({ timeout: 10000 });
+      const dialogMentionTag = detailView.getByTestId('mention-tag').first();
       await expect(dialogMentionTag).toBeVisible();
       await expect(dialogMentionTag).toContainText(`@${targetNick}`);
 

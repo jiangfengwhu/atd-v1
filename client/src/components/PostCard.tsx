@@ -60,16 +60,23 @@ export function PostCard({
           onOpen(post.id);
         }
       }}
-      className="group cursor-pointer rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-card transition-all duration-150 hover:border-slate-300/90 hover:shadow-soft dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700"
+      className="group cursor-pointer rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-slate-300/90 hover:shadow-soft dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700"
     >
       <div className="flex gap-3">
         {/* Left Avatar Gutter (X.com timeline style) */}
-        <button
-          type="button"
+        <a
+          href={`/users/${encodeURIComponent(post.author.id)}`}
           onClick={(e) => {
-            if (onOpenAuthor) {
-              e.stopPropagation();
-              onOpenAuthor(post.author.id);
+            e.stopPropagation();
+            if (
+              e.button === 0 &&
+              !e.metaKey &&
+              !e.ctrlKey &&
+              !e.shiftKey &&
+              !e.altKey
+            ) {
+              e.preventDefault();
+              onOpenAuthor?.(post.author.id);
             }
           }}
           className="shrink-0 self-start transition-opacity hover:opacity-80"
@@ -81,32 +88,61 @@ export function PostCard({
             avatarUrl={post.author.avatarUrl}
             size="md"
           />
-        </button>
+        </a>
 
         {/* Right Timeline Content Column */}
         <div className="min-w-0 flex-1 space-y-2">
           {/* Author + Timestamp */}
           <div className="flex items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={(e) => {
-                if (onOpenAuthor) {
+            <div className="flex min-w-0 items-center gap-1.5">
+              <a
+                href={`/users/${encodeURIComponent(post.author.id)}`}
+                onClick={(e) => {
                   e.stopPropagation();
-                  onOpenAuthor(post.author.id);
-                }
-              }}
-              className="flex min-w-0 items-center gap-1.5 text-left transition-opacity hover:opacity-80"
-            >
-              <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
-                {post.author.nickname}
-              </span>
-              {post.author.isOfficial && (
-                <OfficialBadge label={post.author.officialBadge} />
-              )}
-              <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">
-                · {formatRelativeTime(post.createdAt)}
-              </span>
-            </button>
+                  if (
+                    e.button === 0 &&
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.shiftKey &&
+                    !e.altKey
+                  ) {
+                    e.preventDefault();
+                    onOpenAuthor?.(post.author.id);
+                  }
+                }}
+                className="flex min-w-0 items-center gap-1.5 text-left transition-opacity hover:opacity-80"
+              >
+                <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {post.author.nickname}
+                </span>
+                {post.author.isOfficial && (
+                  <OfficialBadge label={post.author.officialBadge} />
+                )}
+              </a>
+              <a
+                href={`/posts/${encodeURIComponent(post.id)}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (
+                    e.button === 0 &&
+                    !e.metaKey &&
+                    !e.ctrlKey &&
+                    !e.shiftKey &&
+                    !e.altKey
+                  ) {
+                    e.preventDefault();
+                    onOpen(post.id);
+                  }
+                }}
+                aria-label="查看动态详情"
+                className="shrink-0 text-xs text-slate-400 transition-colors hover:text-blue-600 hover:underline dark:text-slate-500 dark:hover:text-blue-400"
+              >
+                ·{' '}
+                <time dateTime={post.createdAt}>
+                  {formatRelativeTime(post.createdAt)}
+                </time>
+              </a>
+            </div>
             {post.feedbackTicket && (
               <TicketStatusBadge status={post.feedbackTicket.status} />
             )}

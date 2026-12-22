@@ -301,11 +301,11 @@ test.describe
 
       // 1) 未登录访客直达 /posts/:id 点击分享菜单 -> 通过私信发送，应弹出登录弹窗而非报错
       await page.goto(`/posts/${postId}`);
-      const detailDialog = page.getByRole('dialog').first();
-      await expect(detailDialog).toBeVisible({ timeout: 10000 });
-      await expect(detailDialog).toContainText(postText);
+      const detailView = page.getByTestId('post-detail-view');
+      await expect(detailView).toBeVisible({ timeout: 10000 });
+      await expect(detailView).toContainText(postText);
 
-      await detailDialog
+      await detailView
         .getByRole('button', { name: /^分享$/i })
         .first()
         .click();
@@ -439,10 +439,10 @@ test.describe
 
         // 用户 A 在 /posts/:id 详情页通过私信分享给用户 B
         await page.goto(`/posts/${postId}`);
-        const detailDialog = page.getByRole('dialog').first();
-        await expect(detailDialog).toBeVisible({ timeout: 10000 });
+        const detailView = page.getByTestId('post-detail-view');
+        await expect(detailView).toBeVisible({ timeout: 10000 });
 
-        await detailDialog
+        await detailView
           .getByRole('button', { name: /^分享$/i })
           .first()
           .click();
@@ -492,16 +492,13 @@ test.describe
         const sharedPostCard = pageB.getByText(postText).first();
         await expect(sharedPostCard).toBeVisible({ timeout: 10000 });
 
-        // 点击私信中的动态卡片，直达打开原帖详情弹窗
+        // 点击私信中的动态卡片，直达打开原帖独立详情页并返回私信
         await sharedPostCard.click();
-        const openedDetail = pageB.getByRole('dialog').first();
+        const openedDetail = pageB.getByTestId('post-detail-view');
         await expect(openedDetail).toBeVisible({ timeout: 10000 });
         await expect(openedDetail).toContainText(postText);
-        await openedDetail
-          .getByRole('button', { name: /关闭弹窗/i })
-          .first()
-          .click();
-        await expect(pageB.getByRole('dialog')).toHaveCount(0);
+        await openedDetail.getByRole('button', { name: '返回' }).click();
+        await expect(pageB.getByTestId('post-detail-view')).toHaveCount(0);
 
         // 用户 A 删除原帖后，用户 B 重新加载私信会话仍正常渲染删除占位提示且无异常
         const delRes = await page.request.delete(`/api/posts/${postId}`);

@@ -34,7 +34,7 @@ import { MessagesView } from '@/components/MessagesView';
 import { NotificationsView } from '@/components/NotificationsView';
 import { PostCard } from '@/components/PostCard';
 import { PostComposer } from '@/components/PostComposer';
-import { PostDetailDialog } from '@/components/PostDetailDialog';
+import { PostDetailView } from '@/components/PostDetailView';
 import { ProfileDialog } from '@/components/ProfileDialog';
 import { ProfileView } from '@/components/ProfileView';
 import { ShareViaDmDialog } from '@/components/ShareViaDmDialog';
@@ -54,32 +54,58 @@ import { realtimeClient } from '@/lib/realtime';
 import { cn } from '@/lib/utils';
 
 type ActiveNav =
-  'feed' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
+  'feed' | 'post' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
 type FeedSort = 'latest' | 'hot' | 'following';
 
 interface RouteState {
   view: ActiveNav;
   profileUserId: string | null;
   detailPostId: string | null;
+  tag: string | null;
 }
 
-function parsePathname(pathname: string): RouteState {
+function parsePathname(pathname: string, search = ''): RouteState {
   if (pathname === '/bookmarks') {
-    return { view: 'bookmarks', profileUserId: null, detailPostId: null };
+    return {
+      view: 'bookmarks',
+      profileUserId: null,
+      detailPostId: null,
+      tag: null,
+    };
   }
   if (pathname === '/notifications') {
-    return { view: 'notifications', profileUserId: null, detailPostId: null };
+    return {
+      view: 'notifications',
+      profileUserId: null,
+      detailPostId: null,
+      tag: null,
+    };
   }
   if (pathname === '/messages') {
-    return { view: 'messages', profileUserId: null, detailPostId: null };
+    return {
+      view: 'messages',
+      profileUserId: null,
+      detailPostId: null,
+      tag: null,
+    };
   }
   if (pathname === '/profile') {
-    return { view: 'profile', profileUserId: 'me', detailPostId: null };
+    return {
+      view: 'profile',
+      profileUserId: 'me',
+      detailPostId: null,
+      tag: null,
+    };
   }
   if (pathname.startsWith('/users/')) {
     const id = decodeURIComponent(pathname.slice('/users/'.length));
     if (id) {
-      return { view: 'profile', profileUserId: id, detailPostId: null };
+      return {
+        view: 'profile',
+        profileUserId: id,
+        detailPostId: null,
+        tag: null,
+      };
     }
   }
   if (pathname.startsWith('/posts/')) {
@@ -87,15 +113,26 @@ function parsePathname(pathname: string): RouteState {
       '/',
     )[0];
     if (id) {
-      return { view: 'feed', profileUserId: null, detailPostId: id };
+      return {
+        view: 'post',
+        profileUserId: null,
+        detailPostId: id,
+        tag: null,
+      };
     }
   }
-  return { view: 'feed', profileUserId: null, detailPostId: null };
+  const tagParam = new URLSearchParams(search).get('tag')?.trim() || null;
+  return {
+    view: 'feed',
+    profileUserId: null,
+    detailPostId: null,
+    tag: tagParam,
+  };
 }
 
 export function CommunityPage() {
   const initialRoute = React.useMemo(
-    () => parsePathname(window.location.pathname),
+    () => parsePathname(window.location.pathname, window.location.search),
     [],
   );
   const { resolvedTheme, toggleTheme } = useTheme();
@@ -120,7 +157,7 @@ export function CommunityPage() {
 
   const [searchInput, setSearchInput] = React.useState('');
   const [activeQuery, setActiveQuery] = React.useState('');
-  const [activeTag, setActiveTag] = React.useState('');
+  const [activeTag, setActiveTag] = React.useState(initialRoute.tag ?? '');
   const [sort, setSort] = React.useState<FeedSort>('latest');
 
   const [authOpen, setAuthOpen] = React.useState(false);
@@ -133,6 +170,15 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
+  const [postDetailTitle, setPostDetailTitle] = React.useState<string | null>(
+    null,
+  );
+  const returnRouteRef = React.useRef<{
+    view: Exclude<ActiveNav, 'post'>;
+    profileUserId: string | null;
+  }>({ view: 'feed', profileUserId: null });
+  const feedLoadedKeyRef = React.useRef<string | null>(null);
+  const mainRef = React.useRef<HTMLElement | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
@@ -177,14 +223,49 @@ export function CommunityPage() {
 
   React.useEffect(() => {
     const onPopState = () => {
-      const parsed = parsePathname(window.location.pathname);
+      const parsed = parsePathname(
+        window.location.pathname,
+        window.location.search,
+      );
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setDetailPostId(parsed.detailPostId);
+      if (parsed.view !== 'post') {
+        setPostDetailTitle(null);
+      }
+      if (parsed.view === 'feed' && parsed.tag !== null) {
+        setActiveTag(parsed.tag);
+      }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  React.useEffect(() => {
+    if (activeNav === 'post') {
+      document.title = postDetailTitle
+        ? `${postDetailTitle} | ${siteName}`
+        : `动态详情 | ${siteName}`;
+      return;
+    }
+    if (activeNav === 'bookmarks') {
+      document.title = `收藏 | ${siteName}`;
+      return;
+    }
+    if (activeNav === 'notifications') {
+      document.title = `通知 | ${siteName}`;
+      return;
+    }
+    if (activeNav === 'messages') {
+      document.title = `私信 | ${siteName}`;
+      return;
+    }
+    if (activeNav === 'profile') {
+      document.title = `个人主页 | ${siteName}`;
+      return;
+    }
+    document.title = siteName;
+  }, [activeNav, postDetailTitle, siteName]);
 
   React.useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -265,7 +346,7 @@ export function CommunityPage() {
     removeItem: removePost,
   } = usePaginatedList<PostItem>({
     pageSize: 36,
-    initialLoading: true,
+    initialLoading: initialRoute.view === 'feed',
     getId: (post) => post.id,
     defaultErrorMessage: '加载社区内容失败，请稍后重试',
     fetchPage: async (offset, limit) => {
@@ -278,7 +359,6 @@ export function CommunityPage() {
       });
       if (res.siteName) {
         setSiteName(res.siteName);
-        document.title = res.siteName;
       }
       return {
         items: res.posts,
@@ -287,26 +367,39 @@ export function CommunityPage() {
     },
   });
 
+  const currentFeedKey = `${sort}|${activeQuery}|${activeTag}|${
+    sort === 'following' ? (user?.id ?? '') : ''
+  }`;
+
   const loadPosts = React.useCallback(async () => {
     if (sort === 'following') {
       if (!authLoaded) return;
       if (!user?.id) {
+        feedLoadedKeyRef.current = currentFeedKey;
         resetPosts();
         return;
       }
     }
+    feedLoadedKeyRef.current = currentFeedKey;
     await loadInitialPosts();
-  }, [sort, authLoaded, user?.id, resetPosts, loadInitialPosts]);
+  }, [
+    sort,
+    authLoaded,
+    user?.id,
+    currentFeedKey,
+    resetPosts,
+    loadInitialPosts,
+  ]);
 
   React.useEffect(() => {
     loadUser();
   }, [loadUser]);
 
   React.useEffect(() => {
-    void activeQuery;
-    void activeTag;
-    loadPosts();
-  }, [loadPosts, activeQuery, activeTag]);
+    if (activeNav !== 'feed') return;
+    if (feedLoadedKeyRef.current === currentFeedKey) return;
+    void loadPosts();
+  }, [activeNav, currentFeedKey, loadPosts]);
 
   React.useEffect(() => {
     if (!user?.id) {
@@ -346,18 +439,37 @@ export function CommunityPage() {
   };
 
   const openPostDetail = (postId: string) => {
+    if (activeNav !== 'post') {
+      returnRouteRef.current = {
+        view: activeNav,
+        profileUserId: viewingUserId,
+      };
+    }
     setDetailPostId(postId);
+    setPostDetailTitle(null);
+    setActiveNav('post');
+    setAccountMenuOpen(false);
     syncUrl(`/posts/${encodeURIComponent(postId)}`);
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0 });
+    }
+    window.scrollTo({ top: 0 });
   };
 
   const closePostDetail = () => {
+    const target = returnRouteRef.current;
     setDetailPostId(null);
+    setPostDetailTitle(null);
+    setActiveNav(target.view);
+    setViewingUserId(target.profileUserId);
     if (window.location.pathname.startsWith('/posts/')) {
-      syncUrl(getBasePathForView(activeNav, viewingUserId, user?.id));
+      syncUrl(getBasePathForView(target.view, target.profileUserId, user?.id));
     }
   };
 
   const goFeed = () => {
+    setDetailPostId(null);
+    setPostDetailTitle(null);
     setActiveNav('feed');
     setViewingUserId(null);
     setAccountMenuOpen(false);
@@ -365,6 +477,8 @@ export function CommunityPage() {
   };
 
   const goBookmarks = () => {
+    setDetailPostId(null);
+    setPostDetailTitle(null);
     setActiveNav('bookmarks');
     setViewingUserId(null);
     setAccountMenuOpen(false);
@@ -375,11 +489,15 @@ export function CommunityPage() {
     setAccountMenuOpen(false);
     if (!user) {
       requireAuthThen(() => {
+        setDetailPostId(null);
+        setPostDetailTitle(null);
         setActiveNav('notifications');
         syncUrl('/notifications');
       });
       return;
     }
+    setDetailPostId(null);
+    setPostDetailTitle(null);
     setActiveNav('notifications');
     syncUrl('/notifications');
   };
@@ -388,12 +506,16 @@ export function CommunityPage() {
     setAccountMenuOpen(false);
     if (!user) {
       requireAuthThen(() => {
+        setDetailPostId(null);
+        setPostDetailTitle(null);
         setActiveNav('messages');
         setMessagePeerId(peerId ?? null);
         syncUrl('/messages');
       });
       return;
     }
+    setDetailPostId(null);
+    setPostDetailTitle(null);
     setActiveNav('messages');
     setMessagePeerId(peerId ?? null);
     syncUrl('/messages');
@@ -403,18 +525,24 @@ export function CommunityPage() {
     setAccountMenuOpen(false);
     if (!user) {
       requireAuthThen(() => {
+        setDetailPostId(null);
+        setPostDetailTitle(null);
         setActiveNav('profile');
         setViewingUserId('me');
         syncUrl('/profile');
       });
       return;
     }
+    setDetailPostId(null);
+    setPostDetailTitle(null);
     setActiveNav('profile');
     setViewingUserId(user.id);
     syncUrl('/profile');
   };
 
   const goUserProfile = (targetId: string) => {
+    setDetailPostId(null);
+    setPostDetailTitle(null);
     setAccountMenuOpen(false);
     setActiveNav('profile');
     setViewingUserId(targetId);
@@ -446,10 +574,12 @@ export function CommunityPage() {
   };
 
   const handleSelectTagFromAnyView = (tag: string) => {
-    setActiveTag((prev) => (prev === tag ? '' : tag));
     if (activeNav !== 'feed') {
+      setActiveTag(tag);
       goFeed();
+      return;
     }
+    setActiveTag((prev) => (prev === tag ? '' : tag));
   };
 
   const handleOpenCompose = () => {
@@ -1039,11 +1169,14 @@ export function CommunityPage() {
           >
             {/* Independently Scrollable Center Content Column */}
             <main
+              ref={mainRef}
               className={cn(
                 'w-full min-w-0 flex-1 md:h-full md:overflow-y-auto px-4 pb-8 md:px-0',
                 activeNav === 'feed' || activeNav === 'bookmarks'
                   ? 'max-w-[660px]'
-                  : 'max-w-4xl',
+                  : activeNav === 'post'
+                    ? 'max-w-3xl'
+                    : 'max-w-4xl',
               )}
             >
               {activeNav === 'feed' && (
@@ -1319,6 +1452,38 @@ export function CommunityPage() {
                 </>
               )}
 
+              {activeNav === 'post' && detailPostId && (
+                <PostDetailView
+                  postId={detailPostId}
+                  currentUser={user}
+                  shareSync={shareSync}
+                  onBack={closePostDetail}
+                  onGoFeed={goFeed}
+                  onOpenPost={openPostDetail}
+                  onRequireAuth={() => requireAuthThen()}
+                  onPostUpdated={(updated) => {
+                    setPosts((prev) =>
+                      prev.map((p) => (p.id === updated.id ? updated : p)),
+                    );
+                    setBookmarksRefreshKey((k) => k + 1);
+                    setProfileRefreshKey((k) => k + 1);
+                    setDiscoverRefreshKey((k) => k + 1);
+                  }}
+                  onPostDeleted={(deletedId) => {
+                    removePost(deletedId, true);
+                    setBookmarksRefreshKey((k) => k + 1);
+                    setProfileRefreshKey((k) => k + 1);
+                    setDiscoverRefreshKey((k) => k + 1);
+                  }}
+                  onShareViaDm={handleRequestShareViaDm}
+                  onPostShared={handlePostSharedCount}
+                  onToast={showToast}
+                  onOpenAuthor={goUserProfile}
+                  onSelectTag={handleSelectTagFromAnyView}
+                  onTitleChange={setPostDetailTitle}
+                />
+              )}
+
               {activeNav === 'bookmarks' && (
                 <div className="pt-5">
                   {user ? (
@@ -1462,7 +1627,7 @@ export function CommunityPage() {
                       onCurrentUserUpdated={(updated) => {
                         setUser(updated);
                         setProfileRefreshKey((k) => k + 1);
-                        loadPosts();
+                        feedLoadedKeyRef.current = null;
                       }}
                     />
                   ) : authLoaded ? (
@@ -1622,33 +1787,6 @@ export function CommunityPage() {
         onCreated={handlePostCreated}
       />
 
-      <PostDetailDialog
-        postId={detailPostId}
-        currentUser={user}
-        shareSync={shareSync}
-        onClose={closePostDetail}
-        onRequireAuth={() => requireAuthThen()}
-        onPostUpdated={(updated) => {
-          setPosts((prev) =>
-            prev.map((p) => (p.id === updated.id ? updated : p)),
-          );
-          setBookmarksRefreshKey((k) => k + 1);
-          setProfileRefreshKey((k) => k + 1);
-          setDiscoverRefreshKey((k) => k + 1);
-        }}
-        onPostDeleted={(deletedId) => {
-          removePost(deletedId, true);
-          setBookmarksRefreshKey((k) => k + 1);
-          setProfileRefreshKey((k) => k + 1);
-          setDiscoverRefreshKey((k) => k + 1);
-        }}
-        onShareViaDm={handleRequestShareViaDm}
-        onPostShared={handlePostSharedCount}
-        onToast={showToast}
-        onOpenAuthor={goUserProfile}
-        onSelectTag={handleSelectTagFromAnyView}
-      />
-
       <ShareViaDmDialog
         post={shareDmPost}
         open={Boolean(shareDmPost)}
@@ -1670,7 +1808,10 @@ export function CommunityPage() {
           refreshAccounts();
           setProfileRefreshKey((k) => k + 1);
           setDiscoverRefreshKey((k) => k + 1);
-          loadPosts();
+          feedLoadedKeyRef.current = null;
+          if (activeNav === 'feed') {
+            void loadPosts();
+          }
         }}
       />
 

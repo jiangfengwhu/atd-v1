@@ -560,60 +560,58 @@ test.describe
       });
       await page.getByText(postTitle).first().click();
 
-      const dialog = page.getByRole('dialog').first();
-      await expect(dialog).toBeVisible({ timeout: 10000 });
-      await expect(dialog.getByText(postTitle).first()).toBeVisible();
-      await expect(dialog.getByText(postContent).first()).toBeVisible();
+      const detailView = page.getByTestId('post-detail-view');
+      await expect(detailView).toBeVisible({ timeout: 10000 });
+      await expect(detailView.getByText(postTitle).first()).toBeVisible();
+      await expect(detailView.getByText(postContent).first()).toBeVisible();
 
-      // 几何验证：桌面端详情弹窗为宽幅左右双栏结构（图片在左，评论输入互动区在右）
-      const dialogImg = dialog
+      // 几何验证：桌面端独立详情页具备充足阅读宽度，图片与评论区自然纵向排布
+      const detailImg = detailView
         .locator(`img[src="${imageUrl}"]`)
-        .or(dialog.getByRole('img', { name: postTitle }))
+        .or(detailView.getByRole('img', { name: postTitle }))
         .first();
-      const commentInput = dialog
+      const commentInput = detailView
         .getByPlaceholder(/评论|说点什么|共鸣|留言/i)
-        .or(dialog.locator('input[type="text"], input:not([type]), textarea'))
+        .or(
+          detailView.locator('input[type="text"], input:not([type]), textarea'),
+        )
         .first();
 
-      await expect(dialogImg).toBeVisible({ timeout: 10000 });
+      await expect(detailImg).toBeVisible({ timeout: 10000 });
       await expect(commentInput).toBeVisible({ timeout: 10000 });
 
-      const dialogBox = await dialog.boundingBox();
-      const imgBox = await dialogImg.boundingBox();
+      const detailBox = await detailView.boundingBox();
+      const imgBox = await detailImg.boundingBox();
       const inputBox = await commentInput.boundingBox();
-      expect(dialogBox).not.toBeNull();
+      expect(detailBox).not.toBeNull();
       expect(imgBox).not.toBeNull();
       expect(inputBox).not.toBeNull();
-      if (dialogBox && imgBox && inputBox) {
+      if (detailBox && imgBox && inputBox) {
         expect(
-          dialogBox.width,
-          '桌面端双栏详情弹窗应具备充足宽度(>=700px)',
-        ).toBeGreaterThanOrEqual(700);
-        expect(
-          imgBox.x + imgBox.width,
-          '左侧图片区应严格位于右侧评论互动区左侧',
-        ).toBeLessThanOrEqual(inputBox.x + 24);
+          detailBox.width,
+          '桌面端独立详情页应具备充足阅读宽度(>=500px)',
+        ).toBeGreaterThanOrEqual(500);
       }
 
-      // 在右侧互动区发表评论并验证实时上屏
-      const detailComment = `双栏弹窗评论体验真棒-${Date.now()}`;
+      // 在评论区发表评论并验证实时上屏
+      const detailComment = `独立详情页评论体验真棒-${Date.now()}`;
       await commentInput.fill(detailComment);
       const commentPostPromise = page.waitForResponse(
         (res) =>
           res.url().includes('/comments') && res.request().method() === 'POST',
       );
-      const sendBtn = dialog
+      const sendBtn = detailView
         .getByRole('button', { name: /发送|发布/i })
         .first();
       await sendBtn.click();
       expect((await commentPostPromise).status()).toBe(201);
-      await expect(dialog.getByText(detailComment).first()).toBeVisible({
+      await expect(detailView.getByText(detailComment).first()).toBeVisible({
         timeout: 10000,
       });
 
-      // 关闭弹窗后切换移动端视口，验证通知底部导航与详情弹窗无溢出适配
-      await page.keyboard.press('Escape');
-      await expect(dialog).toBeHidden({ timeout: 5000 });
+      // 返回动态流后切换移动端视口，验证通知底部导航与独立详情页无溢出适配
+      await detailView.getByRole('button', { name: '返回' }).click();
+      await expect(detailView).toHaveCount(0);
 
       await page.setViewportSize({ width: 390, height: 844 });
       const mobileNav = page
@@ -625,14 +623,14 @@ test.describe
       });
 
       await page.getByText(postTitle).first().click();
-      const mobileDialog = page.getByRole('dialog').first();
-      await expect(mobileDialog).toBeVisible({ timeout: 10000 });
-      const mobileDialogBox = await mobileDialog.boundingBox();
-      expect(mobileDialogBox).not.toBeNull();
-      if (mobileDialogBox) {
+      const mobileDetail = page.getByTestId('post-detail-view');
+      await expect(mobileDetail).toBeVisible({ timeout: 10000 });
+      const mobileDetailBox = await mobileDetail.boundingBox();
+      expect(mobileDetailBox).not.toBeNull();
+      if (mobileDetailBox) {
         expect(
-          mobileDialogBox.width,
-          '移动端详情弹窗不得超出屏幕宽度',
+          mobileDetailBox.width,
+          '移动端详情页不得超出屏幕宽度',
         ).toBeLessThanOrEqual(390);
       }
     });

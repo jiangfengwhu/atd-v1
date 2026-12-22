@@ -438,19 +438,19 @@ test.describe
         // 3) 回到前台以反馈者视角查看原帖详情，验证工单状态和评论区流转回显均准确
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.goto(`/posts/${postId}`);
-        const dialog = page.getByRole('dialog').first();
-        await expect(dialog).toBeVisible({ timeout: 10000 });
-        await expect(dialog.getByTestId('post-ticket-status')).toContainText(
-          '已上线',
-        );
+        const detailView = page.getByTestId('post-detail-view');
+        await expect(detailView).toBeVisible({ timeout: 10000 });
+        await expect(
+          detailView.getByTestId('post-ticket-status'),
+        ).toContainText('已上线');
 
-        const statusEvents = dialog.getByTestId('comment-ticket-status');
+        const statusEvents = detailView.getByTestId('comment-ticket-status');
         await expect(statusEvents).toHaveCount(2);
         await expect(statusEvents.nth(0)).toContainText('已确认');
         await expect(statusEvents.nth(1)).toContainText('已上线');
-        await expect(dialog).toContainText(confirmReply);
-        await expect(dialog).toContainText(launchReply);
-        await expect(dialog).toContainText('官方反馈');
+        await expect(detailView).toContainText(confirmReply);
+        await expect(detailView).toContainText(launchReply);
+        await expect(detailView).toContainText('官方反馈');
 
         // 验证反馈发起者也收到了官方回复通知
         const notifRes = await page.request.get(
