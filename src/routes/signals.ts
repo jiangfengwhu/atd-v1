@@ -17,7 +17,6 @@ import {
 
 export const signalsRoutes = new Hono<AppEnv>();
 
-const ALLOWED_FEEDBACK_CATEGORIES = new Set(['feature', 'ux', 'bug', 'other']);
 const APP_VERSION = '1.0.0';
 
 async function sha256Hex(input: string): Promise<string> {
@@ -142,92 +141,6 @@ async function resolveCallerHash(
   const ip = (clientIp || 'unknown').trim();
   return (await sha256Hex(`ip:${ip}`)).slice(0, 24);
 }
-
-/**
- * Public user feedback submission endpoint (persists to D1 + async push to AutoDev Studio).
- */
-signalsRoutes.post('/feedback', async (c) => {
-  let body: Record<string, unknown>;
-  try {
-    body = (await c.req.json()) as Record<string, unknown>;
-  } catch {
-    return c.json({ error: '请求格式无效' }, 400);
-  }
-
-  const content = sanitizeText(body.content, 1500);
-  if (content.length < 4) {
-    return c.json({ error: '请至少输入 4 个字的反馈内容' }, 400);
-  }
-
-  const rawCategory = sanitizeText(body.category, 32).toLowerCase();
-  const category = ALLOWED_FEEDBACK_CATEGORIES.has(rawCategory) ? rawCategory : 'feature';
-  const pageRoute = sanitizeRoute(body.pageRoute);
-  const appVersion = sanitizeText(body.appVersion, 32) || APP_VERSION;
-
-  const clientIp = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for');
-  const userHash = await resolveCallerHash(c.env.DB, c.req.header('cookie'), clientIp);
-
-  // Per-caller rate limit: max 8 feedback items per 10 minutes
-  const windowIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  const rateRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM autodev_feedback_queue WHERE user_hash = ? AND created_at >= ?'
-  )
-    .bind(userHash, windowIso)
-    .first<{ cnt: number }>();
-
-  if ((rateRow?.cnt ?? 0) >= 8) {
-    return c.json({ error: '提交过于频繁，请稍后再试' }, 429);
-  }
-
-  const id = `fb_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-  const createdAt = new Date().toISOString();
-  const metadata = {
-    sourceApp: 'atd-v1-community',
-    userAgent: sanitizeText(c.req.header('user-agent'), 180),
-  };
-
-  await c.env.DB.prepare(
-    `INSERT INTO autodev_feedback_queue
-      (id, content, category, page_route, user_hash, app_version, metadata_json, synced, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
-  )
-    .bind(
-      id,
-      content,
-      category,
-      pageRoute,
-      userHash,
-      appVersion,
-      JSON.stringify(metadata),
-      createdAt
-    )
-    .run();
-
-  const pushPayload = {
-    content,
-    category,
-    pageRoute,
-    userId: userHash,
-    appVersion,
-    metadata,
-  };
-
-  try {
-    c.executionCtx.waitUntil(
-      tryPushToAutoDevStudio({
-        env: c.env,
-        endpointPath: '/api/ingest/feedback',
-        table: 'autodev_feedback_queue',
-        rowId: id,
-        payload: pushPayload,
-      })
-    );
-  } catch {
-    // executionCtx unavailable in unit/local test environments
-  }
-
-  return c.json({ ok: true, id, message: '反馈已收到，感谢你的建议' }, 201);
-});
 
 /**
  * Public frontend runtime error collector (persists to D1 + async push to AutoDev Studio).
