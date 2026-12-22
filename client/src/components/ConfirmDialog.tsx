@@ -1,5 +1,6 @@
 import { AlertTriangle, Loader2 } from 'lucide-react';
 import * as React from 'react';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -69,8 +70,8 @@ export function ConfirmDialog({
               className={cn(
                 'mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl',
                 variant === 'destructive'
-                  ? 'bg-red-50 text-red-600 dark:bg-red-950/60 dark:text-red-400'
-                  : 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400',
+                  ? 'bg-danger-bg text-danger-fg'
+                  : 'bg-info-bg text-info-fg',
               )}
             >
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
@@ -86,12 +87,9 @@ export function ConfirmDialog({
           {children}
 
           {error && (
-            <div
-              role="alert"
-              className="rounded-xl border border-red-200/80 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-600 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-400"
-            >
+            <Banner variant="danger" role="alert">
               {error}
-            </div>
+            </Banner>
           )}
 
           <div className="flex items-center justify-end gap-2.5 pt-1">

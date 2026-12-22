@@ -501,7 +501,7 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
     });
     await expect(
       targetCard.getByRole('button', { name: '点赞' }),
-    ).not.toHaveClass(/(^|\s)text-rose-500(\s|$)/);
+    ).not.toHaveClass(/(^|\s)text-danger-fg(\s|$)/);
     await page.waitForTimeout(400);
 
     expect(
@@ -525,7 +525,7 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
       targetCard.getByRole('button', { name: '取消收藏' }),
     ).toBeVisible({ timeout: 10000 });
     await expect(targetCard.getByRole('button', { name: '点赞' })).toHaveClass(
-      /(^|\s)text-rose-500(\s|$)/,
+      /(^|\s)text-danger-fg(\s|$)/,
     );
     await page.waitForTimeout(400);
 
@@ -553,7 +553,7 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
     });
     await expect(
       targetCard.getByRole('button', { name: '点赞' }),
-    ).not.toHaveClass(/(^|\s)text-rose-500(\s|$)/);
+    ).not.toHaveClass(/(^|\s)text-danger-fg(\s|$)/);
     await page.waitForTimeout(400);
 
     expect(

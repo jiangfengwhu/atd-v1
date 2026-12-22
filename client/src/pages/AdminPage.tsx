@@ -24,6 +24,8 @@ import {
   TICKET_STATUS_META,
   TicketStatusBadge,
 } from '@/components/TicketStatusBadge';
+import { Badge } from '@/components/ui/badge';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { useTheme } from '@/hooks/useTheme';
@@ -421,7 +423,7 @@ export function AdminPage() {
 
   if (checking) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 text-zinc-400">
+      <div className="flex min-h-screen items-center justify-center bg-canvas text-ink-muted">
         <Loader2 className="h-6 w-6 animate-spin" />
       </div>
     );
@@ -429,13 +431,29 @@ export function AdminPage() {
 
   if (!authenticated) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-zinc-950 px-4">
-        <div className="w-full max-w-sm rounded-3xl border border-zinc-800 bg-zinc-900/90 p-7 shadow-2xl">
-          <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl bg-zinc-800 text-blue-400">
+      <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-ink-primary">
+        <div className="relative w-full max-w-sm rounded-3xl border border-line-subtle bg-surface p-7 shadow-2xl">
+          <button
+            type="button"
+            data-testid="admin-theme-toggle"
+            onClick={toggleTheme}
+            aria-label={
+              resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
+            }
+            className="absolute right-5 top-5 flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+          >
+            {resolvedTheme === 'dark' ? (
+              <Sun className="h-4 w-4 text-warning" />
+            ) : (
+              <Moon className="h-4 w-4" />
+            )}
+          </button>
+
+          <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
             <Lock className="h-5 w-5" />
           </div>
-          <h1 className="text-xl font-bold text-white">管理控制台</h1>
-          <p className="mt-1 text-xs text-zinc-400">
+          <h1 className="text-xl font-bold text-ink-primary">管理控制台</h1>
+          <p className="mt-1 text-xs text-ink-muted">
             请输入管理员密码以配置 Resend 邮件密钥与社区内容。
           </p>
 
@@ -443,7 +461,7 @@ export function AdminPage() {
             <div className="space-y-1.5">
               <label
                 htmlFor="admin-password"
-                className="text-xs font-medium text-zinc-300"
+                className="text-xs font-medium text-ink-secondary"
               >
                 管理员密码
               </label>
@@ -453,20 +471,15 @@ export function AdminPage() {
                 value={loginPassword}
                 onChange={(e) => setLoginPassword(e.target.value)}
                 placeholder="请输入管理员密码"
-                className="border-zinc-700 bg-zinc-950 text-white placeholder:text-zinc-500"
               />
             </div>
 
-            {loginError && (
-              <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
-                {loginError}
-              </div>
-            )}
+            {loginError && <Banner variant="danger">{loginError}</Banner>}
 
             <Button
               type="submit"
               disabled={loggingIn}
-              className="h-10 w-full rounded-xl bg-white text-zinc-900 hover:bg-zinc-200"
+              className="h-10 w-full rounded-xl"
             >
               {loggingIn ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
               进入后台
@@ -478,18 +491,18 @@ export function AdminPage() {
   }
 
   return (
-    <div className="min-h-screen bg-zinc-50 text-zinc-900 dark:bg-[#0B1120] dark:text-slate-100">
-      <header className="border-b border-zinc-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <div className="min-h-screen bg-canvas text-ink-primary">
+      <header className="border-b border-line-subtle bg-surface">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
           <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-zinc-900 text-white dark:bg-blue-600">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent text-accent-foreground">
               <Lock className="h-4 w-4" />
             </span>
             <div>
-              <h1 className="text-base font-bold text-zinc-900 dark:text-slate-100">
+              <h1 className="text-base font-bold text-ink-primary">
                 社区管理后台
               </h1>
-              <p className="text-xs text-zinc-500 dark:text-slate-400">
+              <p className="text-xs text-ink-muted">
                 Resend 邮件配置 · 安全改密 · 内容治理
               </p>
             </div>
@@ -503,10 +516,10 @@ export function AdminPage() {
               aria-label={
                 resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
               }
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-surface text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
             >
               {resolvedTheme === 'dark' ? (
-                <Sun className="h-4 w-4 text-amber-400" />
+                <Sun className="h-4 w-4 text-warning" />
               ) : (
                 <Moon className="h-4 w-4" />
               )}
@@ -537,46 +550,49 @@ export function AdminPage() {
 
       <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
         {mustChangeDefault && (
-          <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
-            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
+          <Banner
+            variant="warning"
+            className="flex items-start gap-3 rounded-2xl p-4"
+          >
+            <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
             <div className="text-xs leading-relaxed">
-              <p className="font-bold text-sm">
+              <p className="text-sm font-bold text-warning-fg">
                 安全提醒：当前仍在使用默认初始密码 admin
               </p>
-              <p className="mt-0.5 text-amber-800">
+              <p className="mt-0.5 text-warning-fg/90">
                 为防止后台被未授权访问，请尽快在下方「修改管理员密码」卡片中设置高强度密码。
               </p>
             </div>
-          </div>
+          </Banner>
         )}
 
         {/* Stats */}
         {settings && (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-            <div className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-slate-400">
+            <div className="rounded-2xl border border-line-subtle bg-surface p-5">
+              <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
                 <span>注册用户</span>
-                <Users className="h-4 w-4 text-zinc-400" />
+                <Users className="h-4 w-4 text-ink-muted" />
               </div>
-              <p className="mt-2 text-2xl font-extrabold">
+              <p className="mt-2 text-2xl font-extrabold text-ink-primary">
                 {settings.stats.usersCount}
               </p>
             </div>
-            <div className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-slate-400">
+            <div className="rounded-2xl border border-line-subtle bg-surface p-5">
+              <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
                 <span>图文帖子</span>
-                <FileText className="h-4 w-4 text-zinc-400" />
+                <FileText className="h-4 w-4 text-ink-muted" />
               </div>
-              <p className="mt-2 text-2xl font-extrabold">
+              <p className="mt-2 text-2xl font-extrabold text-ink-primary">
                 {settings.stats.postsCount}
               </p>
             </div>
-            <div className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-slate-400">
+            <div className="rounded-2xl border border-line-subtle bg-surface p-5">
+              <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
                 <span>互动评论</span>
-                <MessageSquare className="h-4 w-4 text-zinc-400" />
+                <MessageSquare className="h-4 w-4 text-ink-muted" />
               </div>
-              <p className="mt-2 text-2xl font-extrabold">
+              <p className="mt-2 text-2xl font-extrabold text-ink-primary">
                 {settings.stats.commentsCount}
               </p>
             </div>
@@ -585,17 +601,19 @@ export function AdminPage() {
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           {/* Resend & Site Settings */}
-          <section className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <section className="rounded-2xl border border-line-subtle bg-surface p-6">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Key className="h-4 w-4 text-blue-600" />
-                <h2 className="text-base font-bold">Resend 邮件与站点配置</h2>
+                <Key className="h-4 w-4 text-accent-text" />
+                <h2 className="text-base font-bold text-ink-primary">
+                  Resend 邮件与站点配置
+                </h2>
               </div>
               {settings?.hasResendApiKey && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                <Badge variant="success">
                   <CheckCircle2 className="h-3 w-3" />
                   已配置 ({settings.resendApiKeyMasked})
-                </span>
+                </Badge>
               )}
             </div>
 
@@ -603,7 +621,7 @@ export function AdminPage() {
               <div className="space-y-1.5">
                 <label
                   htmlFor="resend-api-key"
-                  className="text-xs font-semibold text-zinc-700"
+                  className="text-xs font-semibold text-ink-secondary"
                 >
                   Resend API Key
                 </label>
@@ -615,12 +633,12 @@ export function AdminPage() {
                   placeholder="re_...（留空则保持当前配置）"
                 />
                 {settings?.hasResendApiKey && (
-                  <div className="flex items-center justify-between text-[11px] text-zinc-500">
+                  <div className="flex items-center justify-between text-[11px] text-ink-muted">
                     <span>当前脱敏密钥：{settings.resendApiKeyMasked}</span>
                     <button
                       type="button"
                       onClick={handleClearResendKey}
-                      className="text-red-500 hover:underline"
+                      className="text-danger-fg hover:underline"
                     >
                       清空密钥
                     </button>
@@ -631,7 +649,7 @@ export function AdminPage() {
               <div className="space-y-1.5">
                 <label
                   htmlFor="resend-from-email"
-                  className="text-xs font-semibold text-zinc-700"
+                  className="text-xs font-semibold text-ink-secondary"
                 >
                   发件人邮箱（From Email）
                 </label>
@@ -646,7 +664,7 @@ export function AdminPage() {
               <div className="space-y-1.5">
                 <label
                   htmlFor="site-name"
-                  className="text-xs font-semibold text-zinc-700"
+                  className="text-xs font-semibold text-ink-secondary"
                 >
                   社区名称
                 </label>
@@ -658,16 +676,8 @@ export function AdminPage() {
                 />
               </div>
 
-              {settingsMsg && (
-                <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
-                  {settingsMsg}
-                </p>
-              )}
-              {settingsErr && (
-                <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
-                  {settingsErr}
-                </p>
-              )}
+              {settingsMsg && <Banner variant="success">{settingsMsg}</Banner>}
+              {settingsErr && <Banner variant="danger">{settingsErr}</Banner>}
 
               <Button
                 type="submit"
@@ -681,17 +691,19 @@ export function AdminPage() {
           </section>
 
           {/* Change Admin Password */}
-          <section className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <section className="rounded-2xl border border-line-subtle bg-surface p-6">
             <div className="mb-4 flex items-center gap-2">
-              <Lock className="h-4 w-4 text-indigo-500" />
-              <h2 className="text-base font-bold">修改管理员密码</h2>
+              <Lock className="h-4 w-4 text-mention-fg" />
+              <h2 className="text-base font-bold text-ink-primary">
+                修改管理员密码
+              </h2>
             </div>
 
             <form onSubmit={handleChangePassword} className="space-y-4">
               <div className="space-y-1.5">
                 <label
                   htmlFor="cur-pwd"
-                  className="text-xs font-semibold text-zinc-700"
+                  className="text-xs font-semibold text-ink-secondary"
                 >
                   当前密码
                 </label>
@@ -707,7 +719,7 @@ export function AdminPage() {
               <div className="space-y-1.5">
                 <label
                   htmlFor="new-pwd"
-                  className="text-xs font-semibold text-zinc-700"
+                  className="text-xs font-semibold text-ink-secondary"
                 >
                   新密码（至少 6 位）
                 </label>
@@ -723,7 +735,7 @@ export function AdminPage() {
               <div className="space-y-1.5">
                 <label
                   htmlFor="confirm-pwd"
-                  className="text-xs font-semibold text-zinc-700"
+                  className="text-xs font-semibold text-ink-secondary"
                 >
                   确认新密码
                 </label>
@@ -736,16 +748,8 @@ export function AdminPage() {
                 />
               </div>
 
-              {pwdMsg && (
-                <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
-                  {pwdMsg}
-                </p>
-              )}
-              {pwdErr && (
-                <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
-                  {pwdErr}
-                </p>
-              )}
+              {pwdMsg && <Banner variant="success">{pwdMsg}</Banner>}
+              {pwdErr && <Banner variant="danger">{pwdErr}</Banner>}
 
               <Button
                 type="submit"
@@ -763,24 +767,17 @@ export function AdminPage() {
         {/* Google Trends Auto-Post Control Panel */}
         <section
           data-testid="admin-trends-section"
-          className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
+          className="rounded-2xl border border-line-subtle bg-surface p-6"
         >
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <TrendingUp className="h-4 w-4 text-emerald-600" />
-              <h2 className="text-base font-bold">
+              <TrendingUp className="h-4 w-4 text-success" />
+              <h2 className="text-base font-bold text-ink-primary">
                 Google Trends 热点自动采集与发帖（@热点观察）
               </h2>
-              <span
-                className={cn(
-                  'rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
-                  trendEnabled
-                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : 'bg-zinc-100 text-zinc-600 dark:bg-slate-800 dark:text-slate-300',
-                )}
-              >
+              <Badge variant={trendEnabled ? 'success' : 'neutral'}>
                 {trendEnabled ? '定时采集已开启' : '定时采集已暂停'}
-              </span>
+              </Badge>
             </div>
 
             <Button
@@ -802,10 +799,10 @@ export function AdminPage() {
 
           <form
             onSubmit={handleSaveTrendsConfig}
-            className="grid grid-cols-1 gap-4 rounded-xl border border-zinc-100 bg-zinc-50/70 p-4 sm:grid-cols-2 lg:grid-cols-5 dark:border-slate-800 dark:bg-slate-800/40"
+            className="grid grid-cols-1 gap-4 rounded-xl border border-line-subtle bg-surface-subtle p-4 sm:grid-cols-2 lg:grid-cols-5"
           >
             <div className="space-y-1.5">
-              <span className="text-xs font-semibold text-zinc-700 dark:text-slate-300">
+              <span className="text-xs font-semibold text-ink-secondary">
                 Cron 自动发帖
               </span>
               <button
@@ -815,8 +812,8 @@ export function AdminPage() {
                 className={cn(
                   'flex h-9 w-full items-center justify-center rounded-xl border text-xs font-semibold transition',
                   trendEnabled
-                    ? 'border-emerald-600 bg-emerald-600 text-white'
-                    : 'border-zinc-300 bg-white text-zinc-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300',
+                    ? 'border-success bg-success text-white'
+                    : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted',
                 )}
               >
                 {trendEnabled ? '已开启（每 4 小时）' : '已暂停'}
@@ -826,7 +823,7 @@ export function AdminPage() {
             <div className="space-y-1.5">
               <label
                 htmlFor="trends-geo"
-                className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+                className="text-xs font-semibold text-ink-secondary"
               >
                 目标地区
               </label>
@@ -835,7 +832,7 @@ export function AdminPage() {
                 data-testid="trends-geo-select"
                 value={trendGeo}
                 onChange={(e) => setTrendGeo(e.target.value as TrendGeo)}
-                className="h-9 w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
               >
                 <option value="US">美国 (US)</option>
                 <option value="TW">中国台湾 (TW)</option>
@@ -849,7 +846,7 @@ export function AdminPage() {
             <div className="space-y-1.5">
               <label
                 htmlFor="trends-max-posts"
-                className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+                className="text-xs font-semibold text-ink-secondary"
               >
                 单次发帖上限 (1-10)
               </label>
@@ -873,7 +870,7 @@ export function AdminPage() {
             <div className="space-y-1.5">
               <label
                 htmlFor="trends-filter-mode"
-                className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+                className="text-xs font-semibold text-ink-secondary"
               >
                 关键词过滤策略
               </label>
@@ -884,7 +881,7 @@ export function AdminPage() {
                 onChange={(e) =>
                   setTrendFilterMode(e.target.value as TrendFilterMode)
                 }
-                className="h-9 w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
               >
                 <option value="tech_only">仅开发者/科技热点</option>
                 <option value="balanced">科技优先 + 高热度均衡</option>
@@ -909,25 +906,25 @@ export function AdminPage() {
           </form>
 
           {trendsMsg && (
-            <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+            <Banner variant="success" className="mt-3">
               {trendsMsg}
-            </p>
+            </Banner>
           )}
           {trendsErr && (
-            <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+            <Banner variant="danger" className="mt-3">
               {trendsErr}
-            </p>
+            </Banner>
           )}
 
           {trendsStatus && (
             <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
               <div>
-                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-600 dark:text-slate-300">
+                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
                   <span>最近同步批次日志 ({trendsStatus.stats.totalRuns})</span>
                   <span>累计发帖 {trendsStatus.stats.totalPublished} 篇</span>
                 </div>
                 {trendsStatus.recentRuns.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-zinc-200 py-6 text-center text-xs text-zinc-400 dark:border-slate-700">
+                  <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
                     暂无同步记录，可点击右上角「立即同步一次」或等待 Cron 触发
                   </p>
                 ) : (
@@ -938,22 +935,21 @@ export function AdminPage() {
                     {trendsStatus.recentRuns.map((run) => (
                       <div
                         key={run.id}
-                        className="rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                        className="rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5">
-                            <span
-                              className={cn(
-                                'rounded-full px-2 py-0.5 text-[10px] font-semibold',
-                                run.status === 'success' &&
-                                  'bg-emerald-100 text-emerald-700',
-                                run.status === 'failed' &&
-                                  'bg-red-100 text-red-700',
-                                run.status === 'skipped' &&
-                                  'bg-zinc-200 text-zinc-700',
-                                run.status === 'running' &&
-                                  'bg-blue-100 text-blue-700',
-                              )}
+                            <Badge
+                              variant={
+                                run.status === 'success'
+                                  ? 'success'
+                                  : run.status === 'failed'
+                                    ? 'danger'
+                                    : run.status === 'running'
+                                      ? 'info'
+                                      : 'neutral'
+                              }
+                              className="px-2 text-[10px]"
                             >
                               {run.status === 'success'
                                 ? '成功'
@@ -962,22 +958,22 @@ export function AdminPage() {
                                   : run.status === 'skipped'
                                     ? '已跳过'
                                     : '执行中'}
-                            </span>
-                            <span className="font-semibold text-zinc-800 dark:text-slate-200">
+                            </Badge>
+                            <span className="font-semibold text-ink-primary">
                               {run.triggerSource === 'cron' ? '定时' : '手动'} ·{' '}
                               {run.geo}
                             </span>
                           </div>
-                          <span className="text-[11px] text-zinc-400">
+                          <span className="text-[11px] text-ink-muted">
                             {formatRelativeTime(run.startedAt)}
                           </span>
                         </div>
-                        <p className="mt-1 text-[11px] text-zinc-500 dark:text-slate-400">
+                        <p className="mt-1 text-[11px] text-ink-muted">
                           抓取 {run.fetchedCount} · 命中 {run.matchedCount} ·
                           发帖 {run.publishedCount} · 更新 {run.updatedCount}
                         </p>
                         {run.errorMessage && (
-                          <p className="mt-1 text-[11px] text-red-500 break-all">
+                          <p className="mt-1 break-all text-[11px] text-danger-fg">
                             {run.errorMessage}
                           </p>
                         )}
@@ -988,12 +984,12 @@ export function AdminPage() {
               </div>
 
               <div>
-                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-600 dark:text-slate-300">
+                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
                   <span>最近追踪趋势词</span>
                   <span>去重窗口 {trendsStatus.config.dedupWindowHours}h</span>
                 </div>
                 {trendsStatus.recentTopics.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-zinc-200 py-6 text-center text-xs text-zinc-400 dark:border-slate-700">
+                  <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
                     暂无趋势词快照
                   </p>
                 ) : (
@@ -1001,16 +997,16 @@ export function AdminPage() {
                     {trendsStatus.recentTopics.map((topic) => (
                       <div
                         key={topic.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                        className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="truncate font-semibold text-zinc-800 dark:text-slate-100">
+                          <p className="truncate font-semibold text-ink-primary">
                             {topic.rawTitle}{' '}
-                            <span className="font-normal text-zinc-400">
+                            <span className="font-normal text-ink-muted">
                               #{topic.normalizedTag}
                             </span>
                           </p>
-                          <p className="text-[11px] text-zinc-500 dark:text-slate-400">
+                          <p className="text-[11px] text-ink-muted">
                             {topic.geo} · 热度 {topic.approxTraffic || 'N/A'} ·
                             状态 {topic.status}
                           </p>
@@ -1020,7 +1016,7 @@ export function AdminPage() {
                             href={`/posts/${encodeURIComponent(topic.postId)}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline"
                           >
                             查看帖子
                             <ExternalLink className="h-3 w-3" />
@@ -1038,15 +1034,17 @@ export function AdminPage() {
         {/* Feedback Tickets Management */}
         <section
           data-testid="admin-feedback-tickets-section"
-          className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
+          className="rounded-2xl border border-line-subtle bg-surface p-6"
         >
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <Ticket className="h-4 w-4 text-blue-600" />
-              <h2 className="text-base font-bold">反馈工单管理（@官方反馈）</h2>
-              <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-xs font-semibold text-zinc-600">
+              <Ticket className="h-4 w-4 text-accent-text" />
+              <h2 className="text-base font-bold text-ink-primary">
+                反馈工单管理（@官方反馈）
+              </h2>
+              <Badge variant="neutral" className="px-2 text-xs">
                 {tickets.length}
-              </span>
+              </Badge>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1067,8 +1065,8 @@ export function AdminPage() {
                   className={cn(
                     'rounded-full px-3 py-1 text-xs font-semibold transition',
                     ticketFilter === st
-                      ? 'bg-zinc-900 text-white'
-                      : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200',
+                      ? 'bg-accent text-accent-foreground shadow-sm'
+                      : 'bg-surface-muted text-ink-secondary hover:bg-surface-muted/80 hover:text-ink-primary',
                   )}
                 >
                   {st === 'all' ? '全部' : TICKET_STATUS_META[st].label}
@@ -1078,18 +1076,18 @@ export function AdminPage() {
           </div>
 
           {ticketMsg && (
-            <p className="mb-4 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+            <Banner variant="success" className="mb-4">
               {ticketMsg}
-            </p>
+            </Banner>
           )}
           {ticketErr && (
-            <p className="mb-4 rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+            <Banner variant="danger" className="mb-4">
               {ticketErr}
-            </p>
+            </Banner>
           )}
 
           {filteredTickets.length === 0 ? (
-            <p className="py-8 text-center text-xs text-zinc-400">
+            <p className="py-8 text-center text-xs text-ink-muted">
               暂无匹配的反馈工单
             </p>
           ) : (
@@ -1106,18 +1104,18 @@ export function AdminPage() {
                   <div
                     key={ticket.id}
                     data-testid={`admin-ticket-${ticket.id}`}
-                    className="rounded-2xl border border-zinc-200/90 bg-zinc-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-800/50"
+                    className="space-y-3 rounded-2xl border border-line-subtle bg-surface-subtle p-4"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <TicketStatusBadge status={ticket.status} prefix="" />
-                        <span className="text-xs font-semibold text-zinc-800 dark:text-slate-100">
+                        <span className="text-xs font-semibold text-ink-primary">
                           {ticket.author.nickname}
                         </span>
-                        <span className="text-[11px] text-zinc-400">
+                        <span className="text-[11px] text-ink-muted">
                           ({ticket.author.email})
                         </span>
-                        <span className="text-[11px] text-zinc-400">
+                        <span className="text-[11px] text-ink-muted">
                           · {formatRelativeTime(ticket.createdAt)}
                         </span>
                       </div>
@@ -1126,21 +1124,21 @@ export function AdminPage() {
                         href={`/posts/${encodeURIComponent(ticket.postId)}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-accent-text hover:underline"
                       >
                         查看原帖 ({ticket.post.commentsCount} 评论)
                         <ExternalLink className="h-3 w-3" />
                       </a>
                     </div>
 
-                    <p className="rounded-xl border border-zinc-200/70 bg-white px-3.5 py-2.5 text-sm text-slate-800 whitespace-pre-wrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                    <p className="whitespace-pre-wrap rounded-xl border border-line-subtle bg-surface px-3.5 py-2.5 text-sm text-ink-primary">
                       {ticket.post.content}
                     </p>
 
                     {ticket.statusNote && (
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-ink-muted">
                         最新官方答复：
-                        <span className="text-slate-700">
+                        <span className="text-ink-secondary">
                           {ticket.statusNote}
                         </span>
                       </p>
@@ -1148,7 +1146,7 @@ export function AdminPage() {
 
                     <div className="flex flex-col gap-2.5 pt-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-zinc-600 mr-1">
+                        <span className="mr-1 text-xs font-semibold text-ink-secondary">
                           流转至状态：
                         </span>
                         {(
@@ -1169,8 +1167,8 @@ export function AdminPage() {
                             className={cn(
                               'rounded-full border px-3 py-1 text-xs font-semibold transition',
                               targetStatus === st
-                                ? 'border-blue-600 bg-blue-600 text-white'
-                                : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100',
+                                ? 'border-accent bg-accent text-accent-foreground'
+                                : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
                             )}
                           >
                             {TICKET_STATUS_META[st].label}
@@ -1189,7 +1187,7 @@ export function AdminPage() {
                             }))
                           }
                           placeholder="输入官方回复内容，将同步评论到原帖下并通知反馈者..."
-                          className="min-h-[64px] flex-1 bg-white text-xs"
+                          className="min-h-[64px] flex-1 text-xs"
                         />
                         <Button
                           type="button"
@@ -1216,26 +1214,26 @@ export function AdminPage() {
         </section>
 
         {/* Posts Moderation */}
-        <section className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-4 text-base font-bold">
+        <section className="rounded-2xl border border-line-subtle bg-surface p-6">
+          <h2 className="mb-4 text-base font-bold text-ink-primary">
             内容管理（最新 50 条图文）
           </h2>
           {posts.length === 0 ? (
-            <p className="py-8 text-center text-xs text-zinc-400">
+            <p className="py-8 text-center text-xs text-ink-muted">
               暂无社区图文
             </p>
           ) : (
-            <div className="divide-y divide-zinc-100 dark:divide-slate-800">
+            <div className="divide-y divide-line-subtle">
               {posts.map((post) => (
                 <div
                   key={post.id}
                   className="flex items-center justify-between gap-4 py-3.5 first:pt-0 last:pb-0"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <p className="truncate text-sm font-semibold text-ink-primary">
                       {post.contentPreview || post.content}
                     </p>
-                    <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
+                    <p className="mt-0.5 truncate text-xs text-ink-muted">
                       {post.author.nickname} ({post.author.email}) ·{' '}
                       {formatRelativeTime(post.createdAt)} · 点赞{' '}
                       {post.likesCount} · 评论 {post.commentsCount}
@@ -1250,7 +1248,7 @@ export function AdminPage() {
                       setDeleteError(null);
                       setDeleteTarget(post);
                     }}
-                    className="shrink-0 text-red-500 hover:bg-red-50 hover:text-red-600 dark:text-red-400 dark:hover:bg-red-950/60"
+                    className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
                   >
                     {deletingId === post.id ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1285,16 +1283,16 @@ export function AdminPage() {
         testId="admin-delete-post-confirm-dialog"
       >
         {deleteTarget && (
-          <div className="rounded-2xl border border-slate-200/80 bg-slate-50/90 p-3.5 text-xs dark:border-slate-700/80 dark:bg-slate-800/70">
-            <div className="flex items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
-              <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+          <div className="rounded-2xl border border-line-subtle bg-surface-subtle p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2 text-ink-muted">
+              <span className="truncate font-semibold text-ink-primary">
                 作者：{deleteTarget.author.nickname}
               </span>
               <span className="shrink-0">
                 {deleteTarget.commentsCount} 条评论
               </span>
             </div>
-            <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
+            <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-ink-secondary">
               {deleteTarget.contentPreview || deleteTarget.content}
             </p>
           </div>

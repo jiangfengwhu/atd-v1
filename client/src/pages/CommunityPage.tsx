@@ -119,9 +119,9 @@ function ViewFallback() {
   return (
     <div
       aria-busy="true"
-      className="flex items-center justify-center rounded-2xl border border-slate-200/70 bg-white/80 py-16 shadow-card dark:border-slate-800 dark:bg-slate-900/80"
+      className="flex items-center justify-center rounded-2xl border border-line-subtle bg-surface/80 py-16 shadow-card"
     >
-      <div className="h-5 w-5 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700 dark:border-slate-700 dark:border-t-slate-200" />
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-ink-primary" />
     </div>
   );
 }
@@ -984,7 +984,7 @@ export function CommunityPage() {
   ]);
 
   return (
-    <div className="min-h-screen md:h-screen md:overflow-hidden bg-[#F8FAFC] text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
+    <div className="min-h-screen md:h-screen md:overflow-hidden bg-canvas text-ink-primary">
       {/* Three-Column Independent Scroll Shell */}
       <div className="mx-auto flex min-h-screen md:h-full w-full max-w-[1320px] flex-col md:flex-row md:gap-5 md:px-6 lg:gap-7 lg:px-8">
         {/* Desktop Left Sidebar — Zero /admin links */}
@@ -1002,10 +1002,10 @@ export function CommunityPage() {
                 }
                 className="flex min-w-0 items-center gap-2.5 px-1 text-left transition-opacity hover:opacity-85"
               >
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-white shadow-sm dark:bg-blue-600">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground shadow-sm">
                   <Terminal className="h-4 w-4" />
                 </span>
-                <span className="truncate text-base font-extrabold tracking-tight text-slate-900 dark:text-slate-100">
+                <span className="truncate text-base font-extrabold tracking-tight text-ink-primary">
                   {siteName}
                 </span>
               </a>
@@ -1020,10 +1020,10 @@ export function CommunityPage() {
                 title={
                   resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
                 }
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200/80 bg-white text-slate-600 shadow-card transition hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-secondary shadow-card transition hover:border-line-strong hover:text-ink-primary"
               >
                 {resolvedTheme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-amber-400" />
+                  <Sun className="h-4 w-4 text-warning" />
                 ) : (
                   <Moon className="h-4 w-4" />
                 )}
@@ -1039,14 +1039,14 @@ export function CommunityPage() {
                 className={cn(
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'feed'
-                    ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
+                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
+                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
                 )}
               >
                 <Compass
                   className={cn(
                     'h-5 w-5',
-                    activeNav === 'feed' && 'text-blue-600 dark:text-blue-400',
+                    activeNav === 'feed' && 'text-accent-text',
                   )}
                 />
                 <span>动态</span>
@@ -1059,15 +1059,14 @@ export function CommunityPage() {
                 className={cn(
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'bookmarks'
-                    ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
+                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
+                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
                 )}
               >
                 <Bookmark
                   className={cn(
                     'h-5 w-5',
-                    activeNav === 'bookmarks' &&
-                      'text-blue-600 dark:text-blue-400',
+                    activeNav === 'bookmarks' && 'text-accent-text',
                   )}
                 />
                 <span>收藏</span>
@@ -1082,22 +1081,21 @@ export function CommunityPage() {
                 className={cn(
                   'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'notifications'
-                    ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
+                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
+                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
                 )}
               >
                 <span className="flex items-center gap-3.5">
                   <Bell
                     className={cn(
                       'h-5 w-5',
-                      activeNav === 'notifications' &&
-                        'text-blue-600 dark:text-blue-400',
+                      activeNav === 'notifications' && 'text-accent-text',
                     )}
                   />
                   <span>通知</span>
                 </span>
                 {notificationsUnread > 0 && (
-                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-bold text-white">
+                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold text-white">
                     {notificationsUnread > 99 ? '99+' : notificationsUnread}
                   </span>
                 )}
@@ -1110,22 +1108,21 @@ export function CommunityPage() {
                 className={cn(
                   'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'messages'
-                    ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
+                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
+                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
                 )}
               >
                 <span className="flex items-center gap-3.5">
                   <MessageSquare
                     className={cn(
                       'h-5 w-5',
-                      activeNav === 'messages' &&
-                        'text-blue-600 dark:text-blue-400',
+                      activeNav === 'messages' && 'text-accent-text',
                     )}
                   />
                   <span>私信</span>
                 </span>
                 {messagesUnread > 0 && (
-                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[11px] font-bold text-white">
+                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold text-white">
                     {messagesUnread > 99 ? '99+' : messagesUnread}
                   </span>
                 )}
@@ -1138,15 +1135,14 @@ export function CommunityPage() {
                 className={cn(
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'profile'
-                    ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
+                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
+                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
                 )}
               >
                 <UserIcon
                   className={cn(
                     'h-5 w-5',
-                    activeNav === 'profile' &&
-                      'text-blue-600 dark:text-blue-400',
+                    activeNav === 'profile' && 'text-accent-text',
                   )}
                 />
                 <span>主页</span>
@@ -1173,11 +1169,11 @@ export function CommunityPage() {
                   <div
                     role="menu"
                     aria-label="个人资料选项"
-                    className="absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+                    className="absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-line-subtle bg-surface-elevated p-1.5 shadow-xl"
                   >
                     {accounts.length > 0 && (
                       <div className="mb-1">
-                        <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                        <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
                           切换账号 ({accounts.length}/5)
                         </p>
                         <div className="max-h-44 space-y-0.5 overflow-y-auto">
@@ -1191,8 +1187,8 @@ export function CommunityPage() {
                               className={cn(
                                 'flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition',
                                 acc.isActive
-                                  ? 'bg-blue-50 text-slate-900 dark:bg-blue-950/60 dark:text-slate-100'
-                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800',
+                                  ? 'bg-accent-soft text-ink-primary'
+                                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
                               )}
                             >
                               <AvatarBadge
@@ -1202,20 +1198,20 @@ export function CommunityPage() {
                                 size="sm"
                               />
                               <div className="min-w-0 flex-1">
-                                <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
+                                <p className="truncate text-xs font-semibold text-ink-primary">
                                   {acc.nickname}
                                 </p>
-                                <p className="truncate text-[10px] text-slate-400 dark:text-slate-500">
+                                <p className="truncate text-[10px] text-ink-muted">
                                   {acc.email}
                                 </p>
                               </div>
                               {acc.isActive && (
-                                <Check className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                                <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                               )}
                             </button>
                           ))}
                         </div>
-                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                        <div className="my-1 border-t border-line-subtle" />
                       </div>
                     )}
 
@@ -1227,18 +1223,18 @@ export function CommunityPage() {
                         setAuthMode('add');
                         setAuthOpen(true);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
                     >
-                      <UserPlus className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                      <UserPlus className="h-3.5 w-3.5 text-ink-secondary" />
                       添加其他账号
                     </button>
                     <button
                       type="button"
                       role="menuitem"
                       onClick={goMyProfile}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
                     >
-                      <UserIcon className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                      <UserIcon className="h-3.5 w-3.5 text-ink-secondary" />
                       查看主页
                     </button>
                     <button
@@ -1248,19 +1244,19 @@ export function CommunityPage() {
                         setAccountMenuOpen(false);
                         setProfileOpen(true);
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-slate-700 transition hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
                     >
-                      <Settings className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                      <Settings className="h-3.5 w-3.5 text-ink-secondary" />
                       编辑资料
                     </button>
-                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <div className="my-1 border-t border-line-subtle" />
                     {accounts.length > 1 ? (
                       <>
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => handleLogout({})}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-danger-fg transition hover:bg-danger-bg"
                         >
                           <LogOut className="h-3.5 w-3.5" />
                           退出当前账号
@@ -1269,7 +1265,7 @@ export function CommunityPage() {
                           type="button"
                           role="menuitem"
                           onClick={() => handleLogout({ all: true })}
-                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-danger-fg transition hover:bg-danger-bg"
                         >
                           <LogOut className="h-3.5 w-3.5" />
                           退出全部账号
@@ -1280,7 +1276,7 @@ export function CommunityPage() {
                         type="button"
                         role="menuitem"
                         onClick={() => handleLogout({})}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-red-600 transition hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/50"
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-danger-fg transition hover:bg-danger-bg"
                       >
                         <LogOut className="h-3.5 w-3.5" />
                         退出登录
@@ -1295,7 +1291,7 @@ export function CommunityPage() {
                   aria-expanded={accountMenuOpen}
                   aria-label={`个人资料 ${user.nickname}`}
                   onClick={() => setAccountMenuOpen((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-2 rounded-full border border-slate-200/80 bg-white px-3 py-2 text-left shadow-card transition hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-slate-700"
+                  className="flex w-full items-center justify-between gap-2 rounded-full border border-line-subtle bg-surface px-3 py-2 text-left shadow-card transition hover:border-line-strong"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <AvatarBadge
@@ -1305,10 +1301,10 @@ export function CommunityPage() {
                       size="md"
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                      <p className="truncate text-xs font-bold text-ink-primary">
                         {user.nickname}
                       </p>
-                      <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                      <p className="text-[11px] text-ink-muted">
                         {accounts.length > 1
                           ? `个人资料 · ${accounts.length}账号`
                           : '个人资料'}
@@ -1317,7 +1313,7 @@ export function CommunityPage() {
                   </div>
                   <ChevronUp
                     className={cn(
-                      'h-4 w-4 shrink-0 text-slate-400 transition-transform',
+                      'h-4 w-4 shrink-0 text-ink-muted transition-transform',
                       accountMenuOpen && 'rotate-180',
                     )}
                   />
@@ -1331,7 +1327,7 @@ export function CommunityPage() {
                   setAuthMode('login');
                   setAuthOpen(true);
                 }}
-                className="w-full h-10 rounded-full justify-center bg-white shadow-card dark:bg-slate-900"
+                className="w-full h-10 rounded-full justify-center bg-surface shadow-card"
               >
                 <LogIn className="h-4 w-4" />
                 登录 / 注册
@@ -1345,7 +1341,7 @@ export function CommunityPage() {
           {/* Mobile Top Bar */}
           <header
             data-testid="mobile-top-bar"
-            className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-slate-900/95"
+            className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-line-subtle bg-surface/95 px-4 backdrop-blur-xl md:hidden"
           >
             <a
               href="/"
@@ -1354,10 +1350,10 @@ export function CommunityPage() {
               }
               className="flex items-center gap-2 text-left"
             >
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-blue-600">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-accent text-accent-foreground">
                 <Terminal className="h-4 w-4" />
               </span>
-              <span className="text-sm font-extrabold text-slate-900 truncate max-w-[120px] dark:text-slate-100">
+              <span className="text-sm font-extrabold text-ink-primary truncate max-w-[120px]">
                 {siteName}
               </span>
             </a>
@@ -1370,10 +1366,10 @@ export function CommunityPage() {
                 aria-label={
                   resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
                 }
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                className="flex h-8 w-8 items-center justify-center rounded-full border border-line-subtle bg-surface-subtle text-ink-secondary"
               >
                 {resolvedTheme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-amber-400" />
+                  <Sun className="h-4 w-4 text-warning" />
                 ) : (
                   <Moon className="h-4 w-4" />
                 )}
@@ -1395,7 +1391,7 @@ export function CommunityPage() {
                   aria-expanded={mobileAccountOpen}
                   aria-label={`账号菜单 ${user.nickname}`}
                   onClick={() => setMobileAccountOpen(true)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full ring-offset-white transition active:scale-95 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 dark:ring-offset-slate-900"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-full ring-offset-surface transition active:scale-95 focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
                 >
                   <AvatarBadge
                     nickname={user.nickname}
@@ -1443,12 +1439,12 @@ export function CommunityPage() {
                   {/* Sticky Full-Width X.com Style Tab Bar */}
                   <div
                     data-testid="feed-sort-bar"
-                    className="sticky top-14 z-20 w-full bg-[#F8FAFC]/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5 dark:bg-[#0B1120]/95"
+                    className="sticky top-14 z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
                   >
                     <div
                       role="tablist"
                       aria-label="动态流排序"
-                      className="grid w-full grid-cols-3 rounded-2xl border border-slate-200/80 bg-white p-1 shadow-card dark:border-slate-800 dark:bg-slate-900"
+                      className="grid w-full grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
                     >
                       <button
                         type="button"
@@ -1458,8 +1454,8 @@ export function CommunityPage() {
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'latest'
-                            ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                            ? 'bg-accent text-accent-foreground shadow-sm'
+                            : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
                         )}
                       >
                         <Clock className="h-3.5 w-3.5" />
@@ -1473,8 +1469,8 @@ export function CommunityPage() {
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'hot'
-                            ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                            ? 'bg-accent text-accent-foreground shadow-sm'
+                            : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
                         )}
                       >
                         <Flame className="h-3.5 w-3.5" />
@@ -1488,8 +1484,8 @@ export function CommunityPage() {
                         className={cn(
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'following'
-                            ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                            ? 'bg-accent text-accent-foreground shadow-sm'
+                            : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
                         )}
                       >
                         <Users className="h-3.5 w-3.5" />
@@ -1503,19 +1499,19 @@ export function CommunityPage() {
                     onSubmit={handleSearchSubmit}
                     className="relative mb-3 lg:hidden"
                   >
-                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
                     <Input
                       value={searchInput}
                       onChange={(e) => handleSearchInputChange(e.target.value)}
                       placeholder="搜索关键词、#话题或动态..."
-                      className="h-9 rounded-full border-slate-200 bg-white pl-10 pr-8 text-xs shadow-card dark:border-slate-800 dark:bg-slate-900"
+                      className="h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card"
                     />
                     {(searchInput || activeQuery) && (
                       <button
                         type="button"
                         onClick={handleClearSearch}
                         aria-label="清除搜索"
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -1547,14 +1543,14 @@ export function CommunityPage() {
 
                   {/* Active Filter Indicator */}
                   {(activeTag || activeQuery) && (
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-blue-200/80 bg-blue-50/60 px-3.5 py-2 text-xs dark:border-blue-800/70 dark:bg-blue-950/40">
-                      <div className="flex flex-wrap items-center gap-2 text-slate-700 dark:text-slate-200">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2 text-ink-primary">
                         <span className="font-semibold">当前筛选：</span>
                         {activeTag && (
                           <button
                             type="button"
                             onClick={() => selectTopicTag('')}
-                            className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-0.5 font-semibold text-white"
+                            className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 font-semibold text-accent-foreground"
                           >
                             <Hash className="h-3 w-3" />
                             {activeTag}
@@ -1565,21 +1561,21 @@ export function CommunityPage() {
                           <button
                             type="button"
                             onClick={handleClearSearch}
-                            className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2.5 py-0.5 font-semibold text-white dark:bg-slate-700"
+                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
                           >
                             <Search className="h-3 w-3" />
                             {activeQuery}
                             <X className="h-3 w-3" />
                           </button>
                         )}
-                        <span className="text-slate-500 dark:text-slate-400">
+                        <span className="text-ink-secondary">
                           共 {total} 条动态
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={resetAllFilters}
-                        className="font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300"
+                        className="font-semibold text-accent-text hover:underline"
                       >
                         清除全部
                       </button>
@@ -1588,12 +1584,12 @@ export function CommunityPage() {
 
                   {/* Feed Content */}
                   {sort === 'following' && authLoaded && !user ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
-                      <Users className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                      <Users className="h-10 w-10 text-ink-muted" />
+                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
                         登录后查看「我的关注」动态
                       </h2>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-1 text-xs text-ink-secondary">
                         关注感兴趣的开发者，在这里集中浏览他们的最新分享
                       </p>
                       <Button
@@ -1609,23 +1605,23 @@ export function CommunityPage() {
                       {[140, 180, 120, 160].map((h) => (
                         <div
                           key={h}
-                          className="overflow-hidden rounded-2xl border border-slate-200/70 bg-white p-4 shadow-card dark:border-slate-800 dark:bg-slate-900/90"
+                          className="overflow-hidden rounded-2xl border border-line-subtle bg-surface p-4 shadow-card"
                         >
                           <div className="flex items-center gap-3">
-                            <div className="h-8 w-8 animate-pulse rounded-full bg-slate-200/70 dark:bg-slate-800" />
-                            <div className="h-3.5 w-28 animate-pulse rounded bg-slate-200/70 dark:bg-slate-800" />
+                            <div className="h-8 w-8 animate-pulse rounded-full bg-surface-muted" />
+                            <div className="h-3.5 w-28 animate-pulse rounded bg-surface-muted" />
                           </div>
-                          <div className="mt-3 h-3.5 w-3/4 animate-pulse rounded bg-slate-200/70 dark:bg-slate-800" />
+                          <div className="mt-3 h-3.5 w-3/4 animate-pulse rounded bg-surface-muted" />
                           <div
-                            className="mt-3 w-full animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800/60"
+                            className="mt-3 w-full animate-pulse rounded-xl bg-surface-subtle"
                             style={{ height: `${h}px` }}
                           />
                         </div>
                       ))}
                     </div>
                   ) : error ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-red-100 bg-white py-16 px-6 text-center shadow-card dark:border-red-900/60 dark:bg-slate-900">
-                      <p className="text-sm font-medium text-red-600 dark:text-red-400">
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card">
+                      <p className="text-sm font-medium text-danger-fg">
                         {error}
                       </p>
                       <Button
@@ -1639,18 +1635,18 @@ export function CommunityPage() {
                       </Button>
                     </div>
                   ) : posts.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300/80 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
-                      <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                      <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
                         <ImageIcon className="h-6 w-6" />
                       </div>
-                      <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+                      <h2 className="mt-4 text-base font-bold text-ink-primary">
                         {sort === 'following'
                           ? '关注的作者暂未发布动态'
                           : activeQuery || activeTag
                             ? '没有找到匹配的动态'
                             : '这里还是一片空白'}
                       </h2>
-                      <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                      <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
                         {sort === 'following'
                           ? '去「最新」或「推荐关注」发现更多值得关注的创作者吧。'
                           : activeQuery || activeTag
@@ -1820,12 +1816,12 @@ export function CommunityPage() {
                       />
                     </React.Suspense>
                   ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
-                      <Bookmark className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                      <Bookmark className="h-10 w-10 text-ink-muted" />
+                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
                         登录后查看个人收藏
                       </h2>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-1 text-xs text-ink-secondary">
                         保存你喜欢的技术文章与动态，随时在收藏页集中回顾
                       </p>
                       <Button
@@ -1851,12 +1847,12 @@ export function CommunityPage() {
                       />
                     </React.Suspense>
                   ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
-                      <Bell className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                      <Bell className="h-10 w-10 text-ink-muted" />
+                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
                         登录后查看通知中心
                       </h2>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-1 text-xs text-ink-secondary">
                         实时接收好友的点赞、评论与新增关注提醒
                       </p>
                       <Button
@@ -1884,12 +1880,12 @@ export function CommunityPage() {
                       />
                     </React.Suspense>
                   ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
-                      <MessageSquare className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                      <MessageSquare className="h-10 w-10 text-ink-muted" />
+                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
                         登录后查看站内私信
                       </h2>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-1 text-xs text-ink-secondary">
                         使用邮箱验证码登录，即可与社区好友实时发送私信
                       </p>
                       <Button
@@ -1939,12 +1935,12 @@ export function CommunityPage() {
                       />
                     </React.Suspense>
                   ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
-                      <UserIcon className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                      <UserIcon className="h-10 w-10 text-ink-muted" />
+                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
                         登录后查看个人主页
                       </h2>
-                      <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      <p className="mt-1 text-xs text-ink-secondary">
                         管理个人头像、简介、关注与粉丝，以及历史互动记录
                       </p>
                       <Button
@@ -1988,7 +1984,7 @@ export function CommunityPage() {
       {/* Mobile Bottom Navigation */}
       <nav
         aria-label="移动端导航"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-slate-200/80 bg-white/95 py-2 backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-slate-900/95"
+        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 py-2 backdrop-blur-xl md:hidden"
       >
         <a
           href="/"
@@ -1996,9 +1992,7 @@ export function CommunityPage() {
           onClick={(e) => handleClientNavigation(e, () => goFeed())}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'feed'
-              ? 'text-blue-600 dark:text-blue-400'
-              : 'text-slate-500 dark:text-slate-400',
+            activeNav === 'feed' ? 'text-accent-text' : 'text-ink-secondary',
           )}
         >
           <Compass className="h-4 w-4" />
@@ -2011,8 +2005,8 @@ export function CommunityPage() {
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'bookmarks'
-              ? 'text-blue-600 dark:text-blue-400'
-              : 'text-slate-500 dark:text-slate-400',
+              ? 'text-accent-text'
+              : 'text-ink-secondary',
           )}
         >
           <Bookmark className="h-4 w-4" />
@@ -2025,14 +2019,14 @@ export function CommunityPage() {
           className={cn(
             'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'notifications'
-              ? 'text-blue-600 dark:text-blue-400'
-              : 'text-slate-500 dark:text-slate-400',
+              ? 'text-accent-text'
+              : 'text-ink-secondary',
           )}
         >
           <Bell className="h-4 w-4" />
           <span>通知</span>
           {notificationsUnread > 0 && (
-            <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-red-500" />
+            <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
           )}
         </a>
         <a
@@ -2042,14 +2036,14 @@ export function CommunityPage() {
           className={cn(
             'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
             activeNav === 'messages'
-              ? 'text-blue-600 dark:text-blue-400'
-              : 'text-slate-500 dark:text-slate-400',
+              ? 'text-accent-text'
+              : 'text-ink-secondary',
           )}
         >
           <MessageSquare className="h-4 w-4" />
           <span>私信</span>
           {messagesUnread > 0 && (
-            <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-red-500" />
+            <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
           )}
         </a>
         <a
@@ -2058,9 +2052,7 @@ export function CommunityPage() {
           onClick={(e) => handleClientNavigation(e, goMyProfile)}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'profile'
-              ? 'text-blue-600 dark:text-blue-400'
-              : 'text-slate-500 dark:text-slate-400',
+            activeNav === 'profile' ? 'text-accent-text' : 'text-ink-secondary',
           )}
         >
           <UserIcon className="h-4 w-4" />
@@ -2194,7 +2186,7 @@ export function CommunityPage() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg dark:bg-slate-800 dark:text-slate-100 dark:ring-1 dark:ring-slate-700 md:bottom-6"
+          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-line-strong bg-surface-elevated px-4 py-2 text-xs font-semibold text-ink-primary shadow-lg md:bottom-6"
         >
           {toastMessage}
         </div>

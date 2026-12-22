@@ -102,7 +102,7 @@ export const HashtagText = React.memo(function HashtagText({
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
-              className="relative z-[1] inline break-all font-medium text-blue-600 underline decoration-blue-300 underline-offset-2 hover:text-blue-700 hover:decoration-blue-500 dark:text-blue-400 dark:decoration-blue-500/50 dark:hover:text-blue-300 dark:hover:decoration-blue-400"
+              className="relative z-[1] inline break-all font-medium text-accent-text underline decoration-accent/40 underline-offset-2 hover:underline hover:decoration-accent"
             >
               {node.value}
             </a>
@@ -119,7 +119,7 @@ export const HashtagText = React.memo(function HashtagText({
                 if (!onSelectTag) return;
                 handleClientNavigation(e, () => onSelectTag(node.value, e));
               }}
-              className="relative z-[1] inline font-medium text-blue-600 hover:text-blue-700 hover:underline focus:outline-none dark:text-blue-400 dark:hover:text-blue-300"
+              className="relative z-[1] inline font-medium text-accent-text hover:underline focus:outline-none"
             >
               {node.raw}
             </a>
@@ -162,8 +162,8 @@ export const HashtagText = React.memo(function HashtagText({
                 }}
                 className={
                   node.mention.isOfficial
-                    ? 'relative z-[1] inline-flex items-center justify-center gap-1 align-middle font-semibold text-indigo-600 transition-colors hover:text-indigo-700 hover:underline focus:outline-none dark:text-indigo-400 dark:hover:text-indigo-300'
-                    : 'relative z-[1] inline-flex items-center justify-center align-middle font-semibold text-blue-600 transition-colors hover:text-blue-700 hover:underline focus:outline-none dark:text-sky-400 dark:hover:text-sky-300'
+                    ? 'relative z-[1] inline-flex items-center justify-center gap-1 align-middle font-semibold text-mention-fg transition-colors hover:underline focus:outline-none'
+                    : 'relative z-[1] inline-flex items-center justify-center align-middle font-semibold text-accent-text transition-colors hover:underline focus:outline-none'
                 }
               >
                 <span>{node.raw}</span>

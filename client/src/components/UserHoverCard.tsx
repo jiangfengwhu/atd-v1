@@ -198,7 +198,7 @@ export function UserHoverCard({
               left: `${coords.left}px`,
               zIndex: 80,
             }}
-            className="w-72 rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xl ring-1 ring-slate-900/5 animate-in fade-in-0 zoom-in-95 duration-150 dark:border-slate-700 dark:bg-slate-900 dark:ring-white/10"
+            className="w-72 rounded-2xl border border-line-strong bg-surface p-4 shadow-xl ring-1 ring-line-subtle animate-in fade-in-0 zoom-in-95 duration-150"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2.5">
@@ -210,14 +210,14 @@ export function UserHoverCard({
                 />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                    <span className="truncate text-sm font-bold text-ink-primary">
                       {displayNickname}
                     </span>
                     {displayIsOfficial && (
                       <OfficialBadge label={displayBadge} />
                     )}
                   </div>
-                  <p className="truncate text-[11px] text-slate-400 dark:text-slate-500">
+                  <p className="truncate text-[11px] text-ink-muted">
                     @{displayHandle || displayNickname}
                   </p>
                 </div>
@@ -231,7 +231,7 @@ export function UserHoverCard({
                     setOpen(false);
                     onOpenProfile(userId);
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-strong bg-surface-subtle px-2.5 py-1 text-[11px] font-semibold text-ink-secondary transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent-text"
                 >
                   <span>主页</span>
                   <ExternalLink className="h-2.5 w-2.5" />
@@ -239,39 +239,39 @@ export function UserHoverCard({
               )}
             </div>
 
-            <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-ink-secondary">
               {displayBio || '这个人很低调，还没有填写个人简介 ✨'}
             </p>
 
-            <div className="mt-3 flex items-center gap-4 border-t border-slate-100 pt-2.5 text-xs dark:border-slate-800">
+            <div className="mt-3 flex items-center gap-4 border-t border-line-subtle pt-2.5 text-xs">
               {loading && !profile ? (
-                <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
-                  <Loader2 className="h-3 w-3 animate-spin text-blue-500" />
+                <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
+                  <Loader2 className="h-3 w-3 animate-spin text-accent-text" />
                   加载资料中...
                 </span>
               ) : error && !profile ? (
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-ink-muted">
                   暂无法获取统计数据
                 </span>
               ) : profile ? (
                 <>
                   <div className="flex items-baseline gap-1">
-                    <span className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                    <span className="font-bold tabular-nums text-ink-primary">
                       {profile.postsCount}
                     </span>
-                    <span className="text-[11px] text-slate-400">发帖</span>
+                    <span className="text-[11px] text-ink-muted">发帖</span>
                   </div>
                   <div className="flex items-baseline gap-1">
-                    <span className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                    <span className="font-bold tabular-nums text-ink-primary">
                       {profile.followingCount}
                     </span>
-                    <span className="text-[11px] text-slate-400">关注</span>
+                    <span className="text-[11px] text-ink-muted">关注</span>
                   </div>
                   <div className="flex items-baseline gap-1">
-                    <span className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
+                    <span className="font-bold tabular-nums text-ink-primary">
                       {profile.followersCount}
                     </span>
-                    <span className="text-[11px] text-slate-400">粉丝</span>
+                    <span className="text-[11px] text-ink-muted">粉丝</span>
                   </div>
                 </>
               ) : null}

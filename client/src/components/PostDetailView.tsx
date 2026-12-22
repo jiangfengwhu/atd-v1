@@ -534,7 +534,7 @@ export function PostDetailView({
   return (
     <div data-testid="post-detail-view" className="pt-3 pb-6 md:pt-5 space-y-4">
       {/* Top Back Button + Semantic Breadcrumb */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white px-3.5 py-2.5 shadow-card dark:border-slate-800 dark:bg-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line-subtle bg-surface px-3.5 py-2.5 shadow-card">
         <div className="flex min-w-0 items-center gap-2.5">
           <Button
             type="button"
@@ -542,7 +542,7 @@ export function PostDetailView({
             size="sm"
             onClick={onBack}
             aria-label="返回"
-            className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs font-semibold text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>返回</span>
@@ -550,19 +550,19 @@ export function PostDetailView({
 
           <span
             aria-hidden="true"
-            className="h-4 w-px shrink-0 bg-slate-200 dark:bg-slate-700"
+            className="h-4 w-px shrink-0 bg-line-strong"
           />
 
           <nav
             aria-label="面包屑"
-            className="flex min-w-0 items-center gap-1 text-xs text-slate-500 dark:text-slate-400"
+            className="flex min-w-0 items-center gap-1 text-xs text-ink-secondary"
           >
             <ol className="flex min-w-0 items-center gap-1">
               <li className="shrink-0">
                 <a
                   href="/"
                   onClick={handleHomeLinkClick}
-                  className="inline-flex items-center gap-1 font-medium text-slate-600 transition-colors hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400"
+                  className="inline-flex items-center gap-1 font-medium text-ink-secondary transition-colors hover:text-accent-text"
                 >
                   <Home className="h-3.5 w-3.5" />
                   <span>首页</span>
@@ -570,32 +570,26 @@ export function PostDetailView({
               </li>
               {primaryTag && (
                 <>
-                  <li
-                    aria-hidden="true"
-                    className="shrink-0 text-slate-300 dark:text-slate-600"
-                  >
+                  <li aria-hidden="true" className="shrink-0 text-ink-muted">
                     <ChevronRight className="h-3.5 w-3.5" />
                   </li>
                   <li className="min-w-0 truncate max-w-[140px] sm:max-w-[200px]">
                     <a
                       href={buildTopicHref(primaryTag)}
                       onClick={(e) => handleTagLinkClick(primaryTag, e)}
-                      className="font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                      className="font-medium text-accent-text transition-colors hover:underline"
                     >
                       #{primaryTag}
                     </a>
                   </li>
                 </>
               )}
-              <li
-                aria-hidden="true"
-                className="shrink-0 text-slate-300 dark:text-slate-600"
-              >
+              <li aria-hidden="true" className="shrink-0 text-ink-muted">
                 <ChevronRight className="h-3.5 w-3.5" />
               </li>
               <li
                 aria-current="page"
-                className="truncate font-semibold text-slate-800 dark:text-slate-100"
+                className="truncate font-semibold text-ink-primary"
               >
                 动态详情
               </li>
@@ -605,18 +599,16 @@ export function PostDetailView({
       </div>
 
       {loading ? (
-        <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-10 shadow-card dark:border-slate-800 dark:bg-slate-900">
-          <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            正在加载动态详情...
-          </p>
+        <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-2xl border border-line-subtle bg-surface p-10 shadow-card">
+          <Loader2 className="h-6 w-6 animate-spin text-accent" />
+          <p className="text-xs text-ink-secondary">正在加载动态详情...</p>
         </div>
       ) : post ? (
         <>
           {/* Main Semantic Article */}
-          <article className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-card dark:border-slate-800 dark:bg-slate-900">
+          <article className="overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card">
             {/* Author Header */}
-            <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+            <header className="flex items-center justify-between gap-3 border-b border-line-subtle px-5 py-4">
               <div className="flex min-w-0 items-center gap-3">
                 <a
                   href={buildUserHref(post.author.id)}
@@ -636,7 +628,7 @@ export function PostDetailView({
                     <a
                       href={buildUserHref(post.author.id)}
                       onClick={(e) => handleAuthorLinkClick(post.author.id, e)}
-                      className="truncate text-sm font-bold text-slate-900 transition-colors hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                      className="truncate text-sm font-bold text-ink-primary transition-colors hover:text-accent-text"
                     >
                       {post.author.nickname}
                     </a>
@@ -646,7 +638,7 @@ export function PostDetailView({
                   </div>
                   <time
                     dateTime={post.createdAt}
-                    className="block text-xs text-slate-400 dark:text-slate-500"
+                    className="block text-xs text-ink-muted"
                   >
                     {formatRelativeTime(post.createdAt)}
                   </time>
@@ -663,7 +655,7 @@ export function PostDetailView({
                     setConfirmDeleteOpen(true);
                   }}
                   disabled={deleting}
-                  className="shrink-0 text-red-500 hover:bg-red-50 hover:text-red-600 dark:text-red-400 dark:hover:bg-red-950/60"
+                  className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   删除
@@ -674,20 +666,20 @@ export function PostDetailView({
             {/* Article Body */}
             <div className="px-5 py-5 space-y-4">
               {post.feedbackTicket && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2.5 dark:border-slate-700/80 dark:bg-slate-800/70">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5">
                   <TicketStatusBadge status={post.feedbackTicket.status} />
-                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  <span className="text-[11px] text-ink-muted">
                     工单编号 {post.feedbackTicket.id.slice(0, 12)}
                   </span>
                 </div>
               )}
 
-              <h1 className="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-slate-900 dark:text-slate-50 break-words">
+              <h1 className="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-ink-primary break-words">
                 {headingTitle}
               </h1>
 
               {post.content.trim().length > 0 && (
-                <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-slate-800 dark:text-slate-200 break-words">
+                <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-ink-primary break-words">
                   <HashtagText
                     content={post.content}
                     mentions={post.mentions}
@@ -700,7 +692,7 @@ export function PostDetailView({
               )}
 
               {post.imageUrl ? (
-                <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-950/95 dark:border-slate-800">
+                <div className="overflow-hidden rounded-2xl border border-line-subtle bg-black/95">
                   <img
                     src={post.imageUrl}
                     alt={headingTitle || '动态配图'}
@@ -718,7 +710,7 @@ export function PostDetailView({
                       key={tag}
                       href={buildTopicHref(tag)}
                       onClick={(e) => handleTagLinkClick(tag, e)}
-                      className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
+                      className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
                     >
                       <Hash className="h-3 w-3" />
                       {tag}
@@ -729,7 +721,7 @@ export function PostDetailView({
             </div>
 
             {/* Action Bar: Like, Bookmark, Share, Views */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 py-3.5 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-5 py-3.5">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
@@ -740,7 +732,7 @@ export function PostDetailView({
                   className={cn(
                     'h-8 rounded-full gap-1.5 px-3 text-xs',
                     post.likedByMe &&
-                      'border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-400 dark:hover:bg-rose-950',
+                      'border-danger-border bg-danger-bg text-danger-fg hover:bg-danger-bg/80',
                   )}
                 >
                   <Heart
@@ -754,13 +746,13 @@ export function PostDetailView({
                 <Button
                   type="button"
                   size="sm"
-                  variant={post.bookmarkedByMe ? 'default' : 'outline'}
+                  variant="outline"
                   onClick={() => handleToggleBookmark(post.id)}
                   aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
                   className={cn(
                     'h-8 rounded-full gap-1.5 px-3 text-xs',
                     post.bookmarkedByMe &&
-                      'bg-amber-500 text-white hover:bg-amber-600 dark:bg-amber-600 dark:text-white dark:hover:bg-amber-500',
+                      'border-warning-border bg-warning-bg text-warning-fg hover:bg-warning-bg/80',
                   )}
                 >
                   <Bookmark
@@ -784,7 +776,7 @@ export function PostDetailView({
                 />
               </div>
 
-              <span className="inline-flex items-center gap-1 text-xs text-slate-400 dark:text-slate-500">
+              <span className="inline-flex items-center gap-1 text-xs text-ink-muted">
                 <Eye className="h-3.5 w-3.5" />
                 <span className="tabular-nums">{post.viewsCount ?? 0}</span>
               </span>
@@ -794,22 +786,22 @@ export function PostDetailView({
           {/* Comments Section */}
           <section
             aria-label="评论区"
-            className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card space-y-4 dark:border-slate-800 dark:bg-slate-900"
+            className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card space-y-4"
           >
-            <div className="flex items-center gap-1.5 text-sm font-bold text-slate-800 dark:text-slate-100">
-              <MessageCircle className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+            <div className="flex items-center gap-1.5 text-sm font-bold text-ink-primary">
+              <MessageCircle className="h-4 w-4 text-ink-secondary" />
               <h2>评论 ({post.commentsCount})</h2>
             </div>
 
             {actionError && (
-              <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950/60 dark:text-red-400">
+              <div className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-fg">
                 {actionError}
               </div>
             )}
 
             {isAdmin && post.feedbackTicket && (
-              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200/80 bg-blue-50/50 px-3 py-2 dark:border-blue-800/70 dark:bg-blue-950/40">
-                <span className="text-xs font-semibold text-blue-700 dark:text-blue-300">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-info-border bg-info-bg px-3 py-2">
+                <span className="text-xs font-semibold text-info-fg">
                   管理员工单联动：
                 </span>
                 <select
@@ -821,7 +813,7 @@ export function PostDetailView({
                       e.target.value as '' | FeedbackTicketStatus,
                     )
                   }
-                  className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                  className="rounded-lg border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none"
                 >
                   <option value="">仅回复（不变更状态）</option>
                   {(
@@ -863,7 +855,7 @@ export function PostDetailView({
             </form>
 
             {comments.length === 0 ? (
-              <p className="py-8 text-center text-xs text-slate-400 dark:text-slate-500">
+              <p className="py-8 text-center text-xs text-ink-muted">
                 还没有评论，来做第一个留言的人吧
               </p>
             ) : (
@@ -874,7 +866,7 @@ export function PostDetailView({
                   return (
                     <li
                       key={cm.id}
-                      className="rounded-2xl bg-slate-50/90 p-3.5 text-sm space-y-2 dark:bg-slate-800/60"
+                      className="rounded-2xl bg-surface-subtle p-3.5 text-sm space-y-2"
                     >
                       <div className="flex gap-2.5">
                         <a
@@ -900,7 +892,7 @@ export function PostDetailView({
                                 onClick={(e) =>
                                   handleAuthorLinkClick(cm.author.id, e)
                                 }
-                                className="truncate font-semibold text-slate-800 transition-colors hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                                className="truncate font-semibold text-ink-primary transition-colors hover:text-accent-text"
                               >
                                 {cm.author.nickname}
                               </a>
@@ -913,7 +905,7 @@ export function PostDetailView({
                             <div className="flex items-center gap-2 shrink-0">
                               <time
                                 dateTime={cm.createdAt}
-                                className="text-[11px] text-slate-400 dark:text-slate-500"
+                                className="text-[11px] text-ink-muted"
                               >
                                 {formatRelativeTime(cm.createdAt)}
                               </time>
@@ -926,7 +918,7 @@ export function PostDetailView({
                                     cm.author.id,
                                   )
                                 }
-                                className="text-xs font-medium text-slate-500 transition-colors hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+                                className="text-xs font-medium text-ink-secondary transition-colors hover:text-accent-text"
                               >
                                 回复
                               </button>
@@ -939,13 +931,13 @@ export function PostDetailView({
                                 prefix="工单状态："
                                 testId="comment-ticket-status"
                               />
-                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                              <span className="text-[11px] text-ink-muted">
                                 ({cm.ticketEvent.fromStatusLabel} →{' '}
                                 {cm.ticketEvent.toStatusLabel})
                               </span>
                             </div>
                           )}
-                          <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300 break-words">
+                          <p className="mt-1 whitespace-pre-wrap text-ink-secondary break-words">
                             <HashtagText
                               content={cm.content}
                               mentions={cm.mentions}
@@ -959,7 +951,7 @@ export function PostDetailView({
                       </div>
 
                       {replies.length > 0 && (
-                        <ul className="ml-6 sm:ml-8 space-y-2 border-l-2 border-slate-200/80 pl-3 dark:border-slate-700">
+                        <ul className="ml-6 sm:ml-8 space-y-2 border-l-2 border-line-subtle pl-3">
                           {replies.map((rp) => (
                             <li key={rp.id} className="flex gap-2 text-xs">
                               <a
@@ -985,12 +977,12 @@ export function PostDetailView({
                                       onClick={(e) =>
                                         handleAuthorLinkClick(rp.author.id, e)
                                       }
-                                      className="font-semibold text-slate-800 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                                      className="font-semibold text-ink-primary hover:text-accent-text"
                                     >
                                       {rp.author.nickname}
                                     </a>
                                     {rp.replyToUser && (
-                                      <span className="text-slate-400 dark:text-slate-500">
+                                      <span className="text-ink-muted">
                                         回复 @{rp.replyToUser.nickname}
                                       </span>
                                     )}
@@ -998,7 +990,7 @@ export function PostDetailView({
                                   <div className="flex items-center gap-2 shrink-0">
                                     <time
                                       dateTime={rp.createdAt}
-                                      className="text-[11px] text-slate-400 dark:text-slate-500"
+                                      className="text-[11px] text-ink-muted"
                                     >
                                       {formatRelativeTime(rp.createdAt)}
                                     </time>
@@ -1011,13 +1003,13 @@ export function PostDetailView({
                                           rp.author.id,
                                         )
                                       }
-                                      className="text-[11px] font-medium text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+                                      className="text-[11px] font-medium text-ink-secondary hover:text-accent-text"
                                     >
                                       回复
                                     </button>
                                   </div>
                                 </div>
-                                <p className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300 break-words">
+                                <p className="mt-0.5 whitespace-pre-wrap text-ink-secondary break-words">
                                   <HashtagText
                                     content={rp.content}
                                     mentions={rp.mentions}
@@ -1040,7 +1032,7 @@ export function PostDetailView({
                           onSubmit={handleSubmitReply}
                           className="ml-6 sm:ml-8 flex items-center gap-2 pt-1"
                         >
-                          <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                           <Input
                             value={replyText}
                             onChange={(e) => setReplyText(e.target.value)}
@@ -1083,12 +1075,12 @@ export function PostDetailView({
           {(relatedPosts.length > 0 || displayTopics.length > 0) && (
             <aside
               aria-label="相关推荐"
-              className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card space-y-5 dark:border-slate-800 dark:bg-slate-900"
+              className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card space-y-5"
             >
               {displayTopics.length > 0 && (
                 <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
-                    <Hash className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-ink-primary">
+                    <Hash className="h-3.5 w-3.5 text-accent-text" />
                     <h2>相关话题</h2>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1097,7 +1089,7 @@ export function PostDetailView({
                         key={tag}
                         href={buildTopicHref(tag)}
                         onClick={(e) => handleTagLinkClick(tag, e)}
-                        className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-blue-600 transition-colors hover:border-blue-200 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
+                        className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-accent-text transition-colors hover:border-info-border hover:bg-accent-soft"
                       >
                         <Hash className="h-3 w-3" />
                         <span>{tag}</span>
@@ -1109,11 +1101,11 @@ export function PostDetailView({
 
               {relatedPosts.length > 0 && (
                 <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
-                    <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-ink-primary">
+                    <Sparkles className="h-3.5 w-3.5 text-warning" />
                     <h2>{relatedLabel}</h2>
                   </div>
-                  <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <ul className="divide-y divide-line-subtle">
                     {relatedPosts.map((item) => {
                       const itemTitle = getPostSummaryTitle(item);
                       return (
@@ -1124,12 +1116,12 @@ export function PostDetailView({
                           <a
                             href={buildPostHref(item.id)}
                             onClick={(e) => handleRelatedPostClick(item.id, e)}
-                            className="group block rounded-xl px-2 py-1.5 -mx-2 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                            className="group block rounded-xl px-2 py-1.5 -mx-2 transition-colors hover:bg-surface-subtle"
                           >
-                            <p className="line-clamp-2 text-sm font-semibold text-slate-800 transition-colors group-hover:text-blue-600 dark:text-slate-100 dark:group-hover:text-blue-400">
+                            <p className="line-clamp-2 text-sm font-semibold text-ink-primary transition-colors group-hover:text-accent-text">
                               {itemTitle}
                             </p>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
                               <span>{item.author.nickname}</span>
                               <span>·</span>
                               <time dateTime={item.createdAt}>
@@ -1154,18 +1146,16 @@ export function PostDetailView({
         /* Standalone 404 / Error State */
         <div
           data-testid="post-detail-error"
-          className="flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 bg-white px-6 py-16 text-center shadow-card space-y-4 dark:border-slate-800 dark:bg-slate-900"
+          className="flex flex-col items-center justify-center rounded-2xl border border-line-subtle bg-surface px-6 py-16 text-center shadow-card space-y-4"
         >
-          <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            无法访问该动态
-          </h1>
-          <p className="max-w-sm text-sm text-slate-500 dark:text-slate-400">
+          <h1 className="text-lg font-bold text-ink-primary">无法访问该动态</h1>
+          <p className="max-w-sm text-sm text-ink-secondary">
             {error || '该动态不存在或已被删除'}
           </p>
           <a
             href="/"
             onClick={handleHomeLinkClick}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-slate-900 px-5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover"
           >
             <Home className="h-3.5 w-3.5" />
             返回社区首页

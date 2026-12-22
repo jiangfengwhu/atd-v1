@@ -37,7 +37,7 @@ export function AvatarBadge({
     return (
       <span
         className={cn(
-          'inline-flex shrink-0 overflow-hidden rounded-full bg-zinc-100 shadow-sm ring-1 ring-black/5',
+          'inline-flex shrink-0 overflow-hidden rounded-full bg-surface-muted shadow-sm ring-1 ring-line-subtle',
           sizeClass,
           className,
         )}

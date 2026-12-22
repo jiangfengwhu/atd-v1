@@ -15,9 +15,9 @@ function RouteFallback() {
   return (
     <div
       aria-busy="true"
-      className="flex min-h-screen items-center justify-center bg-[#F8FAFC] dark:bg-[#0B1120]"
+      className="flex min-h-screen items-center justify-center bg-canvas"
     >
-      <div className="h-6 w-6 animate-spin rounded-full border-2 border-slate-300 border-t-slate-700 dark:border-slate-700 dark:border-t-slate-200" />
+      <div className="h-6 w-6 animate-spin rounded-full border-2 border-line-strong border-t-ink-primary" />
     </div>
   );
 }

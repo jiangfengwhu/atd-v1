@@ -12,11 +12,11 @@ export const DialogContent = React.forwardRef<
   }
 >(({ className, children, hideClose, ...props }, ref) => (
   <DialogPrimitive.Portal>
-    <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-zinc-950/45 backdrop-blur-sm transition-opacity data-[state=open]:animate-in data-[state=closed]:animate-out dark:bg-black/70" />
+    <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm transition-opacity data-[state=open]:animate-in data-[state=closed]:animate-out dark:bg-black/70" />
     <DialogPrimitive.Content
       ref={ref}
       className={cn(
-        'fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-zinc-200/80 bg-white p-6 shadow-2xl outline-none max-h-[90vh] overflow-y-auto dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100',
+        'fixed left-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-line-subtle bg-surface p-6 text-ink-primary shadow-2xl outline-none max-h-[90vh] overflow-y-auto',
         className,
       )}
       {...props}
@@ -25,7 +25,7 @@ export const DialogContent = React.forwardRef<
       {!hideClose && (
         <DialogPrimitive.Close
           aria-label="关闭弹窗"
-          className="absolute right-4 top-4 rounded-full p-2 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          className="absolute right-4 top-4 rounded-full p-2 text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary focus:outline-none focus:ring-2 focus:ring-accent"
         >
           <X className="h-4 w-4" />
         </DialogPrimitive.Close>
@@ -54,7 +54,7 @@ export const DialogTitle = React.forwardRef<
   <DialogPrimitive.Title
     ref={ref}
     className={cn(
-      'text-lg font-bold tracking-tight text-zinc-900 dark:text-slate-100',
+      'text-lg font-bold tracking-tight text-ink-primary',
       className,
     )}
     {...props}
@@ -68,7 +68,7 @@ export const DialogDescription = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Description
     ref={ref}
-    className={cn('text-sm text-zinc-500 dark:text-slate-400', className)}
+    className={cn('text-sm text-ink-muted', className)}
     {...props}
   />
 ));

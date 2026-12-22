@@ -416,10 +416,10 @@ export function MessagesView({
         )}
       >
         <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-slate-100">
+          <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
             站内私信
           </h1>
-          <p className="text-xs text-zinc-500 dark:text-slate-400">
+          <p className="text-xs text-ink-secondary">
             与社区创作者一对一交流灵感与故事
           </p>
         </div>
@@ -437,7 +437,7 @@ export function MessagesView({
 
       <div
         className={cn(
-          'grid grid-cols-1 overflow-hidden rounded-2xl border border-zinc-200/80 bg-white shadow-card md:min-h-[540px] md:grid-cols-12 md:rounded-3xl dark:border-slate-800 dark:bg-slate-900',
+          'grid grid-cols-1 overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card md:min-h-[540px] md:grid-cols-12 md:rounded-3xl',
           hasActivePeer
             ? 'h-[calc(100dvh-8.75rem)] md:h-auto'
             : 'min-h-[420px]',
@@ -447,34 +447,34 @@ export function MessagesView({
         <div
           data-testid="messages-conversation-list"
           className={cn(
-            'border-b border-zinc-100 md:col-span-4 md:block md:border-b-0 md:border-r dark:border-slate-800',
+            'border-b border-line-subtle md:col-span-4 md:block md:border-b-0 md:border-r',
             hasActivePeer && 'hidden',
           )}
         >
-          <div className="border-b border-zinc-100 px-4 py-3 text-xs font-semibold text-zinc-500 dark:border-slate-800 dark:text-slate-400">
+          <div className="border-b border-line-subtle px-4 py-3 text-xs font-semibold text-ink-secondary">
             会话列表 ({displayConversations.length})
           </div>
 
           {loadingList ? (
             <div className="flex h-60 items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
+              <Loader2 className="h-5 w-5 animate-spin text-accent" />
             </div>
           ) : listError ? (
-            <div className="p-6 text-center text-xs text-red-600 dark:text-red-400">
+            <div className="p-6 text-center text-xs text-danger-fg">
               {listError}
             </div>
           ) : displayConversations.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
-              <MessageSquare className="h-8 w-8 text-zinc-300 dark:text-slate-600" />
-              <p className="mt-3 text-sm font-medium text-zinc-600 dark:text-slate-300">
+              <MessageSquare className="h-8 w-8 text-ink-muted" />
+              <p className="mt-3 text-sm font-medium text-ink-secondary">
                 还没有私信会话
               </p>
-              <p className="mt-1 text-xs text-zinc-400 dark:text-slate-500">
+              <p className="mt-1 text-xs text-ink-muted">
                 去动态流点击感兴趣的用户头像进入主页，即可发起私信
               </p>
             </div>
           ) : (
-            <ul className="max-h-[calc(100dvh-14.5rem)] divide-y divide-zinc-100 overflow-y-auto md:max-h-[490px] dark:divide-slate-800">
+            <ul className="max-h-[calc(100dvh-14.5rem)] divide-y divide-line-subtle overflow-y-auto md:max-h-[490px]">
               {displayConversations.map((conv) => {
                 const selected = conv.peer.id === activePeerId;
                 return (
@@ -484,9 +484,7 @@ export function MessagesView({
                       onClick={() => setActivePeerId(conv.peer.id)}
                       className={cn(
                         'flex w-full items-center gap-3 px-4 py-3.5 text-left transition',
-                        selected
-                          ? 'bg-blue-50/70 dark:bg-blue-950/50'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/70',
+                        selected ? 'bg-accent-soft' : 'hover:bg-surface-subtle',
                       )}
                     >
                       <AvatarBadge
@@ -497,19 +495,19 @@ export function MessagesView({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-sm font-semibold text-zinc-900 dark:text-slate-100">
+                          <span className="truncate text-sm font-semibold text-ink-primary">
                             {conv.peer.nickname}
                           </span>
-                          <span className="shrink-0 text-[10px] text-zinc-400 dark:text-slate-500">
+                          <span className="shrink-0 text-[10px] text-ink-muted">
                             {formatRelativeTime(conv.lastMessage.createdAt)}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center justify-between gap-2">
-                          <p className="truncate text-xs text-zinc-500 dark:text-slate-400">
+                          <p className="truncate text-xs text-ink-secondary">
                             {formatConversationPreview(conv.lastMessage)}
                           </p>
                           {conv.unreadCount > 0 && (
-                            <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">
+                            <span className="inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-danger px-1.5 text-[10px] font-bold text-white">
                               {conv.unreadCount}
                             </span>
                           )}
@@ -532,38 +530,38 @@ export function MessagesView({
           )}
         >
           {!activePeerId ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-zinc-400 dark:text-slate-500">
-              <MessageSquare className="h-10 w-10 text-zinc-200 dark:text-slate-700" />
-              <p className="mt-3 text-sm font-medium text-zinc-500 dark:text-slate-400">
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-ink-muted">
+              <MessageSquare className="h-10 w-10 text-ink-muted/50" />
+              <p className="mt-3 text-sm font-medium text-ink-secondary">
                 选择一个会话开始聊天
               </p>
             </div>
           ) : loadingThread && !activePeer ? (
             <div className="flex flex-1 flex-col">
-              <div className="flex items-center border-b border-zinc-100 px-3.5 py-3 md:hidden dark:border-slate-800">
+              <div className="flex items-center border-b border-line-subtle px-3.5 py-3 md:hidden">
                 <button
                   type="button"
                   onClick={() => setActivePeerId(null)}
                   aria-label="返回会话列表"
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary"
                 >
                   <ChevronLeft className="h-4 w-4" />
                   <span>返回</span>
                 </button>
               </div>
               <div className="flex flex-1 items-center justify-center">
-                <Loader2 className="h-6 w-6 animate-spin text-rose-500" />
+                <Loader2 className="h-6 w-6 animate-spin text-accent" />
               </div>
             </div>
           ) : (
             <>
-              <div className="flex shrink-0 items-center gap-2 border-b border-zinc-100 px-3.5 py-3 md:px-5 md:py-3.5 dark:border-slate-800">
+              <div className="flex shrink-0 items-center gap-2 border-b border-line-subtle px-3.5 py-3 md:px-5 md:py-3.5">
                 <button
                   type="button"
                   data-testid="messages-back-button"
                   onClick={() => setActivePeerId(null)}
                   aria-label="返回会话列表"
-                  className="inline-flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 md:hidden dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  className="inline-flex shrink-0 items-center gap-0.5 rounded-lg px-1.5 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary md:hidden"
                 >
                   <ChevronLeft className="h-4 w-4" />
                   <span>返回</span>
@@ -581,10 +579,10 @@ export function MessagesView({
                       size="md"
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-zinc-900 dark:text-slate-100">
+                      <p className="truncate text-sm font-bold text-ink-primary">
                         {activePeer.nickname}
                       </p>
-                      <p className="truncate text-[11px] text-zinc-400 md:max-w-[260px] dark:text-slate-500">
+                      <p className="truncate text-[11px] text-ink-muted md:max-w-[260px]">
                         {activePeer.bio || '点击查看个人主页'}
                       </p>
                     </div>
@@ -595,13 +593,13 @@ export function MessagesView({
               <div
                 ref={scrollContainerRef}
                 data-testid="messages-scroll-container"
-                className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-zinc-50/50 p-4 sm:p-5 md:max-h-[400px] dark:bg-slate-950/60"
+                className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-surface-subtle p-4 sm:p-5 md:max-h-[400px]"
               >
                 {messages.length > 0 && (
                   <div className="flex flex-col items-center justify-center pb-1">
                     {loadOlderError ? (
-                      <div className="flex flex-col items-center gap-1.5 rounded-xl border border-red-200/80 bg-red-50/80 px-3 py-2 text-center dark:border-red-900/60 dark:bg-red-950/40">
-                        <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                      <div className="flex flex-col items-center gap-1.5 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-center">
+                        <p className="text-xs font-medium text-danger-fg">
                           {loadOlderError}
                         </p>
                         <Button
@@ -644,12 +642,12 @@ export function MessagesView({
                         )}
                       </Button>
                     ) : (
-                      <span className="text-[11px] text-zinc-400 dark:text-slate-500">
+                      <span className="text-[11px] text-ink-muted">
                         已显示全部内容
                       </span>
                     )}
                     {totalMessages > 0 && hasMoreMessages && (
-                      <span className="mt-1 text-[11px] text-zinc-400 tabular-nums dark:text-slate-500">
+                      <span className="mt-1 text-[11px] text-ink-muted tabular-nums">
                         已加载 {messages.length} /{' '}
                         {Math.max(totalMessages, messages.length)}
                       </span>
@@ -657,7 +655,7 @@ export function MessagesView({
                   </div>
                 )}
                 {messages.length === 0 ? (
-                  <p className="py-12 text-center text-xs text-zinc-400 dark:text-slate-500">
+                  <p className="py-12 text-center text-xs text-ink-muted">
                     还没有消息记录，发送第一句问候吧 👋
                   </p>
                 ) : (
@@ -679,8 +677,8 @@ export function MessagesView({
                             className={cn(
                               'max-w-[78%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm',
                               isMine
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-white text-slate-800 border border-slate-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100',
+                                ? 'bg-accent text-accent-foreground'
+                                : 'border border-line-subtle bg-surface-elevated text-ink-primary',
                             )}
                           >
                             {msg.content}
@@ -689,15 +687,15 @@ export function MessagesView({
 
                         {msg.sharedPost &&
                           (msg.sharedPost.unavailable ? (
-                            <div className="flex max-w-[320px] items-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-slate-100/80 px-3.5 py-2.5 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-400">
-                              <AlertCircle className="h-4 w-4 shrink-0 text-slate-400 dark:text-slate-500" />
+                            <div className="flex max-w-[320px] items-center gap-2 rounded-2xl border border-dashed border-line-strong bg-surface-muted/80 px-3.5 py-2.5 text-xs text-ink-secondary">
+                              <AlertCircle className="h-4 w-4 shrink-0 text-ink-muted" />
                               <span>该动态已被删除或不可查看</span>
                             </div>
                           ) : (
                             <button
                               type="button"
                               onClick={() => onOpenPost(msg.sharedPost!.id)}
-                              className="group w-full max-w-[300px] sm:max-w-[340px] rounded-2xl border border-slate-200/90 bg-white p-3 text-left shadow-sm transition hover:border-blue-300 hover:shadow-md dark:border-slate-700 dark:bg-slate-900 dark:hover:border-blue-600"
+                              className="group w-full max-w-[300px] sm:max-w-[340px] rounded-2xl border border-line-subtle bg-surface-elevated p-3 text-left shadow-sm transition hover:border-accent/50 hover:shadow-md"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex min-w-0 items-center gap-2">
@@ -711,7 +709,7 @@ export function MessagesView({
                                       size="sm"
                                     />
                                   )}
-                                  <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                                  <span className="truncate text-xs font-bold text-ink-primary">
                                     {msg.sharedPost.author?.nickname ||
                                       '社区用户'}
                                   </span>
@@ -723,16 +721,16 @@ export function MessagesView({
                                     />
                                   )}
                                 </div>
-                                <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-blue-600 opacity-80 group-hover:opacity-100 dark:text-blue-400">
+                                <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent-text opacity-80 group-hover:opacity-100">
                                   查看动态
                                   <ExternalLink className="h-3 w-3" />
                                 </span>
                               </div>
-                              <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                              <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
                                 {msg.sharedPost.contentPreview}
                               </p>
                               {msg.sharedPost.imageUrl && (
-                                <div className="mt-2 overflow-hidden rounded-xl border border-slate-100 bg-slate-100 dark:border-slate-800 dark:bg-slate-800">
+                                <div className="mt-2 overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
                                   <img
                                     src={msg.sharedPost.imageUrl}
                                     alt="分享动态配图"
@@ -744,7 +742,7 @@ export function MessagesView({
                             </button>
                           ))}
 
-                        <span className="px-1 text-[10px] text-zinc-400 dark:text-slate-500">
+                        <span className="px-1 text-[10px] text-ink-muted">
                           {formatRelativeTime(msg.createdAt)}
                         </span>
                       </div>
@@ -754,14 +752,14 @@ export function MessagesView({
               </div>
 
               {threadError && (
-                <div className="border-t border-red-100 bg-red-50 px-4 py-2 text-xs text-red-600 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-400">
+                <div className="border-t border-danger-border bg-danger-bg px-4 py-2 text-xs text-danger-fg">
                   {threadError}
                 </div>
               )}
 
               <form
                 onSubmit={handleSend}
-                className="flex items-center gap-2 border-t border-zinc-100 bg-white p-3.5 dark:border-slate-800 dark:bg-slate-900"
+                className="flex items-center gap-2 border-t border-line-subtle bg-surface p-3.5"
               >
                 <Input
                   value={draft}

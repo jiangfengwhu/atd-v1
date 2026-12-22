@@ -25,7 +25,7 @@ export function OfficialBadge({
       aria-label={label}
       title={label}
       className={cn(
-        'inline-flex shrink-0 items-center justify-center align-middle text-blue-600 dark:text-blue-400',
+        'inline-flex shrink-0 items-center justify-center align-middle text-accent-text',
         className,
       )}
     >

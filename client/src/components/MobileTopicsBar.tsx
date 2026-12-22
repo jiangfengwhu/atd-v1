@@ -45,7 +45,7 @@ export function MobileTopicsBar({
           [1, 2, 3].map((i) => (
             <div
               key={i}
-              className="h-7 w-20 shrink-0 animate-pulse rounded-full bg-slate-200/80 dark:bg-slate-800"
+              className="h-7 w-20 shrink-0 animate-pulse rounded-full bg-surface-muted"
             />
           ))
         ) : displayTopics.length > 0 ? (
@@ -67,8 +67,8 @@ export function MobileTopicsBar({
                 className={cn(
                   'inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-sm transition',
                   isSelected
-                    ? 'border-blue-600 bg-blue-600 text-white dark:border-blue-500 dark:bg-blue-500'
-                    : 'border-slate-200/80 bg-white text-slate-600 hover:border-blue-200 hover:text-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-700 dark:hover:text-blue-400',
+                    ? 'border-accent bg-accent text-accent-foreground'
+                    : 'border-line-subtle bg-surface text-ink-secondary hover:border-accent/50 hover:text-accent-text',
                 )}
               >
                 <Hash className="h-3 w-3 shrink-0 opacity-75" />
@@ -77,7 +77,7 @@ export function MobileTopicsBar({
             );
           })
         ) : (
-          <span className="truncate text-xs text-slate-400 dark:text-slate-500">
+          <span className="truncate text-xs text-ink-muted">
             探索热门话题与推荐创作者
           </span>
         )}
@@ -87,7 +87,7 @@ export function MobileTopicsBar({
         type="button"
         data-testid="mobile-discover-trigger"
         onClick={onOpenDiscover}
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-blue-200/80 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-600 shadow-sm transition hover:bg-blue-100/80 dark:border-blue-800/80 dark:bg-blue-950/70 dark:text-blue-400 dark:hover:bg-blue-900/70"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info-border bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-text shadow-sm transition hover:bg-info-bg"
       >
         <Flame className="h-3.5 w-3.5 shrink-0" />
         <span>发现 · 推荐</span>
