@@ -4,54 +4,33 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: "Branch to build and deploy to Cloudflare Workers"
+        description: 'Branch to build and deploy to Cloudflare Workers'
         required: false
-        default: "main"
+        default: 'main'
         type: string
       worker_name:
-        description: "Optional Worker name override (defaults to wrangler.toml name)"
+        description: 'Optional Worker name override (defaults to wrangler.toml name)'
         required: false
-        default: ""
-        type: string
-  workflow_call:
-    inputs:
-      target_branch:
-        description: "Branch to build and deploy to Cloudflare Workers"
-        required: false
-        default: "main"
-        type: string
-      worker_name:
-        description: "Optional Worker name override (defaults to wrangler.toml name)"
-        required: false
-        default: ""
+        default: ''
         type: string
   push:
     branches:
       - main
     paths-ignore:
-      - "docs/**"
-      - "README.md"
-      - ".github/**"
+      - 'docs/**'
+      - 'README.md'
+      - '.github/**'
 
 permissions:
   contents: read
 
+concurrency:
+  group: autodev-cf-deploy-single-queue
+  cancel-in-progress: false
+
 jobs:
   deploy-cloudflare:
-    # Note: When invoked via workflow_call from another workflow (e.g. workflow_run),
-    # GitHub Actions sets github.event_name to the caller's triggering event.
-    # Keep a strict allowlist of trusted actors and triggering events.
-    if: >-
-      (github.actor == 'jiangfengwhu' ||
-       github.actor == 'google-labs-stitch[bot]' ||
-       github.actor == 'github-actions[bot]') &&
-      (github.event_name == 'workflow_call' ||
-       github.event_name == 'workflow_run' ||
-       github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-    concurrency:
-      group: autodev-cf-deploy-single-queue
-      cancel-in-progress: false
+    if: github.actor == 'jiangfengwhu'
     runs-on: [self-hosted, linux, x64, vps-agy]
     timeout-minutes: 15
 
@@ -59,7 +38,7 @@ jobs:
       - name: Checkout Target Branch
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.target_branch || github.ref_name || 'main' }}
+          ref: ${{ inputs.target_branch || github.ref_name }}
 
       - name: Verify Cloudflare Credentials & Wrangler Config
         env:
@@ -73,7 +52,7 @@ jobs:
             exit 1
           fi
           if [ ! -f "wrangler.toml" ] && [ ! -f "wrangler.jsonc" ] && [ ! -f "wrangler.json" ]; then
-            echo "::error::No wrangler.toml / wrangler.jsonc found on branch ${{ inputs.target_branch || github.ref_name || 'main' }}."
+            echo "::error::No wrangler.toml / wrangler.jsonc found on branch ${{ inputs.target_branch || github.ref_name }}."
             exit 1
           fi
 
@@ -141,7 +120,7 @@ jobs:
           D1_EOF
 
           if [ -f "wrangler.toml" ] && [ -d "migrations" ] && ls migrations/*.sql >/dev/null 2>&1; then
-            DB_NAME=$(node -e 'const fs=require("fs");const m=fs.readFileSync("wrangler.toml","utf8").match(/database_name\s*=\s*"([^"]+)"/);console.log(m?m[1]:"")')
+            DB_NAME=$(node -e "const fs=require('fs');const m=fs.readFileSync('wrangler.toml','utf8').match(/database_name\s*=\s*"([^"]+)"/);console.log(m?m[1]:'')")
             if [ -n "${DB_NAME}" ]; then
               echo "Applying remote D1 migrations to ${DB_NAME}..."
               npx --yes wrangler d1 migrations apply "${DB_NAME}" --remote
