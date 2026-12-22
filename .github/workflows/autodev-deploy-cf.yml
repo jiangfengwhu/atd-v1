@@ -30,7 +30,10 @@ concurrency:
 
 jobs:
   deploy-cloudflare:
-    if: github.actor == 'jiangfengwhu'
+    if: >-
+      (github.actor == 'jiangfengwhu' || github.actor == 'google-labs-stitch[bot]') &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main'))
     runs-on: [self-hosted, linux, x64, vps-agy]
     timeout-minutes: 15
 
