@@ -119,6 +119,19 @@ export function buildDeletePostTagsStatements(
   ];
 }
 
+const POST_HEAT_SUBQUERY_SQL = `(
+  SELECT
+    ${TOPIC_BASE_HEAT}
+    + COALESCE(p.likes_count, 0) * ${TOPIC_HEAT_WEIGHTS.like}
+    + COALESCE(p.comments_count, 0) * ${TOPIC_HEAT_WEIGHTS.comment}
+    + COALESCE(pm.views_count, 0) * ${TOPIC_HEAT_WEIGHTS.view}
+    + COALESCE(pm.bookmarks_count, 0) * ${TOPIC_HEAT_WEIGHTS.bookmark}
+    + COALESCE(pm.shares_count, 0) * ${TOPIC_HEAT_WEIGHTS.share}
+  FROM posts p
+  LEFT JOIN post_metrics pm ON pm.post_id = p.id
+  WHERE p.id = ?
+)`;
+
 /**
  * Returns statements that differentially sync post_tags and topic_stats when a post's
  * tags are edited:
@@ -136,25 +149,29 @@ export function buildSyncPostTagsStatements(
   postCreatedAt: string,
   updatedAt: string,
 ): D1PreparedStatement[] {
-  const existingSet = new Set(
-    existingTags.map((t) => t.trim()).filter(Boolean),
-  );
-  const nextUnique: string[] = [];
-  const nextSet = new Set<string>();
-  for (const raw of nextTags) {
-    const tag = raw.trim();
-    if (!tag || nextSet.has(tag)) continue;
-    nextSet.add(tag);
-    nextUnique.push(tag);
-  }
+  const normalize = (list: readonly string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of list) {
+      const t = raw.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      out.push(t);
+    }
+    return out;
+  };
 
-  const addedTags = nextUnique.filter((t) => !existingSet.has(t));
-  const removedTags = Array.from(existingSet).filter((t) => !nextSet.has(t));
+  const prevList = normalize(existingTags);
+  const nextList = normalize(nextTags);
+  const prevSet = new Set(prevList);
+  const nextSet = new Set(nextList);
+
+  const removedTags = prevList.filter((t) => !nextSet.has(t));
+  const addedTags = nextList.filter((t) => !prevSet.has(t));
 
   const statements: D1PreparedStatement[] = [];
 
-  if (removedTags.length > 0) {
-    const placeholders = removedTags.map(() => '?').join(', ');
+  for (const tag of removedTags) {
     statements.push(
       db
         .prepare(
@@ -162,44 +179,22 @@ export function buildSyncPostTagsStatements(
            SET posts_count = MAX(0, posts_count - 1),
                heat_score = CASE
                  WHEN posts_count <= 1 THEN 0
-                 ELSE MAX(
-                   0,
-                   heat_score - COALESCE(
-                     (
-                       SELECT
-                         ${TOPIC_BASE_HEAT}
-                         + COALESCE(p.likes_count, 0) * ${TOPIC_HEAT_WEIGHTS.like}
-                         + COALESCE(p.comments_count, 0) * ${TOPIC_HEAT_WEIGHTS.comment}
-                         + COALESCE(pm.views_count, 0) * ${TOPIC_HEAT_WEIGHTS.view}
-                         + COALESCE(pm.bookmarks_count, 0) * ${TOPIC_HEAT_WEIGHTS.bookmark}
-                         + COALESCE(pm.shares_count, 0) * ${TOPIC_HEAT_WEIGHTS.share}
-                       FROM posts p
-                       LEFT JOIN post_metrics pm ON pm.post_id = p.id
-                       WHERE p.id = ?
-                     ),
-                     0
-                   )
-                 )
+                 ELSE MAX(0, heat_score - COALESCE(${POST_HEAT_SUBQUERY_SQL}, 0))
                END,
                updated_at = ?
-           WHERE tag IN (${placeholders})
-             AND tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`,
+           WHERE tag = ?
+             AND EXISTS (SELECT 1 FROM post_tags WHERE post_id = ? AND tag = ?)`,
         )
-        .bind(postId, updatedAt, ...removedTags, postId),
+        .bind(postId, updatedAt, tag, postId, tag),
       db
         .prepare(
           `DELETE FROM topic_stats
-           WHERE posts_count <= 0
-             AND tag IN (${placeholders})`,
+           WHERE tag = ? AND posts_count <= 0`,
         )
-        .bind(...removedTags),
+        .bind(tag),
       db
-        .prepare(
-          `DELETE FROM post_tags
-           WHERE post_id = ?
-             AND tag IN (${placeholders})`,
-        )
-        .bind(postId, ...removedTags),
+        .prepare('DELETE FROM post_tags WHERE post_id = ? AND tag = ?')
+        .bind(postId, tag),
     );
   }
 

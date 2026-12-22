@@ -152,11 +152,11 @@ test.describe('Post inline edit and comment/reply deletion E2E', () => {
     await expect(deleteSingleReplyBtn).toBeVisible();
     await deleteSingleReplyBtn.click();
 
-    const confirmDialog = page.getByTestId('delete-comment-confirm-dialog');
-    await expect(confirmDialog).toBeVisible();
-    await expect(confirmDialog).toContainText('确定删除该条回复吗？');
-    await confirmDialog.getByRole('button', { name: '确认删除' }).click();
-    await expect(confirmDialog).toBeHidden();
+    const replyConfirmDialog = page.getByTestId('delete-reply-confirm-dialog');
+    await expect(replyConfirmDialog).toBeVisible();
+    await expect(replyConfirmDialog).toContainText('确定删除该条回复吗？');
+    await replyConfirmDialog.getByRole('button', { name: '确认删除' }).click();
+    await expect(replyConfirmDialog).toBeHidden();
     await expect(page.getByText('这是一条可单独删除的二级回复。')).toBeHidden();
     await expect(page.getByRole('heading', { name: '评论 (5)' })).toBeVisible();
 
@@ -166,6 +166,8 @@ test.describe('Post inline edit and comment/reply deletion E2E', () => {
     );
     await expect(deleteParentBtn).toBeVisible();
     await deleteParentBtn.click();
+
+    const confirmDialog = page.getByTestId('delete-comment-confirm-dialog');
 
     await expect(confirmDialog).toBeVisible();
     await expect(confirmDialog).toContainText(

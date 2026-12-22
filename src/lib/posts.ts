@@ -29,6 +29,9 @@ export async function deletePostCascade(
     env.DB.prepare('DELETE FROM comment_mentions WHERE post_id = ?').bind(
       postId,
     ),
+    env.DB.prepare('DELETE FROM post_edit_history WHERE post_id = ?').bind(
+      postId,
+    ),
     env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM post_bookmarks WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM post_metrics WHERE post_id = ?').bind(postId),
@@ -68,7 +71,11 @@ export async function deleteCommentCascade(
   postId: string,
   commentId: string,
   backgroundCtx?: BackgroundContext,
-): Promise<{ deletedCount: number; commentsCount: number }> {
+): Promise<{
+  deletedCount: number;
+  deletedRepliesCount: number;
+  commentsCount: number;
+}> {
   const [replyCountRow, recipientRows] = await Promise.all([
     env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM comment_replies WHERE comment_id = ? AND post_id = ?',
@@ -89,7 +96,7 @@ export async function deleteCommentCascade(
   );
   const nowIso = new Date().toISOString();
 
-  const [updatePostRes, , , , , , delRepliesRes, delCommentRes] =
+  const [updatePostRes, , , , , , , delRepliesRes, delCommentRes] =
     await env.DB.batch([
       env.DB.prepare(
         `UPDATE posts
@@ -140,6 +147,11 @@ export async function deleteCommentCascade(
         'DELETE FROM comment_ticket_events WHERE comment_id = ?',
       ).bind(commentId),
       env.DB.prepare(
+        `UPDATE feedback_tickets
+         SET last_reply_comment_id = NULL
+         WHERE post_id = ? AND last_reply_comment_id = ?`,
+      ).bind(postId, commentId),
+      env.DB.prepare(
         'DELETE FROM notifications WHERE post_id = ? AND comment_id = ?',
       ).bind(postId, commentId),
       env.DB.prepare(
@@ -183,7 +195,11 @@ export async function deleteCommentCascade(
     }
   }
 
-  return { deletedCount, commentsCount };
+  return {
+    deletedCount,
+    deletedRepliesCount: deletedComments > 0 ? deletedReplies : 0,
+    commentsCount,
+  };
 }
 
 export async function deleteCommentReplyCascade(

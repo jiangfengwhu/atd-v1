@@ -407,6 +407,7 @@ postRoutes.post('/', async (c) => {
         },
         createdAt: nowIso,
         updatedAt: nowIso,
+        editedAt: null,
       },
     },
     201,
@@ -610,15 +611,93 @@ postRoutes.get('/:id', async (c) => {
   });
 });
 
+postRoutes.get('/:id/history', async (c) => {
+  const postId = c.req.param('id');
+  const limitRaw = c.req.query('limit');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 20;
+
+  if (limitRaw === '' || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+    return c.json({ error: '历史记录数量参数无效' }, 400);
+  }
+
+  const post = await c.env.DB.prepare(
+    'SELECT id, edited_at FROM posts WHERE id = ? LIMIT 1',
+  )
+    .bind(postId)
+    .first<{ id: string; edited_at: string | null }>();
+
+  if (!post) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const rows = await c.env.DB.prepare(
+    `SELECT h.id, h.post_id, h.editor_id, h.previous_content, h.previous_image_url, h.previous_tags_json, h.edited_at,
+            u.nickname AS editor_nickname, u.avatar_seed AS editor_avatar_seed,
+            COALESCE(up.avatar_url, '') AS editor_avatar_url
+     FROM post_edit_history h
+     LEFT JOIN users u ON u.id = h.editor_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE h.post_id = ?
+     ORDER BY h.edited_at DESC
+     LIMIT ?`,
+  )
+    .bind(postId, limit)
+    .all<{
+      id: string;
+      post_id: string;
+      editor_id: string;
+      previous_content: string;
+      previous_image_url: string;
+      previous_tags_json: string;
+      edited_at: string;
+      editor_nickname: string | null;
+      editor_avatar_seed: string | null;
+      editor_avatar_url: string | null;
+    }>();
+
+  const history = (rows.results ?? []).map((row) => {
+    let previousTags: string[] = [];
+    try {
+      const parsed = JSON.parse(row.previous_tags_json);
+      if (Array.isArray(parsed)) {
+        previousTags = parsed.filter((x): x is string => typeof x === 'string');
+      }
+    } catch {
+      previousTags = [];
+    }
+    return {
+      id: row.id,
+      postId: row.post_id,
+      editorId: row.editor_id,
+      editor: {
+        id: row.editor_id,
+        nickname: row.editor_nickname ?? '已注销用户',
+        avatarSeed: row.editor_avatar_seed ?? row.editor_id,
+        avatarUrl: row.editor_avatar_url ?? '',
+      },
+      previousContent: row.previous_content,
+      previousImageUrl: row.previous_image_url ?? '',
+      previousTags,
+      editedAt: row.edited_at,
+    };
+  });
+
+  return c.json({
+    postId: post.id,
+    editedAt: post.edited_at ?? null,
+    history,
+  });
+});
+
 postRoutes.patch('/:id', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
-    return c.json({ error: '请先登录' }, 401);
+    return c.json({ error: '请先登录后再编辑动态' }, 401);
   }
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, tags_json, created_at, updated_at
+    `SELECT id, author_id, content, image_url, tags_json, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -632,6 +711,7 @@ postRoutes.patch('/:id', async (c) => {
       tags_json: string;
       created_at: string;
       updated_at: string;
+      edited_at: string | null;
     }>();
 
   if (!existing) {
@@ -644,7 +724,7 @@ postRoutes.patch('/:id', async (c) => {
   const body = await c.req
     .json<{ content?: unknown; imageUrl?: unknown; tags?: unknown }>()
     .catch(() => null);
-  if (!body || typeof body !== 'object') {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
@@ -655,19 +735,22 @@ postRoutes.patch('/:id', async (c) => {
 
   let imageUrl = existing.image_url;
   if (body.imageUrl !== undefined) {
-    if (typeof body.imageUrl !== 'string') {
+    if (body.imageUrl === null) {
+      imageUrl = '';
+    } else if (typeof body.imageUrl === 'string') {
+      imageUrl = body.imageUrl.trim();
+    } else {
       return c.json(
         { error: '图片链接仅支持站内上传路径或 http/https 地址' },
         400,
       );
     }
-    imageUrl = body.imageUrl.trim();
-    if (!isValidImageUrl(imageUrl)) {
-      return c.json(
-        { error: '图片链接仅支持站内上传路径或 http/https 地址' },
-        400,
-      );
-    }
+  }
+  if (!isValidImageUrl(imageUrl)) {
+    return c.json(
+      { error: '图片链接仅支持站内上传路径或 http/https 地址' },
+      400,
+    );
   }
 
   const extraTags = sanitizeTags(body.tags);
@@ -676,82 +759,123 @@ postRoutes.patch('/:id', async (c) => {
   }
 
   const nextTags = mergePostTags(content, extraTags);
-  const mentionTokens = extractMentionTokens(content);
-  const [mentions, existingTagRows, existingMentionRows] = await Promise.all([
-    resolveMentionedUsers(c.env.DB, mentionTokens),
-    c.env.DB.prepare('SELECT tag FROM post_tags WHERE post_id = ?')
-      .bind(postId)
-      .all<{ tag: string }>(),
-    c.env.DB.prepare(
-      'SELECT mentioned_user_id FROM post_mentions WHERE post_id = ?',
-    )
-      .bind(postId)
-      .all<{ mentioned_user_id: string }>(),
-  ]);
+  let previousTags: string[] = [];
+  try {
+    const parsed = JSON.parse(existing.tags_json);
+    if (Array.isArray(parsed)) {
+      previousTags = parsed.filter((x): x is string => typeof x === 'string');
+    }
+  } catch {
+    previousTags = [];
+  }
 
-  const existingTags = (existingTagRows.results ?? []).map((r) => r.tag);
-  const existingMentionIds = new Set(
-    (existingMentionRows.results ?? []).map((r) => r.mentioned_user_id),
-  );
+  const hasChanged =
+    content !== existing.content ||
+    imageUrl !== existing.image_url ||
+    JSON.stringify(nextTags) !== JSON.stringify(previousTags);
 
-  const createdAtMs = Date.parse(existing.created_at);
-  const nowMs = Date.now();
-  const updatedAtIso = Number.isFinite(createdAtMs)
-    ? new Date(Math.max(nowMs, createdAtMs + 1)).toISOString()
-    : new Date(nowMs).toISOString();
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `UPDATE posts
-       SET content = ?, image_url = ?, tags_json = ?, updated_at = ?
-       WHERE id = ?`,
-    ).bind(content, imageUrl, JSON.stringify(nextTags), updatedAtIso, postId),
-    ...buildSyncPostTagsStatements(
-      c.env.DB,
-      postId,
-      existingTags,
-      nextTags,
-      existing.created_at,
-      updatedAtIso,
-    ),
-    c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
-      postId,
-    ),
-    ...mentions.map((m) =>
+  if (hasChanged) {
+    const mentionTokens = extractMentionTokens(content);
+    const [mentions, existingTagRows, existingMentionRows] = await Promise.all([
+      resolveMentionedUsers(c.env.DB, mentionTokens),
+      c.env.DB.prepare('SELECT tag FROM post_tags WHERE post_id = ?')
+        .bind(postId)
+        .all<{ tag: string }>(),
       c.env.DB.prepare(
-        `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
-         VALUES (?, ?, ?, ?)`,
-      ).bind(postId, m.userId, m.matchedText, updatedAtIso),
-    ),
-  ]);
+        'SELECT mentioned_user_id FROM post_mentions WHERE post_id = ?',
+      )
+        .bind(postId)
+        .all<{ mentioned_user_id: string }>(),
+    ]);
 
-  const newMentionRecipients = mentions.filter(
-    (m) =>
-      !existingMentionIds.has(m.userId) &&
-      m.userId !== user.id &&
-      !m.isOfficial &&
-      !m.isFeedbackAccount,
-  );
-  if (newMentionRecipients.length > 0) {
-    const mentionPreview = makeContentPreview(content, 160);
-    runInBackground(
-      c,
-      async () => {
-        await Promise.all(
-          newMentionRecipients.map((m) =>
-            createOrUpdateNotification(c.env, {
-              recipientId: m.userId,
-              actorId: user.id,
-              type: 'mention',
-              postId,
-              commentId: null,
-              contentPreview: mentionPreview,
-            }),
-          ),
-        );
-      },
-      'post-edit-mention-notifications',
+    const existingTags =
+      (existingTagRows.results ?? []).length > 0
+        ? (existingTagRows.results ?? []).map((r) => r.tag)
+        : previousTags;
+    const existingMentionIds = new Set(
+      (existingMentionRows.results ?? []).map((r) => r.mentioned_user_id),
     );
+
+    const createdAtMs = Date.parse(existing.created_at);
+    const nowMs = Date.now();
+    const updatedAtIso = Number.isFinite(createdAtMs)
+      ? new Date(Math.max(nowMs, createdAtMs + 1)).toISOString()
+      : new Date(nowMs).toISOString();
+    const historyId = crypto.randomUUID();
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO post_edit_history
+           (id, post_id, editor_id, previous_content, previous_image_url, previous_tags_json, edited_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        historyId,
+        postId,
+        user.id,
+        existing.content,
+        existing.image_url,
+        existing.tags_json,
+        updatedAtIso,
+      ),
+      c.env.DB.prepare(
+        `UPDATE posts
+         SET content = ?, image_url = ?, tags_json = ?, updated_at = ?, edited_at = ?
+         WHERE id = ?`,
+      ).bind(
+        content,
+        imageUrl,
+        JSON.stringify(nextTags),
+        updatedAtIso,
+        updatedAtIso,
+        postId,
+      ),
+      ...buildSyncPostTagsStatements(
+        c.env.DB,
+        postId,
+        existingTags,
+        nextTags,
+        existing.created_at,
+        updatedAtIso,
+      ),
+      c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
+        postId,
+      ),
+      ...mentions.map((m) =>
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
+           VALUES (?, ?, ?, ?)`,
+        ).bind(postId, m.userId, m.matchedText, updatedAtIso),
+      ),
+    ]);
+
+    const newMentionRecipients = mentions.filter(
+      (m) =>
+        !existingMentionIds.has(m.userId) &&
+        m.userId !== user.id &&
+        !m.isOfficial &&
+        !m.isFeedbackAccount,
+    );
+    if (newMentionRecipients.length > 0) {
+      const mentionPreview = makeContentPreview(content, 160);
+      runInBackground(
+        c,
+        async () => {
+          await Promise.all(
+            newMentionRecipients.map((m) =>
+              createOrUpdateNotification(c.env, {
+                recipientId: m.userId,
+                actorId: user.id,
+                type: 'mention',
+                postId,
+                commentId: null,
+                contentPreview: mentionPreview,
+              }),
+            ),
+          );
+        },
+        'post-edit-mention-notifications',
+      );
+    }
   }
 
   const postQuery = buildPostSelectQuery({
@@ -767,8 +891,11 @@ postRoutes.patch('/:id', async (c) => {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const [hydrated] = await hydratePosts(c.env.DB, [updatedRow]);
-  return c.json({ ok: true, post: hydrated });
+  const [hydratedPost] = await hydratePosts(c.env.DB, [updatedRow]);
+  return c.json({
+    ok: true,
+    post: hydratedPost,
+  });
 });
 
 postRoutes.delete('/:id', async (c) => {
@@ -1725,6 +1852,7 @@ postRoutes.delete('/:id/comments/:commentId', async (c) => {
     getSessionUser(c),
     isValidAdminSession(c),
   ]);
+
   if (!user && !isAdmin) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -1749,7 +1877,7 @@ postRoutes.delete('/:id/comments/:commentId', async (c) => {
   ]);
 
   if (!post || !comment) {
-    return c.json({ error: '评论不存在' }, 404);
+    return c.json({ error: '帖子或评论不存在' }, 404);
   }
 
   if (ticketEvent && !isAdmin) {
@@ -1768,14 +1896,16 @@ postRoutes.delete('/:id/comments/:commentId', async (c) => {
     return c.json({ error: '无权删除该评论' }, 403);
   }
 
-  const { deletedCount, commentsCount } = await deleteCommentCascade(
-    c.env,
-    postId,
-    commentId,
-    c,
-  );
+  const { deletedCount, deletedRepliesCount, commentsCount } =
+    await deleteCommentCascade(c.env, postId, commentId, c);
 
-  return c.json({ ok: true, deletedCount, commentsCount });
+  return c.json({
+    ok: true,
+    deletedCount,
+    deletedCommentId: commentId,
+    deletedRepliesCount,
+    commentsCount,
+  });
 });
 
 postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
@@ -1783,6 +1913,7 @@ postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
     getSessionUser(c),
     isValidAdminSession(c),
   ]);
+
   if (!user && !isAdmin) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -1812,7 +1943,7 @@ postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
   ]);
 
   if (!post || !reply) {
-    return c.json({ error: '回复不存在' }, 404);
+    return c.json({ error: '帖子或回复不存在' }, 404);
   }
 
   const canDelete =
@@ -1836,5 +1967,11 @@ postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
     c,
   );
 
-  return c.json({ ok: true, deletedCount, commentsCount });
+  return c.json({
+    ok: true,
+    deletedCount,
+    deletedReplyId: replyId,
+    commentId,
+    commentsCount,
+  });
 });

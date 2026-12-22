@@ -21,6 +21,7 @@ export type PostSyncPatch = Partial<
     | 'tags'
     | 'mentions'
     | 'updatedAt'
+    | 'editedAt'
     | 'viewsCount'
     | 'likesCount'
     | 'likedByMe'

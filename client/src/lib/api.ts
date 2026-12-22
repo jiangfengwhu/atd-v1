@@ -79,6 +79,18 @@ export interface PostItem {
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
+  editedAt?: string | null;
+}
+
+export interface PostEditHistoryItem {
+  id: string;
+  postId: string;
+  editorId: string;
+  editor: PostAuthor;
+  previousContent: string;
+  previousImageUrl: string;
+  previousTags: string[];
+  editedAt: string;
 }
 
 export interface TrendingTopicItem {
@@ -544,11 +556,6 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  deletePost: (id: string) =>
-    requestJson<{ ok: true }>(`/api/posts/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
   updatePost: (
     id: string,
     payload: {
@@ -564,6 +571,18 @@ export const api = {
         body: JSON.stringify(payload),
       },
     ),
+
+  getPostHistory: (id: string, limit = 20) =>
+    requestJson<{
+      postId: string;
+      editedAt: string | null;
+      history: PostEditHistoryItem[];
+    }>(`/api/posts/${encodeURIComponent(id)}/history?limit=${limit}`),
+
+  deletePost: (id: string) =>
+    requestJson<{ ok: true }>(`/api/posts/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 
   toggleLike: (id: string) =>
     requestJson<{ ok: true; liked: boolean; likesCount: number }>(
@@ -649,15 +668,31 @@ export const api = {
     ),
 
   deleteComment: (postId: string, commentId: string) =>
-    requestJson<{ ok: true; deletedCount: number; commentsCount: number }>(
+    requestJson<{
+      ok: true;
+      deletedCount: number;
+      deletedCommentId: string;
+      deletedRepliesCount: number;
+      commentsCount: number;
+    }>(
       `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
-      { method: 'DELETE' },
+      {
+        method: 'DELETE',
+      },
     ),
 
   deleteReply: (postId: string, commentId: string, replyId: string) =>
-    requestJson<{ ok: true; deletedCount: number; commentsCount: number }>(
+    requestJson<{
+      ok: true;
+      deletedCount: number;
+      deletedReplyId: string;
+      commentId: string;
+      commentsCount: number;
+    }>(
       `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies/${encodeURIComponent(replyId)}`,
-      { method: 'DELETE' },
+      {
+        method: 'DELETE',
+      },
     ),
 
   uploadImage: (file: File) => {
