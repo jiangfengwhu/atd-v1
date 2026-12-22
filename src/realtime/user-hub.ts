@@ -1,33 +1,16 @@
-import type {
-  WebSocket as CfWebSocket,
-  DurableObjectState,
-} from '@cloudflare/workers-types';
+import { DurableObject } from 'cloudflare:workers';
 import type { Bindings } from '../types';
-
-declare const WebSocketPair: {
-  new (): { 0: CfWebSocket; 1: CfWebSocket };
-};
-
-declare const WebSocketRequestResponsePair: {
-  new (request: string, response: string): unknown;
-};
 
 /**
  * Per-user Durable Object using the WebSocket Hibernation API to fan out
  * real-time notification and direct-message events across active tabs.
  */
-export class UserRealtimeHub {
-  private ctx: DurableObjectState;
-  private env: Bindings;
-
+export class UserRealtimeHub extends DurableObject<Bindings> {
   constructor(ctx: DurableObjectState, env: Bindings) {
-    this.ctx = ctx;
-    this.env = env;
-    if (typeof WebSocketRequestResponsePair !== 'undefined') {
-      this.ctx.setWebSocketAutoResponse(
-        new WebSocketRequestResponsePair('ping', 'pong') as never,
-      );
-    }
+    super(ctx, env);
+    this.ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair('ping', 'pong'),
+    );
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -75,14 +58,14 @@ export class UserRealtimeHub {
       return new Response(null, {
         status: 101,
         webSocket: client,
-      } as unknown as ResponseInit);
+      });
     }
 
     return new Response('Not found', { status: 404 });
   }
 
   async webSocketMessage(
-    ws: CfWebSocket,
+    ws: WebSocket,
     message: string | ArrayBuffer,
   ): Promise<void> {
     if (typeof message !== 'string') return;
@@ -103,7 +86,7 @@ export class UserRealtimeHub {
   }
 
   async webSocketClose(
-    ws: CfWebSocket,
+    ws: WebSocket,
     code: number,
     reason: string,
     _wasClean: boolean,
@@ -115,7 +98,7 @@ export class UserRealtimeHub {
     }
   }
 
-  async webSocketError(ws: CfWebSocket): Promise<void> {
+  async webSocketError(ws: WebSocket): Promise<void> {
     try {
       ws.close(1011, 'WebSocket error');
     } catch {
