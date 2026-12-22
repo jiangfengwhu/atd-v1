@@ -160,6 +160,12 @@ export interface CommentItem {
   createdAt: string;
 }
 
+export interface CommentPagination {
+  totalTopLevel: number;
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
 export interface PublicUserProfile {
   id: string;
   nickname: string;
@@ -638,10 +644,38 @@ export const api = {
     );
   },
 
-  getPost: (id: string) =>
-    requestJson<{ post: PostItem; comments: CommentItem[] }>(
-      `/api/posts/${encodeURIComponent(id)}`,
-    ),
+  getPost: (
+    id: string,
+    options?: { commentLimit?: number; commentOffset?: number },
+  ) => {
+    const sp = new URLSearchParams();
+    if (options?.commentLimit !== undefined) {
+      sp.set('commentLimit', String(options.commentLimit));
+    }
+    if (options?.commentOffset !== undefined) {
+      sp.set('commentOffset', String(options.commentOffset));
+    }
+    const qs = sp.toString();
+    return requestJson<{
+      post: PostItem;
+      comments: CommentItem[];
+      commentPagination?: CommentPagination;
+    }>(`/api/posts/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
+  },
+
+  getPostComments: (
+    id: string,
+    params?: { cursor?: string | null; limit?: number },
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.cursor) sp.set('cursor', params.cursor);
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    const qs = sp.toString();
+    return requestJson<{
+      comments: CommentItem[];
+      commentPagination: CommentPagination;
+    }>(`/api/posts/${encodeURIComponent(id)}/comments${qs ? `?${qs}` : ''}`);
+  },
 
   createPost: (payload: {
     content: string;

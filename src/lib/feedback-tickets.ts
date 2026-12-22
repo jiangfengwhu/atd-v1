@@ -204,6 +204,28 @@ export function mapTicketEventRows(
   return map;
 }
 
+export function buildTicketEventsStatementsForCommentIds(
+  db: D1Database,
+  commentIds: string[],
+): D1PreparedStatement[] {
+  const uniqueIds = Array.from(new Set(commentIds));
+  if (uniqueIds.length === 0) return [];
+
+  return chunkArray(uniqueIds, D1_IN_CLAUSE_CHUNK_SIZE).map((chunk) => {
+    const whereClause =
+      chunk.length === 1
+        ? 'comment_id = ?'
+        : `comment_id IN (${chunk.map(() => '?').join(', ')})`;
+    return db
+      .prepare(
+        `SELECT comment_id, ticket_id, from_status, to_status
+         FROM comment_ticket_events
+         WHERE ${whereClause}`,
+      )
+      .bind(...chunk);
+  });
+}
+
 /**
  * Batch-load comment ticket status transition events keyed by comment_id with chunked parameter binding.
  */
@@ -211,24 +233,8 @@ export async function fetchTicketEventsForCommentIds(
   db: D1Database,
   commentIds: string[],
 ): Promise<Map<string, CommentTicketEvent>> {
-  const uniqueIds = Array.from(new Set(commentIds));
-  if (uniqueIds.length === 0) return new Map();
-
-  const statements = chunkArray(uniqueIds, D1_IN_CLAUSE_CHUNK_SIZE).map(
-    (chunk) => {
-      const whereClause =
-        chunk.length === 1
-          ? 'comment_id = ?'
-          : `comment_id IN (${chunk.map(() => '?').join(', ')})`;
-      return db
-        .prepare(
-          `SELECT comment_id, ticket_id, from_status, to_status
-         FROM comment_ticket_events
-         WHERE ${whereClause}`,
-        )
-        .bind(...chunk);
-    },
-  );
+  const statements = buildTicketEventsStatementsForCommentIds(db, commentIds);
+  if (statements.length === 0) return new Map();
 
   if (statements.length === 1) {
     const res = await statements[0].all<CommentTicketEventRow>();
