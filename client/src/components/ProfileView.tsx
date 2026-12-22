@@ -63,6 +63,10 @@ interface ProfileViewProps {
   ) => void;
   onToast?: (message: string) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
+  onProfileLoaded?: (
+    profile: PublicUserProfile | null,
+    error: string | null,
+  ) => void;
 }
 
 export function ProfileView({
@@ -79,6 +83,7 @@ export function ProfileView({
   onPostShared,
   onToast,
   onCurrentUserUpdated,
+  onProfileLoaded,
 }: ProfileViewProps) {
   const [profile, setProfile] = React.useState<PublicUserProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = React.useState(true);
@@ -139,16 +144,21 @@ export function ProfileView({
     };
   }, [cropSrc]);
 
+  const onProfileLoadedRef = React.useRef(onProfileLoaded);
+  onProfileLoadedRef.current = onProfileLoaded;
+
   const loadProfile = React.useCallback(async () => {
     setLoadingProfile(true);
     setProfileError(null);
     try {
       const res = await api.getUserProfile(userId);
       setProfile(res.user);
+      onProfileLoadedRef.current?.(res.user, null);
     } catch (err) {
-      setProfileError(
-        err instanceof ApiError ? err.message : '加载个人主页失败',
-      );
+      const message =
+        err instanceof ApiError ? err.message : '加载个人主页失败';
+      setProfileError(message);
+      onProfileLoadedRef.current?.(null, message);
     } finally {
       setLoadingProfile(false);
     }

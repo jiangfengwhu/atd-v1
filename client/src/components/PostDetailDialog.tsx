@@ -58,6 +58,7 @@ interface PostDetailDialogProps {
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
+  onPostLoaded?: (post: PostItem | null, error: string | null) => void;
 }
 
 export function PostDetailDialog({
@@ -73,6 +74,7 @@ export function PostDetailDialog({
   onToast,
   onOpenAuthor,
   onSelectTag,
+  onPostLoaded,
 }: PostDetailDialogProps) {
   const [post, setPost] = React.useState<PostItem | null>(null);
   const [comments, setComments] = React.useState<CommentItem[]>([]);
@@ -96,6 +98,8 @@ export function PostDetailDialog({
   const [error, setError] = React.useState<string | null>(null);
   const onPostUpdatedRef = React.useRef(onPostUpdated);
   onPostUpdatedRef.current = onPostUpdated;
+  const onPostLoadedRef = React.useRef(onPostLoaded);
+  onPostLoadedRef.current = onPostLoaded;
 
   React.useEffect(() => {
     setConfirmDeleteOpen(false);
@@ -130,6 +134,7 @@ export function PostDetailDialog({
         if (cancelled) return;
         setPost(res.post);
         setComments(res.comments);
+        onPostLoadedRef.current?.(res.post, null);
 
         api
           .recordPostView(postId)
@@ -147,9 +152,10 @@ export function PostDetailDialog({
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(
-          err instanceof ApiError ? err.message : '动态不存在或无法加载',
-        );
+        const message =
+          err instanceof ApiError ? err.message : '动态不存在或无法加载';
+        setError(message);
+        onPostLoadedRef.current?.(null, message);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);

@@ -66,6 +66,25 @@ import { cn } from '@/lib/utils';
 
 const FEED_PAGE_SIZE = 36;
 
+function extractClientPostHeadline(content: string, maxLength = 50): string {
+  const cleaned = content.replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return '社区动态';
+  const firstLine =
+    cleaned
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) ?? cleaned;
+  const firstSentence =
+    firstLine.split(/(?<=[。！？.!?])\s+/u)[0]?.trim() || firstLine;
+  const sentenceByCjkPunct =
+    firstSentence.split(/[。！？]/u)[0]?.trim() || firstSentence;
+  const candidate =
+    sentenceByCjkPunct.length >= 6 ? sentenceByCjkPunct : firstSentence;
+  const normalized = candidate.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, maxLength)}...`;
+}
+
 export function CommunityPage() {
   const initialRoute = React.useMemo(
     () => parseRouteLocation(window.location.pathname, window.location.search),
@@ -116,6 +135,16 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
+  const [detailPostMeta, setDetailPostMeta] = React.useState<{
+    postId: string;
+    title: string | null;
+    notFound: boolean;
+  } | null>(null);
+  const [viewingProfileMeta, setViewingProfileMeta] = React.useState<{
+    userId: string;
+    nickname: string | null;
+    notFound: boolean;
+  } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
@@ -321,6 +350,18 @@ export function CommunityPage() {
   }, [sort, authLoaded, user?.id, page, resetPosts, loadInitialPosts]);
 
   React.useEffect(() => {
+    setDetailPostMeta((prev) =>
+      prev && prev.postId === detailPostId ? prev : null,
+    );
+  }, [detailPostId]);
+
+  React.useEffect(() => {
+    setViewingProfileMeta((prev) =>
+      prev && prev.userId === viewingUserId ? prev : null,
+    );
+  }, [viewingUserId]);
+
+  React.useEffect(() => {
     loadUser();
   }, [loadUser]);
 
@@ -331,31 +372,67 @@ export function CommunityPage() {
   }, [loadPosts, activeQuery, activeTag]);
 
   React.useEffect(() => {
-    let title = siteName;
-    if (activeNav === 'feed') {
+    let nextTitle: string | null = null;
+    if (detailPostId) {
+      if (detailPostMeta && detailPostMeta.postId === detailPostId) {
+        if (detailPostMeta.title) {
+          nextTitle = `${detailPostMeta.title} | ${siteName}`;
+        } else if (detailPostMeta.notFound) {
+          nextTitle = `帖子不存在 - ${siteName}`;
+        }
+      } else {
+        const cachedPost = posts.find((p) => p.id === detailPostId);
+        if (cachedPost) {
+          const headline = extractClientPostHeadline(cachedPost.content, 50);
+          nextTitle = `${headline} - ${cachedPost.author.nickname} | ${siteName}`;
+        }
+      }
+    } else if (activeNav === 'profile') {
+      const targetProfileId =
+        viewingUserId === 'me' ? (user?.id ?? 'me') : viewingUserId;
+      if (
+        viewingProfileMeta &&
+        targetProfileId &&
+        viewingProfileMeta.userId === targetProfileId
+      ) {
+        if (viewingProfileMeta.nickname) {
+          nextTitle = `${viewingProfileMeta.nickname}的主页 - ${siteName}`;
+        } else if (viewingProfileMeta.notFound) {
+          nextTitle = `用户不存在 - ${siteName}`;
+        }
+      } else if (
+        user &&
+        (!viewingUserId || viewingUserId === 'me' || viewingUserId === user.id)
+      ) {
+        nextTitle = `${user.nickname}的主页 - ${siteName}`;
+      }
+    } else if (activeNav === 'bookmarks') {
+      nextTitle = `我的收藏 - ${siteName}`;
+    } else if (activeNav === 'notifications') {
+      nextTitle = `消息通知 - ${siteName}`;
+    } else if (activeNav === 'messages') {
+      nextTitle = `站内私信 - ${siteName}`;
+    } else if (activeNav === 'feed') {
       if (activeTag) {
-        title =
+        nextTitle =
           page > 1
             ? `#${activeTag} - 第 ${page} 页 - ${siteName}`
             : `#${activeTag} - ${siteName}`;
       } else if (sort === 'hot') {
-        title =
+        nextTitle =
           page > 1
             ? `最热动态 - 第 ${page} 页 - ${siteName}`
             : `最热动态 - ${siteName}`;
       } else if (page > 1) {
-        title = `第 ${page} 页 - ${siteName}`;
+        nextTitle = `第 ${page} 页 - ${siteName}`;
+      } else {
+        nextTitle = siteName;
       }
-    } else if (activeNav === 'bookmarks') {
-      title = `收藏 - ${siteName}`;
-    } else if (activeNav === 'notifications') {
-      title = `通知 - ${siteName}`;
-    } else if (activeNav === 'messages') {
-      title = `私信 - ${siteName}`;
-    } else if (activeNav === 'profile') {
-      title = `主页 - ${siteName}`;
     }
-    document.title = title;
+
+    if (nextTitle) {
+      document.title = nextTitle;
+    }
 
     const canonicalPath = detailPostId
       ? buildPostHref(detailPostId)
@@ -381,8 +458,11 @@ export function CommunityPage() {
     sort,
     page,
     detailPostId,
+    detailPostMeta,
+    posts,
+    viewingProfileMeta,
     viewingUserId,
-    user?.id,
+    user,
     getBasePathForView,
   ]);
 
@@ -1614,6 +1694,13 @@ export function CommunityPage() {
                         setProfileRefreshKey((k) => k + 1);
                         loadPosts();
                       }}
+                      onProfileLoaded={(loadedProfile, loadErr) => {
+                        setViewingProfileMeta({
+                          userId: resolvedProfileId,
+                          nickname: loadedProfile?.nickname ?? null,
+                          notFound: Boolean(!loadedProfile && loadErr),
+                        });
+                      }}
                     />
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
@@ -1807,6 +1894,16 @@ export function CommunityPage() {
         onToast={showToast}
         onOpenAuthor={goUserProfile}
         onSelectTag={handleSelectTagFromAnyView}
+        onPostLoaded={(loadedPost, loadErr) => {
+          if (!detailPostId) return;
+          setDetailPostMeta({
+            postId: detailPostId,
+            title: loadedPost
+              ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
+              : null,
+            notFound: Boolean(!loadedPost && loadErr),
+          });
+        }}
       />
 
       <ShareViaDmDialog

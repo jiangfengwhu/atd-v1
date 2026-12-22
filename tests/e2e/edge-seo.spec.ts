@@ -1,0 +1,262 @@
+import { type APIRequestContext, expect, test } from '@playwright/test';
+
+const TINY_PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function makeEmail(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 7);
+  return `${prefix}-${Date.now()}-${rand}@example.com`;
+}
+
+async function loginUser(
+  request: APIRequestContext,
+  email: string,
+  nickname: string,
+): Promise<{ id: string; email: string; nickname: string }> {
+  const sendRes = await request.post('/api/auth/send-code', {
+    data: { email },
+  });
+  expect(sendRes.status()).toBe(200);
+  const sendJson = await sendRes.json();
+  expect(sendJson.devCode).toMatch(/^\d{6}$/);
+
+  const verifyRes = await request.post('/api/auth/verify-code', {
+    data: { email, code: sendJson.devCode, nickname },
+  });
+  expect(verifyRes.status()).toBe(200);
+  const verifyJson = await verifyRes.json();
+  expect(verifyJson.ok).toBe(true);
+  return verifyJson.user;
+}
+
+function extractJsonLd(html: string): Record<string, unknown> {
+  const match = html.match(
+    /<script type="application\/ld\+json">([\s\S]*?)<\/script>/,
+  );
+  expect(match, 'JSON-LD script tag should be present').not.toBeNull();
+  if (!match) {
+    throw new Error('JSON-LD script tag not found');
+  }
+  return JSON.parse(match[1]) as Record<string, unknown>;
+}
+
+test.describe('Edge SEO HTMLRewriter injection', () => {
+  test('injects metadata, JSON-LD, semantic fallback, 404/noindex, and preserves React takeover', async ({
+    request,
+    page,
+  }) => {
+    const secretEmail = makeEmail('seo-author');
+    const authorNickname = `边缘作者_${Date.now().toString(36).slice(-4)}`;
+    const author = await loginUser(request, secretEmail, authorNickname);
+
+    // Upload a valid PNG image for OG/Twitter card verification
+    const uploadRes = await request.post('/api/uploads', {
+      data: {
+        filename: 'seo-cover.png',
+        mimeType: 'image/png',
+        dataBase64: TINY_PNG_BASE64,
+      },
+    });
+    expect(uploadRes.status()).toBe(201);
+    const uploadJson = await uploadRes.json();
+    const imageUrl = uploadJson.url as string;
+    expect(imageUrl).toMatch(/^\/api\/uploads\//);
+
+    // Update bio and avatar for author profile SEO verification
+    const bioText = '专注 Cloudflare Workers 与全栈架构设计。';
+    const bioRes = await request.patch('/api/auth/profile', {
+      data: { nickname: authorNickname, bio: bioText, avatarUrl: imageUrl },
+    });
+    expect(bioRes.status()).toBe(200);
+
+    // Create a post containing Chinese text, hashtag, and XSS payload characters
+    const xssPayload = `</script><script>window.__SEO_XSS__=1</script>"quotes"`;
+    const postContent = `Workers HTMLRewriter 边缘 SEO 实践分享。包含特殊字符 ${xssPayload} 以及更多技术细节 #Cloudflare`;
+    const createPostRes = await request.post('/api/posts', {
+      data: {
+        content: postContent,
+        imageUrl,
+        tags: ['SEO'],
+      },
+    });
+    expect(createPostRes.status()).toBe(201);
+    const postJson = await createPostRes.json();
+    const postId = postJson.post.id as string;
+
+    // Add a first-page comment to verify semantic comment rendering
+    const commentText = '这条评论应该出现在首屏语义化 HTML 和 JSON-LD 中！';
+    const commentRes = await request.post(`/api/posts/${postId}/comments`, {
+      data: { content: commentText },
+    });
+    expect(commentRes.status()).toBe(201);
+
+    // 1. Verify home page `/`
+    const homeRes = await request.get('/');
+    expect(homeRes.status()).toBe(200);
+    expect(homeRes.headers()['cache-control']).toContain(
+      'stale-while-revalidate',
+    );
+    const homeHtml = await homeRes.text();
+    expect(homeHtml).toContain('<title>dev社区</title>');
+    expect(homeHtml).toContain('<meta name="description"');
+    expect(homeHtml).toContain(
+      '<link rel="canonical" href="http://127.0.0.1:8787/" />',
+    );
+    expect(homeHtml).toContain('<meta property="og:type" content="website" />');
+    expect(homeHtml).toContain(
+      '<meta name="twitter:card" content="summary" />',
+    );
+    expect(homeHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
+    expect(homeHtml).not.toContain(secretEmail);
+    const homeLd = extractJsonLd(homeHtml);
+    expect(homeLd['@type']).toBe('WebSite');
+
+    // 2. Verify post detail page `/posts/:id`
+    const postRes = await request.get(`/posts/${encodeURIComponent(postId)}`);
+    expect(postRes.status()).toBe(200);
+    expect(postRes.headers()['cache-control']).toContain(
+      'stale-while-revalidate',
+    );
+    const postHtml = await postRes.text();
+    expect(postHtml).toContain(
+      `<title>Workers HTMLRewriter 边缘 SEO 实践分享 - ${authorNickname} | dev社区</title>`,
+    );
+    expect(postHtml).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/posts/${encodeURIComponent(postId)}" />`,
+    );
+    expect(postHtml).toContain('<meta property="og:type" content="article" />');
+    expect(postHtml).toContain(
+      `<meta property="og:image" content="http://127.0.0.1:8787${imageUrl}" />`,
+    );
+    expect(postHtml).toContain(
+      '<meta name="twitter:card" content="summary_large_image" />',
+    );
+    expect(postHtml).toContain(commentText);
+    expect(postHtml).toContain('#Cloudflare');
+    expect(postHtml).not.toContain('<script>window.__SEO_XSS__=1</script>');
+    expect(postHtml).not.toContain(secretEmail);
+    const postLd = extractJsonLd(postHtml);
+    expect(postLd['@type']).toBe('DiscussionForumPosting');
+    expect(postLd.headline).toBe('Workers HTMLRewriter 边缘 SEO 实践分享');
+
+    // 3. Verify author profile page `/users/:id`
+    const userRes = await request.get(
+      `/users/${encodeURIComponent(author.id)}`,
+    );
+    expect(userRes.status()).toBe(200);
+    expect(userRes.headers()['cache-control']).toContain(
+      'stale-while-revalidate',
+    );
+    const userHtml = await userRes.text();
+    expect(userHtml).toContain(
+      `<title>${authorNickname}的主页 - dev社区</title>`,
+    );
+    expect(userHtml).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/users/${encodeURIComponent(author.id)}" />`,
+    );
+    expect(userHtml).toContain('<meta property="og:type" content="profile" />');
+    expect(userHtml).toContain(
+      `<meta property="og:image" content="http://127.0.0.1:8787${imageUrl}" />`,
+    );
+    expect(userHtml).toContain(bioText);
+    expect(userHtml).toContain(`href="/posts/${encodeURIComponent(postId)}"`);
+    expect(userHtml).not.toContain(secretEmail);
+    const userLd = extractJsonLd(userHtml);
+    expect(userLd['@type']).toBe('ProfilePage');
+
+    // 4. Verify real HTTP 404 + noindex for non-existent post & user
+    for (const missingPath of [
+      '/posts/non-existent-id-404',
+      '/users/non-existent-id-404',
+    ]) {
+      const notFoundRes = await request.get(missingPath);
+      expect(notFoundRes.status()).toBe(404);
+      expect(notFoundRes.headers()['x-robots-tag']).toContain('noindex');
+      const notFoundHtml = await notFoundRes.text();
+      expect(notFoundHtml).toContain(
+        '<meta name="robots" content="noindex, nofollow" />',
+      );
+      expect(notFoundHtml).toContain('data-edge-seo="not-found"');
+    }
+
+    // 5. Verify private/admin routes get noindex and no-store
+    for (const privatePath of [
+      '/admin',
+      '/bookmarks',
+      '/notifications',
+      '/messages',
+      '/profile',
+    ]) {
+      const privRes = await request.get(privatePath);
+      expect(privRes.status()).toBe(200);
+      expect(privRes.headers()['x-robots-tag']).toContain('noindex');
+      expect(privRes.headers()['cache-control']).toContain('no-store');
+      const privHtml = await privRes.text();
+      expect(privHtml).toContain(
+        '<meta name="robots" content="noindex, nofollow" />',
+      );
+      expect(privHtml).not.toContain(secretEmail);
+    }
+
+    // 6. Verify static assets continue to be served directly by Assets
+    const jsAssetMatch = homeHtml.match(/src="(\/assets\/[^"]+\.js)"/);
+    expect(jsAssetMatch).not.toBeNull();
+    if (!jsAssetMatch) {
+      throw new Error('JS asset path not found in home HTML');
+    }
+    const jsAssetRes = await request.get(jsAssetMatch[1]);
+    expect(jsAssetRes.status()).toBe(200);
+    expect(jsAssetRes.headers()['content-type']).toContain('javascript');
+
+    // 7. Verify browser React takeover, zero console/page errors, XSS safety, and dynamic title updates
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        consoleErrors.push(msg.text());
+      }
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(err.message);
+    });
+
+    await page.goto(`/posts/${encodeURIComponent(postId)}`, {
+      waitUntil: 'networkidle',
+    });
+    const xssExecuted = await page.evaluate(
+      () => (window as unknown as { __SEO_XSS__?: number }).__SEO_XSS__,
+    );
+    expect(xssExecuted).toBeUndefined();
+    await expect(page).toHaveTitle(
+      `Workers HTMLRewriter 边缘 SEO 实践分享 - ${authorNickname} | dev社区`,
+    );
+    await expect(page.getByText(commentText)).toBeVisible();
+    await page.screenshot({
+      path: '/tmp/edge-seo-post-detail.png',
+      fullPage: false,
+    });
+
+    // Close post detail dialog -> returns to `/` and updates title to siteName
+    await page.keyboard.press('Escape');
+    await expect(page).toHaveURL('http://127.0.0.1:8787/');
+    await expect(page).toHaveTitle('dev社区');
+    await page.screenshot({
+      path: '/tmp/edge-seo-home.png',
+      fullPage: false,
+    });
+
+    // Navigate directly to author profile -> updates title to author's profile
+    await page.goto(`/users/${encodeURIComponent(author.id)}`, {
+      waitUntil: 'networkidle',
+    });
+    await expect(page).toHaveTitle(`${authorNickname}的主页 - dev社区`);
+    await expect(page.getByText(bioText)).toBeVisible();
+    await page.screenshot({
+      path: '/tmp/edge-seo-user-profile.png',
+      fullPage: false,
+    });
+
+    expect(consoleErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
+  });
+});

@@ -4,6 +4,7 @@ import type {
   ScheduledController,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { handleEdgeSeoRequest } from './lib/edge-seo';
 import { runTrendsSync } from './lib/trends';
 import { adminRoutes } from './routes/admin';
 import { authRoutes, getSessionUser } from './routes/auth';
@@ -13,7 +14,6 @@ import { messageRoutes } from './routes/messages';
 import { notificationRoutes } from './routes/notifications';
 import { postRoutes } from './routes/posts';
 import {
-  handleAdminAsset,
   isNoIndexPath,
   noIndexApiMiddleware,
   seoRoutes,
@@ -136,14 +136,8 @@ app.all('/api/*', (c) => {
   return c.json({ error: 'API route not found' }, 404);
 });
 
-app.all('/admin', handleAdminAsset);
-app.all('/admin/*', handleAdminAsset);
-
 app.all('*', async (c) => {
-  if (c.env.ASSETS) {
-    return await c.env.ASSETS.fetch(c.req.raw);
-  }
-  return c.text('Not Found', 404);
+  return await handleEdgeSeoRequest(c);
 });
 
 const workerHandler: ExportedHandler<Bindings> = {
