@@ -37,7 +37,7 @@ function toUint8Array(data: unknown): Uint8Array | null {
 export const uploadRoutes = new Hono<AppEnv>();
 
 uploadRoutes.post('/', async (c) => {
-  const user = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const user = await getSessionUser(c);
   if (!user) {
     return c.json({ error: '请先登录后再上传图片' }, 401);
   }
