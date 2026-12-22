@@ -14,7 +14,10 @@ export interface LinkPreviewResponse {
 
 const PREVIEW_CACHE_MAX = 200;
 const PREVIEW_CACHE_TTL_MS = 10 * 60 * 1000;
-const previewCache = new Map<string, { value: LinkPreviewResponse; expiresAt: number }>();
+const previewCache = new Map<
+  string,
+  { value: LinkPreviewResponse; expiresAt: number }
+>();
 
 function isPrivateOrBlockedHostname(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
@@ -80,17 +83,22 @@ function decodeHtmlEntities(input: string): string {
 
 function extractMetaContent(html: string, keys: string[]): string {
   const metaTagRegex = /<meta\s+[^>]*>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = metaTagRegex.exec(html)) !== null) {
+  for (const match of html.matchAll(metaTagRegex)) {
     const tag = match[0];
     const attrMatch =
       /(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-    const attrName = (attrMatch?.[1] || attrMatch?.[2] || attrMatch?.[3] || '').toLowerCase();
+    const attrName = (
+      attrMatch?.[1] ||
+      attrMatch?.[2] ||
+      attrMatch?.[3] ||
+      ''
+    ).toLowerCase();
     if (!attrName || !keys.includes(attrName)) continue;
 
     const contentMatch =
       /content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-    const val = contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? '';
+    const val =
+      contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? '';
     if (val.trim()) {
       return decodeHtmlEntities(val).slice(0, 300);
     }
@@ -196,7 +204,10 @@ linkPreviewRoutes.get('/', async (c) => {
     }
 
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (!res.ok || (!contentType.includes('text/html') && !contentType.includes('xhtml'))) {
+    if (
+      !res.ok ||
+      (!contentType.includes('text/html') && !contentType.includes('xhtml'))
+    ) {
       cachePreview(rawUrl, fallback);
       return c.json(fallback);
     }

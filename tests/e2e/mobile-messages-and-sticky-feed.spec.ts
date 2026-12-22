@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext } from '@playwright/test';
+import { type APIRequestContext, expect, test } from '@playwright/test';
 
 function makeEmail(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
@@ -8,9 +8,11 @@ function makeEmail(prefix: string): string {
 async function loginUser(
   request: APIRequestContext,
   email: string,
-  nickname: string
+  nickname: string,
 ): Promise<{ id: string; email: string; nickname: string }> {
-  const sendRes = await request.post('/api/auth/send-code', { data: { email } });
+  const sendRes = await request.post('/api/auth/send-code', {
+    data: { email },
+  });
   expect(sendRes.status()).toBe(200);
   const sendJson = await sendRes.json();
   expect(sendJson.devCode).toMatch(/^\d{6}$/);
@@ -39,7 +41,11 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
     const ctxPeer = await browser.newContext();
     try {
       const me = await loginUser(page.request, makeEmail('mob-me'), 'Alex陈');
-      const peer = await loginUser(ctxPeer.request, makeEmail('mob-peer'), 'Bob林');
+      const peer = await loginUser(
+        ctxPeer.request,
+        makeEmail('mob-peer'),
+        'Bob林',
+      );
 
       // Peer creates a post and shares it in DM along with text messages
       const postRes = await ctxPeer.request.post('/api/posts', {
@@ -56,11 +62,16 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
         data: { content: 'Hi Alex，看到你提的深色模式反馈了，很有共鸣！' },
       });
       await page.request.post(`/api/messages/with/${peer.id}`, {
-        data: { content: '哈喽 Bob！你那篇 Design System 暗黑模式总结写得太实用了。' },
+        data: {
+          content: '哈喽 Bob！你那篇 Design System 暗黑模式总结写得太实用了。',
+        },
       });
-      const shareRes = await ctxPeer.request.post(`/api/posts/${sharedPostId}/share-dm`, {
-        data: { recipientIds: [me.id], note: '把这篇整理发你备忘一下～' },
-      });
+      const shareRes = await ctxPeer.request.post(
+        `/api/posts/${sharedPostId}/share-dm`,
+        {
+          data: { recipientIds: [me.id], note: '把这篇整理发你备忘一下～' },
+        },
+      );
       expect(shareRes.status()).toBe(201);
 
       await page.goto('/messages');
@@ -88,7 +99,9 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       await expect(backButton).toBeVisible();
       await expect(backButton).toContainText('返回');
 
-      const firstBubble = chatPane.getByText('Hi Alex，看到你提的深色模式反馈了，很有共鸣！');
+      const firstBubble = chatPane.getByText(
+        'Hi Alex，看到你提的深色模式反馈了，很有共鸣！',
+      );
       await expect(firstBubble).toBeVisible();
       await expect(chatPane.getByText('查看动态')).toBeVisible();
 
@@ -111,7 +124,9 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       const bottomNavBox = await bottomNav.boundingBox();
       expect(inputBox).not.toBeNull();
       expect(bottomNavBox).not.toBeNull();
-      expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(bottomNavBox!.y + 1);
+      expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(
+        bottomNavBox!.y + 1,
+      );
 
       if (shouldCapture) {
         await page.screenshot({ path: '/tmp/mobile-messages-chat-light.png' });
@@ -149,7 +164,11 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
 
     await page.setViewportSize({ width: 390, height: 844 });
 
-    const author = await loginUser(page.request, makeEmail('mob-feed'), 'Feed作者');
+    const author = await loginUser(
+      page.request,
+      makeEmail('mob-feed'),
+      'Feed作者',
+    );
     // Ensure enough posts exist to scroll smoothly
     for (let i = 1; i <= 6; i += 1) {
       await page.request.post('/api/posts', {
@@ -187,8 +206,12 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
     // Mobile top bar stays pinned at top: 0
     expect(Math.abs(headerBox!.y)).toBeLessThanOrEqual(1);
     // Feed sort tab bar sticks directly beneath mobile top bar with zero overlap
-    expect(sortBarBox!.y).toBeGreaterThanOrEqual(headerBox!.y + headerBox!.height - 1);
-    expect(sortBarBox!.y).toBeLessThanOrEqual(headerBox!.y + headerBox!.height + 2);
+    expect(sortBarBox!.y).toBeGreaterThanOrEqual(
+      headerBox!.y + headerBox!.height - 1,
+    );
+    expect(sortBarBox!.y).toBeLessThanOrEqual(
+      headerBox!.y + headerBox!.height + 2,
+    );
 
     if (shouldCapture) {
       await page.screenshot({ path: '/tmp/mobile-feed-sticky-light.png' });
@@ -208,8 +231,12 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
 
     const ctxPeer = await browser.newContext();
     try {
-      const me = await loginUser(page.request, makeEmail('desk-me'), '桌面用户A');
-      const peer = await loginUser(ctxPeer.request, makeEmail('desk-peer'), '桌面用户B');
+      const me = await loginUser(
+        page.request,
+        makeEmail('desk-me'),
+        '桌面用户A',
+      );
+      await loginUser(ctxPeer.request, makeEmail('desk-peer'), '桌面用户B');
       await ctxPeer.request.post(`/api/messages/with/${me.id}`, {
         data: { content: '桌面双栏布局验证消息' },
       });
@@ -220,7 +247,9 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       const feedSortBar = page.getByTestId('feed-sort-bar');
       await expect(mobileHeader).toBeHidden();
       await expect(feedSortBar).toBeVisible();
-      const topStyle = await feedSortBar.evaluate((el) => getComputedStyle(el).top);
+      const topStyle = await feedSortBar.evaluate(
+        (el) => getComputedStyle(el).top,
+      );
       expect(topStyle).toBe('0px');
 
       // Check desktop MessagesView shows both panes side by side and hides mobile back button
@@ -235,7 +264,9 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       const chatBox = await chatPane.boundingBox();
       expect(listBox).not.toBeNull();
       expect(chatBox).not.toBeNull();
-      expect(chatBox!.x).toBeGreaterThanOrEqual(listBox!.x + listBox!.width - 2);
+      expect(chatBox!.x).toBeGreaterThanOrEqual(
+        listBox!.x + listBox!.width - 2,
+      );
 
       // Select conversation on desktop: both panes remain visible and mobile back button stays hidden
       await listPane.getByRole('button', { name: /桌面用户B/ }).click();

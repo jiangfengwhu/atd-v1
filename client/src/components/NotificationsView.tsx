@@ -1,4 +1,3 @@
-import * as React from 'react';
 import {
   Bell,
   CheckCheck,
@@ -8,18 +7,19 @@ import {
   RefreshCw,
   UserPlus,
 } from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import { Button } from '@/components/ui/button';
+import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
-  api,
   ApiError,
+  api,
   type NotificationItem,
   type NotificationType,
   type UnreadByType,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
-import { usePaginatedList } from '@/hooks/usePaginatedList';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { LoadMoreFooter } from '@/components/LoadMoreFooter';
-import { Button } from '@/components/ui/button';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 type FilterType = 'all' | NotificationType;
@@ -69,7 +69,8 @@ export function NotificationsView({
 }: NotificationsViewProps) {
   const [filter, setFilter] = React.useState<FilterType>('all');
   const [unreadCount, setUnreadCount] = React.useState(0);
-  const [unreadByType, setUnreadByType] = React.useState<UnreadByType>(EMPTY_UNREAD_BY_TYPE);
+  const [unreadByType, setUnreadByType] =
+    React.useState<UnreadByType>(EMPTY_UNREAD_BY_TYPE);
   const [markingAll, setMarkingAll] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
@@ -128,7 +129,7 @@ export function NotificationsView({
         };
       });
     },
-    [loadInitialNotifications, onUnreadUpdated]
+    [loadInitialNotifications, onUnreadUpdated],
   );
 
   // Initial load preserves unread red dots on category tabs
@@ -162,17 +163,21 @@ export function NotificationsView({
         }
         onUnreadUpdated(event.unreadCount);
         if (event.all) {
-          setNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
+          setNotifications((prev) =>
+            prev.map((item) => ({ ...item, isRead: true })),
+          );
         } else if (event.category) {
           setNotifications((prev) =>
             prev.map((item) =>
-              item.type === event.category ? { ...item, isRead: true } : item
-            )
+              item.type === event.category ? { ...item, isRead: true } : item,
+            ),
           );
         } else if (event.ids && event.ids.length > 0) {
           const idSet = new Set(event.ids);
           setNotifications((prev) =>
-            prev.map((item) => (idSet.has(item.id) ? { ...item, isRead: true } : item))
+            prev.map((item) =>
+              idSet.has(item.id) ? { ...item, isRead: true } : item,
+            ),
           );
         }
       }
@@ -215,7 +220,9 @@ export function NotificationsView({
     setActionError(null);
     try {
       const res = await api.markNotificationsRead({ all: true });
-      setNotifications((prev) => prev.map((item) => ({ ...item, isRead: true })));
+      setNotifications((prev) =>
+        prev.map((item) => ({ ...item, isRead: true })),
+      );
       setUnreadCount(res.unreadCount);
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
@@ -229,7 +236,7 @@ export function NotificationsView({
   const handleOpenNotification = async (item: NotificationItem) => {
     if (!item.isRead) {
       setNotifications((prev) =>
-        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
+        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)),
       );
       api
         .markNotificationsRead({ ids: [item.id] })
@@ -308,12 +315,13 @@ export function NotificationsView({
                 'relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition',
                 filter === tab.value
                   ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
               )}
             >
               <span>{tab.label}</span>
               {tabUnread > 0 && (
                 <span
+                  role="status"
                   aria-label={`${tab.label}有 ${tabUnread} 条未读`}
                   className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold leading-none text-white"
                 >
@@ -337,7 +345,9 @@ export function NotificationsView({
         </div>
       ) : error ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-red-100 bg-white py-14 px-6 text-center shadow-card dark:border-red-900/60 dark:bg-slate-900">
-          <p className="text-sm font-medium text-red-600 dark:text-red-400">{error}</p>
+          <p className="text-sm font-medium text-red-600 dark:text-red-400">
+            {error}
+          </p>
           <Button
             variant="outline"
             size="sm"
@@ -353,7 +363,9 @@ export function NotificationsView({
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500">
             <Bell className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">暂无相关通知</h2>
+          <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+            暂无相关通知
+          </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             当有朋友点赞、评论你的动态或关注你时，这里会第一时间收到提醒
           </p>
@@ -361,125 +373,135 @@ export function NotificationsView({
       ) : (
         <div>
           <ul className="space-y-2.5">
-          {notifications.map((item) => {
-            const meta = getTypeMeta(item.type);
-            const Icon = meta.icon;
-            return (
-              <li key={item.id}>
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => handleOpenNotification(item)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      handleOpenNotification(item);
-                    }
-                  }}
-                  className={cn(
-                    'flex cursor-pointer items-start justify-between gap-4 rounded-2xl border p-4 transition',
-                    item.isRead
-                      ? 'border-slate-200/80 bg-white hover:border-slate-300 hover:bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
-                      : 'border-blue-200/80 bg-blue-50/40 shadow-sm hover:bg-blue-50/60 dark:border-blue-800/70 dark:bg-blue-950/40 dark:hover:bg-blue-950/60'
-                  )}
-                >
-                  <div className="flex min-w-0 flex-1 items-start gap-3.5">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!item.isRead) {
-                          api
-                            .markNotificationsRead({ ids: [item.id] })
-                            .then((res) => {
-                              setNotifications((prev) =>
-                                prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
-                              );
-                              setUnreadCount(res.unreadCount);
-                              if (res.unreadByType) setUnreadByType(res.unreadByType);
-                              onUnreadUpdated(res.unreadCount);
-                            })
-                            .catch(() => {});
-                        }
-                        onOpenUserProfile(item.actor.id);
-                      }}
-                      className="relative shrink-0 mt-0.5"
-                    >
-                      <AvatarBadge
-                        nickname={item.actor.nickname}
-                        seed={item.actor.avatarSeed}
-                        avatarUrl={item.actor.avatarUrl}
-                        size="md"
-                      />
-                      {!item.isRead && (
-                        <span
-                          aria-label="未读"
-                          className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900"
+            {notifications.map((item) => {
+              const meta = getTypeMeta(item.type);
+              const Icon = meta.icon;
+              return (
+                <li key={item.id}>
+                  <article
+                    onClick={() => handleOpenNotification(item)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleOpenNotification(item);
+                      }
+                    }}
+                    className={cn(
+                      'flex cursor-pointer items-start justify-between gap-4 rounded-2xl border p-4 transition',
+                      item.isRead
+                        ? 'border-slate-200/80 bg-white hover:border-slate-300 hover:bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
+                        : 'border-blue-200/80 bg-blue-50/40 shadow-sm hover:bg-blue-50/60 dark:border-blue-800/70 dark:bg-blue-950/40 dark:hover:bg-blue-950/60',
+                    )}
+                  >
+                    <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!item.isRead) {
+                            api
+                              .markNotificationsRead({ ids: [item.id] })
+                              .then((res) => {
+                                setNotifications((prev) =>
+                                  prev.map((n) =>
+                                    n.id === item.id
+                                      ? { ...n, isRead: true }
+                                      : n,
+                                  ),
+                                );
+                                setUnreadCount(res.unreadCount);
+                                if (res.unreadByType)
+                                  setUnreadByType(res.unreadByType);
+                                onUnreadUpdated(res.unreadCount);
+                              })
+                              .catch(() => {});
+                          }
+                          onOpenUserProfile(item.actor.id);
+                        }}
+                        className="relative shrink-0 mt-0.5"
+                      >
+                        <AvatarBadge
+                          nickname={item.actor.nickname}
+                          seed={item.actor.avatarSeed}
+                          avatarUrl={item.actor.avatarUrl}
+                          size="md"
                         />
-                      )}
-                    </button>
+                        {!item.isRead && (
+                          <span
+                            role="img"
+                            aria-label="未读"
+                            className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900"
+                          />
+                        )}
+                      </button>
 
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {item.actor.nickname}
-                        </span>
-                        <span
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                            meta.badgeClass
-                          )}
-                        >
-                          <Icon className="h-3 w-3" />
-                          {meta.label}
-                        </span>
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500">
-                          {formatRelativeTime(item.createdAt)}
-                        </span>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                            {item.actor.nickname}
+                          </span>
+                          <span
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold',
+                              meta.badgeClass,
+                            )}
+                          >
+                            <Icon className="h-3 w-3" />
+                            {meta.label}
+                          </span>
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                            {formatRelativeTime(item.createdAt)}
+                          </span>
+                        </div>
+
+                        {item.type === 'comment' && (
+                          <>
+                            {item.contentPreview && (
+                              <p className="line-clamp-2 rounded-xl border border-slate-100 bg-white/90 px-3 py-1.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-200">
+                                {item.contentPreview}
+                              </p>
+                            )}
+                            {item.post?.contentPreview && (
+                              <p className="truncate text-xs text-slate-400 dark:text-slate-500">
+                                原动态：{item.post.contentPreview}
+                              </p>
+                            )}
+                          </>
+                        )}
+
+                        {item.type === 'like' && (
+                          <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                            {item.post?.contentPreview ||
+                              item.contentPreview ||
+                              '你的动态'}
+                          </p>
+                        )}
+
+                        {item.type === 'follow' && (
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            点击查看 TA 的个人主页
+                          </p>
+                        )}
+
+                        {item.type !== 'follow' && !item.post && (
+                          <p className="text-[11px] text-slate-400">
+                            原动态已被删除
+                          </p>
+                        )}
                       </div>
-
-                      {item.type === 'comment' && (
-                        <>
-                          {item.contentPreview && (
-                            <p className="line-clamp-2 rounded-xl border border-slate-100 bg-white/90 px-3 py-1.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-200">
-                              {item.contentPreview}
-                            </p>
-                          )}
-                          {item.post?.contentPreview && (
-                            <p className="truncate text-xs text-slate-400 dark:text-slate-500">
-                              原动态：{item.post.contentPreview}
-                            </p>
-                          )}
-                        </>
-                      )}
-
-                      {item.type === 'like' && (
-                        <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                          {item.post?.contentPreview || item.contentPreview || '你的动态'}
-                        </p>
-                      )}
-
-                      {item.type === 'follow' && (
-                        <p className="text-xs text-slate-500 dark:text-slate-400">点击查看 TA 的个人主页</p>
-                      )}
-
-                      {item.type !== 'follow' && !item.post && (
-                        <p className="text-[11px] text-slate-400">原动态已被删除</p>
-                      )}
                     </div>
-                  </div>
 
-                  {item.post?.imageUrl && (
-                    <img
-                      src={item.post.imageUrl}
-                      alt={item.post.contentPreview || '动态配图'}
-                      className="h-14 w-14 shrink-0 rounded-xl border border-slate-200/70 object-cover"
-                    />
-                  )}
-                </div>
-              </li>
-            );
-          })}
+                    {item.post?.imageUrl && (
+                      <img
+                        src={item.post.imageUrl}
+                        alt={item.post.contentPreview || '动态配图'}
+                        className="h-14 w-14 shrink-0 rounded-xl border border-slate-200/70 object-cover"
+                      />
+                    )}
+                  </article>
+                </li>
+              );
+            })}
           </ul>
           <LoadMoreFooter
             loadedCount={notifications.length}

@@ -1,5 +1,5 @@
-import * as React from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
+import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -34,10 +34,12 @@ export function LoadMoreFooter({
         className={cn(
           'flex flex-col items-center justify-center gap-2 rounded-2xl border border-red-200/80 bg-red-50/70 text-center dark:border-red-900/60 dark:bg-red-950/40',
           compact ? 'mt-3 px-3 py-3' : 'mt-4 px-4 py-4',
-          className
+          className,
         )}
       >
-        <p className="text-xs font-medium text-red-600 dark:text-red-400">{error}</p>
+        <p className="text-xs font-medium text-red-600 dark:text-red-400">
+          {error}
+        </p>
         <Button
           type="button"
           variant="outline"
@@ -68,7 +70,7 @@ export function LoadMoreFooter({
         className={cn(
           'flex flex-col items-center justify-center gap-2',
           compact ? 'mt-3 pt-1' : 'mt-4 py-2',
-          className
+          className,
         )}
       >
         <p className="text-xs text-slate-400 tabular-nums dark:text-slate-500">
@@ -82,7 +84,7 @@ export function LoadMoreFooter({
           onClick={onLoadMore}
           className={cn(
             'rounded-full font-semibold',
-            compact ? 'h-8 px-4 text-xs' : 'h-9 px-6 text-xs'
+            compact ? 'h-8 px-4 text-xs' : 'h-9 px-6 text-xs',
           )}
         >
           {loadingMore ? (
@@ -103,7 +105,7 @@ export function LoadMoreFooter({
       className={cn(
         'flex items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500',
         compact ? 'mt-3 py-1.5' : 'mt-4 py-3',
-        className
+        className,
       )}
     >
       已显示全部内容

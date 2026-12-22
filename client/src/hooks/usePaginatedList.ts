@@ -13,7 +13,7 @@ export interface UsePaginatedListOptions<T> {
   fetchPage: (
     offset: number,
     limit: number,
-    isCurrent: () => boolean
+    isCurrent: () => boolean,
   ) => Promise<PaginatedPageResult<T>>;
   defaultErrorMessage?: string;
   initialLoading?: boolean;
@@ -31,8 +31,8 @@ export interface UsePaginatedListReturn<T> {
     overrideFetch?: (
       offset: number,
       limit: number,
-      isCurrent: () => boolean
-    ) => Promise<PaginatedPageResult<T>>
+      isCurrent: () => boolean,
+    ) => Promise<PaginatedPageResult<T>>,
   ) => Promise<void>;
   loadMore: () => Promise<void>;
   reset: () => void;
@@ -42,7 +42,11 @@ export interface UsePaginatedListReturn<T> {
   removeItem: (id: string, decrementTotal?: boolean) => void;
 }
 
-function deduplicateItems<T>(existing: T[], incoming: T[], getId: (item: T) => string): T[] {
+function deduplicateItems<T>(
+  existing: T[],
+  incoming: T[],
+  getId: (item: T) => string,
+): T[] {
   if (incoming.length === 0) return existing;
   const seen = new Set(existing.map(getId));
   const uniqueIncoming: T[] = [];
@@ -86,21 +90,31 @@ export function usePaginatedList<T>({
   const defaultErrorRef = React.useRef(defaultErrorMessage);
   defaultErrorRef.current = defaultErrorMessage;
 
-  const setItems: React.Dispatch<React.SetStateAction<T[]>> = React.useCallback((updater) => {
-    setItemsState((prev) => {
-      const next = typeof updater === 'function' ? (updater as (p: T[]) => T[])(prev) : updater;
-      itemsRef.current = next;
-      return next;
-    });
-  }, []);
+  const setItems: React.Dispatch<React.SetStateAction<T[]>> = React.useCallback(
+    (updater) => {
+      setItemsState((prev) => {
+        const next =
+          typeof updater === 'function'
+            ? (updater as (p: T[]) => T[])(prev)
+            : updater;
+        itemsRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
 
-  const setTotal: React.Dispatch<React.SetStateAction<number>> = React.useCallback((updater) => {
-    setTotalState((prev) => {
-      const next = typeof updater === 'function' ? (updater as (p: number) => number)(prev) : updater;
-      totalRef.current = next;
-      return next;
-    });
-  }, []);
+  const setTotal: React.Dispatch<React.SetStateAction<number>> =
+    React.useCallback((updater) => {
+      setTotalState((prev) => {
+        const next =
+          typeof updater === 'function'
+            ? (updater as (p: number) => number)(prev)
+            : updater;
+        totalRef.current = next;
+        return next;
+      });
+    }, []);
 
   const reset = React.useCallback(() => {
     requestSeqRef.current += 1;
@@ -123,8 +137,8 @@ export function usePaginatedList<T>({
       overrideFetch?: (
         offset: number,
         limit: number,
-        isCurrent: () => boolean
-      ) => Promise<PaginatedPageResult<T>>
+        isCurrent: () => boolean,
+      ) => Promise<PaginatedPageResult<T>>,
     ) => {
       const seq = ++requestSeqRef.current;
       const isCurrent = () => seq === requestSeqRef.current;
@@ -161,7 +175,9 @@ export function usePaginatedList<T>({
         setHasMore(nextHasMore);
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
-        setError(err instanceof ApiError ? err.message : defaultErrorRef.current);
+        setError(
+          err instanceof ApiError ? err.message : defaultErrorRef.current,
+        );
       } finally {
         if (seq === requestSeqRef.current) {
           loadingRef.current = false;
@@ -169,7 +185,7 @@ export function usePaginatedList<T>({
         }
       }
     },
-    [pageSize]
+    [pageSize],
   );
 
   const loadMore = React.useCallback(async () => {
@@ -188,7 +204,11 @@ export function usePaginatedList<T>({
       const res = await fetchPageRef.current(offset, pageSize, isCurrent);
       if (!isCurrent()) return;
 
-      const merged = deduplicateItems(itemsRef.current, res.items, getIdRef.current);
+      const merged = deduplicateItems(
+        itemsRef.current,
+        res.items,
+        getIdRef.current,
+      );
       const nextTotal = Math.max(res.total, merged.length);
       const nextHasMore =
         res.hasMore !== undefined
@@ -203,7 +223,9 @@ export function usePaginatedList<T>({
       setHasMore(nextHasMore);
     } catch (err) {
       if (seq !== requestSeqRef.current) return;
-      setLoadMoreError(err instanceof ApiError ? err.message : defaultErrorRef.current);
+      setLoadMoreError(
+        err instanceof ApiError ? err.message : defaultErrorRef.current,
+      );
     } finally {
       if (seq === requestSeqRef.current) {
         loadingMoreRef.current = false;
@@ -214,9 +236,13 @@ export function usePaginatedList<T>({
 
   const prependItem = React.useCallback((item: T, incrementTotal = true) => {
     const id = getIdRef.current(item);
-    const existed = itemsRef.current.some((existing) => getIdRef.current(existing) === id);
+    const existed = itemsRef.current.some(
+      (existing) => getIdRef.current(existing) === id,
+    );
     setItemsState((prev) => {
-      const without = prev.filter((existing) => getIdRef.current(existing) !== id);
+      const without = prev.filter(
+        (existing) => getIdRef.current(existing) !== id,
+      );
       const next = [item, ...without];
       itemsRef.current = next;
       return next;
@@ -231,7 +257,9 @@ export function usePaginatedList<T>({
   }, []);
 
   const removeItem = React.useCallback((id: string, decrementTotal = true) => {
-    const nextItems = itemsRef.current.filter((item) => getIdRef.current(item) !== id);
+    const nextItems = itemsRef.current.filter(
+      (item) => getIdRef.current(item) !== id,
+    );
     if (nextItems.length === itemsRef.current.length) return;
     itemsRef.current = nextItems;
     setItemsState(nextItems);

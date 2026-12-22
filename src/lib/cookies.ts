@@ -3,7 +3,9 @@ export const USER_SESSION_VAULT_COOKIE = 'session_vault';
 export const ADMIN_SESSION_COOKIE = 'admin_session';
 export const MAX_VAULT_SESSIONS = 5;
 
-export function parseSessionVaultCookie(cookieHeader: string | undefined): string[] {
+export function parseSessionVaultCookie(
+  cookieHeader: string | undefined,
+): string[] {
   const raw = getCookieValue(cookieHeader, USER_SESSION_VAULT_COOKIE);
   if (!raw) return [];
   const seen = new Set<string>();
@@ -33,7 +35,10 @@ export function serializeSessionVault(tokens: string[]): string {
   return clean.join('|');
 }
 
-export function getCookieValue(cookieHeader: string | undefined, name: string): string | null {
+export function getCookieValue(
+  cookieHeader: string | undefined,
+  name: string,
+): string | null {
   if (!cookieHeader) return null;
   const pairs = cookieHeader.split(';');
   for (const pair of pairs) {
@@ -62,7 +67,7 @@ export function buildSessionCookie(
   name: string,
   value: string,
   maxAgeSeconds: number,
-  secure: boolean
+  secure: boolean,
 ): string {
   const parts = [
     `${name}=${encodeURIComponent(value)}`,

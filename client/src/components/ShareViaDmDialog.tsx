@@ -1,11 +1,8 @@
-import * as React from 'react';
 import { Check, Loader2, Search, Send, Users, X } from 'lucide-react';
-import {
-  api,
-  ApiError,
-  type PostItem,
-  type ShareRecipientItem,
-} from '@/lib/api';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -13,10 +10,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { OfficialBadge } from '@/components/OfficialBadge';
+import {
+  ApiError,
+  api,
+  type PostItem,
+  type ShareRecipientItem,
+} from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 const MAX_RECIPIENTS = 10;
@@ -48,12 +48,15 @@ export function ShareViaDmDialog({
   const [recipients, setRecipients] = React.useState<ShareRecipientItem[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  const [selectedUsers, setSelectedUsers] = React.useState<ShareRecipientItem[]>([]);
+  const [selectedUsers, setSelectedUsers] = React.useState<
+    ShareRecipientItem[]
+  >([]);
   const [note, setNote] = React.useState('');
   const [sending, setSending] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    void post?.id;
     if (!open) {
       setSearchQuery('');
       setSelectedUsers([]);
@@ -88,7 +91,7 @@ export function ShareViaDmDialog({
 
   const selectedIds = React.useMemo(
     () => new Set(selectedUsers.map((u) => u.id)),
-    [selectedUsers]
+    [selectedUsers],
   );
 
   const toggleRecipient = (candidate: ShareRecipientItem) => {
@@ -119,11 +122,13 @@ export function ShareViaDmDialog({
       onToast?.(
         res.sentCount > 1
           ? `已私信分享给 ${res.sentCount} 位好友`
-          : `已私信分享给 ${selectedUsers[0].nickname}`
+          : `已私信分享给 ${selectedUsers[0].nickname}`,
       );
       onOpenChange(false);
     } catch (err) {
-      setSubmitError(err instanceof ApiError ? err.message : '发送私信分享失败');
+      setSubmitError(
+        err instanceof ApiError ? err.message : '发送私信分享失败',
+      );
     } finally {
       setSending(false);
     }
@@ -176,7 +181,9 @@ export function ShareViaDmDialog({
             {selectedUsers.length > 0 && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  <span>已选好友 ({selectedUsers.length}/{MAX_RECIPIENTS})</span>
+                  <span>
+                    已选好友 ({selectedUsers.length}/{MAX_RECIPIENTS})
+                  </span>
                   <button
                     type="button"
                     onClick={() => setSelectedUsers([])}
@@ -191,7 +198,9 @@ export function ShareViaDmDialog({
                       key={u.id}
                       className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700 ring-1 ring-blue-200 dark:bg-blue-950/70 dark:text-blue-300 dark:ring-blue-800"
                     >
-                      <span className="max-w-[120px] truncate">{u.nickname}</span>
+                      <span className="max-w-[120px] truncate">
+                        {u.nickname}
+                      </span>
                       <button
                         type="button"
                         aria-label={`移除 ${u.nickname}`}
@@ -236,7 +245,9 @@ export function ShareViaDmDialog({
                 </div>
               ) : loadError ? (
                 <div className="flex h-36 flex-col items-center justify-center gap-2 px-4 text-center">
-                  <p className="text-xs text-red-600 dark:text-red-400">{loadError}</p>
+                  <p className="text-xs text-red-600 dark:text-red-400">
+                    {loadError}
+                  </p>
                   <Button
                     type="button"
                     size="sm"
@@ -251,7 +262,9 @@ export function ShareViaDmDialog({
                 <div className="flex h-36 flex-col items-center justify-center gap-1.5 px-4 text-center">
                   <Users className="h-6 w-6 text-slate-300 dark:text-slate-600" />
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    {searchQuery.trim() ? '未找到匹配昵称的用户' : '暂无可私信的好友'}
+                    {searchQuery.trim()
+                      ? '未找到匹配昵称的用户'
+                      : '暂无可私信的好友'}
                   </p>
                 </div>
               ) : (
@@ -268,7 +281,7 @@ export function ShareViaDmDialog({
                             'flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition',
                             isSelected
                               ? 'bg-blue-50/80 dark:bg-blue-950/50'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/70',
                           )}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
@@ -284,7 +297,9 @@ export function ShareViaDmDialog({
                                   {candidate.nickname}
                                 </span>
                                 {candidate.isOfficial && (
-                                  <OfficialBadge label={candidate.officialBadge} />
+                                  <OfficialBadge
+                                    label={candidate.officialBadge}
+                                  />
                                 )}
                                 {relTag && (
                                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
@@ -302,7 +317,7 @@ export function ShareViaDmDialog({
                               'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition',
                               isSelected
                                 ? 'border-blue-600 bg-blue-600 text-white'
-                                : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800'
+                                : 'border-slate-300 bg-white dark:border-slate-600 dark:bg-slate-800',
                             )}
                           >
                             {isSelected && <Check className="h-3 w-3" />}
@@ -360,7 +375,9 @@ export function ShareViaDmDialog({
                 ) : (
                   <Send className="h-3.5 w-3.5" />
                 )}
-                {selectedUsers.length > 0 ? `发送 (${selectedUsers.length})` : '发送'}
+                {selectedUsers.length > 0
+                  ? `发送 (${selectedUsers.length})`
+                  : '发送'}
               </Button>
             </div>
           </form>

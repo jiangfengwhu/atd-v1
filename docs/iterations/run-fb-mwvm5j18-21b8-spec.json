@@ -38,9 +38,7 @@
       "title": "实现拖拽与粘贴处理逻辑",
       "module": "frontend",
       "description": "监听编辑框的 drop 事件处理图片上传，以及 paste 事件自动提取文本中的 URL 链接。（相关文件提示：src/components/Editor/ContentArea.tsx, src/utils/urlParser.ts）",
-      "dependsOn": [
-        "UI-01"
-      ],
+      "dependsOn": ["UI-01"],
       "acceptanceCriteria": [
         "拖拽本地图片到编辑区可触发自动上传",
         "在正文粘贴包含链接的字符串时自动识别并格式化"

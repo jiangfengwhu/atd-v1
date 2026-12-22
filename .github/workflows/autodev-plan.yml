@@ -4,28 +4,28 @@ on:
   workflow_dispatch:
     inputs:
       job_id:
-        description: 'AutoDev Studio Analysis Job ID'
+        description: "AutoDev Studio Analysis Job ID"
         required: true
         type: string
       base_branch:
-        description: 'Base branch to inspect (default: main)'
+        description: "Base branch to inspect (default: main)"
         required: false
-        default: 'main'
+        default: "main"
         type: string
       channel_branch:
-        description: 'Dedicated orphan branch for plan JSON artifacts (default: autodev-plan-channel)'
+        description: "Dedicated orphan branch for plan JSON artifacts (default: autodev-plan-channel)"
         required: false
-        default: 'autodev-plan-channel'
+        default: "autodev-plan-channel"
         type: string
       agy_model:
-        description: 'AGY model ID configured on the VPS (default: gemini-4-neon-high)'
+        description: "AGY model ID configured on the VPS (default: gemini-4-neon-high)"
         required: false
-        default: 'gemini-4-neon-high'
+        default: "gemini-4-neon-high"
         type: string
       agy_mode:
-        description: 'AGY execution mode (--mode: auto, accept-edits, plan)'
+        description: "AGY execution mode (--mode: auto, accept-edits, plan)"
         required: false
-        default: 'auto'
+        default: "auto"
         type: string
 
 # Writes ONLY to dedicated orphan branch autodev-plan-channel via REST API; never modifies base_branch/main

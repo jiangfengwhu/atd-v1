@@ -1,4 +1,7 @@
-import type { DurableObjectState, WebSocket as CfWebSocket } from '@cloudflare/workers-types';
+import type {
+  WebSocket as CfWebSocket,
+  DurableObjectState,
+} from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
 
 declare const WebSocketPair: {
@@ -22,7 +25,7 @@ export class UserRealtimeHub {
     this.env = env;
     if (typeof WebSocketRequestResponsePair !== 'undefined') {
       this.ctx.setWebSocketAutoResponse(
-        new WebSocketRequestResponsePair('ping', 'pong') as never
+        new WebSocketRequestResponsePair('ping', 'pong') as never,
       );
     }
   }
@@ -63,7 +66,7 @@ export class UserRealtimeHub {
             type: 'connected',
             userId,
             timestamp: new Date().toISOString(),
-          })
+          }),
         );
       } catch {
         // ignore initial send failure
@@ -78,7 +81,10 @@ export class UserRealtimeHub {
     return new Response('Not found', { status: 404 });
   }
 
-  async webSocketMessage(ws: CfWebSocket, message: string | ArrayBuffer): Promise<void> {
+  async webSocketMessage(
+    ws: CfWebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
     if (typeof message !== 'string') return;
     if (message === 'ping') {
       ws.send('pong');
@@ -87,7 +93,9 @@ export class UserRealtimeHub {
     try {
       const parsed = JSON.parse(message) as { type?: string };
       if (parsed?.type === 'ping') {
-        ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
+        ws.send(
+          JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }),
+        );
       }
     } catch {
       // Ignore unrecognized client messages
@@ -98,7 +106,7 @@ export class UserRealtimeHub {
     ws: CfWebSocket,
     code: number,
     reason: string,
-    _wasClean: boolean
+    _wasClean: boolean,
   ): Promise<void> {
     try {
       ws.close(code, reason);

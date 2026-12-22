@@ -1,4 +1,7 @@
-import type { D1Database, DurableObjectNamespace } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  DurableObjectNamespace,
+} from '@cloudflare/workers-types';
 
 export interface AssetsFetcher {
   fetch(input: Request | URL | string): Promise<Response>;

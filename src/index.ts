@@ -1,16 +1,16 @@
-import { Hono } from 'hono';
 import type { Request as CfRequest } from '@cloudflare/workers-types';
-import type { AppEnv } from './types';
-import { authRoutes, getSessionUser } from './routes/auth';
+import { Hono } from 'hono';
 import { adminRoutes } from './routes/admin';
-import { postRoutes } from './routes/posts';
-import { uploadRoutes } from './routes/uploads';
-import { userRoutes } from './routes/users';
-import { messageRoutes } from './routes/messages';
-import { notificationRoutes } from './routes/notifications';
+import { authRoutes, getSessionUser } from './routes/auth';
 import { discoverRoutes } from './routes/discover';
 import { linkPreviewRoutes } from './routes/link-preview';
+import { messageRoutes } from './routes/messages';
+import { notificationRoutes } from './routes/notifications';
+import { postRoutes } from './routes/posts';
 import { captureServerErrorToAutoDev, signalsRoutes } from './routes/signals';
+import { uploadRoutes } from './routes/uploads';
+import { userRoutes } from './routes/users';
+import type { AppEnv } from './types';
 
 export { UserRealtimeHub } from './realtime/user-hub';
 
@@ -19,7 +19,7 @@ const app = new Hono<AppEnv>();
 function isSameOriginWebSocketRequest(
   reqUrlStr: string,
   originHeader: string,
-  hostHeader?: string
+  hostHeader?: string,
 ): boolean {
   try {
     const reqUrl = new URL(reqUrlStr);
@@ -33,7 +33,7 @@ function isSameOriginWebSocketRequest(
 
 app.onError((err, c) => {
   console.error('Unhandled Worker error:', err);
-  let execCtx;
+  let execCtx: typeof c.executionCtx | undefined;
   try {
     execCtx = c.executionCtx;
   } catch {
@@ -106,7 +106,7 @@ app.get('/api/ws', async (c) => {
     new Request(doUrl.toString(), {
       method: c.req.raw.method,
       headers: c.req.raw.headers,
-    }) as unknown as CfRequest
+    }) as unknown as CfRequest,
   );
 
   return res as unknown as globalThis.Response;

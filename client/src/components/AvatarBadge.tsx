@@ -19,6 +19,7 @@ export function AvatarBadge({
   const [imgError, setImgError] = React.useState(false);
 
   React.useEffect(() => {
+    void avatarUrl;
     setImgError(false);
   }, [avatarUrl]);
 
@@ -38,7 +39,7 @@ export function AvatarBadge({
         className={cn(
           'inline-flex shrink-0 overflow-hidden rounded-full bg-zinc-100 shadow-sm ring-1 ring-black/5',
           sizeClass,
-          className
+          className,
         )}
       >
         <img
@@ -57,7 +58,7 @@ export function AvatarBadge({
         'inline-flex shrink-0 items-center justify-center rounded-full bg-gradient-to-br font-bold text-white shadow-sm',
         getAvatarGradient(seed || nickname),
         sizeClass,
-        className
+        className,
       )}
       aria-hidden="true"
     >

@@ -29,11 +29,7 @@ export interface PostMentionItem {
 }
 
 export type FeedbackTicketStatus =
-  | 'pending'
-  | 'confirmed'
-  | 'in_progress'
-  | 'launched'
-  | 'closed';
+  'pending' | 'confirmed' | 'in_progress' | 'launched' | 'closed';
 
 export interface FeedbackTicketSummary {
   id: string;
@@ -316,7 +312,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     credentials: 'include',
     ...init,
     headers: {
-      ...(init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
+      ...(init?.body instanceof FormData
+        ? {}
+        : { 'Content-Type': 'application/json' }),
       ...init?.headers,
     },
   });
@@ -325,7 +323,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     throw new ApiError(
       res.status,
-      typeof data.error === 'string' ? data.error : `请求失败 (${res.status})`
+      typeof data.error === 'string' ? data.error : `请求失败 (${res.status})`,
     );
   }
   return data as T;
@@ -334,7 +332,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   // Auth
   me: () =>
-    requestJson<{ authenticated: boolean; user: UserProfile | null }>('/api/auth/me'),
+    requestJson<{ authenticated: boolean; user: UserProfile | null }>(
+      '/api/auth/me',
+    ),
 
   sendCode: (email: string) =>
     requestJson<{
@@ -354,29 +354,37 @@ export const api = {
     }),
 
   logout: (payload?: { userId?: string; all?: boolean }) =>
-    requestJson<{ ok: true; activeUser: UserProfile | null; accounts: AccountSummary[] }>(
-      '/api/auth/logout',
-      {
-        method: 'POST',
-        ...(payload ? { body: JSON.stringify(payload) } : {}),
-      }
-    ),
-
-  listAccounts: () =>
-    requestJson<{ activeUserId: string | null; accounts: AccountSummary[] }>('/api/auth/accounts'),
-
-  switchAccount: (userId: string) =>
-    requestJson<{ ok: true; user: UserProfile; accounts: AccountSummary[] }>('/api/auth/switch', {
+    requestJson<{
+      ok: true;
+      activeUser: UserProfile | null;
+      accounts: AccountSummary[];
+    }>('/api/auth/logout', {
       method: 'POST',
-      body: JSON.stringify({ userId }),
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
     }),
 
+  listAccounts: () =>
+    requestJson<{ activeUserId: string | null; accounts: AccountSummary[] }>(
+      '/api/auth/accounts',
+    ),
+
+  switchAccount: (userId: string) =>
+    requestJson<{ ok: true; user: UserProfile; accounts: AccountSummary[] }>(
+      '/api/auth/switch',
+      {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      },
+    ),
+
   updateProfile: (
-    payload: string | { nickname?: string; bio?: string; avatarUrl?: string }
+    payload: string | { nickname?: string; bio?: string; avatarUrl?: string },
   ) =>
     requestJson<{ ok: true; user: UserProfile }>('/api/auth/profile', {
       method: 'PATCH',
-      body: JSON.stringify(typeof payload === 'string' ? { nickname: payload } : payload),
+      body: JSON.stringify(
+        typeof payload === 'string' ? { nickname: payload } : payload,
+      ),
     }),
 
   // Users & Social
@@ -385,12 +393,14 @@ export const api = {
     if (q) sp.set('q', q);
     sp.set('limit', String(limit));
     return requestJson<{ users: MentionCandidateItem[] }>(
-      `/api/users/mention-candidates?${sp.toString()}`
+      `/api/users/mention-candidates?${sp.toString()}`,
     );
   },
 
   getUserProfile: (userId: string) =>
-    requestJson<{ user: PublicUserProfile }>(`/api/users/${encodeURIComponent(userId)}`),
+    requestJson<{ user: PublicUserProfile }>(
+      `/api/users/${encodeURIComponent(userId)}`,
+    ),
 
   toggleFollow: (userId: string) =>
     requestJson<{
@@ -406,37 +416,39 @@ export const api = {
     userId: string,
     type: 'following' | 'followers',
     limit = 30,
-    offset = 0
+    offset = 0,
   ) =>
     requestJson<{
       type: 'following' | 'followers';
       users: FollowUserItem[];
       total: number;
     }>(
-      `/api/users/${encodeURIComponent(userId)}/follows?type=${type}&limit=${limit}&offset=${offset}`
+      `/api/users/${encodeURIComponent(userId)}/follows?type=${type}&limit=${limit}&offset=${offset}`,
     ),
 
   getUserActivity: <T = PostItem | CommentActivityItem | ReplyActivityItem>(
     userId: string,
     tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks',
     limit = 24,
-    offset = 0
+    offset = 0,
   ) =>
     requestJson<{
       tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks';
       items: T[];
       total: number;
     }>(
-      `/api/users/${encodeURIComponent(userId)}/activity?tab=${tab}&limit=${limit}&offset=${offset}`
+      `/api/users/${encodeURIComponent(userId)}/activity?tab=${tab}&limit=${limit}&offset=${offset}`,
     ),
 
   // Discover
   getDiscoverTopics: (limit = 6) =>
-    requestJson<{ topics: TrendingTopicItem[] }>(`/api/discover/topics?limit=${limit}`),
+    requestJson<{ topics: TrendingTopicItem[] }>(
+      `/api/discover/topics?limit=${limit}`,
+    ),
 
   getRecommendedUsers: (limit = 5) =>
     requestJson<{ users: RecommendedUserItem[] }>(
-      `/api/discover/recommended-users?limit=${limit}`
+      `/api/discover/recommended-users?limit=${limit}`,
     ),
 
   // Posts
@@ -455,12 +467,14 @@ export const api = {
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
     const qs = sp.toString();
     return requestJson<{ posts: PostItem[]; total: number; siteName?: string }>(
-      `/api/posts${qs ? `?${qs}` : ''}`
+      `/api/posts${qs ? `?${qs}` : ''}`,
     );
   },
 
   getPost: (id: string) =>
-    requestJson<{ post: PostItem; comments: CommentItem[] }>(`/api/posts/${encodeURIComponent(id)}`),
+    requestJson<{ post: PostItem; comments: CommentItem[] }>(
+      `/api/posts/${encodeURIComponent(id)}`,
+    ),
 
   createPost: (payload: {
     content: string;
@@ -480,31 +494,36 @@ export const api = {
   toggleLike: (id: string) =>
     requestJson<{ ok: true; liked: boolean; likesCount: number }>(
       `/api/posts/${encodeURIComponent(id)}/like`,
-      { method: 'POST' }
+      { method: 'POST' },
     ),
 
   recordPostView: (id: string) =>
     requestJson<{ ok: true; viewsCount: number }>(
       `/api/posts/${encodeURIComponent(id)}/view`,
-      { method: 'POST' }
+      { method: 'POST' },
     ),
 
   toggleBookmark: (id: string) =>
     requestJson<{ ok: true; bookmarked: boolean; bookmarksCount: number }>(
       `/api/posts/${encodeURIComponent(id)}/bookmark`,
-      { method: 'POST' }
+      { method: 'POST' },
     ),
 
   sharePost: (id: string, channel?: ShareChannel) =>
-    requestJson<{ ok: true; sharesCount: number; sharePath: string; channel: ShareChannel }>(
-      `/api/posts/${encodeURIComponent(id)}/share`,
-      {
-        method: 'POST',
-        ...(channel ? { body: JSON.stringify({ channel }) } : {}),
-      }
-    ),
+    requestJson<{
+      ok: true;
+      sharesCount: number;
+      sharePath: string;
+      channel: ShareChannel;
+    }>(`/api/posts/${encodeURIComponent(id)}/share`, {
+      method: 'POST',
+      ...(channel ? { body: JSON.stringify({ channel }) } : {}),
+    }),
 
-  sharePostViaDm: (id: string, payload: { recipientIds: string[]; note?: string }) =>
+  sharePostViaDm: (
+    id: string,
+    payload: { recipientIds: string[]; note?: string },
+  ) =>
     requestJson<{
       ok: true;
       postId: string;
@@ -519,7 +538,7 @@ export const api = {
   addComment: (
     id: string,
     content: string,
-    options?: { ticketStatus?: FeedbackTicketStatus; asOfficial?: boolean }
+    options?: { ticketStatus?: FeedbackTicketStatus; asOfficial?: boolean },
   ) =>
     requestJson<{
       ok: true;
@@ -529,8 +548,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({
         content,
-        ...(options?.ticketStatus ? { ticketStatus: options.ticketStatus } : {}),
-        ...(options?.asOfficial !== undefined ? { asOfficial: options.asOfficial } : {}),
+        ...(options?.ticketStatus
+          ? { ticketStatus: options.ticketStatus }
+          : {}),
+        ...(options?.asOfficial !== undefined
+          ? { asOfficial: options.asOfficial }
+          : {}),
       }),
     }),
 
@@ -538,7 +561,7 @@ export const api = {
     postId: string,
     commentId: string,
     content: string,
-    replyToUserId?: string
+    replyToUserId?: string,
   ) =>
     requestJson<{ ok: true; reply: CommentReplyItem }>(
       `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies`,
@@ -548,19 +571,22 @@ export const api = {
           content,
           ...(replyToUserId ? { replyToUserId } : {}),
         }),
-      }
+      },
     ),
 
   uploadImage: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return requestJson<{ ok: true; id: string; url: string; mimeType: string; sizeBytes: number }>(
-      '/api/uploads',
-      {
-        method: 'POST',
-        body: form,
-      }
-    );
+    return requestJson<{
+      ok: true;
+      id: string;
+      url: string;
+      mimeType: string;
+      sizeBytes: number;
+    }>('/api/uploads', {
+      method: 'POST',
+      body: form,
+    });
   },
 
   // Direct Messages
@@ -569,13 +595,13 @@ export const api = {
     if (q) sp.set('q', q);
     sp.set('limit', String(limit));
     return requestJson<{ recipients: ShareRecipientItem[] }>(
-      `/api/messages/share-recipients?${sp.toString()}`
+      `/api/messages/share-recipients?${sp.toString()}`,
     );
   },
 
   listConversations: () =>
     requestJson<{ conversations: ConversationItem[]; totalUnread: number }>(
-      '/api/messages/conversations'
+      '/api/messages/conversations',
     ),
 
   getMessagesWith: (peerId: string, limit = 50, offset = 0) =>
@@ -590,7 +616,9 @@ export const api = {
       messages: DirectMessageItem[];
       total: number;
       hasMore: boolean;
-    }>(`/api/messages/with/${encodeURIComponent(peerId)}?limit=${limit}&offset=${offset}`),
+    }>(
+      `/api/messages/with/${encodeURIComponent(peerId)}?limit=${limit}&offset=${offset}`,
+    ),
 
   sendMessage: (peerId: string, content: string) =>
     requestJson<{
@@ -604,7 +632,7 @@ export const api = {
   markConversationRead: (peerId: string) =>
     requestJson<{ ok: true; totalUnread: number }>(
       `/api/messages/with/${encodeURIComponent(peerId)}/read`,
-      { method: 'POST' }
+      { method: 'POST' },
     ),
 
   // Notifications
@@ -635,27 +663,37 @@ export const api = {
     }>('/api/notifications/unread-count'),
 
   markNotificationsRead: (
-    payload: { all: true } | { ids: string[] } | { type: 'all' | NotificationType }
+    payload:
+      | { all: true }
+      | { ids: string[] }
+      | { type: 'all' | NotificationType },
   ) =>
     requestJson<{ ok: true; unreadCount: number; unreadByType: UnreadByType }>(
       '/api/notifications/read',
       {
         method: 'POST',
         body: JSON.stringify(payload),
-      }
+      },
     ),
 
   // Admin
   adminMe: () =>
-    requestJson<{ authenticated: boolean; mustChangeDefaultPassword?: boolean }>('/api/admin/me'),
+    requestJson<{
+      authenticated: boolean;
+      mustChangeDefaultPassword?: boolean;
+    }>('/api/admin/me'),
 
   adminLogin: (password: string) =>
-    requestJson<{ ok: true; mustChangeDefaultPassword: boolean }>('/api/admin/login', {
-      method: 'POST',
-      body: JSON.stringify({ password }),
-    }),
+    requestJson<{ ok: true; mustChangeDefaultPassword: boolean }>(
+      '/api/admin/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ password }),
+      },
+    ),
 
-  adminLogout: () => requestJson<{ ok: true }>('/api/admin/logout', { method: 'POST' }),
+  adminLogout: () =>
+    requestJson<{ ok: true }>('/api/admin/logout', { method: 'POST' }),
 
   adminChangePassword: (currentPassword: string, newPassword: string) =>
     requestJson<{ ok: true }>('/api/admin/password', {
@@ -681,7 +719,8 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  adminListPosts: () => requestJson<{ posts: AdminPostItem[] }>('/api/admin/posts'),
+  adminListPosts: () =>
+    requestJson<{ posts: AdminPostItem[] }>('/api/admin/posts'),
 
   adminDeletePost: (id: string) =>
     requestJson<{ ok: true }>(`/api/admin/posts/${encodeURIComponent(id)}`, {
@@ -689,15 +728,16 @@ export const api = {
     }),
 
   adminListFeedbackTickets: (status?: FeedbackTicketStatus | 'all') => {
-    const qs = status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
+    const qs =
+      status && status !== 'all' ? `?status=${encodeURIComponent(status)}` : '';
     return requestJson<{ tickets: AdminFeedbackTicketItem[] }>(
-      `/api/admin/feedback-tickets${qs}`
+      `/api/admin/feedback-tickets${qs}`,
     );
   },
 
   adminReplyFeedbackTicket: (
     ticketId: string,
-    payload: { status: FeedbackTicketStatus; content: string }
+    payload: { status: FeedbackTicketStatus; content: string },
   ) =>
     requestJson<{
       ok: true;

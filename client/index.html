@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>dev社区</title>
     <script>
-      (function () {
+      (() => {
         try {
-          var saved = localStorage.getItem('dev-community-theme');
-          var prefersDark =
+          const saved = localStorage.getItem('dev-community-theme');
+          const prefersDark =
             window.matchMedia &&
             window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var resolved =
+          const resolved =
             saved === 'dark' || saved === 'light'
               ? saved
               : prefersDark
@@ -24,7 +24,7 @@
           }
           document.documentElement.dataset.theme = resolved;
           document.documentElement.style.colorScheme = resolved;
-        } catch (e) {}
+        } catch {}
       })();
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />

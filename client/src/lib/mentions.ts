@@ -1,7 +1,9 @@
 import type { MentionCandidateItem, PostMentionItem } from '@/lib/api';
 
-const URL_MASK_PATTERN = /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fa5\uff00-\uffef]+/gi;
-const MENTION_TRIGGER_PATTERN = /(?:^|(?<![a-zA-Z0-9._%+-/@]))@([\u4e00-\u9fa5a-zA-Z0-9_-]{0,30})$/;
+const URL_MASK_PATTERN =
+  /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fa5\uff00-\uffef]+/gi;
+const MENTION_TRIGGER_PATTERN =
+  /(?:^|(?<![a-zA-Z0-9._%+-/@]))@([\u4e00-\u9fa5a-zA-Z0-9_-]{0,30})$/;
 const MENTION_TOKEN_PATTERN =
   /(?:^|(?<![a-zA-Z0-9._%+-/@]))@([\u4e00-\u9fa5a-zA-Z0-9_-]{1,30})(?!\.[a-zA-Z0-9])/g;
 
@@ -25,7 +27,12 @@ export type MentionSegment =
 
 export type EditorMentionSegment =
   | { type: 'text'; value: string }
-  | { type: 'mention'; raw: string; token: string; candidate: MentionCandidateItem | null };
+  | {
+      type: 'mention';
+      raw: string;
+      token: string;
+      candidate: MentionCandidateItem | null;
+    };
 
 /**
  * Detect an active @mention query right before the textarea caret.
@@ -33,7 +40,7 @@ export type EditorMentionSegment =
  */
 export function extractMentionTriggerBeforeCaret(
   content: string,
-  caretPos: number
+  caretPos: number,
 ): MentionTrigger | null {
   if (caretPos < 1 || caretPos > content.length) return null;
   const beforeCaret = content.slice(0, caretPos);
@@ -54,13 +61,13 @@ export function extractMentionTriggerBeforeCaret(
  */
 export function extractMentionTokens(content: string): string[] {
   if (!content) return [];
-  const sanitized = content.replace(URL_MASK_PATTERN, (m) => ' '.repeat(m.length));
+  const sanitized = content.replace(URL_MASK_PATTERN, (m) =>
+    ' '.repeat(m.length),
+  );
   const seenLower = new Set<string>();
   const tokens: string[] = [];
 
-  MENTION_TOKEN_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = MENTION_TOKEN_PATTERN.exec(sanitized)) !== null) {
+  for (const match of sanitized.matchAll(MENTION_TOKEN_PATTERN)) {
     const token = match[1]?.trim();
     if (!token) continue;
     const key = token.toLowerCase();
@@ -78,28 +85,27 @@ export function extractMentionTokens(content: string): string[] {
  */
 export function splitEditorTextByMentions(
   content: string,
-  resolvedLookup: ReadonlyMap<string, MentionCandidateItem>
+  resolvedLookup: ReadonlyMap<string, MentionCandidateItem>,
 ): EditorMentionSegment[] {
   if (!content) return [];
   const masked = content.replace(URL_MASK_PATTERN, (m) => ' '.repeat(m.length));
 
   const segments: EditorMentionSegment[] = [];
-  MENTION_TOKEN_PATTERN.lastIndex = 0;
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  while ((match = MENTION_TOKEN_PATTERN.exec(masked)) !== null) {
+  for (const match of masked.matchAll(MENTION_TOKEN_PATTERN)) {
+    const matchIndex = match.index ?? 0;
     const token = match[1]?.trim();
     if (!token) continue;
 
-    if (match.index > lastIndex) {
+    if (matchIndex > lastIndex) {
       segments.push({
         type: 'text',
-        value: content.slice(lastIndex, match.index),
+        value: content.slice(lastIndex, matchIndex),
       });
     }
 
-    const raw = content.slice(match.index, match.index + match[0].length);
+    const raw = content.slice(matchIndex, matchIndex + match[0].length);
     const candidate = resolvedLookup.get(token.toLowerCase()) ?? null;
     segments.push({
       type: 'mention',
@@ -108,7 +114,7 @@ export function splitEditorTextByMentions(
       candidate,
     });
 
-    lastIndex = match.index + match[0].length;
+    lastIndex = matchIndex + match[0].length;
   }
 
   if (lastIndex < content.length) {
@@ -127,7 +133,7 @@ export function splitEditorTextByMentions(
  */
 export function splitContentByMentions(
   content: string,
-  mentions?: PostMentionItem[]
+  mentions?: PostMentionItem[],
 ): MentionSegment[] {
   if (!content) return [];
   if (!mentions || mentions.length === 0) {
@@ -150,20 +156,19 @@ export function splitContentByMentions(
   }
 
   const segments: MentionSegment[] = [];
-  MENTION_TOKEN_PATTERN.lastIndex = 0;
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  while ((match = MENTION_TOKEN_PATTERN.exec(content)) !== null) {
+  for (const match of content.matchAll(MENTION_TOKEN_PATTERN)) {
+    const matchIndex = match.index ?? 0;
     const token = match[1]?.trim();
     if (!token) continue;
     const resolved = lookup.get(token.toLowerCase());
     if (!resolved) continue;
 
-    if (match.index > lastIndex) {
+    if (matchIndex > lastIndex) {
       segments.push({
         type: 'text',
-        value: content.slice(lastIndex, match.index),
+        value: content.slice(lastIndex, matchIndex),
       });
     }
 
@@ -173,7 +178,7 @@ export function splitContentByMentions(
       mention: resolved,
     });
 
-    lastIndex = match.index + match[0].length;
+    lastIndex = matchIndex + match[0].length;
   }
 
   if (lastIndex < content.length) {

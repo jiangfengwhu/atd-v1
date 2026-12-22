@@ -1,20 +1,14 @@
+import { Bookmark, Eye, Hash, Heart, MessageCircle } from 'lucide-react';
 import * as React from 'react';
-import {
-  Heart,
-  MessageCircle,
-  Hash,
-  Bookmark,
-  Eye,
-} from 'lucide-react';
-import type { PostItem, ShareChannel } from '@/lib/api';
-import { extractHashtagsFromContent } from '@/lib/hashtags';
-import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
+import type { PostItem, ShareChannel } from '@/lib/api';
+import { extractHashtagsFromContent } from '@/lib/hashtags';
+import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 interface PostCardProps {
@@ -23,7 +17,11 @@ interface PostCardProps {
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
   onShareViaDm?: (post: PostItem) => void;
-  onPostShared?: (postId: string, sharesCount: number, channel: ShareChannel) => void;
+  onPostShared?: (
+    postId: string,
+    sharesCount: number,
+    channel: ShareChannel,
+  ) => void;
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
@@ -56,6 +54,12 @@ export function PostCard({
   return (
     <article
       onClick={() => onOpen(post.id)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onOpen(post.id);
+        }
+      }}
       className="group cursor-pointer rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-card transition-all duration-150 hover:border-slate-300/90 hover:shadow-soft dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700"
     >
       <div className="flex gap-3">
@@ -178,10 +182,12 @@ export function PostCard({
                 'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.likedByMe
                   ? 'bg-rose-50 text-rose-500 font-semibold dark:bg-rose-950/60 dark:text-rose-400'
-                  : 'hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400'
+                  : 'hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400',
               )}
             >
-              <Heart className={cn('h-4 w-4', post.likedByMe && 'fill-current')} />
+              <Heart
+                className={cn('h-4 w-4', post.likedByMe && 'fill-current')}
+              />
               <span className="tabular-nums">{post.likesCount}</span>
             </button>
 
@@ -197,14 +203,17 @@ export function PostCard({
                 'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.bookmarkedByMe
                   ? 'bg-amber-50 text-amber-600 font-semibold dark:bg-amber-950/60 dark:text-amber-400'
-                  : 'hover:bg-amber-50 hover:text-amber-600 dark:hover:bg-amber-950/60 dark:hover:text-amber-400'
+                  : 'hover:bg-amber-50 hover:text-amber-600 dark:hover:bg-amber-950/60 dark:hover:text-amber-400',
               )}
             >
-              <Bookmark className={cn('h-4 w-4', post.bookmarkedByMe && 'fill-current')} />
+              <Bookmark
+                className={cn('h-4 w-4', post.bookmarkedByMe && 'fill-current')}
+              />
               <span className="tabular-nums">{post.bookmarksCount ?? 0}</span>
             </button>
 
             <span
+              role="status"
               title="浏览数"
               aria-label={`浏览 ${post.viewsCount ?? 0}`}
               className="inline-flex items-center gap-1.5 px-2 py-1 text-slate-400 dark:text-slate-500"

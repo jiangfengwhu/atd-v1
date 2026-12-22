@@ -1,59 +1,60 @@
-import * as React from 'react';
 import {
-  Search,
-  Terminal,
-  Plus,
-  Flame,
-  Clock,
-  LogOut,
-  RefreshCw,
-  Image as ImageIcon,
-  Hash,
-  Compass,
   Bell,
-  MessageSquare,
-  User as UserIcon,
-  ChevronUp,
-  Settings,
-  LogIn,
-  Check,
-  UserPlus,
-  X,
   Bookmark,
-  Users,
+  Check,
+  ChevronUp,
+  Clock,
+  Compass,
+  Flame,
+  Hash,
+  Image as ImageIcon,
+  LogIn,
+  LogOut,
+  MessageSquare,
   Moon,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
   Sun,
+  Terminal,
+  User as UserIcon,
+  UserPlus,
+  Users,
+  X,
 } from 'lucide-react';
+import * as React from 'react';
+import { AuthDialog } from '@/components/AuthDialog';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { BookmarksView } from '@/components/BookmarksView';
+import { ComposeDialog } from '@/components/ComposeDialog';
+import { DiscoverSidebar } from '@/components/DiscoverSidebar';
+import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import { MessagesView } from '@/components/MessagesView';
+import { NotificationsView } from '@/components/NotificationsView';
+import { PostCard } from '@/components/PostCard';
+import { PostComposer } from '@/components/PostComposer';
+import { PostDetailDialog } from '@/components/PostDetailDialog';
+import { ProfileDialog } from '@/components/ProfileDialog';
+import { ProfileView } from '@/components/ProfileView';
+import { ShareViaDmDialog } from '@/components/ShareViaDmDialog';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { usePaginatedList } from '@/hooks/usePaginatedList';
+import { useTheme } from '@/hooks/useTheme';
 import {
-  api,
-  ApiError,
   type AccountSummary,
+  ApiError,
+  api,
   type PostItem,
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
-import { useTheme } from '@/hooks/useTheme';
-import { usePaginatedList } from '@/hooks/usePaginatedList';
 import { realtimeClient } from '@/lib/realtime';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { PostCard } from '@/components/PostCard';
-import { LoadMoreFooter } from '@/components/LoadMoreFooter';
-import { PostComposer } from '@/components/PostComposer';
-import { DiscoverSidebar } from '@/components/DiscoverSidebar';
-import { BookmarksView } from '@/components/BookmarksView';
-import { AuthDialog } from '@/components/AuthDialog';
-import { ComposeDialog } from '@/components/ComposeDialog';
-import { PostDetailDialog } from '@/components/PostDetailDialog';
-import { ProfileDialog } from '@/components/ProfileDialog';
-import { ProfileView } from '@/components/ProfileView';
-import { MessagesView } from '@/components/MessagesView';
-import { NotificationsView } from '@/components/NotificationsView';
-import { ShareViaDmDialog } from '@/components/ShareViaDmDialog';
 import { cn } from '@/lib/utils';
 
-type ActiveNav = 'feed' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
+type ActiveNav =
+  'feed' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
 type FeedSort = 'latest' | 'hot' | 'following';
 
 interface RouteState {
@@ -82,7 +83,9 @@ function parsePathname(pathname: string): RouteState {
     }
   }
   if (pathname.startsWith('/posts/')) {
-    const id = decodeURIComponent(pathname.slice('/posts/'.length)).split('/')[0];
+    const id = decodeURIComponent(pathname.slice('/posts/'.length)).split(
+      '/',
+    )[0];
     if (id) {
       return { view: 'feed', profileUserId: null, detailPostId: id };
     }
@@ -91,7 +94,10 @@ function parsePathname(pathname: string): RouteState {
 }
 
 export function CommunityPage() {
-  const initialRoute = React.useMemo(() => parsePathname(window.location.pathname), []);
+  const initialRoute = React.useMemo(
+    () => parsePathname(window.location.pathname),
+    [],
+  );
   const { resolvedTheme, toggleTheme } = useTheme();
 
   const [user, setUser] = React.useState<UserProfile | null>(null);
@@ -99,9 +105,11 @@ export function CommunityPage() {
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [siteName, setSiteName] = React.useState('dev社区');
 
-  const [activeNav, setActiveNav] = React.useState<ActiveNav>(initialRoute.view);
+  const [activeNav, setActiveNav] = React.useState<ActiveNav>(
+    initialRoute.view,
+  );
   const [viewingUserId, setViewingUserId] = React.useState<string | null>(
-    initialRoute.profileUserId
+    initialRoute.profileUserId,
   );
   const [messagePeerId, setMessagePeerId] = React.useState<string | null>(null);
   const [messagesUnread, setMessagesUnread] = React.useState(0);
@@ -117,14 +125,18 @@ export function CommunityPage() {
 
   const [authOpen, setAuthOpen] = React.useState(false);
   const [authMode, setAuthMode] = React.useState<'login' | 'add'>('login');
-  const [pendingAction, setPendingAction] = React.useState<(() => void) | null>(null);
+  const [pendingAction, setPendingAction] = React.useState<(() => void) | null>(
+    null,
+  );
   const [composeOpen, setComposeOpen] = React.useState(false);
   const [profileOpen, setProfileOpen] = React.useState(false);
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
-    initialRoute.detailPostId
+    initialRoute.detailPostId,
   );
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
-  const [switchingAccountId, setSwitchingAccountId] = React.useState<string | null>(null);
+  const [switchingAccountId, setSwitchingAccountId] = React.useState<
+    string | null
+  >(null);
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
   const [shareSync, setShareSync] = React.useState<{
@@ -160,7 +172,7 @@ export function CommunityPage() {
       }
       return '/';
     },
-    []
+    [],
   );
 
   React.useEffect(() => {
@@ -176,7 +188,10 @@ export function CommunityPage() {
 
   React.useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {
-      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+      if (
+        accountMenuRef.current &&
+        !accountMenuRef.current.contains(e.target as Node)
+      ) {
         setAccountMenuOpen(false);
       }
     };
@@ -184,20 +199,23 @@ export function CommunityPage() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const loadUnreadSummary = React.useCallback(async (loggedInUser: UserProfile | null) => {
-    if (!loggedInUser) {
-      setMessagesUnread(0);
-      setNotificationsUnread(0);
-      return;
-    }
-    try {
-      const res = await api.getUnreadCount();
-      setNotificationsUnread(res.notificationsUnread);
-      setMessagesUnread(res.messagesUnread);
-    } catch {
-      // Ignore transient initialization failures
-    }
-  }, []);
+  const loadUnreadSummary = React.useCallback(
+    async (loggedInUser: UserProfile | null) => {
+      if (!loggedInUser) {
+        setMessagesUnread(0);
+        setNotificationsUnread(0);
+        return;
+      }
+      try {
+        const res = await api.getUnreadCount();
+        setNotificationsUnread(res.notificationsUnread);
+        setMessagesUnread(res.messagesUnread);
+      } catch {
+        // Ignore transient initialization failures
+      }
+    },
+    [],
+  );
 
   const refreshAccounts = React.useCallback(async () => {
     try {
@@ -212,7 +230,10 @@ export function CommunityPage() {
     try {
       const [me, accountsRes] = await Promise.all([
         api.me(),
-        api.listAccounts().catch(() => ({ activeUserId: null, accounts: [] as AccountSummary[] })),
+        api.listAccounts().catch(() => ({
+          activeUserId: null,
+          accounts: [] as AccountSummary[],
+        })),
       ]);
       const loadedUser = me.authenticated ? me.user : null;
       setUser(loadedUser);
@@ -282,6 +303,8 @@ export function CommunityPage() {
   }, [loadUser]);
 
   React.useEffect(() => {
+    void activeQuery;
+    void activeTag;
     loadPosts();
   }, [loadPosts, activeQuery, activeTag]);
 
@@ -293,7 +316,10 @@ export function CommunityPage() {
     realtimeClient.disconnect();
     realtimeClient.connect();
     const unsubscribe = realtimeClient.subscribe((event) => {
-      if (event.type === 'notification:new' || event.type === 'notification:read') {
+      if (
+        event.type === 'notification:new' ||
+        event.type === 'notification:read'
+      ) {
         setNotificationsUnread(event.unreadCount);
       } else if (event.type === 'dm:new' || event.type === 'dm:read') {
         setMessagesUnread(event.totalUnread);
@@ -392,7 +418,11 @@ export function CommunityPage() {
     setAccountMenuOpen(false);
     setActiveNav('profile');
     setViewingUserId(targetId);
-    syncUrl(user && targetId === user.id ? '/profile' : `/users/${encodeURIComponent(targetId)}`);
+    syncUrl(
+      user && targetId === user.id
+        ? '/profile'
+        : `/users/${encodeURIComponent(targetId)}`,
+    );
   };
 
   const handleSearchInputChange = (val: string) => {
@@ -446,8 +476,10 @@ export function CommunityPage() {
       const res = await api.toggleLike(postId);
       setPosts((prev) =>
         prev.map((p) =>
-          p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
-        )
+          p.id === postId
+            ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
+            : p,
+        ),
       );
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -468,9 +500,13 @@ export function CommunityPage() {
       setPosts((prev) =>
         prev.map((p) =>
           p.id === postId
-            ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
-            : p
-        )
+            ? {
+                ...p,
+                bookmarkedByMe: res.bookmarked,
+                bookmarksCount: res.bookmarksCount,
+              }
+            : p,
+        ),
       );
       setBookmarksRefreshKey((k) => k + 1);
       setProfileRefreshKey((k) => k + 1);
@@ -486,7 +522,7 @@ export function CommunityPage() {
   const handlePostSharedCount = React.useCallback(
     (postId: string, sharesCount: number, _channel?: ShareChannel) => {
       setPosts((prev) =>
-        prev.map((p) => (p.id === postId ? { ...p, sharesCount } : p))
+        prev.map((p) => (p.id === postId ? { ...p, sharesCount } : p)),
       );
       setShareSync((prev) => ({
         postId,
@@ -495,7 +531,7 @@ export function CommunityPage() {
       }));
       setDiscoverRefreshKey((k) => k + 1);
     },
-    []
+    [setPosts],
   );
 
   const handleRequestShareViaDm = (post: PostItem) => {
@@ -509,7 +545,7 @@ export function CommunityPage() {
   const applyAccountTransition = (
     nextUser: UserProfile | null,
     nextAccounts: AccountSummary[],
-    previousUserId?: string
+    previousUserId?: string,
   ) => {
     setUser(nextUser);
     setAccounts(nextAccounts);
@@ -523,7 +559,8 @@ export function CommunityPage() {
       if (
         activeNav === 'messages' ||
         activeNav === 'notifications' ||
-        (activeNav === 'profile' && (viewingUserId === 'me' || viewingUserId === previousUserId))
+        (activeNav === 'profile' &&
+          (viewingUserId === 'me' || viewingUserId === previousUserId))
       ) {
         goFeed();
       }
@@ -570,7 +607,7 @@ export function CommunityPage() {
   };
 
   const resolvedProfileId =
-    viewingUserId === 'me' ? user?.id ?? null : viewingUserId;
+    viewingUserId === 'me' ? (user?.id ?? null) : viewingUserId;
 
   return (
     <div className="min-h-screen md:h-screen md:overflow-hidden bg-[#F8FAFC] text-slate-900 dark:bg-[#0B1120] dark:text-slate-100">
@@ -605,8 +642,12 @@ export function CommunityPage() {
                 type="button"
                 data-testid="theme-toggle"
                 onClick={toggleTheme}
-                aria-label={resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'}
-                title={resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'}
+                aria-label={
+                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
+                }
+                title={
+                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
+                }
                 className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200/80 bg-white text-slate-600 shadow-card transition hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white"
               >
                 {resolvedTheme === 'dark' ? (
@@ -626,10 +667,15 @@ export function CommunityPage() {
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'feed'
                     ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
                 )}
               >
-                <Compass className={cn('h-5 w-5', activeNav === 'feed' && 'text-blue-600 dark:text-blue-400')} />
+                <Compass
+                  className={cn(
+                    'h-5 w-5',
+                    activeNav === 'feed' && 'text-blue-600 dark:text-blue-400',
+                  )}
+                />
                 <span>动态</span>
               </button>
 
@@ -640,11 +686,15 @@ export function CommunityPage() {
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'bookmarks'
                     ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
                 )}
               >
                 <Bookmark
-                  className={cn('h-5 w-5', activeNav === 'bookmarks' && 'text-blue-600 dark:text-blue-400')}
+                  className={cn(
+                    'h-5 w-5',
+                    activeNav === 'bookmarks' &&
+                      'text-blue-600 dark:text-blue-400',
+                  )}
                 />
                 <span>收藏</span>
               </button>
@@ -656,12 +706,16 @@ export function CommunityPage() {
                   'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'notifications'
                     ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
                 )}
               >
                 <span className="flex items-center gap-3.5">
                   <Bell
-                    className={cn('h-5 w-5', activeNav === 'notifications' && 'text-blue-600 dark:text-blue-400')}
+                    className={cn(
+                      'h-5 w-5',
+                      activeNav === 'notifications' &&
+                        'text-blue-600 dark:text-blue-400',
+                    )}
                   />
                   <span>通知</span>
                 </span>
@@ -679,12 +733,16 @@ export function CommunityPage() {
                   'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'messages'
                     ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
                 )}
               >
                 <span className="flex items-center gap-3.5">
                   <MessageSquare
-                    className={cn('h-5 w-5', activeNav === 'messages' && 'text-blue-600 dark:text-blue-400')}
+                    className={cn(
+                      'h-5 w-5',
+                      activeNav === 'messages' &&
+                        'text-blue-600 dark:text-blue-400',
+                    )}
                   />
                   <span>私信</span>
                 </span>
@@ -702,10 +760,16 @@ export function CommunityPage() {
                   'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
                   activeNav === 'profile'
                     ? 'bg-white text-slate-950 shadow-card ring-1 ring-slate-200/80 font-bold dark:bg-slate-800 dark:text-white dark:ring-slate-700'
-                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100',
                 )}
               >
-                <UserIcon className={cn('h-5 w-5', activeNav === 'profile' && 'text-blue-600 dark:text-blue-400')} />
+                <UserIcon
+                  className={cn(
+                    'h-5 w-5',
+                    activeNav === 'profile' &&
+                      'text-blue-600 dark:text-blue-400',
+                  )}
+                />
                 <span>主页</span>
               </button>
             </nav>
@@ -749,7 +813,7 @@ export function CommunityPage() {
                                 'flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left transition',
                                 acc.isActive
                                   ? 'bg-blue-50 text-slate-900 dark:bg-blue-950/60 dark:text-slate-100'
-                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800',
                               )}
                             >
                               <AvatarBadge
@@ -762,7 +826,9 @@ export function CommunityPage() {
                                 <p className="truncate text-xs font-semibold text-slate-900 dark:text-slate-100">
                                   {acc.nickname}
                                 </p>
-                                <p className="truncate text-[10px] text-slate-400 dark:text-slate-500">{acc.email}</p>
+                                <p className="truncate text-[10px] text-slate-400 dark:text-slate-500">
+                                  {acc.email}
+                                </p>
                               </div>
                               {acc.isActive && (
                                 <Check className="h-3.5 w-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
@@ -860,16 +926,20 @@ export function CommunityPage() {
                       size="md"
                     />
                     <div className="min-w-0">
-                      <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">{user.nickname}</p>
+                      <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {user.nickname}
+                      </p>
                       <p className="text-[11px] text-slate-400 dark:text-slate-500">
-                        {accounts.length > 1 ? `个人资料 · ${accounts.length}账号` : '个人资料'}
+                        {accounts.length > 1
+                          ? `个人资料 · ${accounts.length}账号`
+                          : '个人资料'}
                       </p>
                     </div>
                   </div>
                   <ChevronUp
                     className={cn(
                       'h-4 w-4 shrink-0 text-slate-400 transition-transform',
-                      accountMenuOpen && 'rotate-180'
+                      accountMenuOpen && 'rotate-180',
                     )}
                   />
                 </button>
@@ -898,7 +968,11 @@ export function CommunityPage() {
             data-testid="mobile-top-bar"
             className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-slate-200/80 bg-white/95 px-4 backdrop-blur-xl md:hidden dark:border-slate-800 dark:bg-slate-900/95"
           >
-            <button type="button" onClick={goFeed} className="flex items-center gap-2 text-left">
+            <button
+              type="button"
+              onClick={goFeed}
+              className="flex items-center gap-2 text-left"
+            >
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-slate-900 text-white dark:bg-blue-600">
                 <Terminal className="h-4 w-4" />
               </span>
@@ -912,7 +986,9 @@ export function CommunityPage() {
                 type="button"
                 data-testid="mobile-theme-toggle"
                 onClick={toggleTheme}
-                aria-label={resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'}
+                aria-label={
+                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
+                }
                 className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
               >
                 {resolvedTheme === 'dark' ? (
@@ -921,7 +997,12 @@ export function CommunityPage() {
                   <Moon className="h-4 w-4" />
                 )}
               </button>
-              <Button variant="gradient" size="sm" onClick={handleOpenCompose} className="h-8 px-3">
+              <Button
+                variant="gradient"
+                size="sm"
+                onClick={handleOpenCompose}
+                className="h-8 px-3"
+              >
                 <Plus className="h-3.5 w-3.5" />
                 发布动态
               </Button>
@@ -953,14 +1034,16 @@ export function CommunityPage() {
           <div
             className={cn(
               'flex flex-1 min-h-0 items-start md:h-full',
-              activeNav === 'feed' && 'lg:gap-6'
+              activeNav === 'feed' && 'lg:gap-6',
             )}
           >
             {/* Independently Scrollable Center Content Column */}
             <main
               className={cn(
                 'w-full min-w-0 flex-1 md:h-full md:overflow-y-auto px-4 pb-8 md:px-0',
-                activeNav === 'feed' || activeNav === 'bookmarks' ? 'max-w-[660px]' : 'max-w-4xl'
+                activeNav === 'feed' || activeNav === 'bookmarks'
+                  ? 'max-w-[660px]'
+                  : 'max-w-4xl',
               )}
             >
               {activeNav === 'feed' && (
@@ -984,7 +1067,7 @@ export function CommunityPage() {
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'latest'
                             ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
                         )}
                       >
                         <Clock className="h-3.5 w-3.5" />
@@ -999,7 +1082,7 @@ export function CommunityPage() {
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'hot'
                             ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
                         )}
                       >
                         <Flame className="h-3.5 w-3.5" />
@@ -1014,7 +1097,7 @@ export function CommunityPage() {
                           'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
                           sort === 'following'
                             ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
                         )}
                       >
                         <Users className="h-3.5 w-3.5" />
@@ -1024,7 +1107,10 @@ export function CommunityPage() {
                   </div>
 
                   {/* Mobile / Tablet Search Fallback (desktop search lives at top of right sidebar) */}
-                  <form onSubmit={handleSearchSubmit} className="relative mb-3 lg:hidden">
+                  <form
+                    onSubmit={handleSearchSubmit}
+                    className="relative mb-3 lg:hidden"
+                  >
                     <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                     <Input
                       value={searchInput}
@@ -1082,7 +1168,9 @@ export function CommunityPage() {
                             <X className="h-3 w-3" />
                           </button>
                         )}
-                        <span className="text-slate-500 dark:text-slate-400">共 {total} 条动态</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          共 {total} 条动态
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -1118,9 +1206,9 @@ export function CommunityPage() {
                     </div>
                   ) : loading ? (
                     <div className="space-y-2.5">
-                      {[140, 180, 120, 160].map((h, i) => (
+                      {[140, 180, 120, 160].map((h) => (
                         <div
-                          key={i}
+                          key={h}
                           className="overflow-hidden rounded-2xl border border-slate-200/70 bg-white p-4 shadow-card dark:border-slate-800 dark:bg-slate-900/90"
                         >
                           <div className="flex items-center gap-3">
@@ -1137,8 +1225,15 @@ export function CommunityPage() {
                     </div>
                   ) : error ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-red-100 bg-white py-16 px-6 text-center shadow-card dark:border-red-900/60 dark:bg-slate-900">
-                      <p className="text-sm font-medium text-red-600 dark:text-red-400">{error}</p>
-                      <Button variant="outline" size="sm" onClick={loadPosts} className="mt-4">
+                      <p className="text-sm font-medium text-red-600 dark:text-red-400">
+                        {error}
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={loadPosts}
+                        className="mt-4"
+                      >
                         <RefreshCw className="h-3.5 w-3.5" />
                         重新加载
                       </Button>
@@ -1176,11 +1271,17 @@ export function CommunityPage() {
                           </Button>
                         )}
                         {sort === 'following' ? (
-                          <Button variant="outline" onClick={() => setSort('latest')}>
+                          <Button
+                            variant="outline"
+                            onClick={() => setSort('latest')}
+                          >
                             浏览最新动态
                           </Button>
                         ) : (
-                          <Button variant="gradient" onClick={handleOpenCompose}>
+                          <Button
+                            variant="gradient"
+                            onClick={handleOpenCompose}
+                          >
                             <Plus className="h-4 w-4" />
                             发布第一条动态
                           </Button>
@@ -1200,7 +1301,9 @@ export function CommunityPage() {
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
                           onOpenAuthor={goUserProfile}
-                          onSelectTag={(tag) => setActiveTag(activeTag === tag ? '' : tag)}
+                          onSelectTag={(tag) =>
+                            setActiveTag(activeTag === tag ? '' : tag)
+                          }
                         />
                       ))}
                       <LoadMoreFooter
@@ -1230,13 +1333,21 @@ export function CommunityPage() {
                       onPostShared={handlePostSharedCount}
                       onToast={showToast}
                       onGoFeed={goFeed}
-                      onBookmarkChanged={(postId, bookmarked, bookmarksCount) => {
+                      onBookmarkChanged={(
+                        postId,
+                        bookmarked,
+                        bookmarksCount,
+                      ) => {
                         setPosts((prev) =>
                           prev.map((p) =>
                             p.id === postId
-                              ? { ...p, bookmarkedByMe: bookmarked, bookmarksCount }
-                              : p
-                          )
+                              ? {
+                                  ...p,
+                                  bookmarkedByMe: bookmarked,
+                                  bookmarksCount,
+                                }
+                              : p,
+                          ),
                         );
                         setProfileRefreshKey((k) => k + 1);
                         setDiscoverRefreshKey((k) => k + 1);
@@ -1246,8 +1357,8 @@ export function CommunityPage() {
                           prev.map((p) =>
                             p.id === postId
                               ? { ...p, likedByMe: liked, likesCount }
-                              : p
-                          )
+                              : p,
+                          ),
                         );
                       }}
                     />
@@ -1283,11 +1394,17 @@ export function CommunityPage() {
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
                       <Bell className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">登录后查看通知中心</h2>
+                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                        登录后查看通知中心
+                      </h2>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                         实时接收好友的点赞、评论与新增关注提醒
                       </p>
-                      <Button variant="gradient" className="mt-5" onClick={goNotifications}>
+                      <Button
+                        variant="gradient"
+                        className="mt-5"
+                        onClick={goNotifications}
+                      >
                         立即登录
                       </Button>
                     </div>
@@ -1308,11 +1425,17 @@ export function CommunityPage() {
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
                       <MessageSquare className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">登录后查看站内私信</h2>
+                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                        登录后查看站内私信
+                      </h2>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                         使用邮箱验证码登录，即可与社区好友实时发送私信
                       </p>
-                      <Button variant="gradient" className="mt-5" onClick={() => goMessages()}>
+                      <Button
+                        variant="gradient"
+                        className="mt-5"
+                        onClick={() => goMessages()}
+                      >
                         立即登录
                       </Button>
                     </div>
@@ -1345,11 +1468,17 @@ export function CommunityPage() {
                   ) : authLoaded ? (
                     <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
                       <UserIcon className="h-10 w-10 text-slate-300 dark:text-slate-600" />
-                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">登录后查看个人主页</h2>
+                      <h2 className="mt-4 text-lg font-bold text-slate-900 dark:text-slate-100">
+                        登录后查看个人主页
+                      </h2>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                         管理个人头像、简介、关注与粉丝，以及历史互动记录
                       </p>
-                      <Button variant="gradient" className="mt-5" onClick={goMyProfile}>
+                      <Button
+                        variant="gradient"
+                        className="mt-5"
+                        onClick={goMyProfile}
+                      >
                         立即登录
                       </Button>
                     </div>
@@ -1387,7 +1516,9 @@ export function CommunityPage() {
           onClick={goFeed}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'feed' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            activeNav === 'feed'
+              ? 'text-blue-600 dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400',
           )}
         >
           <Compass className="h-4 w-4" />
@@ -1398,7 +1529,9 @@ export function CommunityPage() {
           onClick={goBookmarks}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'bookmarks' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            activeNav === 'bookmarks'
+              ? 'text-blue-600 dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400',
           )}
         >
           <Bookmark className="h-4 w-4" />
@@ -1409,7 +1542,9 @@ export function CommunityPage() {
           onClick={goNotifications}
           className={cn(
             'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'notifications' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            activeNav === 'notifications'
+              ? 'text-blue-600 dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400',
           )}
         >
           <Bell className="h-4 w-4" />
@@ -1423,7 +1558,9 @@ export function CommunityPage() {
           onClick={() => goMessages()}
           className={cn(
             'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'messages' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            activeNav === 'messages'
+              ? 'text-blue-600 dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400',
           )}
         >
           <MessageSquare className="h-4 w-4" />
@@ -1437,7 +1574,9 @@ export function CommunityPage() {
           onClick={goMyProfile}
           className={cn(
             'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'profile' ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+            activeNav === 'profile'
+              ? 'text-blue-600 dark:text-blue-400'
+              : 'text-slate-500 dark:text-slate-400',
           )}
         >
           <UserIcon className="h-4 w-4" />
@@ -1490,7 +1629,9 @@ export function CommunityPage() {
         onClose={closePostDetail}
         onRequireAuth={() => requireAuthThen()}
         onPostUpdated={(updated) => {
-          setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+          setPosts((prev) =>
+            prev.map((p) => (p.id === updated.id ? updated : p)),
+          );
           setBookmarksRefreshKey((k) => k + 1);
           setProfileRefreshKey((k) => k + 1);
           setDiscoverRefreshKey((k) => k + 1);
