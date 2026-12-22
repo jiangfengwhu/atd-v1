@@ -33,6 +33,11 @@ import {
   OFFICIAL_FEEDBACK_USER_ID,
   ensureOfficialFeedbackAccount,
 } from '../lib/official';
+import {
+  TOPIC_HEAT_WEIGHTS,
+  buildDeletePostTagsStatements,
+  buildTopicHeatDeltaStatement,
+} from '../lib/post-tags';
 
 const ADMIN_SESSION_TTL_SECONDS = 24 * 60 * 60;
 const MAX_FAILED_LOGIN_ATTEMPTS = 8;
@@ -342,8 +347,10 @@ adminRoutes.delete('/posts/:id', async (c) => {
   }
 
   const affectedRecipients = await getUnreadNotificationRecipientsForPost(c.env.DB, postId);
+  const nowIso = new Date().toISOString();
 
   await c.env.DB.batch([
+    ...buildDeletePostTagsStatements(c.env.DB, postId, nowIso),
     c.env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(postId),
     c.env.DB.prepare('DELETE FROM comment_ticket_events WHERE post_id = ?').bind(postId),
     c.env.DB.prepare('DELETE FROM feedback_tickets WHERE post_id = ?').bind(postId),
@@ -497,6 +504,7 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
     c.env.DB.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').bind(
       ticket.post_id
     ),
+    buildTopicHeatDeltaStatement(c.env.DB, ticket.post_id, TOPIC_HEAT_WEIGHTS.comment, nowIso),
   ]);
 
   const statusLabel = getFeedbackTicketStatusLabel(nextStatus);

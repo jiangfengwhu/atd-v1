@@ -14,6 +14,7 @@ import {
   isValidFeedbackTicketStatus,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
+import { TOPIC_HEAT_WEIGHTS, buildTopicHeatDeltaStatement } from '../lib/post-tags';
 
 export const signalsRoutes = new Hono<AppEnv>();
 
@@ -654,6 +655,7 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
     c.env.DB.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').bind(
       post.id
     ),
+    buildTopicHeatDeltaStatement(c.env.DB, post.id, TOPIC_HEAT_WEIGHTS.comment, nowIso),
     c.env.DB.prepare(
       `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
        VALUES (?, ?, ?, ?, ?, ?, 'autodev', ?)`
