@@ -62,6 +62,24 @@ export interface MentionCandidateItem {
   officialBadge?: string;
 }
 
+export interface QuotedPostSummary {
+  id: string;
+  unavailable: boolean;
+  content: string;
+  imageUrl: string;
+  tags: string[];
+  author: PostAuthor | null;
+  createdAt: string | null;
+}
+
+export interface RepostedByMeta {
+  userId: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  repostedAt: string;
+}
+
 export interface PostItem {
   id: string;
   content: string;
@@ -74,8 +92,13 @@ export interface PostItem {
   viewsCount: number;
   bookmarksCount: number;
   sharesCount: number;
+  repostsCount?: number;
+  quotesCount?: number;
   likedByMe: boolean;
   bookmarkedByMe: boolean;
+  repostedByMe?: boolean;
+  quotedPost?: QuotedPostSummary | null;
+  repostedBy?: RepostedByMeta;
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
@@ -317,13 +340,16 @@ export interface DirectMessageItem {
   createdAt: string;
 }
 
-export type NotificationType = 'comment' | 'like' | 'follow' | 'mention';
+export type NotificationType =
+  'comment' | 'like' | 'follow' | 'mention' | 'repost' | 'quote';
 
 export interface UnreadByType {
   comment: number;
   like: number;
   follow: number;
   mention: number;
+  repost: number;
+  quote: number;
 }
 
 export interface NotificationItem {
@@ -621,6 +647,7 @@ export const api = {
     content: string;
     imageUrl?: string;
     tags?: string[];
+    quotedPostId?: string;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
       method: 'POST',
@@ -672,6 +699,22 @@ export const api = {
       `/api/posts/${encodeURIComponent(id)}/bookmark`,
       { method: 'POST' },
     ),
+
+  repostPost: (id: string) =>
+    requestJson<{
+      ok: true;
+      reposted: boolean;
+      repostsCount: number;
+      quotesCount: number;
+    }>(`/api/posts/${encodeURIComponent(id)}/repost`, { method: 'POST' }),
+
+  unrepostPost: (id: string) =>
+    requestJson<{
+      ok: true;
+      reposted: boolean;
+      repostsCount: number;
+      quotesCount: number;
+    }>(`/api/posts/${encodeURIComponent(id)}/repost`, { method: 'DELETE' }),
 
   sharePost: (id: string, channel?: ShareChannel) =>
     requestJson<{

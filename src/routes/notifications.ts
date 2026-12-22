@@ -12,7 +12,15 @@ import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 import { getMessagesUnreadCount } from './messages';
 
-const VALID_TYPES = new Set(['all', 'comment', 'like', 'follow', 'mention']);
+const VALID_TYPES = new Set([
+  'all',
+  'comment',
+  'like',
+  'follow',
+  'mention',
+  'repost',
+  'quote',
+]);
 
 export const notificationRoutes = new Hono<AppEnv>();
 

@@ -34,6 +34,15 @@ export async function deletePostCascade(
     ),
     env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM post_bookmarks WHERE post_id = ?').bind(postId),
+    env.DB.prepare('DELETE FROM post_reposts WHERE post_id = ?').bind(postId),
+    env.DB.prepare(
+      `UPDATE post_metrics
+       SET quotes_count = MAX(0, quotes_count - 1), updated_at = ?
+       WHERE post_id = (
+         SELECT quoted_post_id FROM posts
+         WHERE id = ? AND quoted_post_id IS NOT NULL
+       )`,
+    ).bind(nowIso, postId),
     env.DB.prepare('DELETE FROM post_metrics WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM post_likes WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM comment_replies WHERE post_id = ?').bind(
