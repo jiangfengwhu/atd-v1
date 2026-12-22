@@ -163,6 +163,14 @@ export function CommunityPage() {
     seq: number;
   } | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const userRef = React.useRef<UserProfile | null>(user);
+  userRef.current = user;
+  const activeNavRef = React.useRef<ActiveNav>(activeNav);
+  activeNavRef.current = activeNav;
+  const viewingUserIdRef = React.useRef<string | null>(viewingUserId);
+  viewingUserIdRef.current = viewingUserId;
+  const sortRef = React.useRef<FeedSort>(sort);
+  sortRef.current = sort;
 
   const showToast = React.useCallback((msg: string) => {
     setToastMessage(msg);
@@ -515,30 +523,33 @@ export function CommunityPage() {
     };
   }, []);
 
-  const requireAuthThen = (action?: () => void) => {
+  const requireAuthThen = React.useCallback((action?: () => void) => {
     if (action) {
       setPendingAction(() => action);
     }
     setAuthMode('login');
     setAuthOpen(true);
-  };
+  }, []);
 
-  const openPostDetail = (postId: string) => {
-    if (activeNav !== 'post') {
-      returnRouteRef.current = {
-        view: activeNav,
-        profileUserId: viewingUserId,
-      };
-    }
-    setDetailPostId(postId);
-    setActiveNav('post');
-    setAccountMenuOpen(false);
-    syncUrl(buildPostHref(postId));
-    if (mainRef.current) {
-      mainRef.current.scrollTo({ top: 0 });
-    }
-    window.scrollTo({ top: 0 });
-  };
+  const openPostDetail = React.useCallback(
+    (postId: string) => {
+      if (activeNavRef.current !== 'post') {
+        returnRouteRef.current = {
+          view: activeNavRef.current,
+          profileUserId: viewingUserIdRef.current,
+        };
+      }
+      setDetailPostId(postId);
+      setActiveNav('post');
+      setAccountMenuOpen(false);
+      syncUrl(buildPostHref(postId));
+      if (mainRef.current) {
+        mainRef.current.scrollTo({ top: 0 });
+      }
+      window.scrollTo({ top: 0 });
+    },
+    [syncUrl],
+  );
 
   const closePostDetail = () => {
     const target = returnRouteRef.current;
@@ -573,15 +584,34 @@ export function CommunityPage() {
     syncUrl(buildFeedHref({ tag: activeTag, sort, page }));
   };
 
-  const selectTopicTag = (nextTag: string) => {
-    setActiveTag(nextTag);
-    setPage(1);
-    setActiveNav('feed');
-    setViewingUserId(null);
-    setDetailPostId(null);
-    setAccountMenuOpen(false);
-    syncUrl(buildFeedHref({ tag: nextTag, sort }));
-  };
+  const selectTopicTag = React.useCallback(
+    (nextTag: string) => {
+      setActiveTag(nextTag);
+      setPage(1);
+      setActiveNav('feed');
+      setViewingUserId(null);
+      setDetailPostId(null);
+      setAccountMenuOpen(false);
+      syncUrl(buildFeedHref({ tag: nextTag, sort: sortRef.current }));
+    },
+    [syncUrl],
+  );
+
+  const handleToggleTopicTag = React.useCallback(
+    (tag: string) => {
+      setActiveTag((prevTag) => {
+        const nextTag = prevTag === tag ? '' : tag;
+        syncUrl(buildFeedHref({ tag: nextTag, sort: sortRef.current }));
+        return nextTag;
+      });
+      setPage(1);
+      setActiveNav('feed');
+      setViewingUserId(null);
+      setDetailPostId(null);
+      setAccountMenuOpen(false);
+    },
+    [syncUrl],
+  );
 
   const changeFeedSort = (nextSort: FeedSort) => {
     setSort(nextSort);
@@ -654,17 +684,21 @@ export function CommunityPage() {
     syncUrl('/profile');
   };
 
-  const goUserProfile = (targetId: string) => {
-    setDetailPostId(null);
-    setAccountMenuOpen(false);
-    setActiveNav('profile');
-    setViewingUserId(targetId);
-    syncUrl(
-      user && targetId === user.id
-        ? '/profile'
-        : `/users/${encodeURIComponent(targetId)}`,
-    );
-  };
+  const goUserProfile = React.useCallback(
+    (targetId: string) => {
+      setDetailPostId(null);
+      setAccountMenuOpen(false);
+      setActiveNav('profile');
+      setViewingUserId(targetId);
+      const currentUser = userRef.current;
+      syncUrl(
+        currentUser && targetId === currentUser.id
+          ? '/profile'
+          : `/users/${encodeURIComponent(targetId)}`,
+      );
+    },
+    [syncUrl],
+  );
 
   const handleSearchInputChange = (val: string) => {
     setSearchInput(val);
@@ -711,58 +745,64 @@ export function CommunityPage() {
     setDiscoverRefreshKey((k) => k + 1);
   };
 
-  const handleToggleLike = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!user) {
-      requireAuthThen();
-      return;
-    }
-    try {
-      const res = await api.toggleLike(postId);
-      setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
-            : p,
-        ),
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setUser(null);
+  const handleToggleLike = React.useCallback(
+    async (postId: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!userRef.current) {
         requireAuthThen();
+        return;
       }
-    }
-  };
+      try {
+        const res = await api.toggleLike(postId);
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId
+              ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
+              : p,
+          ),
+        );
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setUser(null);
+          requireAuthThen();
+        }
+      }
+    },
+    [requireAuthThen, setPosts],
+  );
 
-  const handleToggleBookmark = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!user) {
-      requireAuthThen();
-      return;
-    }
-    try {
-      const res = await api.toggleBookmark(postId);
-      setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? {
-                ...p,
-                bookmarkedByMe: res.bookmarked,
-                bookmarksCount: res.bookmarksCount,
-              }
-            : p,
-        ),
-      );
-      setBookmarksRefreshKey((k) => k + 1);
-      setProfileRefreshKey((k) => k + 1);
-      setDiscoverRefreshKey((k) => k + 1);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setUser(null);
+  const handleToggleBookmark = React.useCallback(
+    async (postId: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (!userRef.current) {
         requireAuthThen();
+        return;
       }
-    }
-  };
+      try {
+        const res = await api.toggleBookmark(postId);
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId
+              ? {
+                  ...p,
+                  bookmarkedByMe: res.bookmarked,
+                  bookmarksCount: res.bookmarksCount,
+                }
+              : p,
+          ),
+        );
+        setBookmarksRefreshKey((k) => k + 1);
+        setProfileRefreshKey((k) => k + 1);
+        setDiscoverRefreshKey((k) => k + 1);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          setUser(null);
+          requireAuthThen();
+        }
+      }
+    },
+    [requireAuthThen, setPosts],
+  );
 
   const handlePostSharedCount = React.useCallback(
     (postId: string, sharesCount: number, _channel?: ShareChannel) => {
@@ -779,13 +819,16 @@ export function CommunityPage() {
     [setPosts],
   );
 
-  const handleRequestShareViaDm = (post: PostItem) => {
-    if (!user) {
-      requireAuthThen(() => setShareDmPost(post));
-      return;
-    }
-    setShareDmPost(post);
-  };
+  const handleRequestShareViaDm = React.useCallback(
+    (post: PostItem) => {
+      if (!userRef.current) {
+        requireAuthThen(() => setShareDmPost(post));
+        return;
+      }
+      setShareDmPost(post);
+    },
+    [requireAuthThen],
+  );
 
   const applyAccountTransition = (
     nextUser: UserProfile | null,
@@ -1580,9 +1623,7 @@ export function CommunityPage() {
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
                           onOpenAuthor={goUserProfile}
-                          onSelectTag={(tag) =>
-                            selectTopicTag(activeTag === tag ? '' : tag)
-                          }
+                          onSelectTag={handleToggleTopicTag}
                         />
                       ))}
                       <LoadMoreFooter
