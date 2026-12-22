@@ -41,7 +41,7 @@ export function MobileTopicsBar({
         {[1, 2, 3, 4, 5].map((i) => (
           <div
             key={i}
-            className="h-7 w-20 shrink-0 animate-pulse rounded-full bg-slate-200/80 dark:bg-slate-800"
+            className="h-7 w-20 shrink-0 animate-pulse rounded-full bg-surface-muted"
           />
         ))}
       </div>
@@ -57,7 +57,7 @@ export function MobileTopicsBar({
       className="mb-3 lg:hidden"
     >
       <div className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-600 dark:bg-blue-950/70 dark:text-blue-400">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-info-bg px-2.5 py-1 text-[11px] font-bold text-info-fg">
           <Flame className="h-3 w-3" />
           <span>热门</span>
         </span>
@@ -79,8 +79,8 @@ export function MobileTopicsBar({
               className={cn(
                 'inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition',
                 isSelected
-                  ? 'border-blue-600 bg-blue-600 text-white shadow-sm dark:border-blue-500 dark:bg-blue-500'
-                  : 'border-slate-200/80 bg-white text-slate-700 hover:border-blue-300 hover:text-blue-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-blue-700 dark:hover:text-blue-400',
+                  ? 'border-accent bg-accent text-accent-foreground shadow-sm'
+                  : 'border-line-subtle bg-surface text-ink-secondary hover:border-accent/50 hover:text-accent-text',
               )}
             >
               <Hash className="h-3 w-3 shrink-0 opacity-75" />

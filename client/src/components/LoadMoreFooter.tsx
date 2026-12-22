@@ -37,14 +37,12 @@ export function LoadMoreFooter({
     return (
       <div
         className={cn(
-          'flex flex-col items-center justify-center gap-2 rounded-2xl border border-red-200/80 bg-red-50/70 text-center dark:border-red-900/60 dark:bg-red-950/40',
+          'flex flex-col items-center justify-center gap-2 rounded-2xl border border-danger-border/60 bg-danger-bg/75 text-center',
           compact ? 'mt-3 px-3 py-3' : 'mt-4 px-4 py-4',
           className,
         )}
       >
-        <p className="text-xs font-medium text-red-600 dark:text-red-400">
-          {error}
-        </p>
+        <p className="text-xs font-medium text-danger-fg">{error}</p>
         <Button
           type="button"
           variant="outline"
@@ -78,7 +76,7 @@ export function LoadMoreFooter({
           className,
         )}
       >
-        <p className="text-xs text-slate-400 tabular-nums dark:text-slate-500">
+        <p className="text-xs tabular-nums text-ink-muted">
           已加载 {loadedThrough} / {displayTotal}
         </p>
         {nextPageHref ? (
@@ -138,7 +136,7 @@ export function LoadMoreFooter({
   return (
     <div
       className={cn(
-        'flex items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500',
+        'flex items-center justify-center text-center text-xs text-ink-muted',
         compact ? 'mt-3 py-1.5' : 'mt-4 py-3',
         className,
       )}

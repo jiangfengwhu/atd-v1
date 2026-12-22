@@ -1,5 +1,6 @@
 import { KeyRound, Loader2, Mail, Sparkles } from 'lucide-react';
 import * as React from 'react';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -120,7 +121,7 @@ export function AuthDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-md">
         <DialogHeader>
-          <div className="mb-2 inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-900 text-white shadow-sm dark:bg-blue-600">
+          <div className="mb-2 inline-flex h-11 w-11 items-center justify-center rounded-2xl bg-accent text-accent-foreground shadow-sm">
             <Sparkles className="h-5 w-5" />
           </div>
           <DialogTitle className="text-xl">
@@ -137,13 +138,13 @@ export function AuthDialog({
           <div className="space-y-1.5">
             <label
               htmlFor="auth-email"
-              className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+              className="text-xs font-semibold text-ink-secondary"
             >
               邮箱地址
             </label>
             <div className="flex gap-2">
               <div className="relative flex-1">
-                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
                 <Input
                   id="auth-email"
                   type="email"
@@ -173,17 +174,17 @@ export function AuthDialog({
           </div>
 
           {devCode && (
-            <div className="flex items-center justify-between rounded-2xl border border-dashed border-amber-300 bg-amber-50/80 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200">
+            <div className="flex items-center justify-between rounded-2xl border border-dashed border-warning-border/60 bg-warning-bg/80 px-3.5 py-2.5 text-xs text-warning-fg">
               <div>
                 <span className="font-semibold">本地调试验证码：</span>
-                <code className="rounded bg-white px-2 py-0.5 font-mono text-sm font-bold text-blue-600 dark:bg-slate-900 dark:text-blue-400">
+                <code className="rounded bg-surface px-2 py-0.5 font-mono text-sm font-bold text-accent-text">
                   {devCode}
                 </code>
               </div>
               <button
                 type="button"
                 onClick={() => setCode(devCode)}
-                className="rounded-full bg-amber-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500"
+                className="rounded-full bg-warning px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-warning/90"
               >
                 一键填入
               </button>
@@ -191,20 +192,18 @@ export function AuthDialog({
           )}
 
           {deliveryHint && !devCode && (
-            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-              {deliveryHint}
-            </p>
+            <Banner variant="success">{deliveryHint}</Banner>
           )}
 
           <div className="space-y-1.5">
             <label
               htmlFor="auth-code"
-              className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+              className="text-xs font-semibold text-ink-secondary"
             >
               6 位验证码
             </label>
             <div className="relative">
-              <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+              <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
               <Input
                 id="auth-code"
                 type="text"
@@ -223,10 +222,10 @@ export function AuthDialog({
           <div className="space-y-1.5">
             <label
               htmlFor="auth-nickname"
-              className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+              className="text-xs font-semibold text-ink-secondary"
             >
               社区昵称{' '}
-              <span className="font-normal text-zinc-400 dark:text-slate-500">
+              <span className="font-normal text-ink-muted">
                 （首次注册可选）
               </span>
             </label>
@@ -240,11 +239,7 @@ export function AuthDialog({
             />
           </div>
 
-          {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-400">
-              {error}
-            </div>
-          )}
+          {error && <Banner variant="danger">{error}</Banner>}
 
           <Button
             type="submit"

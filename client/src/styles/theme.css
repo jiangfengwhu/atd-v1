@@ -1,27 +1,113 @@
 :root {
-  --bg-canvas: #f8fafc;
-  --bg-surface: #ffffff;
-  --bg-surface-muted: #f1f5f9;
-  --bg-surface-subtle: #f8fafc;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --border-subtle: rgba(226, 232, 240, 0.85);
-  --border-strong: #cbd5e1;
-  --accent-primary: #2563eb;
+  /* Surfaces & Canvas (RGB channels for Tailwind alpha modifier support) */
+  --bg-canvas: 248 250 252;
+  --bg-surface: 255 255 255;
+  --bg-surface-subtle: 248 250 252;
+  --bg-surface-muted: 241 245 249;
+  --bg-surface-elevated: 255 255 255;
+
+  /* Typography / Ink */
+  --text-primary: 15 23 42;
+  --text-secondary: 71 85 105;
+  --text-muted: 100 116 139;
+
+  /* Borders */
+  --border-subtle: 226 232 240;
+  --border-strong: 203 213 225;
+
+  /* Primary Accent */
+  --accent-primary: 37 99 235;
+  --accent-primary-hover: 29 78 216;
+  --accent-foreground: 255 255 255;
+  --accent-text: 37 99 235;
+  --accent-soft: 239 246 255;
+
+  /* Semantic Status: Info (Blue) */
+  --status-info: 37 99 235;
+  --status-info-bg: 239 246 255;
+  --status-info-fg: 29 78 216;
+  --status-info-border: 191 219 254;
+
+  /* Semantic Status: Success (Emerald) */
+  --status-success: 5 150 105;
+  --status-success-bg: 236 253 245;
+  --status-success-fg: 4 120 87;
+  --status-success-border: 167 243 208;
+
+  /* Semantic Status: Warning (Amber) */
+  --status-warning: 217 119 6;
+  --status-warning-bg: 255 251 235;
+  --status-warning-fg: 146 64 14;
+  --status-warning-border: 253 230 138;
+
+  /* Semantic Status: Danger (Rose / Red) */
+  --status-danger: 220 38 38;
+  --status-danger-bg: 255 241 242;
+  --status-danger-fg: 190 18 60;
+  --status-danger-border: 254 205 211;
+
+  /* Semantic Status: Mention (Indigo) */
+  --status-mention: 79 70 229;
+  --status-mention-bg: 238 242 255;
+  --status-mention-fg: 67 56 202;
+  --status-mention-border: 199 210 254;
+
   color-scheme: light;
 }
 
 html.dark {
-  --bg-canvas: #0b1120;
-  --bg-surface: #111827;
-  --bg-surface-muted: #1e293b;
-  --bg-surface-subtle: #0f172a;
-  --text-primary: #f1f5f9;
-  --text-secondary: #cbd5e1;
-  --text-muted: #94a3b8;
-  --border-subtle: rgba(51, 65, 85, 0.85);
-  --border-strong: #475569;
-  --accent-primary: #3b82f6;
+  /* Surfaces & Canvas */
+  --bg-canvas: 11 17 32;
+  --bg-surface: 17 24 39;
+  --bg-surface-subtle: 15 23 42;
+  --bg-surface-muted: 30 41 59;
+  --bg-surface-elevated: 17 25 46;
+
+  /* Typography / Ink */
+  --text-primary: 241 245 249;
+  --text-secondary: 203 213 225;
+  --text-muted: 148 163 184;
+
+  /* Borders */
+  --border-subtle: 30 41 59;
+  --border-strong: 51 65 85;
+
+  /* Primary Accent */
+  --accent-primary: 37 99 235;
+  --accent-primary-hover: 59 130 246;
+  --accent-foreground: 255 255 255;
+  --accent-text: 96 165 250;
+  --accent-soft: 23 37 84;
+
+  /* Semantic Status: Info (Sky / Blue) */
+  --status-info: 59 130 246;
+  --status-info-bg: 23 37 84;
+  --status-info-fg: 125 211 252;
+  --status-info-border: 59 130 246;
+
+  /* Semantic Status: Success (Emerald) */
+  --status-success: 16 185 129;
+  --status-success-bg: 2 44 34;
+  --status-success-fg: 110 231 183;
+  --status-success-border: 16 185 129;
+
+  /* Semantic Status: Warning (Amber) */
+  --status-warning: 245 158 11;
+  --status-warning-bg: 69 26 3;
+  --status-warning-fg: 252 211 77;
+  --status-warning-border: 245 158 11;
+
+  /* Semantic Status: Danger (Rose / Red) */
+  --status-danger: 239 68 68;
+  --status-danger-bg: 76 5 25;
+  --status-danger-fg: 253 164 175;
+  --status-danger-border: 244 63 94;
+
+  /* Semantic Status: Mention (Indigo) */
+  --status-mention: 99 102 241;
+  --status-mention-bg: 30 27 75;
+  --status-mention-fg: 165 180 252;
+  --status-mention-border: 99 102 241;
+
   color-scheme: dark;
 }

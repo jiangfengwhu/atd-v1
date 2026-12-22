@@ -123,13 +123,13 @@ export function LinkPreview({
       data-testid="link-preview-card"
       data-preview-url={url}
       className={cn(
-        'group/link block w-full overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/75 text-left transition-all duration-150 hover:border-blue-300/90 hover:bg-blue-50/30 dark:border-slate-700/80 dark:bg-slate-800/60 dark:hover:border-blue-500/60 dark:hover:bg-slate-800',
+        'group/link block w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-subtle text-left transition-all duration-150 hover:border-accent/50 hover:bg-accent-soft/40',
         className,
       )}
     >
       {coverImageUrl ? (
         <div className="flex flex-col">
-          <div className="relative overflow-hidden border-b border-slate-200/70 bg-slate-100 dark:border-slate-700/70 dark:bg-slate-900">
+          <div className="relative overflow-hidden border-b border-line-subtle bg-surface-muted">
             <img
               src={coverImageUrl}
               alt={displayTitle}
@@ -140,51 +140,51 @@ export function LinkPreview({
                 compact ? 'max-h-48' : 'max-h-60',
               )}
             />
-            <span className="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
-              <Globe className="h-3 w-3 text-blue-300" />
+            <span className="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
+              <Globe className="h-3 w-3 text-info-fg" />
               <span className="max-w-[280px] truncate">{displaySite}</span>
             </span>
           </div>
 
           <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
             <div className="min-w-0 flex-1 space-y-0.5">
-              <p className="line-clamp-1 text-sm font-semibold text-slate-900 transition-colors group-hover/link:text-blue-600 dark:text-slate-100 dark:group-hover/link:text-blue-400">
+              <p className="line-clamp-1 text-sm font-semibold text-ink-primary transition-colors group-hover/link:text-accent-text">
                 {displayTitle}
               </p>
-              <p className="line-clamp-1 text-xs text-slate-500 dark:text-slate-400">
+              <p className="line-clamp-1 text-xs text-ink-muted">
                 {displayDescription}
               </p>
             </div>
-            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition-colors group-hover/link:border-blue-200 group-hover/link:bg-blue-50 group-hover/link:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:group-hover/link:border-blue-500/40 dark:group-hover/link:bg-blue-950/60 dark:group-hover/link:text-blue-400">
+            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition-colors group-hover/link:border-accent/40 group-hover/link:bg-accent-soft group-hover/link:text-accent-text">
               <ArrowUpRight className="h-3.5 w-3.5" />
             </span>
           </div>
         </div>
       ) : (
         <div className="flex items-stretch">
-          <div className="flex w-20 sm:w-24 shrink-0 flex-col items-center justify-center gap-1.5 border-r border-slate-200/80 bg-gradient-to-br from-blue-50 via-indigo-50/70 to-slate-100 px-2 py-3 text-blue-600 dark:border-slate-700/80 dark:from-slate-800 dark:via-slate-800/90 dark:to-slate-900 dark:text-blue-400">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-white/90 shadow-sm ring-1 ring-blue-100 dark:bg-slate-900/90 dark:ring-slate-700">
+          <div className="flex w-20 shrink-0 flex-col items-center justify-center gap-1.5 border-r border-line-subtle bg-surface-muted/80 px-2 py-3 text-accent-text sm:w-24">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-surface shadow-sm ring-1 ring-line-subtle">
               <Link2 className="h-4 w-4" />
             </span>
-            <span className="max-w-full truncate text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            <span className="max-w-full truncate text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
               链接
             </span>
           </div>
 
           <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5 px-3.5 py-3">
             <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                <Globe className="h-3 w-3 shrink-0 text-blue-500 dark:text-blue-400" />
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
+                <Globe className="h-3 w-3 shrink-0 text-accent-text" />
                 <span className="truncate">{displaySite}</span>
               </div>
-              <p className="line-clamp-1 text-sm font-semibold text-slate-900 transition-colors group-hover/link:text-blue-600 dark:text-slate-100 dark:group-hover/link:text-blue-400">
+              <p className="line-clamp-1 text-sm font-semibold text-ink-primary transition-colors group-hover/link:text-accent-text">
                 {displayTitle}
               </p>
-              <p className="line-clamp-1 break-all text-xs text-slate-500 dark:text-slate-400">
+              <p className="line-clamp-1 break-all text-xs text-ink-muted">
                 {displayDescription}
               </p>
             </div>
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 transition-colors group-hover/link:border-blue-200 group-hover/link:bg-blue-50 group-hover/link:text-blue-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:group-hover/link:border-blue-500/40 dark:group-hover/link:bg-blue-950/60 dark:group-hover/link:text-blue-400">
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition-colors group-hover/link:border-accent/40 group-hover/link:bg-accent-soft group-hover/link:text-accent-text">
               <ArrowUpRight className="h-4 w-4" />
             </span>
           </div>

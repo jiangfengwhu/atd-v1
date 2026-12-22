@@ -88,7 +88,7 @@ export function PostCard({
           onOpen(post.id);
         }
       }}
-      className="relative group cursor-pointer rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-slate-300/90 hover:shadow-soft dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700"
+      className="relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft"
     >
       <div className="flex gap-3">
         {/* Left Avatar Gutter (X.com timeline style) */}
@@ -124,7 +124,7 @@ export function PostCard({
                 }}
                 className="flex min-w-0 items-center gap-1.5 text-left transition-opacity hover:opacity-80"
               >
-                <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
+                <span className="truncate text-sm font-bold text-ink-primary">
                   {post.author.nickname}
                 </span>
                 {post.author.isOfficial && (
@@ -138,7 +138,7 @@ export function PostCard({
                   handleClientNavigation(e, () => onOpen(post.id));
                 }}
                 aria-label={`查看 ${post.author.nickname} 的动态详情`}
-                className="shrink-0 text-xs text-slate-400 transition-colors hover:text-blue-600 hover:underline dark:text-slate-500 dark:hover:text-blue-400"
+                className="shrink-0 text-xs text-ink-muted transition-colors hover:text-accent-text hover:underline"
               >
                 ·{' '}
                 <time dateTime={post.createdAt}>
@@ -154,7 +154,7 @@ export function PostCard({
           </div>
 
           {/* Post Body with inline clickable #hashtags and @mentions */}
-          <p className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-slate-800 dark:text-slate-200">
+          <p className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary">
             <HashtagText
               content={post.content}
               mentions={post.mentions}
@@ -179,7 +179,7 @@ export function PostCard({
                     e.stopPropagation();
                     handleClientNavigation(e, () => onSelectTag(tag, e));
                   }}
-                  className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-blue-600 transition hover:bg-blue-50 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
+                  className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
                 >
                   <Hash className="h-2.5 w-2.5" />
                   {tag}
@@ -190,7 +190,7 @@ export function PostCard({
 
           {/* Media Image */}
           {post.imageUrl && !imgError ? (
-            <div className="overflow-hidden rounded-xl border border-slate-100 bg-slate-100 dark:border-slate-800 dark:bg-slate-800">
+            <div className="overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
               <img
                 src={post.imageUrl}
                 alt={post.content.slice(0, 40) || '动态配图'}
@@ -208,7 +208,7 @@ export function PostCard({
           ) : null}
 
           {/* X.com Style Bottom Action Bar */}
-          <div className="flex items-center justify-between pt-0.5 text-xs text-slate-400 dark:text-slate-500">
+          <div className="flex items-center justify-between pt-0.5 text-xs text-ink-muted">
             <button
               type="button"
               onClick={(e) => {
@@ -216,7 +216,7 @@ export function PostCard({
                 onOpen(post.id);
               }}
               aria-label="评论"
-              className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/60 dark:hover:text-blue-400"
+              className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
             >
               <MessageCircle className="h-4 w-4" />
               <span className="tabular-nums">{post.commentsCount}</span>
@@ -229,8 +229,8 @@ export function PostCard({
               className={cn(
                 'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.likedByMe
-                  ? 'bg-rose-50 text-rose-500 font-semibold dark:bg-rose-950/60 dark:text-rose-400'
-                  : 'hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400',
+                  ? 'bg-danger-bg font-semibold text-danger-fg'
+                  : 'hover:bg-danger-bg hover:text-danger-fg',
               )}
             >
               <Heart
@@ -250,8 +250,8 @@ export function PostCard({
               className={cn(
                 'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.bookmarkedByMe
-                  ? 'bg-amber-50 text-amber-600 font-semibold dark:bg-amber-950/60 dark:text-amber-400'
-                  : 'hover:bg-amber-50 hover:text-amber-600 dark:hover:bg-amber-950/60 dark:hover:text-amber-400',
+                  ? 'bg-warning-bg font-semibold text-warning-fg'
+                  : 'hover:bg-warning-bg hover:text-warning-fg',
               )}
             >
               <Bookmark
@@ -264,7 +264,7 @@ export function PostCard({
               role="status"
               title="浏览数"
               aria-label={`浏览 ${post.viewsCount ?? 0}`}
-              className="relative z-[1] inline-flex items-center gap-1.5 px-2 py-1 text-slate-400 dark:text-slate-500"
+              className="relative z-[1] inline-flex items-center gap-1.5 px-2 py-1 text-ink-muted"
             >
               <Eye className="h-4 w-4" />
               <span className="tabular-nums">{post.viewsCount ?? 0}</span>

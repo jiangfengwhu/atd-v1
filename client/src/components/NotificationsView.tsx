@@ -11,6 +11,8 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import { Badge, type BadgeProps } from '@/components/ui/badge';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
@@ -46,32 +48,38 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   mention: 0,
 };
 
-function getTypeMeta(type: NotificationType, commentId?: string | null) {
+function getTypeMeta(
+  type: NotificationType,
+  commentId?: string | null,
+): {
+  label: string;
+  icon: typeof AtSign;
+  variant: NonNullable<BadgeProps['variant']>;
+} {
   switch (type) {
     case 'mention':
       return {
         label: commentId ? '在评论中提及了你' : '在动态中提及了你',
         icon: AtSign,
-        badgeClass:
-          'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300',
+        variant: 'mention',
       };
     case 'comment':
       return {
         label: '评论了你的动态',
         icon: MessageCircle,
-        badgeClass: 'bg-blue-50 text-blue-600',
+        variant: 'info',
       };
     case 'like':
       return {
         label: '赞了你的动态',
         icon: Heart,
-        badgeClass: 'bg-rose-50 text-rose-600',
+        variant: 'danger',
       };
     case 'follow':
       return {
         label: '关注了你',
         icon: UserPlus,
-        badgeClass: 'bg-emerald-50 text-emerald-600',
+        variant: 'success',
       };
   }
 }
@@ -284,16 +292,16 @@ export function NotificationsView({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex items-center gap-2.5">
-            <h1 className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl dark:text-slate-100">
+            <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
               通知中心
             </h1>
             {unreadCount > 0 && (
-              <span className="inline-flex items-center rounded-full bg-red-500 px-2.5 py-0.5 text-xs font-bold text-white">
+              <span className="inline-flex items-center rounded-full bg-danger px-2.5 py-0.5 text-xs font-bold text-white">
                 {unreadCount} 条未读
               </span>
             )}
           </div>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-0.5 text-xs text-ink-muted">
             按分类浏览互动提醒，点击条目查看或手动标为已读
           </p>
         </div>
@@ -338,7 +346,7 @@ export function NotificationsView({
       <div
         role="tablist"
         aria-label="通知分类"
-        className="inline-flex flex-wrap gap-1.5 rounded-full border border-slate-200/80 bg-white p-1.5 shadow-card dark:border-slate-800 dark:bg-slate-900"
+        className="inline-flex flex-wrap gap-1.5 rounded-full border border-line-subtle bg-surface p-1.5 shadow-card"
       >
         {FILTER_TABS.map((tab) => {
           const tabUnread = getTabUnreadCount(tab.value);
@@ -352,8 +360,8 @@ export function NotificationsView({
               className={cn(
                 'relative inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition',
                 filter === tab.value
-                  ? 'bg-slate-900 text-white shadow-sm dark:bg-blue-600'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100',
+                  ? 'bg-accent text-accent-foreground shadow-sm'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
               )}
             >
               <span>{tab.label}</span>
@@ -361,7 +369,7 @@ export function NotificationsView({
                 <span
                   role="status"
                   aria-label={`${tab.label}有 ${tabUnread} 条未读`}
-                  className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold leading-none text-white"
+                  className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-danger px-1 text-[10px] font-bold leading-none text-white"
                 >
                   {tabUnread > 99 ? '99+' : tabUnread}
                 </span>
@@ -372,20 +380,18 @@ export function NotificationsView({
       </div>
 
       {actionError && (
-        <div className="rounded-2xl border border-red-200/80 bg-red-50/70 px-4 py-2.5 text-xs font-medium text-red-600 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-400">
+        <Banner variant="danger" className="rounded-2xl px-4">
           {actionError}
-        </div>
+        </Banner>
       )}
 
       {loading ? (
-        <div className="flex h-60 items-center justify-center rounded-2xl border border-slate-200/80 bg-white shadow-card dark:border-slate-800 dark:bg-slate-900">
-          <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+        <div className="flex h-60 items-center justify-center rounded-2xl border border-line-subtle bg-surface shadow-card">
+          <Loader2 className="h-6 w-6 animate-spin text-accent-text" />
         </div>
       ) : error ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-red-100 bg-white py-14 px-6 text-center shadow-card dark:border-red-900/60 dark:bg-slate-900">
-          <p className="text-sm font-medium text-red-600 dark:text-red-400">
-            {error}
-          </p>
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-danger-border/60 bg-surface py-14 px-6 text-center shadow-card">
+          <p className="text-sm font-medium text-danger-fg">{error}</p>
           <Button
             variant="outline"
             size="sm"
@@ -397,14 +403,14 @@ export function NotificationsView({
           </Button>
         </div>
       ) : notifications.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300/80 bg-white/80 py-20 px-6 text-center dark:border-slate-700 dark:bg-slate-900/70">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-muted">
             <Bell className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+          <h2 className="mt-4 text-base font-bold text-ink-primary">
             暂无相关通知
           </h2>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+          <p className="mt-1 text-xs text-ink-muted">
             当有朋友点赞、评论、@提及你或关注你时，这里会第一时间收到提醒
           </p>
         </div>
@@ -427,8 +433,8 @@ export function NotificationsView({
                     className={cn(
                       'flex cursor-pointer items-start justify-between gap-4 rounded-2xl border p-4 transition',
                       item.isRead
-                        ? 'border-slate-200/80 bg-white hover:border-slate-300 hover:bg-slate-50/60 dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-slate-700 dark:hover:bg-slate-800/70'
-                        : 'border-blue-200/80 bg-blue-50/40 shadow-sm hover:bg-blue-50/60 dark:border-blue-800/70 dark:bg-blue-950/40 dark:hover:bg-blue-950/60',
+                        ? 'border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-subtle'
+                        : 'border-accent/30 bg-surface-elevated shadow-sm hover:border-accent/50',
                     )}
                   >
                     <div className="flex min-w-0 flex-1 items-start gap-3.5">
@@ -468,26 +474,21 @@ export function NotificationsView({
                           <span
                             role="img"
                             aria-label="未读"
-                            className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900"
+                            className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
                           />
                         )}
                       </button>
 
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          <span className="text-sm font-bold text-ink-primary">
                             {item.actor.nickname}
                           </span>
-                          <span
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold',
-                              meta.badgeClass,
-                            )}
-                          >
+                          <Badge variant={meta.variant}>
                             <Icon className="h-3 w-3" />
                             {meta.label}
-                          </span>
-                          <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                          </Badge>
+                          <span className="text-[11px] text-ink-muted">
                             {formatRelativeTime(item.createdAt)}
                           </span>
                         </div>
@@ -496,13 +497,13 @@ export function NotificationsView({
                           <>
                             {(item.contentPreview ||
                               item.post?.contentPreview) && (
-                              <p className="line-clamp-2 rounded-xl border border-slate-100 bg-white/90 px-3 py-1.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-200">
+                              <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
                                 {item.contentPreview ||
                                   item.post?.contentPreview}
                               </p>
                             )}
                             {item.commentId && item.post?.contentPreview && (
-                              <p className="truncate text-xs text-slate-400 dark:text-slate-500">
+                              <p className="truncate text-xs text-ink-muted">
                                 原动态：{item.post.contentPreview}
                               </p>
                             )}
@@ -512,12 +513,12 @@ export function NotificationsView({
                         {item.type === 'comment' && (
                           <>
                             {item.contentPreview && (
-                              <p className="line-clamp-2 rounded-xl border border-slate-100 bg-white/90 px-3 py-1.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-200">
+                              <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
                                 {item.contentPreview}
                               </p>
                             )}
                             {item.post?.contentPreview && (
-                              <p className="truncate text-xs text-slate-400 dark:text-slate-500">
+                              <p className="truncate text-xs text-ink-muted">
                                 原动态：{item.post.contentPreview}
                               </p>
                             )}
@@ -525,7 +526,7 @@ export function NotificationsView({
                         )}
 
                         {item.type === 'like' && (
-                          <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+                          <p className="truncate text-xs text-ink-muted">
                             {item.post?.contentPreview ||
                               item.contentPreview ||
                               '你的动态'}
@@ -533,13 +534,13 @@ export function NotificationsView({
                         )}
 
                         {item.type === 'follow' && (
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-ink-muted">
                             点击查看 TA 的个人主页
                           </p>
                         )}
 
                         {item.type !== 'follow' && !item.post && (
-                          <p className="text-[11px] text-slate-400">
+                          <p className="text-[11px] text-ink-muted">
                             原动态已被删除
                           </p>
                         )}
@@ -550,7 +551,7 @@ export function NotificationsView({
                       <img
                         src={item.post.imageUrl}
                         alt={item.post.contentPreview || '动态配图'}
-                        className="h-14 w-14 shrink-0 rounded-xl border border-slate-200/70 object-cover"
+                        className="h-14 w-14 shrink-0 rounded-xl border border-line-subtle object-cover"
                       />
                     )}
                   </article>

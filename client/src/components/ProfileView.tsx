@@ -359,12 +359,12 @@ export function ProfileView({
   if (loadingProfile) {
     return (
       <div className="space-y-6">
-        <div className="rounded-3xl border border-zinc-200/75 bg-white p-6 shadow-card dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-3xl border border-line-subtle bg-surface p-6 shadow-card">
           <div className="flex items-center gap-5">
-            <div className="h-20 w-20 animate-pulse rounded-full bg-zinc-200 dark:bg-slate-800" />
+            <div className="h-20 w-20 animate-pulse rounded-full bg-surface-muted" />
             <div className="space-y-2.5 flex-1">
-              <div className="h-6 w-40 animate-pulse rounded bg-zinc-200 dark:bg-slate-800" />
-              <div className="h-4 w-72 animate-pulse rounded bg-zinc-100 dark:bg-slate-800/70" />
+              <div className="h-6 w-40 animate-pulse rounded bg-surface-muted" />
+              <div className="h-4 w-72 animate-pulse rounded bg-surface-subtle" />
             </div>
           </div>
         </div>
@@ -374,8 +374,8 @@ export function ProfileView({
 
   if (profileError || !profile) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-3xl border border-red-100 bg-white py-16 px-6 text-center shadow-card dark:border-red-900/60 dark:bg-slate-900">
-        <p className="text-sm font-medium text-red-600 dark:text-red-400">
+      <div className="flex flex-col items-center justify-center rounded-3xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card">
+        <p className="text-sm font-medium text-danger-fg">
           {profileError || '用户不存在'}
         </p>
         <Button
@@ -394,8 +394,8 @@ export function ProfileView({
   return (
     <div className="space-y-6">
       {/* Profile Header Card */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-card dark:border-slate-800 dark:bg-slate-900/90">
-        <div className="h-24 bg-gradient-to-r from-slate-100 via-blue-50 to-slate-100 dark:from-slate-800 dark:via-slate-900 dark:to-slate-800" />
+      <section className="overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card">
+        <div className="h-24 bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted" />
         <div className="px-6 pb-6">
           <div className="-mt-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div className="flex items-end gap-4">
@@ -405,12 +405,12 @@ export function ProfileView({
                   seed={profile.avatarSeed}
                   avatarUrl={profile.avatarUrl}
                   size="xl"
-                  className="ring-4 ring-white dark:ring-slate-900"
+                  className="ring-4 ring-surface"
                 />
                 {profile.isSelf && (
                   <label
                     title="更换头像"
-                    className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-slate-200 bg-white text-slate-700 shadow-sm transition hover:bg-blue-50 hover:text-blue-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                    className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line-subtle bg-surface-elevated text-ink-secondary shadow-sm transition hover:bg-accent-soft hover:text-accent-text"
                   >
                     {uploadingAvatar ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -430,7 +430,7 @@ export function ProfileView({
 
               <div className="pt-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-slate-100">
+                  <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
                     {profile.nickname}
                   </h1>
                   {profile.isOfficial && (
@@ -438,9 +438,7 @@ export function ProfileView({
                   )}
                 </div>
                 {profile.isSelf && profile.email && (
-                  <p className="text-xs text-zinc-400 dark:text-slate-500">
-                    {profile.email}
-                  </p>
+                  <p className="text-xs text-ink-muted">{profile.email}</p>
                 )}
               </div>
             </div>
@@ -500,42 +498,36 @@ export function ProfileView({
             </div>
           </div>
 
-          <p className="mt-4 text-sm leading-relaxed text-zinc-600 dark:text-slate-300">
+          <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
             {profile.bio || '这个人很低调，还没有填写个人简介 ✨'}
           </p>
 
-          <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-zinc-100 pt-4 text-sm dark:border-slate-800">
+          <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
             <div className="flex items-baseline gap-1.5">
-              <span className="font-bold text-zinc-900 tabular-nums dark:text-slate-100">
+              <span className="font-bold text-ink-primary tabular-nums">
                 {profile.postsCount}
               </span>
-              <span className="text-xs text-zinc-500 dark:text-slate-400">
-                发帖
-              </span>
+              <span className="text-xs text-ink-secondary">发帖</span>
             </div>
             <button
               type="button"
               onClick={() => handleOpenFollows('following')}
-              className="flex items-baseline gap-1.5 hover:text-blue-600 transition-colors dark:hover:text-blue-400"
+              className="flex items-baseline gap-1.5 transition-colors hover:text-accent-text"
             >
-              <span className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
+              <span className="font-bold text-ink-primary tabular-nums">
                 {profile.followingCount}
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                关注
-              </span>
+              <span className="text-xs text-ink-secondary">关注</span>
             </button>
             <button
               type="button"
               onClick={() => handleOpenFollows('followers')}
-              className="flex items-baseline gap-1.5 hover:text-blue-600 transition-colors dark:hover:text-blue-400"
+              className="flex items-baseline gap-1.5 transition-colors hover:text-accent-text"
             >
-              <span className="font-bold text-slate-900 tabular-nums dark:text-slate-100">
+              <span className="font-bold text-ink-primary tabular-nums">
                 {profile.followersCount}
               </span>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                粉丝
-              </span>
+              <span className="text-xs text-ink-secondary">粉丝</span>
             </button>
           </div>
         </div>
@@ -547,7 +539,7 @@ export function ProfileView({
         onValueChange={(v) => setActiveTab(v as ActivityTab)}
         className="space-y-4"
       >
-        <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-zinc-200/80 bg-white p-1.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-sm">
           {[
             {
               value: 'posts' as const,
@@ -591,8 +583,8 @@ export function ProfileView({
                 value={tab.value}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition',
-                  'data-[state=active]:bg-zinc-900 data-[state=active]:text-white data-[state=active]:shadow-sm dark:data-[state=active]:bg-blue-600',
-                  'data-[state=inactive]:text-zinc-600 data-[state=inactive]:hover:bg-zinc-100 dark:data-[state=inactive]:text-slate-400 dark:data-[state=inactive]:hover:bg-slate-800',
+                  'data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-sm',
+                  'data-[state=inactive]:text-ink-secondary data-[state=inactive]:hover:bg-surface-muted',
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -604,14 +596,12 @@ export function ProfileView({
         </Tabs.List>
 
         {activity.loading || loadedTab !== activeTab ? (
-          <div className="flex h-48 items-center justify-center rounded-2xl border border-slate-200/70 bg-white dark:border-slate-800 dark:bg-slate-900">
-            <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+          <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
+            <Loader2 className="h-6 w-6 animate-spin text-accent" />
           </div>
         ) : activity.error ? (
-          <div className="flex flex-col items-center justify-center rounded-3xl border border-red-100 bg-white py-12 text-center dark:border-red-900/60 dark:bg-slate-900">
-            <p className="text-sm text-red-600 dark:text-red-400">
-              {activity.error}
-            </p>
+          <div className="flex flex-col items-center justify-center rounded-3xl border border-danger-border bg-surface py-12 text-center">
+            <p className="text-sm text-danger-fg">{activity.error}</p>
             <Button
               variant="outline"
               size="sm"
@@ -625,7 +615,7 @@ export function ProfileView({
           <>
             <Tabs.Content value="posts">
               {activity.items.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-zinc-300/80 bg-white/70 py-14 text-center text-sm text-zinc-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-500">
+                <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
                   还没有发布过图文动态
                 </div>
               ) : (
@@ -657,7 +647,7 @@ export function ProfileView({
 
             <Tabs.Content value="likes">
               {activity.items.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-zinc-300/80 bg-white/70 py-14 text-center text-sm text-zinc-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-500">
+                <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
                   还没有点赞过图文
                 </div>
               ) : (
@@ -690,7 +680,7 @@ export function ProfileView({
             {profile.isSelf && (
               <Tabs.Content value="bookmarks">
                 {activity.items.length === 0 ? (
-                  <div className="rounded-3xl border border-dashed border-zinc-300/80 bg-white/70 py-14 text-center text-sm text-zinc-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-500">
+                  <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
                     还没有收藏过动态，去动态列表点击收藏吧
                   </div>
                 ) : (
@@ -723,7 +713,7 @@ export function ProfileView({
 
             <Tabs.Content value="comments">
               {activity.items.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-zinc-300/80 bg-white/70 py-14 text-center text-sm text-zinc-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-500">
+                <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
                   还没有发表过评论
                 </div>
               ) : (
@@ -739,17 +729,17 @@ export function ProfileView({
                             onOpenPost(item.postId);
                           }
                         }}
-                        className="cursor-pointer rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-card dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-blue-800"
+                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card"
                       >
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400 dark:text-slate-500">
-                          <span className="font-medium text-slate-600 truncate dark:text-slate-300">
+                        <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+                          <span className="font-medium text-ink-secondary truncate">
                             评论了动态：{item.postContentPreview}
                           </span>
                           <span className="shrink-0">
                             {formatRelativeTime(item.createdAt)}
                           </span>
                         </div>
-                        <p className="mt-2 text-sm text-slate-800 whitespace-pre-wrap dark:text-slate-200">
+                        <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
                           {item.content}
                         </p>
                       </li>
@@ -769,7 +759,7 @@ export function ProfileView({
 
             <Tabs.Content value="replies">
               {activity.items.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-300/80 bg-white/70 py-14 text-center text-sm text-slate-400 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-500">
+                <div className="rounded-2xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
                   还没有回复记录
                 </div>
               ) : (
@@ -785,16 +775,16 @@ export function ProfileView({
                             onOpenPost(item.postId);
                           }
                         }}
-                        className="cursor-pointer rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm transition hover:border-blue-200 hover:shadow-card dark:border-slate-800 dark:bg-slate-900/90 dark:hover:border-blue-800"
+                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <span
                               className={cn(
-                                'inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
+                                'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
                                 item.direction === 'sent'
-                                  ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400'
-                                  : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400',
+                                  ? 'border-info-border bg-info-bg text-info-fg'
+                                  : 'border-success-border bg-success-bg text-success-fg',
                               )}
                             >
                               {item.direction === 'sent' ? (
@@ -806,27 +796,27 @@ export function ProfileView({
                                 ? '发出回复'
                                 : '收到回复'}
                             </span>
-                            <span className="truncate text-xs font-medium text-slate-700 dark:text-slate-300">
+                            <span className="truncate text-xs font-medium text-ink-secondary">
                               {item.author.nickname}
                               {item.replyToUser
                                 ? ` 回复 @${item.replyToUser.nickname}`
                                 : ''}
                             </span>
                           </div>
-                          <span className="shrink-0 text-xs text-slate-400 dark:text-slate-500">
+                          <span className="shrink-0 text-xs text-ink-muted">
                             {formatRelativeTime(item.createdAt)}
                           </span>
                         </div>
 
-                        <p className="mt-2 text-sm text-slate-800 whitespace-pre-wrap dark:text-slate-200">
+                        <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
                           {item.content}
                         </p>
 
-                        <div className="mt-2.5 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-slate-800/70 dark:text-slate-400">
+                        <div className="mt-2.5 rounded-xl bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
                           <span className="line-clamp-1">
                             原评论：{item.parentCommentContent}
                           </span>
-                          <span className="mt-0.5 block font-medium text-slate-600 truncate dark:text-slate-300">
+                          <span className="mt-0.5 block font-medium text-ink-primary truncate">
                             来源动态：{item.postContentPreview}
                           </span>
                         </div>
@@ -868,11 +858,11 @@ export function ProfileView({
 
           {follows.loading ? (
             <div className="flex h-40 items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-rose-500" />
+              <Loader2 className="h-5 w-5 animate-spin text-accent" />
             </div>
           ) : follows.error ? (
             <div className="flex flex-col items-center justify-center py-10 text-center">
-              <p className="text-xs font-medium text-red-600 dark:text-red-400">
+              <p className="text-xs font-medium text-danger-fg">
                 {follows.error}
               </p>
               {followsModalType && (
@@ -888,7 +878,7 @@ export function ProfileView({
               )}
             </div>
           ) : follows.items.length === 0 ? (
-            <p className="py-10 text-center text-sm text-zinc-400 dark:text-slate-500">
+            <p className="py-10 text-center text-sm text-ink-muted">
               {followsModalType === 'following'
                 ? '还没有关注任何人'
                 : '还没有粉丝'}
@@ -912,7 +902,7 @@ export function ProfileView({
                         onOpenUserProfile(u.id);
                       }
                     }}
-                    className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-zinc-100 bg-zinc-50/70 p-3 transition hover:bg-zinc-100/80 dark:border-slate-800 dark:bg-slate-800/60 dark:hover:bg-slate-800"
+                    className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted"
                   >
                     <div className="flex min-w-0 items-center gap-3">
                       <AvatarBadge
@@ -922,10 +912,10 @@ export function ProfileView({
                         size="md"
                       />
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-zinc-900 dark:text-slate-100">
+                        <p className="truncate text-sm font-semibold text-ink-primary">
                           {u.nickname}
                         </p>
-                        <p className="truncate text-xs text-zinc-400 dark:text-slate-500">
+                        <p className="truncate text-xs text-ink-muted">
                           {u.bio || '暂无个人简介'}
                         </p>
                       </div>
