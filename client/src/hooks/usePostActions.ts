@@ -23,6 +23,9 @@ export type PostSyncPatch = Partial<
     | 'bookmarkedByMe'
     | 'commentsCount'
     | 'sharesCount'
+    | 'repostsCount'
+    | 'quotesCount'
+    | 'repostedByMe'
     | 'feedbackTicket'
   >
 >;
@@ -43,6 +46,12 @@ export interface BookmarkToggleResult {
   bookmarksCount: number;
 }
 
+export interface RepostToggleResult {
+  reposted: boolean;
+  repostsCount: number;
+  quotesCount: number;
+}
+
 export interface UsePostActionsOptions {
   currentUser: UserProfile | null;
   shareSync?: ShareSyncState | null;
@@ -51,6 +60,7 @@ export interface UsePostActionsOptions {
   onUnauthorized?: () => void;
   onLikeToggled?: (postId: string, result: LikeToggleResult) => void;
   onBookmarkToggled?: (postId: string, result: BookmarkToggleResult) => void;
+  onRepostToggled?: (postId: string, result: RepostToggleResult) => void;
   onShareSynced?: (postId: string, sharesCount: number) => void;
   onPostSynced?: (postId: string, patch: PostSyncPatch) => void;
   onPostShared?: (
@@ -63,6 +73,11 @@ export interface UsePostActionsOptions {
 export interface UsePostActionsReturn {
   handleToggleLike: (postId: string, e?: React.MouseEvent) => Promise<void>;
   handleToggleBookmark: (postId: string, e?: React.MouseEvent) => Promise<void>;
+  handleToggleRepost: (
+    postId: string,
+    currentlyReposted: boolean,
+    e?: React.MouseEvent,
+  ) => Promise<void>;
   handlePostShared: (
     postId: string,
     sharesCount: number,
@@ -154,6 +169,39 @@ export function usePostActions(
     [],
   );
 
+  const handleToggleRepost = React.useCallback(
+    async (
+      postId: string,
+      currentlyReposted: boolean,
+      e?: React.MouseEvent,
+    ) => {
+      e?.stopPropagation();
+      const { currentUser, onRequireAuth } = optionsRef.current;
+      if (!currentUser) {
+        onRequireAuth?.();
+        return;
+      }
+      try {
+        const res = currentlyReposted
+          ? await api.unrepostPost(postId)
+          : await api.repostPost(postId);
+        optionsRef.current.onRepostToggled?.(postId, {
+          reposted: res.reposted,
+          repostsCount: res.repostsCount,
+          quotesCount: res.quotesCount,
+        });
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          (
+            optionsRef.current.onUnauthorized ??
+            optionsRef.current.onRequireAuth
+          )?.();
+        }
+      }
+    },
+    [],
+  );
+
   const handlePostShared = React.useCallback(
     (postId: string, sharesCount: number, channel?: ShareChannel) => {
       optionsRef.current.onShareSynced?.(postId, sharesCount);
@@ -165,6 +213,7 @@ export function usePostActions(
   return {
     handleToggleLike,
     handleToggleBookmark,
+    handleToggleRepost,
     handlePostShared,
   };
 }

@@ -3,13 +3,16 @@ import type { Bindings } from '../types';
 import { pushUserEvent } from './realtime';
 import { makeContentPreview } from './validation';
 
-export type NotificationType = 'comment' | 'like' | 'follow' | 'mention';
+export type NotificationType =
+  'comment' | 'like' | 'follow' | 'mention' | 'repost' | 'quote';
 
 export interface UnreadByType {
   comment: number;
   like: number;
   follow: number;
   mention: number;
+  repost: number;
+  quote: number;
 }
 
 export interface NotificationRow {
@@ -70,13 +73,22 @@ export async function getNotificationsUnreadByType(
     .bind(userId)
     .all<{ type: NotificationType; cnt: number }>();
 
-  const summary: UnreadByType = { comment: 0, like: 0, follow: 0, mention: 0 };
+  const summary: UnreadByType = {
+    comment: 0,
+    like: 0,
+    follow: 0,
+    mention: 0,
+    repost: 0,
+    quote: 0,
+  };
   for (const row of rows.results ?? []) {
     if (
       row.type === 'comment' ||
       row.type === 'like' ||
       row.type === 'follow' ||
-      row.type === 'mention'
+      row.type === 'mention' ||
+      row.type === 'repost' ||
+      row.type === 'quote'
     ) {
       summary[row.type] = Number(row.cnt ?? 0);
     }
@@ -89,7 +101,9 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
     unreadByType.comment +
     unreadByType.like +
     unreadByType.follow +
-    unreadByType.mention
+    unreadByType.mention +
+    unreadByType.repost +
+    unreadByType.quote
   );
 }
 
@@ -142,13 +156,13 @@ export async function createOrUpdateNotification(
 
   let notificationId: string | null = null;
 
-  if (type === 'like' && postId) {
+  if ((type === 'like' || type === 'repost') && postId) {
     const existing = await env.DB.prepare(
       `SELECT id FROM notifications
-       WHERE recipient_id = ? AND actor_id = ? AND type = 'like' AND post_id = ? AND is_read = 0
+       WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND is_read = 0
        LIMIT 1`,
     )
-      .bind(recipientId, actorId, postId)
+      .bind(recipientId, actorId, type, postId)
       .first<{ id: string }>();
     if (existing) {
       notificationId = existing.id;
@@ -218,6 +232,31 @@ export async function clearUnreadLikeNotification(
   const res = await env.DB.prepare(
     `DELETE FROM notifications
      WHERE recipient_id = ? AND actor_id = ? AND type = 'like' AND post_id = ? AND is_read = 0`,
+  )
+    .bind(params.recipientId, params.actorId, params.postId)
+    .run();
+
+  if (res.meta.changes && res.meta.changes > 0) {
+    const unreadByType = await getNotificationsUnreadByType(
+      env.DB,
+      params.recipientId,
+    );
+    await pushUserEvent(env, params.recipientId, {
+      type: 'notification:read',
+      unreadCount: sumUnreadByType(unreadByType),
+      unreadByType,
+    });
+  }
+}
+
+export async function clearUnreadRepostNotification(
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  params: { recipientId: string; actorId: string; postId: string },
+): Promise<void> {
+  if (params.recipientId === params.actorId) return;
+  const res = await env.DB.prepare(
+    `DELETE FROM notifications
+     WHERE recipient_id = ? AND actor_id = ? AND type = 'repost' AND post_id = ? AND is_read = 0`,
   )
     .bind(params.recipientId, params.actorId, params.postId)
     .run();

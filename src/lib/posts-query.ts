@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import {
   buildFeedbackTicketsStatementsForPostIds,
   type FeedbackTicketRow,
@@ -12,17 +15,61 @@ import {
   type ResolvedMention,
 } from './mentions';
 
+const QUERY_CHUNK_SIZE = 50;
+
+export interface QuotedPostSummary {
+  id: string;
+  unavailable: boolean;
+  content: string;
+  imageUrl: string;
+  tags: string[];
+  author: {
+    id: string;
+    nickname: string;
+    avatarSeed: string;
+    avatarUrl: string;
+    isOfficial: boolean;
+    officialBadge?: string;
+  } | null;
+  createdAt: string | null;
+}
+
+export interface RepostedByMeta {
+  userId: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  repostedAt: string;
+}
+
+export interface QuotedPostRow {
+  id: string;
+  author_id: string;
+  content: string;
+  image_url: string;
+  tags_json: string;
+  created_at: string;
+  author_nickname: string;
+  author_avatar_seed: string;
+  author_avatar_url?: string | null;
+  author_is_official?: number | null;
+  author_official_badge?: string | null;
+}
+
 export interface PostRow {
   id: string;
   author_id: string;
   content: string;
   image_url: string;
   tags_json: string;
+  quoted_post_id?: string | null;
   likes_count: number;
   comments_count: number;
   views_count?: number | null;
   bookmarks_count?: number | null;
   shares_count?: number | null;
+  reposts_count?: number | null;
+  quotes_count?: number | null;
   created_at: string;
   author_nickname: string;
   author_avatar_seed: string;
@@ -31,6 +78,12 @@ export interface PostRow {
   author_official_badge?: string | null;
   liked_by_me?: number;
   bookmarked_by_me?: number;
+  reposted_by_me?: number;
+  reposted_by_id?: string | null;
+  reposted_by_nickname?: string | null;
+  reposted_by_avatar_seed?: string | null;
+  reposted_by_avatar_url?: string | null;
+  reposted_at?: string | null;
 }
 
 export interface SerializedPost {
@@ -45,8 +98,13 @@ export interface SerializedPost {
   viewsCount: number;
   bookmarksCount: number;
   sharesCount: number;
+  repostsCount: number;
+  quotesCount: number;
   likedByMe: boolean;
   bookmarkedByMe: boolean;
+  repostedByMe: boolean;
+  quotedPost: QuotedPostSummary | null;
+  repostedBy?: RepostedByMeta;
   author: {
     id: string;
     nickname: string;
@@ -63,6 +121,8 @@ export interface BuildPostSelectQueryOptions {
   postAlias?: string;
   includeViewerState: boolean;
   fixedBookmarkedByMe?: boolean;
+  extraSelectSql?: string;
+  extraJoinSql?: string;
   whereClause?: string;
   orderByClause?: string;
   limitClause?: string;
@@ -79,12 +139,59 @@ function parseTagsJson(raw: string): string[] {
   }
 }
 
+export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
+  const isOfficial = Boolean(row.author_is_official);
+  return {
+    id: row.id,
+    unavailable: false,
+    content: row.content,
+    imageUrl: row.image_url,
+    tags: parseTagsJson(row.tags_json),
+    author: {
+      id: row.author_id,
+      nickname: row.author_nickname,
+      avatarSeed: row.author_avatar_seed,
+      avatarUrl: row.author_avatar_url ?? '',
+      isOfficial,
+      ...(isOfficial
+        ? { officialBadge: row.author_official_badge || '官方' }
+        : {}),
+    },
+    createdAt: row.created_at,
+  };
+}
+
+export function buildUnavailableQuotedPost(postId: string): QuotedPostSummary {
+  return {
+    id: postId,
+    unavailable: true,
+    content: '',
+    imageUrl: '',
+    tags: [],
+    author: null,
+    createdAt: null,
+  };
+}
+
 export function serializePost(
   row: PostRow,
   mentions: ResolvedMention[] = [],
   feedbackTicket: FeedbackTicketSummary | null = null,
+  quotedPost: QuotedPostSummary | null = null,
+  repostedByMeOverride?: boolean,
 ): SerializedPost {
   const isOfficial = Boolean(row.author_is_official);
+  const repostedBy: RepostedByMeta | undefined =
+    row.reposted_by_id && row.reposted_by_nickname
+      ? {
+          userId: row.reposted_by_id,
+          nickname: row.reposted_by_nickname,
+          avatarSeed: row.reposted_by_avatar_seed ?? '',
+          avatarUrl: row.reposted_by_avatar_url ?? '',
+          repostedAt: row.reposted_at ?? row.created_at,
+        }
+      : undefined;
+
   return {
     id: row.id,
     content: row.content,
@@ -97,8 +204,16 @@ export function serializePost(
     viewsCount: Number(row.views_count ?? 0),
     bookmarksCount: Number(row.bookmarks_count ?? 0),
     sharesCount: Number(row.shares_count ?? 0),
+    repostsCount: Number(row.reposts_count ?? 0),
+    quotesCount: Number(row.quotes_count ?? 0),
     likedByMe: Boolean(row.liked_by_me),
     bookmarkedByMe: Boolean(row.bookmarked_by_me),
+    repostedByMe:
+      repostedByMeOverride !== undefined
+        ? repostedByMeOverride
+        : Boolean(row.reposted_by_me),
+    quotedPost,
+    ...(repostedBy ? { repostedBy } : {}),
     author: {
       id: row.author_id,
       nickname: row.author_nickname,
@@ -132,6 +247,8 @@ export function buildPostSelectQuery(
   const whereSql = normalizeClause(options.whereClause, 'WHERE');
   const orderBySql = normalizeClause(options.orderByClause, 'ORDER BY');
   const limitSql = options.limitClause?.trim() || null;
+  const extraSelect = options.extraSelectSql?.trim() || null;
+  const extraJoin = options.extraJoinSql?.trim() || null;
 
   const likedByMeExpr = options.includeViewerState
     ? 'CASE WHEN pl_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS liked_by_me'
@@ -143,18 +260,24 @@ export function buildPostSelectQuery(
       ? 'CASE WHEN pb_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me'
       : '0 AS bookmarked_by_me';
 
+  const selectTail = extraSelect
+    ? `${bookmarkedByMeExpr},\n       ${extraSelect}`
+    : bookmarkedByMeExpr;
+
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.tags_json,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.tags_json, ${alias}.quoted_post_id,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',
     '       COALESCE(pm.shares_count, 0) AS shares_count,',
+    '       COALESCE(pm.reposts_count, 0) AS reposts_count,',
+    '       COALESCE(pm.quotes_count, 0) AS quotes_count,',
     '       u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,',
     "       COALESCE(up.avatar_url, '') AS author_avatar_url,",
     '       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,',
     "       COALESCE(oa.badge_label, '') AS author_official_badge,",
     `       ${likedByMeExpr},`,
-    `       ${bookmarkedByMeExpr}`,
+    `       ${selectTail}`,
     fromSql,
     `JOIN users u ON u.id = ${alias}.author_id`,
     'LEFT JOIN user_profiles up ON up.user_id = u.id',
@@ -173,6 +296,10 @@ export function buildPostSelectQuery(
     }
   }
 
+  if (extraJoin) {
+    lines.push(extraJoin);
+  }
+
   if (whereSql) {
     lines.push(whereSql);
   }
@@ -186,55 +313,182 @@ export function buildPostSelectQuery(
   return lines.join('\n');
 }
 
+export function buildQuotedPostsStatementsForIds(
+  db: D1Database,
+  quotedPostIds: string[],
+): D1PreparedStatement[] {
+  const uniqueIds = Array.from(
+    new Set(quotedPostIds.filter((id) => typeof id === 'string' && id.trim())),
+  );
+  if (uniqueIds.length === 0) return [];
+
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < uniqueIds.length; i += QUERY_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + QUERY_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    statements.push(
+      db
+        .prepare(
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json, p.created_at,
+                  u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+                  COALESCE(up.avatar_url, '') AS author_avatar_url,
+                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                  COALESCE(oa.badge_label, '') AS author_official_badge
+           FROM posts p
+           JOIN users u ON u.id = p.author_id
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           WHERE p.id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+    );
+  }
+  return statements;
+}
+
+export function buildViewerRepostedStatementsForPostIds(
+  db: D1Database,
+  postIds: string[],
+  viewerId?: string | null,
+): D1PreparedStatement[] {
+  if (!viewerId || postIds.length === 0) return [];
+  const uniqueIds = Array.from(new Set(postIds));
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < uniqueIds.length; i += QUERY_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + QUERY_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    statements.push(
+      db
+        .prepare(
+          `SELECT post_id FROM post_reposts
+           WHERE user_id = ? AND post_id IN (${placeholders})`,
+        )
+        .bind(viewerId, ...chunk),
+    );
+  }
+  return statements;
+}
+
 export async function fetchPostEnrichments(
   db: D1Database,
   postIds: string[],
+  options?: {
+    quotedPostIds?: string[];
+    viewerId?: string | null;
+  },
 ): Promise<{
   mentionsMap: Map<string, ResolvedMention[]>;
   ticketsMap: Map<string, FeedbackTicketSummary>;
+  quotedPostsMap: Map<string, QuotedPostSummary>;
+  repostedPostIds: Set<string>;
 }> {
   if (postIds.length === 0) {
-    return { mentionsMap: new Map(), ticketsMap: new Map() };
+    return {
+      mentionsMap: new Map(),
+      ticketsMap: new Map(),
+      quotedPostsMap: new Map(),
+      repostedPostIds: new Set(),
+    };
   }
 
   const mentionStmts = buildMentionsStatementsForPostIds(db, postIds);
   const ticketStmts = buildFeedbackTicketsStatementsForPostIds(db, postIds);
-  const batchResults = await db.batch([...mentionStmts, ...ticketStmts]);
+  const quotedPostStmts = buildQuotedPostsStatementsForIds(
+    db,
+    options?.quotedPostIds ?? [],
+  );
+  const repostStateStmts = buildViewerRepostedStatementsForPostIds(
+    db,
+    postIds,
+    options?.viewerId,
+  );
 
+  const batchResults = await db.batch([
+    ...mentionStmts,
+    ...ticketStmts,
+    ...quotedPostStmts,
+    ...repostStateStmts,
+  ]);
+
+  let cursor = 0;
   const mentionRows: PostMentionRow[] = [];
-  for (let i = 0; i < mentionStmts.length; i += 1) {
-    const rows = batchResults[i]?.results as PostMentionRow[] | undefined;
+  for (let i = 0; i < mentionStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as PostMentionRow[] | undefined;
     if (rows) mentionRows.push(...rows);
   }
 
   const ticketRows: FeedbackTicketRow[] = [];
-  for (let i = mentionStmts.length; i < batchResults.length; i += 1) {
-    const rows = batchResults[i]?.results as FeedbackTicketRow[] | undefined;
+  for (let i = 0; i < ticketStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as
+      | FeedbackTicketRow[]
+      | undefined;
     if (rows) ticketRows.push(...rows);
+  }
+
+  const quotedPostsMap = new Map<string, QuotedPostSummary>();
+  for (let i = 0; i < quotedPostStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as QuotedPostRow[] | undefined;
+    if (rows) {
+      for (const qRow of rows) {
+        quotedPostsMap.set(qRow.id, serializeQuotedPost(qRow));
+      }
+    }
+  }
+
+  const repostedPostIds = new Set<string>();
+  for (let i = 0; i < repostStateStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as
+      | Array<{ post_id: string }>
+      | undefined;
+    if (rows) {
+      for (const r of rows) {
+        repostedPostIds.add(r.post_id);
+      }
+    }
   }
 
   return {
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
+    quotedPostsMap,
+    repostedPostIds,
   };
 }
 
 export async function hydratePosts(
   db: D1Database,
   rows: PostRow[],
+  viewerId?: string | null,
 ): Promise<SerializedPost[]> {
   if (rows.length === 0) {
     return [];
   }
 
   const postIds = rows.map((row) => row.id);
-  const { mentionsMap, ticketsMap } = await fetchPostEnrichments(db, postIds);
+  const quotedPostIds = rows
+    .map((row) => row.quoted_post_id)
+    .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
-  return rows.map((row) =>
-    serializePost(
+  const { mentionsMap, ticketsMap, quotedPostsMap, repostedPostIds } =
+    await fetchPostEnrichments(db, postIds, {
+      quotedPostIds,
+      viewerId,
+    });
+
+  return rows.map((row) => {
+    const quotedPost = row.quoted_post_id
+      ? (quotedPostsMap.get(row.quoted_post_id) ??
+        buildUnavailableQuotedPost(row.quoted_post_id))
+      : null;
+    const repostedByMe = viewerId
+      ? repostedPostIds.has(row.id)
+      : Boolean(row.reposted_by_me);
+    return serializePost(
       row,
       mentionsMap.get(row.id) ?? [],
       ticketsMap.get(row.id) ?? null,
-    ),
-  );
+      quotedPost,
+      repostedByMe,
+    );
+  });
 }

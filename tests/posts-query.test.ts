@@ -137,8 +137,12 @@ describe('posts-query helper', () => {
       viewsCount: 0,
       bookmarksCount: 4,
       sharesCount: 0,
+      repostsCount: 0,
+      quotesCount: 0,
       likedByMe: true,
       bookmarkedByMe: false,
+      repostedByMe: false,
+      quotedPost: null,
       author: {
         id: 'user-1',
         nickname: 'OfficialUser',
@@ -149,6 +153,58 @@ describe('posts-query helper', () => {
       },
       createdAt: '2026-01-01T00:00:00.000Z',
     });
+  });
+
+  it('serializePost includes repostedBy metadata and quotedPost summary when provided', () => {
+    const row: PostRow = {
+      id: 'post-2',
+      author_id: 'user-1',
+      content: 'Quote content',
+      image_url: '',
+      tags_json: '[]',
+      quoted_post_id: 'post-orig',
+      likes_count: 1,
+      comments_count: 0,
+      reposts_count: 2,
+      quotes_count: 3,
+      created_at: '2026-01-01T00:00:00.000Z',
+      author_nickname: 'Author',
+      author_avatar_seed: 'seed-1',
+      reposted_by_id: 'user-2',
+      reposted_by_nickname: 'Reposter',
+      reposted_by_avatar_seed: 'seed-2',
+      reposted_by_avatar_url: '',
+      reposted_at: '2026-01-02T00:00:00.000Z',
+    };
+
+    const serialized = serializePost(
+      row,
+      [],
+      null,
+      {
+        id: 'post-orig',
+        unavailable: true,
+        content: '',
+        imageUrl: '',
+        tags: [],
+        author: null,
+        createdAt: null,
+      },
+      true,
+    );
+
+    assert.equal(serialized.repostsCount, 2);
+    assert.equal(serialized.quotesCount, 3);
+    assert.equal(serialized.repostedByMe, true);
+    assert.deepEqual(serialized.repostedBy, {
+      userId: 'user-2',
+      nickname: 'Reposter',
+      avatarSeed: 'seed-2',
+      avatarUrl: '',
+      repostedAt: '2026-01-02T00:00:00.000Z',
+    });
+    assert.equal(serialized.quotedPost?.unavailable, true);
+    assert.equal(serialized.quotedPost?.id, 'post-orig');
   });
 
   it('hydratePosts short-circuits on empty input without touching D1', async () => {

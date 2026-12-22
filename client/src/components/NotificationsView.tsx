@@ -5,7 +5,9 @@ import {
   Heart,
   Loader2,
   MessageCircle,
+  Quote,
   RefreshCw,
+  Repeat2,
   UserPlus,
 } from 'lucide-react';
 import * as React from 'react';
@@ -38,6 +40,8 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'mention', label: '@提及' },
   { value: 'comment', label: '评论' },
   { value: 'like', label: '点赞' },
+  { value: 'repost', label: '转发' },
+  { value: 'quote', label: '引用' },
   { value: 'follow', label: '关注' },
 ];
 
@@ -46,6 +50,8 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   like: 0,
   follow: 0,
   mention: 0,
+  repost: 0,
+  quote: 0,
 };
 
 function getTypeMeta(
@@ -74,6 +80,18 @@ function getTypeMeta(
         label: '赞了你的动态',
         icon: Heart,
         variant: 'danger',
+      };
+    case 'repost':
+      return {
+        label: '转发了你的动态',
+        icon: Repeat2,
+        variant: 'success',
+      };
+    case 'quote':
+      return {
+        label: '引用转发了你的动态',
+        icon: Quote,
+        variant: 'info',
       };
     case 'follow':
       return {

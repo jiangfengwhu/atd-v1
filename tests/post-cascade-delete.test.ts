@@ -113,6 +113,11 @@ describe('Shared deletePostCascade helper and post deletion routes', () => {
         .bind(postId, otherUserId, now),
       db
         .prepare(
+          `INSERT INTO post_reposts (post_id, user_id, created_at) VALUES (?, ?, ?)`,
+        )
+        .bind(postId, otherUserId, now),
+      db
+        .prepare(
           `INSERT INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
            VALUES (?, ?, '@other', ?)`,
         )
@@ -210,6 +215,7 @@ describe('Shared deletePostCascade helper and post deletion routes', () => {
       'comment_mentions',
       'post_mentions',
       'post_bookmarks',
+      'post_reposts',
       'post_metrics',
       'post_likes',
       'comment_replies',

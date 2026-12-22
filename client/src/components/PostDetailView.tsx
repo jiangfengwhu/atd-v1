@@ -19,6 +19,8 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { QuotedPostCard } from '@/components/QuotedPostCard';
+import { RepostMenu } from '@/components/RepostMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import {
   TICKET_STATUS_META,
@@ -84,6 +86,7 @@ interface PostDetailViewProps {
   onRequireAuth: () => void;
   onPostUpdated: (post: PostItem) => void;
   onPostDeleted: (postId: string) => void;
+  onQuotePost?: (post: PostItem) => void;
   onShareViaDm?: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -108,6 +111,7 @@ export function PostDetailView({
   onRequireAuth,
   onPostUpdated,
   onPostDeleted,
+  onQuotePost,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -301,49 +305,65 @@ export function PostDetailView({
     hasSharedTopics,
   ]);
 
-  const { handleToggleLike, handleToggleBookmark, handlePostShared } =
-    usePostActions({
-      currentUser,
-      shareSync,
-      postSync,
-      onRequireAuth,
-      onLikeToggled: (targetPostId, res) => {
-        if (!post || post.id !== targetPostId) return;
-        const updated = {
-          ...post,
-          likedByMe: res.liked,
-          likesCount: res.likesCount,
-        };
-        setPost(updated);
-        onPostUpdated(updated);
-      },
-      onBookmarkToggled: (targetPostId, res) => {
-        if (!post || post.id !== targetPostId) return;
-        const updated = {
-          ...post,
-          bookmarkedByMe: res.bookmarked,
-          bookmarksCount: res.bookmarksCount,
-        };
-        setPost(updated);
-        onPostUpdated(updated);
-      },
-      onShareSynced: (sharedPostId, sharesCount) => {
-        setPost((prev) =>
-          prev && prev.id === sharedPostId ? { ...prev, sharesCount } : prev,
-        );
-      },
-      onPostSynced: (syncedPostId, patch) => {
-        setPost((prev) =>
-          prev && prev.id === syncedPostId ? { ...prev, ...patch } : prev,
-        );
-      },
-      onPostShared: (sharedPostId, sharesCount, channel) => {
-        if (post && post.id === sharedPostId) {
-          onPostUpdated({ ...post, sharesCount });
-        }
-        onPostShared?.(sharedPostId, sharesCount, channel);
-      },
-    });
+  const {
+    handleToggleLike,
+    handleToggleBookmark,
+    handleToggleRepost,
+    handlePostShared,
+  } = usePostActions({
+    currentUser,
+    shareSync,
+    postSync,
+    onRequireAuth,
+    onLikeToggled: (targetPostId, res) => {
+      if (!post || post.id !== targetPostId) return;
+      const updated = {
+        ...post,
+        likedByMe: res.liked,
+        likesCount: res.likesCount,
+      };
+      setPost(updated);
+      onPostUpdated(updated);
+    },
+    onBookmarkToggled: (targetPostId, res) => {
+      if (!post || post.id !== targetPostId) return;
+      const updated = {
+        ...post,
+        bookmarkedByMe: res.bookmarked,
+        bookmarksCount: res.bookmarksCount,
+      };
+      setPost(updated);
+      onPostUpdated(updated);
+    },
+    onRepostToggled: (targetPostId, res) => {
+      if (!post || post.id !== targetPostId) return;
+      const updated = {
+        ...post,
+        repostedByMe: res.reposted,
+        repostsCount: res.repostsCount,
+        quotesCount: res.quotesCount,
+      };
+      setPost(updated);
+      onPostUpdated(updated);
+      onToast?.(res.reposted ? '已转发到主页' : '已取消转发');
+    },
+    onShareSynced: (sharedPostId, sharesCount) => {
+      setPost((prev) =>
+        prev && prev.id === sharedPostId ? { ...prev, sharesCount } : prev,
+      );
+    },
+    onPostSynced: (syncedPostId, patch) => {
+      setPost((prev) =>
+        prev && prev.id === syncedPostId ? { ...prev, ...patch } : prev,
+      );
+    },
+    onPostShared: (sharedPostId, sharesCount, channel) => {
+      if (post && post.id === sharedPostId) {
+        onPostUpdated({ ...post, sharesCount });
+      }
+      onPostShared?.(sharedPostId, sharesCount, channel);
+    },
+  });
 
   const fallbackTags = React.useMemo(() => {
     if (!post?.tags || post.tags.length === 0) return [];
@@ -703,6 +723,13 @@ export function PostDetailView({
                 <LinkPreview url={primaryPreviewUrl} />
               ) : null}
 
+              {post.quotedPost && (
+                <QuotedPostCard
+                  quotedPost={post.quotedPost}
+                  onOpenPost={onOpenPost}
+                />
+              )}
+
               {(post.tags.length > 0 || fallbackTags.length > 0) && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {post.tags.map((tag) => (
@@ -743,6 +770,14 @@ export function PostDetailView({
                   />
                   <span className="tabular-nums">{post.likesCount}</span>
                 </Button>
+                <RepostMenu
+                  post={post}
+                  placement="down"
+                  align="left"
+                  triggerVariant="detail"
+                  onToggleRepost={handleToggleRepost}
+                  onQuotePost={onQuotePost}
+                />
                 <Button
                   type="button"
                   size="sm"
