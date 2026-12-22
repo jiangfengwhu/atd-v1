@@ -1,9 +1,10 @@
 import { Bookmark, Loader2, RefreshCw } from 'lucide-react';
 import * as React from 'react';
+import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { PostCard } from '@/components/PostCard';
 import { Button } from '@/components/ui/button';
+import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
-  ApiError,
   api,
   type PostItem,
   type ShareChannel,
@@ -47,24 +48,36 @@ export function BookmarksView({
   onLikeChanged,
   onGoFeed,
 }: BookmarksViewProps) {
-  const [items, setItems] = React.useState<PostItem[]>([]);
-  const [total, setTotal] = React.useState(0);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
-
-  const loadBookmarks = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await api.getUserActivity<PostItem>('me', 'bookmarks', 50, 0);
-      setItems(res.items);
-      setTotal(res.total);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '加载收藏列表失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const {
+    items,
+    total,
+    hasMore,
+    loading,
+    loadingMore,
+    error,
+    loadMoreError,
+    loadInitial: loadBookmarks,
+    loadMore: loadMoreBookmarks,
+    setItems,
+    removeItem,
+  } = usePaginatedList<PostItem>({
+    pageSize: 50,
+    initialLoading: true,
+    getId: (post) => post.id,
+    defaultErrorMessage: '加载收藏列表失败',
+    fetchPage: async (offset, limit) => {
+      const res = await api.getUserActivity<PostItem>(
+        'me',
+        'bookmarks',
+        limit,
+        offset,
+      );
+      return {
+        items: res.items,
+        total: res.total,
+      };
+    },
+  });
 
   React.useEffect(() => {
     void currentUser.id;
@@ -81,7 +94,7 @@ export function BookmarksView({
           : p,
       ),
     );
-  }, [shareSync]);
+  }, [shareSync, setItems]);
 
   const handleToggleLike = async (postId: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -105,8 +118,7 @@ export function BookmarksView({
     try {
       const res = await api.toggleBookmark(postId);
       if (!res.bookmarked) {
-        setItems((prev) => prev.filter((p) => p.id !== postId));
-        setTotal((t) => Math.max(0, t - 1));
+        removeItem(postId, true);
       } else {
         setItems((prev) =>
           prev.map((p) =>
@@ -146,7 +158,7 @@ export function BookmarksView({
           type="button"
           variant="outline"
           size="sm"
-          onClick={loadBookmarks}
+          onClick={() => loadBookmarks()}
           className="h-8 text-xs"
         >
           <RefreshCw className="h-3.5 w-3.5" />
@@ -166,7 +178,7 @@ export function BookmarksView({
           <Button
             variant="outline"
             size="sm"
-            onClick={loadBookmarks}
+            onClick={() => loadBookmarks()}
             className="mt-4"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -217,6 +229,14 @@ export function BookmarksView({
               onSelectTag={onSelectTag}
             />
           ))}
+          <LoadMoreFooter
+            loadedCount={items.length}
+            total={total}
+            hasMore={hasMore}
+            loadingMore={loadingMore}
+            error={loadMoreError}
+            onLoadMore={loadMoreBookmarks}
+          />
         </div>
       )}
     </div>

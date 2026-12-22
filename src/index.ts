@@ -1,4 +1,3 @@
-import type { Request as CfRequest } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { adminRoutes } from './routes/admin';
 import { authRoutes, getSessionUser } from './routes/auth';
@@ -106,10 +105,10 @@ app.get('/api/ws', async (c) => {
     new Request(doUrl.toString(), {
       method: c.req.raw.method,
       headers: c.req.raw.headers,
-    }) as unknown as CfRequest,
+    }),
   );
 
-  return res as unknown as globalThis.Response;
+  return res;
 });
 
 app.all('/api/*', (c) => {

@@ -6,7 +6,6 @@ import {
 } from '../lib/feedback-tickets';
 import { createOrUpdateNotification } from '../lib/notifications';
 import {
-  ensureOfficialFeedbackAccount,
   OFFICIAL_FEEDBACK_BADGE,
   OFFICIAL_FEEDBACK_HANDLE,
   OFFICIAL_FEEDBACK_NICKNAME,
@@ -600,8 +599,6 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
   if (!post) {
     return c.json({ error: 'Feedback post not found' }, 404);
   }
-
-  await ensureOfficialFeedbackAccount(c.env.DB);
 
   const existingDuplicate = await c.env.DB.prepare(
     'SELECT id FROM comments WHERE post_id = ? AND author_id = ? AND content = ? LIMIT 1',
