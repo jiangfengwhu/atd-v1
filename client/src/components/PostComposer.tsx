@@ -4,6 +4,7 @@ import {
   Crop,
   Globe,
   Hash,
+  ImagePlus,
   Loader2,
   X,
 } from 'lucide-react';
@@ -22,6 +23,11 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import {
+  compressImageFile,
+  formatImageSize,
+  MAX_IMAGE_EXPORT_BYTES,
+} from '@/lib/image-crop';
 import {
   extractMentionTokens,
   extractMentionTriggerBeforeCaret,
@@ -72,6 +78,12 @@ function isSupportedImageFile(file: File): boolean {
   return /\.(png|jpe?g|webp|gif)$/i.test(file.name || '');
 }
 
+function isGifImageFile(file: File): boolean {
+  const mime = (file.type || '').trim().toLowerCase();
+  if (mime === 'image/gif') return true;
+  return !mime && /\.gif$/i.test(file.name || '');
+}
+
 function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
   if (!dt) return [];
   if (dt.files && dt.files.length > 0) {
@@ -103,7 +115,7 @@ interface PostComposerProps {
 export function PostComposer({
   currentUser,
   compact = false,
-  placeholder = '有什么技术灵感或开发日常？#话题 自动打标，拖拽图片或粘贴外链自动识别...',
+  placeholder = '有什么技术灵感或开发日常？#话题 自动打标，点击选择、拖拽或粘贴图片，粘贴外链自动识别...',
   submitLabel = '发布',
   autoFocus = false,
   onCreated,
@@ -112,6 +124,11 @@ export function PostComposer({
   const [content, setContent] = React.useState('');
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [compressingImage, setCompressingImage] = React.useState(false);
+  const [autoCompressedSize, setAutoCompressedSize] = React.useState<
+    string | null
+  >(null);
+  const [oversizedGif, setOversizedGif] = React.useState(false);
   const [dismissedImageUrls, setDismissedImageUrls] = React.useState<string[]>(
     [],
   );
@@ -133,9 +150,11 @@ export function PostComposer({
 
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const backdropRef = React.useRef<HTMLDivElement | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const dragDepthRef = React.useRef(0);
   const isHandlingPasteRef = React.useRef(false);
   const mentionSeqRef = React.useRef(0);
+  const compressionSeqRef = React.useRef(0);
   const checkedMentionTokensRef = React.useRef<Set<string>>(
     new Set(OFFICIAL_MENTION_ALIASES),
   );
@@ -345,10 +364,14 @@ export function PostComposer({
   }, [selectedFile, detectedUrls, dismissedImageUrls, failedImageUrls]);
 
   const resetForm = () => {
+    compressionSeqRef.current += 1;
     setContent('');
     setSelectedFile(null);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
+    setCompressingImage(false);
+    setAutoCompressedSize(null);
+    setOversizedGif(false);
     setDismissedImageUrls([]);
     setFailedImageUrls([]);
     setCropOpen(false);
@@ -360,8 +383,11 @@ export function PostComposer({
     setActiveMentionIndex(0);
   };
 
-  const acceptImageFile = (file: File) => {
+  const acceptImageFile = async (file: File) => {
+    const seq = ++compressionSeqRef.current;
     setError(null);
+    setOversizedGif(false);
+
     if (!isSupportedImageFile(file)) {
       setError('仅支持 PNG、JPEG、WEBP 或 GIF 格式图片');
       return;
@@ -370,9 +396,65 @@ export function PostComposer({
       setError('原始图片过大，请选择 10MB 以内的图片');
       return;
     }
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setSelectedFile(file);
-    setPreviewUrl(URL.createObjectURL(file));
+
+    // Preserve GIF animation: skip lossy canvas re-encoding and surface immediate guidance
+    if (isGifImageFile(file) && file.size > MAX_IMAGE_EXPORT_BYTES) {
+      setCompressingImage(false);
+      setAutoCompressedSize(null);
+      setOversizedGif(true);
+      setSelectedFile(file);
+      setPreviewUrl(URL.createObjectURL(file));
+      setError(
+        `GIF 动图超过 2MB 限制（当前 ${formatImageSize(file.size)}），为保留动图效果不会自动压缩。请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`,
+      );
+      return;
+    }
+
+    if (file.size <= MAX_IMAGE_EXPORT_BYTES) {
+      setCompressingImage(false);
+      setAutoCompressedSize(null);
+      setSelectedFile(file);
+      setPreviewUrl(URL.createObjectURL(file));
+      return;
+    }
+
+    setCompressingImage(true);
+    try {
+      const { file: compressedFile, compressed } = await compressImageFile(
+        file,
+        MAX_IMAGE_EXPORT_BYTES,
+      );
+      if (seq !== compressionSeqRef.current) return;
+      if (compressedFile.size > MAX_IMAGE_EXPORT_BYTES) {
+        setError(
+          '图片体积过大，自动压缩后仍超过 2MB，请选择更小的图片或尝试裁剪',
+        );
+        return;
+      }
+      setSelectedFile(compressedFile);
+      setPreviewUrl(URL.createObjectURL(compressedFile));
+      setAutoCompressedSize(
+        compressed ? formatImageSize(compressedFile.size) : null,
+      );
+    } catch (err) {
+      if (seq !== compressionSeqRef.current) return;
+      setError(
+        err instanceof Error
+          ? err.message
+          : '图片自动压缩失败，请选择 2MB 以内的图片后重试',
+      );
+    } finally {
+      if (seq === compressionSeqRef.current) {
+        setCompressingImage(false);
+      }
+    }
+  };
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    void acceptImageFile(file);
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -503,6 +585,13 @@ export function PostComposer({
   };
 
   const clearImage = () => {
+    compressionSeqRef.current += 1;
+    setCompressingImage(false);
+    setAutoCompressedSize(null);
+    if (oversizedGif) {
+      setOversizedGif(false);
+      setError(null);
+    }
     if (selectedFile || previewUrl) {
       setSelectedFile(null);
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -515,6 +604,7 @@ export function PostComposer({
   };
 
   const submitPost = async () => {
+    if (compressingImage) return;
     setError(null);
     const trimmedContent = content.trim();
     if (!trimmedContent) {
@@ -525,8 +615,12 @@ export function PostComposer({
       setError('正文内容不能超过 5000 个字符');
       return;
     }
-    if (selectedFile && selectedFile.size > 2 * 1024 * 1024) {
-      setError('图片大小不能超过 2MB，请先点击「裁剪编辑」进行压缩裁剪');
+    if (selectedFile && selectedFile.size > MAX_IMAGE_EXPORT_BYTES) {
+      setError(
+        oversizedGif
+          ? `GIF 动图超过 2MB 限制（当前 ${formatImageSize(selectedFile.size)}），请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`
+          : '图片大小不能超过 2MB，请先点击「裁剪编辑」进行压缩裁剪',
+      );
       return;
     }
 
@@ -635,7 +729,7 @@ export function PostComposer({
                           {seg.raw}
                         </mark>
                       ) : (
-                        <React.Fragment key={`txt-${start}-${seg.value}`}>
+                        <React.Fragment key={`txt-${start}`}>
                           {seg.value}
                         </React.Fragment>
                       );
@@ -722,7 +816,8 @@ export function PostComposer({
                   if (
                     (e.metaKey || e.ctrlKey) &&
                     e.key === 'Enter' &&
-                    !submitting
+                    !submitting &&
+                    !compressingImage
                   ) {
                     e.preventDefault();
                     submitPost();
@@ -905,6 +1000,18 @@ export function PostComposer({
               </div>
             )}
 
+            {compressingImage && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="image-compressing-indicator"
+                className="flex items-center gap-2 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3 py-2 text-xs font-medium text-blue-700 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-300"
+              >
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                <span>正在自动压缩图片至 2MB 以内...</span>
+              </div>
+            )}
+
             {activePreview && (
               <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
                 <img
@@ -921,6 +1028,14 @@ export function PostComposer({
                   }}
                   className="max-h-56 w-full object-cover"
                 />
+                {previewUrl && autoCompressedSize && (
+                  <span
+                    data-testid="image-compression-badge"
+                    className="absolute left-2.5 top-2.5 rounded-full bg-slate-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur"
+                  >
+                    已自动压缩至 {autoCompressedSize}
+                  </span>
+                )}
                 {!previewUrl && autoImageUrl && (
                   <span className="absolute left-2.5 top-2.5 rounded-full bg-slate-900/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur">
                     已识别图片外链
@@ -954,48 +1069,95 @@ export function PostComposer({
                 role="alert"
                 className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-600 dark:border-red-900/60 dark:bg-red-950/60 dark:text-red-400"
               >
-                {error}
+                <p>{error}</p>
+                {oversizedGif && previewUrl && (
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="rounded-full border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 transition hover:bg-red-50 dark:border-red-800 dark:bg-red-950/80 dark:text-red-300"
+                    >
+                      选择更小文件
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCropOpen(true)}
+                      className="rounded-full bg-red-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-red-700"
+                    >
+                      裁剪为静态图
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 pt-0.5">
+            <div className="space-y-2 pt-0.5">
               <p className="text-[11px] leading-relaxed text-slate-400 dark:text-slate-500">
-                支持 @提及 · 拖拽 / 粘贴图片 · 粘贴外链自动识别 · #话题
+                支持 @提及 · 选择 / 拖拽 / 粘贴图片 · 粘贴外链自动识别 · #话题
               </p>
 
-              <div className="ml-auto flex shrink-0 items-center gap-2">
-                <span className="text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
-                  {content.length}/5000
-                </span>
-                {onCancel && (
-                  <Button
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex shrink-0 items-center">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleFileSelect}
+                    disabled={submitting || compressingImage}
+                    aria-label="选择图片"
+                    className="sr-only"
+                  />
+                  <button
                     type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={onCancel}
-                    disabled={submitting}
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={submitting || compressingImage}
+                    data-testid="composer-image-picker-button"
+                    aria-label="添加图片"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
-                    取消
+                    {compressingImage ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />
+                    ) : (
+                      <ImagePlus className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                    )}
+                    <span>添加图片</span>
+                  </button>
+                </div>
+
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  <span className="text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
+                    {content.length}/5000
+                  </span>
+                  {onCancel && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={onCancel}
+                      disabled={submitting}
+                    >
+                      取消
+                    </Button>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="gradient"
+                    size={compact ? 'sm' : 'default'}
+                    disabled={submitting || compressingImage || !content.trim()}
+                    className={cn(
+                      compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm',
+                    )}
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        发布中...
+                      </>
+                    ) : (
+                      submitLabel
+                    )}
                   </Button>
-                )}
-                <Button
-                  type="submit"
-                  variant="gradient"
-                  size={compact ? 'sm' : 'default'}
-                  disabled={submitting || !content.trim()}
-                  className={cn(
-                    compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm',
-                  )}
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      发布中...
-                    </>
-                  ) : (
-                    submitLabel
-                  )}
-                </Button>
+                </div>
               </div>
             </div>
           </div>
@@ -1009,6 +1171,11 @@ export function PostComposer({
         fileName={selectedFile?.name || 'post-image.png'}
         onClose={() => setCropOpen(false)}
         onConfirm={(croppedFile) => {
+          compressionSeqRef.current += 1;
+          setCompressingImage(false);
+          setAutoCompressedSize(null);
+          setOversizedGif(false);
+          setError(null);
           if (previewUrl) URL.revokeObjectURL(previewUrl);
           setSelectedFile(croppedFile);
           setPreviewUrl(URL.createObjectURL(croppedFile));

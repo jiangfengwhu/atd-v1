@@ -46,7 +46,7 @@ async function loginUser(
 
 test.describe
   .serial('发布界面精简化与增强交互体验 E2E 验收套件', () => {
-    test('AC-1: 确认内联与弹窗发布编辑器均已移除图片上传与外链按钮', async ({
+    test('AC-1: 确认内联与弹窗发布编辑器保持精简（仅保留单枚添加图片入口，无外链按钮）', async ({
       page,
     }) => {
       const pageErrors: string[] = [];
@@ -61,7 +61,10 @@ test.describe
         .locator('main form[data-testid="post-composer-form"]')
         .first();
       await expect(inlineForm).toBeVisible({ timeout: 10000 });
-      await expect(inlineForm.locator('input[type="file"]')).toHaveCount(0);
+      await expect(inlineForm.locator('input[type="file"]')).toHaveCount(1);
+      await expect(
+        inlineForm.getByTestId('composer-image-picker-button'),
+      ).toBeVisible();
       await expect(inlineForm.locator('input[type="url"]')).toHaveCount(0);
       await expect(
         inlineForm.getByRole('button', { name: /^(图片|更换图片|外链)$/ }),
@@ -79,7 +82,10 @@ test.describe
 
       const dialog = page.getByRole('dialog').first();
       await expect(dialog).toBeVisible({ timeout: 10000 });
-      await expect(dialog.locator('input[type="file"]')).toHaveCount(0);
+      await expect(dialog.locator('input[type="file"]')).toHaveCount(1);
+      await expect(
+        dialog.getByTestId('composer-image-picker-button'),
+      ).toBeVisible();
       await expect(dialog.locator('input[type="url"]')).toHaveCount(0);
       await expect(
         dialog.getByRole('button', { name: /^(图片|更换图片|外链)$/ }),
@@ -340,7 +346,10 @@ test.describe
           .locator('main form[data-testid="post-composer-form"]')
           .first();
         await expect(inlineForm).toBeVisible({ timeout: 10000 });
-        await expect(inlineForm.locator('input[type="file"]')).toHaveCount(0);
+        await expect(inlineForm.locator('input[type="file"]')).toHaveCount(1);
+        await expect(
+          inlineForm.getByTestId('composer-image-picker-button'),
+        ).toBeVisible();
         await expect(inlineForm.locator('input[type="url"]')).toHaveCount(0);
 
         // 粘贴超长外链检查移动端不会导致横向溢出
