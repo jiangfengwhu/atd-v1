@@ -9,11 +9,13 @@ import {
   LogOut,
   MessageSquare,
   Moon,
+  RefreshCw,
   Send,
   ShieldAlert,
   Sun,
   Ticket,
   Trash2,
+  TrendingUp,
   Users,
 } from 'lucide-react';
 import * as React from 'react';
@@ -28,9 +30,12 @@ import {
   type AdminFeedbackTicketItem,
   type AdminPostItem,
   type AdminSettings,
+  type AdminTrendsStatusResponse,
   ApiError,
   api,
   type FeedbackTicketStatus,
+  type TrendFilterMode,
+  type TrendGeo,
 } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -90,17 +95,36 @@ export function AdminPage() {
   const [ticketMsg, setTicketMsg] = React.useState<string | null>(null);
   const [ticketErr, setTicketErr] = React.useState<string | null>(null);
 
+  // Google Trends auto-collection panel
+  const [trendsStatus, setTrendsStatus] =
+    React.useState<AdminTrendsStatusResponse | null>(null);
+  const [trendEnabled, setTrendEnabled] = React.useState(true);
+  const [trendGeo, setTrendGeo] = React.useState<TrendGeo>('US');
+  const [trendMaxPosts, setTrendMaxPosts] = React.useState(3);
+  const [trendFilterMode, setTrendFilterMode] =
+    React.useState<TrendFilterMode>('tech_only');
+  const [savingTrendsConfig, setSavingTrendsConfig] = React.useState(false);
+  const [syncingTrends, setSyncingTrends] = React.useState(false);
+  const [trendsMsg, setTrendsMsg] = React.useState<string | null>(null);
+  const [trendsErr, setTrendsErr] = React.useState<string | null>(null);
+
   const loadDashboard = React.useCallback(async () => {
-    const [cfg, postRes, ticketRes] = await Promise.all([
+    const [cfg, postRes, ticketRes, trendsRes] = await Promise.all([
       api.adminGetSettings(),
       api.adminListPosts(),
       api.adminListFeedbackTickets(),
+      api.adminGetTrendsStatus(),
     ]);
     setSettings(cfg);
     setResendFromEmail(cfg.resendFromEmail);
     setSiteName(cfg.siteName);
     setPosts(postRes.posts);
     setTickets(ticketRes.tickets);
+    setTrendsStatus(trendsRes);
+    setTrendEnabled(trendsRes.config.enabled);
+    setTrendGeo(trendsRes.config.geo);
+    setTrendMaxPosts(trendsRes.config.maxPostsPerRun);
+    setTrendFilterMode(trendsRes.config.filterMode);
   }, []);
 
   React.useEffect(() => {
@@ -250,6 +274,55 @@ export function AdminPage() {
     setSettings(null);
     setPosts([]);
     setTickets([]);
+    setTrendsStatus(null);
+  };
+
+  const handleSaveTrendsConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTrendsMsg(null);
+    setTrendsErr(null);
+    setSavingTrendsConfig(true);
+    try {
+      const res = await api.adminUpdateTrendsConfig({
+        enabled: trendEnabled,
+        geo: trendGeo,
+        maxPostsPerRun: trendMaxPosts,
+        filterMode: trendFilterMode,
+      });
+      setTrendsStatus((prev) =>
+        prev ? { ...prev, config: res.config } : prev,
+      );
+      setTrendsMsg('热点采集配置已保存并即时生效');
+    } catch (err) {
+      setTrendsErr(err instanceof ApiError ? err.message : '保存趋势配置失败');
+    } finally {
+      setSavingTrendsConfig(false);
+    }
+  };
+
+  const handleManualTrendsSync = async () => {
+    setTrendsMsg(null);
+    setTrendsErr(null);
+    setSyncingTrends(true);
+    try {
+      const res = await api.adminTriggerTrendsSync({
+        geo: trendGeo,
+        maxPostsPerRun: trendMaxPosts,
+        filterMode: trendFilterMode,
+      });
+      setTrendsMsg(
+        `同步完成：抓取 ${res.run.fetchedCount} 条，命中 ${res.run.matchedCount} 条，新发帖 ${res.run.publishedCount} 篇，更新 ${res.run.updatedCount} 条`,
+      );
+      await loadDashboard();
+    } catch (err) {
+      setTrendsErr(err instanceof ApiError ? err.message : '手动同步失败');
+      api
+        .adminGetTrendsStatus()
+        .then((fresh) => setTrendsStatus(fresh))
+        .catch(() => {});
+    } finally {
+      setSyncingTrends(false);
+    }
   };
 
   const getTicketTargetStatus = (
@@ -671,6 +744,281 @@ export function AdminPage() {
             </form>
           </section>
         </div>
+
+        {/* Google Trends Auto-Post Control Panel */}
+        <section
+          data-testid="admin-trends-section"
+          className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-emerald-600" />
+              <h2 className="text-base font-bold">
+                Google Trends 热点自动采集与发帖（@热点观察）
+              </h2>
+              <span
+                className={cn(
+                  'rounded-full px-2.5 py-0.5 text-[11px] font-semibold',
+                  trendEnabled
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-zinc-100 text-zinc-600 dark:bg-slate-800 dark:text-slate-300',
+                )}
+              >
+                {trendEnabled ? '定时采集已开启' : '定时采集已暂停'}
+              </span>
+            </div>
+
+            <Button
+              type="button"
+              size="sm"
+              disabled={syncingTrends}
+              data-testid="trends-manual-sync-btn"
+              onClick={handleManualTrendsSync}
+              className="rounded-xl"
+            >
+              {syncingTrends ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              立即同步一次
+            </Button>
+          </div>
+
+          <form
+            onSubmit={handleSaveTrendsConfig}
+            className="grid grid-cols-1 gap-4 rounded-xl border border-zinc-100 bg-zinc-50/70 p-4 sm:grid-cols-2 lg:grid-cols-5 dark:border-slate-800 dark:bg-slate-800/40"
+          >
+            <div className="space-y-1.5">
+              <span className="text-xs font-semibold text-zinc-700 dark:text-slate-300">
+                Cron 自动发帖
+              </span>
+              <button
+                type="button"
+                data-testid="trends-enabled-toggle"
+                onClick={() => setTrendEnabled((prev) => !prev)}
+                className={cn(
+                  'flex h-9 w-full items-center justify-center rounded-xl border text-xs font-semibold transition',
+                  trendEnabled
+                    ? 'border-emerald-600 bg-emerald-600 text-white'
+                    : 'border-zinc-300 bg-white text-zinc-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300',
+                )}
+              >
+                {trendEnabled ? '已开启（每 4 小时）' : '已暂停'}
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="trends-geo"
+                className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+              >
+                目标地区
+              </label>
+              <select
+                id="trends-geo"
+                data-testid="trends-geo-select"
+                value={trendGeo}
+                onChange={(e) => setTrendGeo(e.target.value as TrendGeo)}
+                className="h-9 w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              >
+                <option value="US">美国 (US)</option>
+                <option value="TW">中国台湾 (TW)</option>
+                <option value="HK">中国香港 (HK)</option>
+                <option value="JP">日本 (JP)</option>
+                <option value="SG">新加坡 (SG)</option>
+                <option value="GB">英国 (GB)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="trends-max-posts"
+                className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+              >
+                单次发帖上限 (1-10)
+              </label>
+              <Input
+                id="trends-max-posts"
+                data-testid="trends-max-posts-input"
+                type="number"
+                min={1}
+                max={10}
+                value={trendMaxPosts}
+                onChange={(e) => {
+                  const next = Number.parseInt(e.target.value, 10);
+                  setTrendMaxPosts(
+                    Number.isFinite(next) ? Math.max(1, Math.min(10, next)) : 3,
+                  );
+                }}
+                className="h-9"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="trends-filter-mode"
+                className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+              >
+                关键词过滤策略
+              </label>
+              <select
+                id="trends-filter-mode"
+                data-testid="trends-filter-mode-select"
+                value={trendFilterMode}
+                onChange={(e) =>
+                  setTrendFilterMode(e.target.value as TrendFilterMode)
+                }
+                className="h-9 w-full rounded-xl border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              >
+                <option value="tech_only">仅开发者/科技热点</option>
+                <option value="balanced">科技优先 + 高热度均衡</option>
+                <option value="all">全部热点（排除黑名单）</option>
+              </select>
+            </div>
+
+            <div className="flex items-end">
+              <Button
+                type="submit"
+                variant="outline"
+                disabled={savingTrendsConfig}
+                data-testid="trends-save-config-btn"
+                className="h-9 w-full rounded-xl"
+              >
+                {savingTrendsConfig && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                )}
+                保存趋势配置
+              </Button>
+            </div>
+          </form>
+
+          {trendsMsg && (
+            <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+              {trendsMsg}
+            </p>
+          )}
+          {trendsErr && (
+            <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-600">
+              {trendsErr}
+            </p>
+          )}
+
+          {trendsStatus && (
+            <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-600 dark:text-slate-300">
+                  <span>最近同步批次日志 ({trendsStatus.stats.totalRuns})</span>
+                  <span>累计发帖 {trendsStatus.stats.totalPublished} 篇</span>
+                </div>
+                {trendsStatus.recentRuns.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-zinc-200 py-6 text-center text-xs text-zinc-400 dark:border-slate-700">
+                    暂无同步记录，可点击右上角「立即同步一次」或等待 Cron 触发
+                  </p>
+                ) : (
+                  <div
+                    data-testid="trends-runs-list"
+                    className="space-y-2 max-h-64 overflow-y-auto pr-1"
+                  >
+                    {trendsStatus.recentRuns.map((run) => (
+                      <div
+                        key={run.id}
+                        className="rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                'rounded-full px-2 py-0.5 text-[10px] font-semibold',
+                                run.status === 'success' &&
+                                  'bg-emerald-100 text-emerald-700',
+                                run.status === 'failed' &&
+                                  'bg-red-100 text-red-700',
+                                run.status === 'skipped' &&
+                                  'bg-zinc-200 text-zinc-700',
+                                run.status === 'running' &&
+                                  'bg-blue-100 text-blue-700',
+                              )}
+                            >
+                              {run.status === 'success'
+                                ? '成功'
+                                : run.status === 'failed'
+                                  ? '失败'
+                                  : run.status === 'skipped'
+                                    ? '已跳过'
+                                    : '执行中'}
+                            </span>
+                            <span className="font-semibold text-zinc-800 dark:text-slate-200">
+                              {run.triggerSource === 'cron' ? '定时' : '手动'} ·{' '}
+                              {run.geo}
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-zinc-400">
+                            {formatRelativeTime(run.startedAt)}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] text-zinc-500 dark:text-slate-400">
+                          抓取 {run.fetchedCount} · 命中 {run.matchedCount} ·
+                          发帖 {run.publishedCount} · 更新 {run.updatedCount}
+                        </p>
+                        {run.errorMessage && (
+                          <p className="mt-1 text-[11px] text-red-500 break-all">
+                            {run.errorMessage}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="mb-2 flex items-center justify-between text-xs font-semibold text-zinc-600 dark:text-slate-300">
+                  <span>最近追踪趋势词</span>
+                  <span>去重窗口 {trendsStatus.config.dedupWindowHours}h</span>
+                </div>
+                {trendsStatus.recentTopics.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-zinc-200 py-6 text-center text-xs text-zinc-400 dark:border-slate-700">
+                    暂无趋势词快照
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                    {trendsStatus.recentTopics.map((topic) => (
+                      <div
+                        key={topic.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-zinc-200/80 bg-zinc-50/50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800/40"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-zinc-800 dark:text-slate-100">
+                            {topic.rawTitle}{' '}
+                            <span className="font-normal text-zinc-400">
+                              #{topic.normalizedTag}
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-zinc-500 dark:text-slate-400">
+                            {topic.geo} · 热度 {topic.approxTraffic || 'N/A'} ·
+                            状态 {topic.status}
+                          </p>
+                        </div>
+                        {topic.postId && (
+                          <a
+                            href={`/posts/${encodeURIComponent(topic.postId)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                          >
+                            查看帖子
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
 
         {/* Feedback Tickets Management */}
         <section

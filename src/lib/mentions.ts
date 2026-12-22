@@ -88,7 +88,7 @@ export async function resolveMentionedUsers(
           OR LOWER(COALESCE(oa.handle, '')) IN (${placeholders})
           OR LOWER(COALESCE(oa.badge_label, '')) IN (${placeholders})
           ${includesOfficialAlias ? 'OR u.id = ?' : ''}
-       ORDER BY is_official DESC, u.created_at ASC`,
+       ORDER BY is_official DESC, is_feedback_account DESC, u.created_at ASC`,
     )
     .bind(
       ...loweredTokens,
