@@ -1,15 +1,17 @@
 import { Hono } from 'hono';
-import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
-  MAX_IMAGE_BYTES,
   detectImageMimeFromMagicBytes,
+  MAX_IMAGE_BYTES,
 } from '../lib/validation';
+import type { AppEnv } from '../types';
+import { getSessionUser } from './auth';
 
 function decodeBase64(base64Input: string): Uint8Array | null {
   try {
-    const cleaned = base64Input.includes(',') ? base64Input.split(',')[1] : base64Input;
+    const cleaned = base64Input.includes(',')
+      ? base64Input.split(',')[1]
+      : base64Input;
     const binary = atob(cleaned.trim());
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) {
@@ -64,7 +66,11 @@ uploadRoutes.post('/', async (c) => {
     const body = await c.req
       .json<{ filename?: unknown; mimeType?: unknown; dataBase64?: unknown }>()
       .catch(() => null);
-    if (!body || typeof body.dataBase64 !== 'string' || typeof body.mimeType !== 'string') {
+    if (
+      !body ||
+      typeof body.dataBase64 !== 'string' ||
+      typeof body.mimeType !== 'string'
+    ) {
       return c.json({ error: '请求体缺少图片数据或 MIME 类型' }, 400);
     }
     filename =
@@ -80,7 +86,10 @@ uploadRoutes.post('/', async (c) => {
       return c.json({ error: '图片大小不能超过 2MB' }, 413);
     }
   } else {
-    return c.json({ error: '不支持的上传格式，请使用 multipart/form-data 或 JSON' }, 400);
+    return c.json(
+      { error: '不支持的上传格式，请使用 multipart/form-data 或 JSON' },
+      400,
+    );
   }
 
   if (!ALLOWED_IMAGE_MIME_TYPES.has(declaredMime)) {
@@ -97,9 +106,17 @@ uploadRoutes.post('/', async (c) => {
 
   await c.env.DB.prepare(
     `INSERT INTO media_assets (id, uploader_id, filename, mime_type, size_bytes, data, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(assetId, user.id, filename, detectedMime, bytes.byteLength, bytes, nowIso)
+    .bind(
+      assetId,
+      user.id,
+      filename,
+      detectedMime,
+      bytes.byteLength,
+      bytes,
+      nowIso,
+    )
     .run();
 
   return c.json(
@@ -110,14 +127,14 @@ uploadRoutes.post('/', async (c) => {
       mimeType: detectedMime,
       sizeBytes: bytes.byteLength,
     },
-    201
+    201,
   );
 });
 
 uploadRoutes.get('/:id', async (c) => {
   const id = c.req.param('id');
   const row = await c.env.DB.prepare(
-    'SELECT mime_type, data FROM media_assets WHERE id = ? LIMIT 1'
+    'SELECT mime_type, data FROM media_assets WHERE id = ? LIMIT 1',
   )
     .bind(id)
     .first<{ mime_type: string; data: unknown }>();
@@ -131,7 +148,10 @@ uploadRoutes.get('/:id', async (c) => {
     return c.json({ error: '图片数据损坏' }, 500);
   }
 
-  const arrayBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  const arrayBuf = bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
   return new Response(arrayBuf, {
     status: 200,
     headers: {

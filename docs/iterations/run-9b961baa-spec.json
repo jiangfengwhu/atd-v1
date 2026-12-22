@@ -60,9 +60,7 @@
       "summary": "记录动态点击/浏览次数（支持访客与登录用户，原子累加 views_count）",
       "requestSchema": "{}",
       "responseSchema": "{ ok: true, viewsCount: number }",
-      "errorCodes": [
-        "404"
-      ]
+      "errorCodes": ["404"]
     },
     {
       "id": "API-2",
@@ -71,10 +69,7 @@
       "summary": "切换当前登录用户对指定动态的收藏/取消收藏状态并同步更新收藏计数",
       "requestSchema": "{}",
       "responseSchema": "{ ok: true, bookmarked: boolean, bookmarksCount: number }",
-      "errorCodes": [
-        "401",
-        "404"
-      ]
+      "errorCodes": ["401", "404"]
     },
     {
       "id": "API-3",
@@ -83,9 +78,7 @@
       "summary": "记录动态分享次数并返回可直达的站内分享路径（支持访客与登录用户）",
       "requestSchema": "{}",
       "responseSchema": "{ ok: true, sharesCount: number, sharePath: string }",
-      "errorCodes": [
-        "404"
-      ]
+      "errorCodes": ["404"]
     },
     {
       "id": "API-4",
@@ -94,9 +87,7 @@
       "summary": "获取单条动态详情及评论树（增量扩展返回点击数、收藏数、分享数及当前用户收藏态；GET /api/posts 列表同结构扩展）",
       "requestSchema": "Path param: id (string)",
       "responseSchema": "{ post: { id, title, content, imageUrl, tags, likesCount, commentsCount, viewsCount, bookmarksCount, sharesCount, likedByMe, bookmarkedByMe, author, createdAt }, comments: CommentItem[] }",
-      "errorCodes": [
-        "404"
-      ]
+      "errorCodes": ["404"]
     },
     {
       "id": "API-5",
@@ -105,12 +96,7 @@
       "summary": "个人主页活动记录增量支持 tab=bookmarks 查询收藏动态列表（收藏列表仅本人有权读取）",
       "requestSchema": "Query: tab=posts|likes|comments|replies|bookmarks, limit?: 1..50, offset?: >=0",
       "responseSchema": "{ tab: string, items: PostItem[] | CommentActivityItem[] | ReplyActivityItem[], total: number }",
-      "errorCodes": [
-        "400",
-        "401",
-        "403",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "403", "404"]
     },
     {
       "id": "API-6",
@@ -119,9 +105,7 @@
       "summary": "获取右侧导航热门话题列表（按真实动态标签发帖数与互动热度加权排序，冷启动补齐预设话题）",
       "requestSchema": "Query: limit?: integer (1..12, default 6)",
       "responseSchema": "{ topics: Array<{ tag: string, postsCount: number, heatScore: number }> }",
-      "errorCodes": [
-        "400"
-      ]
+      "errorCodes": ["400"]
     },
     {
       "id": "API-7",
@@ -130,9 +114,7 @@
       "summary": "获取右侧导航推荐关注创作者列表（排除当前用户本人与已关注对象，严禁返回用户邮箱）",
       "requestSchema": "Query: limit?: integer (1..10, default 5)",
       "responseSchema": "{ users: Array<{ id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string, followersCount: number, postsCount: number, isFollowing: boolean }> }",
-      "errorCodes": [
-        "400"
-      ]
+      "errorCodes": ["400"]
     },
     {
       "id": "API-8",
@@ -150,11 +132,7 @@
       "summary": "将当前激活登录态切换为本浏览器已验证托管的其他账号",
       "requestSchema": "{ userId: string }",
       "responseSchema": "{ ok: true, user: AuthUser, accounts: AccountSummary[] }",
-      "errorCodes": [
-        "400",
-        "401",
-        "403"
-      ]
+      "errorCodes": ["400", "401", "403"]
     },
     {
       "id": "API-10",
@@ -163,9 +141,7 @@
       "summary": "扩展退出登录：支持退出当前账号（若仍有其他已登录账号则自动切换至下一个有效账号）、移除指定托管账号或一键退出全部账号",
       "requestSchema": "{ userId?: string, all?: boolean } (optional body)",
       "responseSchema": "{ ok: true, activeUser: AuthUser | null, accounts: AccountSummary[] }",
-      "errorCodes": [
-        "403"
-      ]
+      "errorCodes": ["403"]
     }
   ],
   "tasks": [
@@ -187,9 +163,7 @@
       "title": "实现动态点击统计、收藏、分享与本人收藏列表后端能力",
       "module": "backend",
       "description": "增量扩展 src/routes/posts.ts：更新 PostRow 与 serializePost，在 GET /api/posts、POST /api/posts 与 GET /api/posts/:id 中左连接 post_metrics 与 post_bookmarks 返回 viewsCount、bookmarksCount、sharesCount、bookmarkedByMe；新增 POST /api/posts/:id/view（访客/登录均可原子自增点击数）、POST /api/posts/:id/bookmark（需登录，事务式防并发切换收藏状态并维护计数）、POST /api/posts/:id/share（访客/登录均可累加分享数并返回 sharePath: /posts/:id）。在 src/routes/posts.ts（DELETE /:id）与 src/routes/admin.ts（DELETE /posts/:id）删帖批处理中同步清理 post_bookmarks 与 post_metrics。扩展 src/routes/users.ts：GET /:id 对本人返回 bookmarksCount，GET /:id/activity 新增 tab=bookmarks 仅允许账号本人访问（未登录返回 401，跨用户访问返回 403）。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "用户或未登录访客每次打开动态详情后，该动态的点击次数准确加一并实时同步展示",
         "已登录用户可以对任意动态点击收藏与取消收藏，收藏计数随之加一或减一，未登录用户尝试收藏时会收到登录引导",
@@ -204,9 +178,7 @@
       "title": "实现右侧发现导航后端接口（热门话题与推荐关注）",
       "module": "backend",
       "description": "新建 src/routes/discover.ts 并在 src/index.ts 挂载至 /api/discover：实现 GET /api/discover/topics（校验 limit 范围 1..12，利用 D1 json_each(p.tags_json) 结合 post_metrics 统计各话题发帖量与互动热度并排序，社区冷启动标签不足时用预设精选话题兜底补齐）；实现 GET /api/discover/recommended-users（校验 limit 范围 1..10，排除当前登录用户自身及已关注用户，按粉丝数与发帖数降序返回推荐创作者公开信息，严格剔除 email 字段保护隐私）。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "首页右侧的热门话题榜单能够根据社区真实发布的话题标签与互动热度自动聚合排序，新发布带有热门标签的动态可即时反映在榜单中",
         "首页右侧的推荐关注榜单会优先展示社区内活跃创作者的昵称、头像、简介与粉丝情况，不会向用户推荐自己或已经关注过的人",
@@ -233,11 +205,7 @@
       "title": "重构 X.com 风格动态列表流、右侧导航、分享直达与多账号切换前端界面",
       "module": "frontend",
       "description": "1) 更新 client/src/lib/api.ts 补全动态统计/收藏/分享、发现接口、个人收藏标签及多账号切换 API 封装；2) 重构 client/src/pages/CommunityPage.tsx 为 X.com 风格三栏布局（保留左侧导航为首个 <aside> 且与居中 <main> 保持紧凑间距，动态流右侧在 lg 及以上宽屏渲染发现导航 <aside> 展示「热门话题」与「推荐关注」卡片，支持点击话题筛选动态与直接一键关注/取消关注推荐用户）；3) 重构 client/src/components/PostCard.tsx 与主页信息流容器，从瀑布流改为类似 X.com 的单列纵向列表卡片形态，底部操作栏提供评论、点赞、收藏、点击统计与分享按钮（分享支持复制直达链接并弹出清晰提示）；4) 支持 /posts/:id 分享链接直达路由与 history 同步，在 PostDetailDialog.tsx 中集成点击上报、收藏与分享操作，同时保持桌面端双栏详情弹窗与移动端适配；5) 在 ProfileView.tsx 为本人主页新增「收藏」标签页并同步采用清晰列表展示；6) 升级左下角账号菜单及移动端入口，展示已登录账号列表、当前账号标识、一键切换、「添加其他账号」（复用 AuthDialog）、「退出登录/退出当前账号」与「退出全部账号」，切换账号时主动断开重连 realtimeClient 并刷新全站状态。",
-      "dependsOn": [
-        "T-02",
-        "T-03",
-        "T-04"
-      ],
+      "dependsOn": ["T-02", "T-03", "T-04"],
       "acceptanceCriteria": [
         "用户打开社区首页时，中间主区域以类似 X.com 的单列纵向列表形式展示社区动态，每条动态清晰呈现作者信息、正文、配图、话题标签以及评论数、点赞数、收藏数、点击数和分享按钮",
         "用户点击列表中的任意动态即可打开详情查看完整内容与评论，同时该动态的点击次数即时增加；在列表或详情中点击收藏按钮可即时切换收藏状态，在个人主页的收藏标签页可随时回看已收藏内容",

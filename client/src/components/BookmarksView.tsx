@@ -1,8 +1,14 @@
-import * as React from 'react';
 import { Bookmark, Loader2, RefreshCw } from 'lucide-react';
-import { api, ApiError, type PostItem, type ShareChannel, type UserProfile } from '@/lib/api';
-import { Button } from '@/components/ui/button';
+import * as React from 'react';
 import { PostCard } from '@/components/PostCard';
+import { Button } from '@/components/ui/button';
+import {
+  ApiError,
+  api,
+  type PostItem,
+  type ShareChannel,
+  type UserProfile,
+} from '@/lib/api';
 
 interface BookmarksViewProps {
   currentUser: UserProfile;
@@ -12,9 +18,17 @@ interface BookmarksViewProps {
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string) => void;
   onShareViaDm: (post: PostItem) => void;
-  onPostShared: (postId: string, sharesCount: number, channel?: ShareChannel) => void;
+  onPostShared: (
+    postId: string,
+    sharesCount: number,
+    channel?: ShareChannel,
+  ) => void;
   onToast?: (message: string) => void;
-  onBookmarkChanged?: (postId: string, bookmarked: boolean, bookmarksCount: number) => void;
+  onBookmarkChanged?: (
+    postId: string,
+    bookmarked: boolean,
+    bookmarksCount: number,
+  ) => void;
   onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
   onGoFeed: () => void;
 }
@@ -53,6 +67,8 @@ export function BookmarksView({
   }, []);
 
   React.useEffect(() => {
+    void currentUser.id;
+    void refreshKey;
     loadBookmarks();
   }, [loadBookmarks, currentUser.id, refreshKey]);
 
@@ -60,8 +76,10 @@ export function BookmarksView({
     if (!shareSync) return;
     setItems((prev) =>
       prev.map((p) =>
-        p.id === shareSync.postId ? { ...p, sharesCount: shareSync.sharesCount } : p
-      )
+        p.id === shareSync.postId
+          ? { ...p, sharesCount: shareSync.sharesCount }
+          : p,
+      ),
     );
   }, [shareSync]);
 
@@ -71,8 +89,10 @@ export function BookmarksView({
       const res = await api.toggleLike(postId);
       setItems((prev) =>
         prev.map((p) =>
-          p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
-        )
+          p.id === postId
+            ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
+            : p,
+        ),
       );
       onLikeChanged?.(postId, res.liked, res.likesCount);
     } catch {
@@ -91,9 +111,13 @@ export function BookmarksView({
         setItems((prev) =>
           prev.map((p) =>
             p.id === postId
-              ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
-              : p
-          )
+              ? {
+                  ...p,
+                  bookmarkedByMe: res.bookmarked,
+                  bookmarksCount: res.bookmarksCount,
+                }
+              : p,
+          ),
         );
       }
       onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
@@ -113,7 +137,9 @@ export function BookmarksView({
             <h1 className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg dark:text-slate-100">
               我的收藏
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">共 {total} 条已收藏的社区动态</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              共 {total} 条已收藏的社区动态
+            </p>
           </div>
         </div>
         <Button
@@ -134,8 +160,15 @@ export function BookmarksView({
         </div>
       ) : error ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-red-100 bg-white py-14 px-6 text-center shadow-card dark:border-red-900/60 dark:bg-slate-900">
-          <p className="text-sm font-medium text-red-600 dark:text-red-400">{error}</p>
-          <Button variant="outline" size="sm" onClick={loadBookmarks} className="mt-4">
+          <p className="text-sm font-medium text-red-600 dark:text-red-400">
+            {error}
+          </p>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={loadBookmarks}
+            className="mt-4"
+          >
             <RefreshCw className="h-3.5 w-3.5" />
             重新加载
           </Button>
@@ -145,11 +178,19 @@ export function BookmarksView({
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500">
             <Bookmark className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">还没有收藏任何动态</h2>
+          <h2 className="mt-4 text-base font-bold text-slate-900 dark:text-slate-100">
+            还没有收藏任何动态
+          </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
             在社区浏览到优质内容时点击收藏按钮，方便随时回看
           </p>
-          <Button type="button" variant="outline" size="sm" onClick={onGoFeed} className="mt-4">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onGoFeed}
+            className="mt-4"
+          >
             去逛逛动态
           </Button>
         </div>
@@ -165,7 +206,9 @@ export function BookmarksView({
               onShareViaDm={onShareViaDm}
               onPostShared={(postId, sharesCount, channel) => {
                 setItems((prev) =>
-                  prev.map((p) => (p.id === postId ? { ...p, sharesCount } : p))
+                  prev.map((p) =>
+                    p.id === postId ? { ...p, sharesCount } : p,
+                  ),
                 );
                 onPostShared(postId, sharesCount, channel);
               }}

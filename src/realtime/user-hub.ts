@@ -9,7 +9,7 @@ export class UserRealtimeHub extends DurableObject<Bindings> {
   constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
     this.ctx.setWebSocketAutoResponse(
-      new WebSocketRequestResponsePair('ping', 'pong')
+      new WebSocketRequestResponsePair('ping', 'pong'),
     );
   }
 
@@ -49,7 +49,7 @@ export class UserRealtimeHub extends DurableObject<Bindings> {
             type: 'connected',
             userId,
             timestamp: new Date().toISOString(),
-          })
+          }),
         );
       } catch {
         // ignore initial send failure
@@ -64,7 +64,10 @@ export class UserRealtimeHub extends DurableObject<Bindings> {
     return new Response('Not found', { status: 404 });
   }
 
-  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+  async webSocketMessage(
+    ws: WebSocket,
+    message: string | ArrayBuffer,
+  ): Promise<void> {
     if (typeof message !== 'string') return;
     if (message === 'ping') {
       ws.send('pong');
@@ -73,7 +76,9 @@ export class UserRealtimeHub extends DurableObject<Bindings> {
     try {
       const parsed = JSON.parse(message) as { type?: string };
       if (parsed?.type === 'ping') {
-        ws.send(JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }));
+        ws.send(
+          JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }),
+        );
       }
     } catch {
       // Ignore unrecognized client messages
@@ -84,7 +89,7 @@ export class UserRealtimeHub extends DurableObject<Bindings> {
     ws: WebSocket,
     code: number,
     reason: string,
-    _wasClean: boolean
+    _wasClean: boolean,
   ): Promise<void> {
     try {
       ws.close(code, reason);

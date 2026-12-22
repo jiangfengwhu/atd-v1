@@ -38,9 +38,7 @@
       "title": "发帖内容@用户解析与存储",
       "module": "backend",
       "description": "在发帖接口中解析正文中的@用户名格式，校验目标用户是否存在，并在帖子数据中关联被提及的用户ID列表（含官方账号）。（相关文件提示：src/app/api/posts/route.ts, src/services/postService.ts）",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "发帖包含@有效用户名时，后端能正确提取并关联对应用户",
         "包含不存在的@用户名时，不影响正常发帖流程"
@@ -52,9 +50,7 @@
       "title": "前端发帖@输入提示与高亮渲染",
       "module": "frontend",
       "description": "在发帖输入框支持输入@时弹出轻量用户选择列表（优先置顶官方反馈账号），并在帖子详情/列表页将@用户名渲染为可点击的高亮标签。（相关文件提示：src/components/PostEditor.tsx, src/components/PostCard.tsx）",
-      "dependsOn": [
-        "T-02"
-      ],
+      "dependsOn": ["T-02"],
       "acceptanceCriteria": [
         "在发帖框输入@可触发用户选择浮层，且官方账号排在首位",
         "发布后的帖子中@用户名以高亮样式展示"

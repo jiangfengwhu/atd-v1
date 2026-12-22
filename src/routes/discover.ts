@@ -63,7 +63,7 @@ discoverRoutes.get('/topics', async (c) => {
      WHERE je.type = 'text' AND trim(je.value) != ''
      GROUP BY je.value
      ORDER BY heat_score DESC, posts_count DESC, je.value ASC
-     LIMIT ?`
+     LIMIT ?`,
   )
     .bind(limit)
     .all<TopicAggregateRow>();
@@ -123,7 +123,7 @@ discoverRoutes.get('/recommended-users', async (c) => {
          WHERE uf2.follower_id = ? AND uf2.following_id = u.id
        ))
      ORDER BY followers_count DESC, posts_count DESC, u.created_at DESC
-     LIMIT ?`
+     LIMIT ?`,
   )
     .bind(viewerId, viewerId, viewerId, viewerId, limit)
     .all<RecommendedUserRow>();

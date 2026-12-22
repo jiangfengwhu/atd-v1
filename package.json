@@ -9,8 +9,18 @@
     "build:client": "vite build",
     "build": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p tsconfig.client.json",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "prepare": "husky",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "test:e2e": "playwright test"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,jsx,json,css}": [
+      "biome check --no-errors-on-unmatched"
+    ]
   },
   "dependencies": {
     "@radix-ui/react-dialog": "^1.1.6",
@@ -26,12 +36,15 @@
     "tailwind-merge": "^3.0.2"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
     "@cloudflare/workers-types": "^5.20261119.1",
     "@playwright/test": "^1.50.1",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
     "postcss": "^8.5.1",
     "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",

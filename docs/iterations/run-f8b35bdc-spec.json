@@ -59,9 +59,7 @@
       "summary": "服务与 D1 数据库连通性健康检查",
       "requestSchema": "无请求体",
       "responseSchema": "{ ok: true, db: \"connected\", timestamp: string }",
-      "errorCodes": [
-        "500"
-      ]
+      "errorCodes": ["500"]
     },
     {
       "id": "API-2",
@@ -70,12 +68,7 @@
       "summary": "发送 6 位邮箱登录验证码（通过 Resend API 发送，本地未配置密钥时支持 dev_fallback）",
       "requestSchema": "{ email: string }",
       "responseSchema": "{ ok: true, expiresInSeconds: 600, deliveryMode: \"resend\" | \"dev_fallback\", devCode?: string }",
-      "errorCodes": [
-        "400",
-        "429",
-        "502",
-        "503"
-      ]
+      "errorCodes": ["400", "429", "502", "503"]
     },
     {
       "id": "API-3",
@@ -84,11 +77,7 @@
       "summary": "校验邮箱验证码并签发用户登录会话（Set-Cookie: session_token）",
       "requestSchema": "{ email: string, code: string, nickname?: string }",
       "responseSchema": "{ ok: true, user: { id: string, email: string, nickname: string, avatarSeed: string, createdAt: string } }",
-      "errorCodes": [
-        "400",
-        "401",
-        "429"
-      ]
+      "errorCodes": ["400", "401", "429"]
     },
     {
       "id": "API-4",
@@ -97,9 +86,7 @@
       "summary": "查询当前用户登录状态与基础资料",
       "requestSchema": "Cookie: session_token (可选)",
       "responseSchema": "{ authenticated: boolean, user: { id: string, email: string, nickname: string, avatarSeed: string } | null }",
-      "errorCodes": [
-        "500"
-      ]
+      "errorCodes": ["500"]
     },
     {
       "id": "API-5",
@@ -108,9 +95,7 @@
       "summary": "退出登录并销毁当前用户会话",
       "requestSchema": "Cookie: session_token",
       "responseSchema": "{ ok: true }",
-      "errorCodes": [
-        "500"
-      ]
+      "errorCodes": ["500"]
     },
     {
       "id": "API-6",
@@ -119,10 +104,7 @@
       "summary": "修改当前登录用户的展示昵称",
       "requestSchema": "{ nickname: string (1-30 chars) }",
       "responseSchema": "{ ok: true, user: { id: string, email: string, nickname: string, avatarSeed: string } }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-7",
@@ -131,11 +113,7 @@
       "summary": "隐藏后台管理员密码登录（初始密码 admin，Set-Cookie: admin_session）",
       "requestSchema": "{ password: string }",
       "responseSchema": "{ ok: true, mustChangeDefaultPassword: boolean }",
-      "errorCodes": [
-        "400",
-        "401",
-        "429"
-      ]
+      "errorCodes": ["400", "401", "429"]
     },
     {
       "id": "API-8",
@@ -144,9 +122,7 @@
       "summary": "检查管理员当前会话有效性",
       "requestSchema": "Cookie: admin_session (可选)",
       "responseSchema": "{ authenticated: boolean, mustChangeDefaultPassword?: boolean }",
-      "errorCodes": [
-        "500"
-      ]
+      "errorCodes": ["500"]
     },
     {
       "id": "API-9",
@@ -155,9 +131,7 @@
       "summary": "退出管理员会话并清除 admin_session Cookie",
       "requestSchema": "Cookie: admin_session",
       "responseSchema": "{ ok: true }",
-      "errorCodes": [
-        "500"
-      ]
+      "errorCodes": ["500"]
     },
     {
       "id": "API-10",
@@ -166,10 +140,7 @@
       "summary": "修改管理员后台登录密码（需校验原密码并轮换会话）",
       "requestSchema": "{ currentPassword: string, newPassword: string (6-128 chars) }",
       "responseSchema": "{ ok: true }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-11",
@@ -178,9 +149,7 @@
       "summary": "获取后台配置（Resend API Key 强制脱敏）与社区统计概览",
       "requestSchema": "Cookie: admin_session (必填)",
       "responseSchema": "{ hasResendApiKey: boolean, resendApiKeyMasked: string, resendFromEmail: string, siteName: string, stats: { usersCount: number, postsCount: number, commentsCount: number }, updatedAt: string }",
-      "errorCodes": [
-        "401"
-      ]
+      "errorCodes": ["401"]
     },
     {
       "id": "API-12",
@@ -189,10 +158,7 @@
       "summary": "保存 Resend API Key、发件邮箱与社区名称配置",
       "requestSchema": "{ resendApiKey?: string, resendFromEmail?: string, siteName?: string }",
       "responseSchema": "{ ok: true, hasResendApiKey: boolean, resendApiKeyMasked: string, resendFromEmail: string, siteName: string }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-13",
@@ -201,9 +167,7 @@
       "summary": "分页查询图文社区帖子列表，支持搜索、标签与排序",
       "requestSchema": "Query: q?: string, tag?: string, sort?: \"latest\" | \"hot\", limit?: number (1-50), offset?: number",
       "responseSchema": "{ posts: Array<{ id: string, title: string, content: string, imageUrl: string, tags: string[], likesCount: number, commentsCount: number, likedByMe: boolean, author: { id: string, nickname: string, avatarSeed: string }, createdAt: string }>, total: number }",
-      "errorCodes": [
-        "400"
-      ]
+      "errorCodes": ["400"]
     },
     {
       "id": "API-14",
@@ -212,10 +176,7 @@
       "summary": "发布图文帖子（需登录，校验标题、正文及图片 URL 安全性）",
       "requestSchema": "{ title: string (1-120 chars), content: string (1-5000 chars), imageUrl?: string, tags?: string[] }",
       "responseSchema": "{ ok: true, post: { id: string, title: string, content: string, imageUrl: string, tags: string[], likesCount: number, commentsCount: number, author: { id: string, nickname: string, avatarSeed: string }, createdAt: string } }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-15",
@@ -224,9 +185,7 @@
       "summary": "获取单篇图文帖子详情及评论列表",
       "requestSchema": "Path param: id",
       "responseSchema": "{ post: PostDetail, comments: Array<{ id: string, content: string, author: { id: string, nickname: string, avatarSeed: string }, createdAt: string }> }",
-      "errorCodes": [
-        "404"
-      ]
+      "errorCodes": ["404"]
     },
     {
       "id": "API-16",
@@ -235,11 +194,7 @@
       "summary": "删除指定帖子（仅帖子作者本人可删）",
       "requestSchema": "Path param: id; Cookie: session_token",
       "responseSchema": "{ ok: true }",
-      "errorCodes": [
-        "401",
-        "403",
-        "404"
-      ]
+      "errorCodes": ["401", "403", "404"]
     },
     {
       "id": "API-17",
@@ -248,10 +203,7 @@
       "summary": "切换帖子点赞状态（需登录，原子更新计数）",
       "requestSchema": "Path param: id; Cookie: session_token",
       "responseSchema": "{ ok: true, liked: boolean, likesCount: number }",
-      "errorCodes": [
-        "401",
-        "404"
-      ]
+      "errorCodes": ["401", "404"]
     },
     {
       "id": "API-18",
@@ -260,11 +212,7 @@
       "summary": "发表帖子评论（需登录）",
       "requestSchema": "{ content: string (1-1000 chars) }",
       "responseSchema": "{ ok: true, comment: { id: string, postId: string, content: string, author: { id: string, nickname: string, avatarSeed: string }, createdAt: string } }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     },
     {
       "id": "API-19",
@@ -273,11 +221,7 @@
       "summary": "上传图文配图（仅限 PNG/JPEG/WEBP/GIF，最大 2MB，需登录）",
       "requestSchema": "multipart/form-data (file) 或 JSON { filename: string, mimeType: string, dataBase64: string }",
       "responseSchema": "{ ok: true, id: string, url: string, mimeType: string, sizeBytes: number }",
-      "errorCodes": [
-        "400",
-        "401",
-        "413"
-      ]
+      "errorCodes": ["400", "401", "413"]
     },
     {
       "id": "API-20",
@@ -286,9 +230,7 @@
       "summary": "读取已上传的图片资源二进制流",
       "requestSchema": "Path param: id",
       "responseSchema": "Binary image stream with Content-Type & X-Content-Type-Options: nosniff",
-      "errorCodes": [
-        "404"
-      ]
+      "errorCodes": ["404"]
     },
     {
       "id": "API-21",
@@ -297,10 +239,7 @@
       "summary": "管理员强制删除违规帖子",
       "requestSchema": "Path param: id; Cookie: admin_session",
       "responseSchema": "{ ok: true }",
-      "errorCodes": [
-        "401",
-        "404"
-      ]
+      "errorCodes": ["401", "404"]
     }
   ],
   "tasks": [
@@ -323,9 +262,7 @@
       "title": "实现 Resend 邮箱验证码登录与用户会话管理",
       "module": "auth-resend",
       "description": "在 src/routes/auth.ts 与 src/lib/crypto.ts 中实现邮箱 OTP 登录闭环：POST /api/auth/send-code 校验邮箱格式与 60 秒发送冷却，生成 6 位随机数字验证码并将 SHA-256 哈希与 10 分钟过期时间写入 email_otps；优先读取 D1 admin_config 中的 resend_api_key 与 resend_from_email 调用 Resend HTTP API 发送精美 HTML 验证码邮件，若未配置密钥且为本地环境（localhost/127.0.0.1 或 ALLOW_DEV_OTP_FALLBACK=true）则返回 deliveryMode=\"dev_fallback\" 与 devCode 以便本地联调与 E2E 测试，生产环境未配置时返回 503。实现 POST /api/auth/verify-code（校验失败计数上限 5 次、验证通过后立即标记 consumed 防重放、自动创建/查询 users 并签发 HttpOnly SameSite=Lax session_token Cookie）、GET /api/auth/me、POST /api/auth/logout 与 PATCH /api/auth/profile。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "非法邮箱调用 POST /api/auth/send-code 返回 400；同邮箱 60 秒内重复发送返回 429",
         "配置 Resend 密钥后按 Resend REST API 规范发起请求；本地未配置密钥时返回 dev_fallback 与 6 位 devCode",
@@ -339,9 +276,7 @@
       "title": "实现隐藏路由 /admin 后端管理接口与安全认证",
       "module": "admin-backend",
       "description": "在 src/routes/admin.ts 中实现管理员认证与系统配置能力：首次访问自动在 admin_config 初始化默认密码 admin 的 PBKDF2-SHA256 随机盐哈希与默认配置；实现 POST /api/admin/login（支持初始密码 admin 登录、防暴力破解限流、签发 HttpOnly admin_session Cookie 并返回 mustChangeDefaultPassword 标识）、GET /api/admin/me、POST /api/admin/logout；实现 POST /api/admin/password（校验 currentPassword、要求新密码长度 6-128、更新哈希并失效旧会话）；实现 GET/PUT /api/admin/settings（支持更新 resendApiKey、resendFromEmail、siteName，GET 响应仅返回 hasResendApiKey 与脱敏后的 resendApiKeyMasked，绝不回传明文密钥）以及 DELETE /api/admin/posts/:id 供管理员删帖。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "初始密码 admin 可成功登录 /api/admin/login，错误密码返回 401",
         "未携带有效管理员会话访问 /api/admin/settings、/api/admin/password、DELETE /api/admin/posts/:id 均返回 401",
@@ -355,10 +290,7 @@
       "title": "实现图文社区帖子、点赞、评论与安全图片上传接口",
       "module": "community-api",
       "description": "在 src/routes/posts.ts 与 src/routes/uploads.ts 中实现图文社区全部核心 API：支持 GET /api/posts（关键词搜索 q、话题标签 tag、latest/hot 排序与分页，附带作者信息、评论数、点赞数及当前用户 likedByMe 状态）、GET /api/posts/:id（含评论列表）、POST /api/posts（登录态校验、标题 1-120 字、正文 1-5000 字、imageUrl 仅允许空值或 /api/uploads/ 或 http(s)://，拦截 javascript: 等 XSS 协议）、DELETE /api/posts/:id（仅作者本人返回 200，非作者返回 403）、POST /api/posts/:id/like（原子切换点赞并维护 likes_count）、POST /api/posts/:id/comments；实现 POST /api/uploads（白名单校验 PNG/JPEG/WEBP/GIF 且 <= 2MB，超限返回 413，非法类型返回 400）与 GET /api/uploads/:id（返回图片二进制流及 X-Content-Type-Options: nosniff）。",
-      "dependsOn": [
-        "T-01",
-        "T-02"
-      ],
+      "dependsOn": ["T-01", "T-02"],
       "acceptanceCriteria": [
         "未登录调用 POST /api/posts、POST /api/uploads、POST /api/posts/:id/like、POST /api/posts/:id/comments 均返回 401",
         "图片上传严格校验 MIME 白名单与 2MB 体积上限，上传后可通过返回的 /api/uploads/:id 正常读取",
@@ -372,11 +304,7 @@
       "title": "构建年轻化审美图文社区前端与隐藏 /admin 管理界面",
       "module": "frontend-ui",
       "description": "在 client/ 目录基于 React 18 + Vite + Tailwind CSS + shadcn/ui 风格无头原语组件（client/src/components/ui）+ Lucide React 图标构建前端应用：1) 公开社区页（/）：采用暖白底色、磨砂玻璃吸顶导航栏（站点名、搜索框、「发布图文」渐变胶囊按钮、用户登录/头像菜单，严禁出现任何指向 /admin 的链接）、话题标签筛选条、响应式双列/三列瀑布流图文卡片、骨架屏与友好空态；2) 邮箱验证码登录弹窗（邮箱输入框、获取验证码按钮与倒计时、6 位验证码输入框、本地开发降级提示与一键填入、登录确认）；3) 图文发布弹窗（标题、正文、话题标签多选、本地图片上传预览或图片 URL 输入）；4) 帖子详情弹窗（大图浏览、点赞切换、评论列表与发表评论、作者删帖按钮）；5) 隐藏管理后台（/admin）：独立路由页面，提供简洁深色极简登录卡片（密码输入框、登录按钮），登录后展示后台管理面板（初始密码安全提醒、Resend API Key 与发件邮箱配置表单、站点名称设置、修改管理员密码表单、帖子内容管理列表与删除按钮）。",
-      "dependsOn": [
-        "T-02",
-        "T-03",
-        "T-04"
-      ],
+      "dependsOn": ["T-02", "T-03", "T-04"],
       "acceptanceCriteria": [
         "公开社区页面视觉风格现代年轻化、移动端与桌面端自适应良好，且 DOM 中不存在任何指向 /admin 的链接",
         "用户可在 UI 中完成邮箱验证码登录、上传图片并发布图文、搜索筛选、点赞、评论与删除自己帖子，刷新页面后数据保持持久化",

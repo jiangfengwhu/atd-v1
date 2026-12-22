@@ -1,11 +1,12 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import {
+  ensureOfficialFeedbackAccount,
   OFFICIAL_FEEDBACK_ALIASES,
   OFFICIAL_FEEDBACK_USER_ID,
-  ensureOfficialFeedbackAccount,
 } from './official';
 
-const URL_MASK_PATTERN = /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fa5\uff00-\uffef]+/gi;
+const URL_MASK_PATTERN =
+  /https?:\/\/[^\s<>"'`\u3000-\u303f\u4e00-\u9fa5\uff00-\uffef]+/gi;
 const MENTION_PATTERN =
   /(?:^|(?<![a-zA-Z0-9._%+-/@]))@([\u4e00-\u9fa5a-zA-Z0-9_-]{1,30})(?!\.[a-zA-Z0-9])/g;
 
@@ -36,13 +37,13 @@ interface MentionUserLookupRow {
  */
 export function extractMentionTokens(content: string): string[] {
   if (!content) return [];
-  const sanitized = content.replace(URL_MASK_PATTERN, (m) => ' '.repeat(m.length));
+  const sanitized = content.replace(URL_MASK_PATTERN, (m) =>
+    ' '.repeat(m.length),
+  );
   const seenLower = new Set<string>();
   const tokens: string[] = [];
 
-  MENTION_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = MENTION_PATTERN.exec(sanitized)) !== null) {
+  for (const match of sanitized.matchAll(MENTION_PATTERN)) {
     const token = match[1].trim();
     if (!token) continue;
     const key = token.toLowerCase();
@@ -61,14 +62,16 @@ export function extractMentionTokens(content: string): string[] {
  */
 export async function resolveMentionedUsers(
   db: D1Database,
-  tokens: string[]
+  tokens: string[],
 ): Promise<ResolvedMention[]> {
   if (tokens.length === 0) return [];
 
   await ensureOfficialFeedbackAccount(db);
 
   const loweredTokens = Array.from(new Set(tokens.map((t) => t.toLowerCase())));
-  const includesOfficialAlias = loweredTokens.some((t) => OFFICIAL_ALIAS_SET.has(t));
+  const includesOfficialAlias = loweredTokens.some((t) =>
+    OFFICIAL_ALIAS_SET.has(t),
+  );
   const placeholders = loweredTokens.map(() => '?').join(', ');
 
   const rows = await db
@@ -84,13 +87,13 @@ export async function resolveMentionedUsers(
           OR LOWER(COALESCE(oa.handle, '')) IN (${placeholders})
           OR LOWER(COALESCE(oa.badge_label, '')) IN (${placeholders})
           ${includesOfficialAlias ? 'OR u.id = ?' : ''}
-       ORDER BY is_official DESC, u.created_at ASC`
+       ORDER BY is_official DESC, u.created_at ASC`,
     )
     .bind(
       ...loweredTokens,
       ...loweredTokens,
       ...loweredTokens,
-      ...(includesOfficialAlias ? [OFFICIAL_FEEDBACK_USER_ID] : [])
+      ...(includesOfficialAlias ? [OFFICIAL_FEEDBACK_USER_ID] : []),
     )
     .all<MentionUserLookupRow>();
 
@@ -106,7 +109,7 @@ export async function resolveMentionedUsers(
       (c) =>
         c.nickname === token ||
         (c.official_handle && c.official_handle === token) ||
-        (c.official_badge && c.official_badge === token)
+        (c.official_badge && c.official_badge === token),
     );
     const ciMatch =
       exactMatch ??
@@ -115,7 +118,7 @@ export async function resolveMentionedUsers(
           c.nickname.toLowerCase() === lower ||
           (c.official_handle && c.official_handle.toLowerCase() === lower) ||
           (c.official_badge && c.official_badge.toLowerCase() === lower) ||
-          (OFFICIAL_ALIAS_SET.has(lower) && c.id === OFFICIAL_FEEDBACK_USER_ID)
+          (OFFICIAL_ALIAS_SET.has(lower) && c.id === OFFICIAL_FEEDBACK_USER_ID),
       );
 
     if (!ciMatch || seenUserIds.has(ciMatch.id)) continue;
@@ -145,7 +148,7 @@ export async function resolveMentionedUsers(
  */
 export async function fetchMentionsForPostIds(
   db: D1Database,
-  postIds: string[]
+  postIds: string[],
 ): Promise<Map<string, ResolvedMention[]>> {
   const result = new Map<string, ResolvedMention[]>();
   if (postIds.length === 0) return result;
@@ -164,7 +167,7 @@ export async function fetchMentionsForPostIds(
        JOIN users u ON u.id = pm.mentioned_user_id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE pm.post_id IN (${placeholders})
-       ORDER BY is_official DESC, pm.created_at ASC`
+       ORDER BY is_official DESC, pm.created_at ASC`,
     )
     .bind(...uniqueIds)
     .all<{

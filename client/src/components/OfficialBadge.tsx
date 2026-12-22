@@ -13,7 +13,11 @@ const SIZE_CLASSES: Record<NonNullable<OfficialBadgeProps['size']>, string> = {
   lg: 'h-5 w-5',
 };
 
-export function OfficialBadge({ label = '官方', size = 'sm', className }: OfficialBadgeProps) {
+export function OfficialBadge({
+  label = '官方',
+  size = 'sm',
+  className,
+}: OfficialBadgeProps) {
   return (
     <span
       data-testid="official-badge"
@@ -22,10 +26,13 @@ export function OfficialBadge({ label = '官方', size = 'sm', className }: Offi
       title={label}
       className={cn(
         'inline-flex shrink-0 items-center justify-center align-middle text-blue-600 dark:text-blue-400',
-        className
+        className,
       )}
     >
-      <BadgeCheck className={cn('shrink-0', SIZE_CLASSES[size])} aria-hidden="true" />
+      <BadgeCheck
+        className={cn('shrink-0', SIZE_CLASSES[size])}
+        aria-hidden="true"
+      />
     </span>
   );
 }
