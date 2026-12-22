@@ -1,0 +1,345 @@
+import { expect, test } from '@playwright/test';
+import type { PostMentionItem } from '../../client/src/lib/api';
+import {
+  buildMentionLookup,
+  splitContentByMentions,
+} from '../../client/src/lib/mentions';
+
+const SAMPLE_MENTIONS: PostMentionItem[] = [
+  {
+    userId: 'user-alice',
+    nickname: 'Alice',
+    matchedText: 'Alice_Dev',
+    isOfficial: false,
+  },
+  {
+    userId: 'user-official',
+    nickname: '官方团队',
+    matchedText: '官方反馈',
+    isOfficial: true,
+    officialBadge: '官方',
+  },
+];
+
+const MOCK_USER = {
+  id: 'user-memo-tester',
+  email: 'memo-tester@example.com',
+  nickname: 'MemoTester',
+  bio: 'Performance testing user',
+  avatarSeed: 'memo-seed',
+  avatarUrl: null,
+  isAdmin: false,
+  isOfficial: false,
+  officialBadge: null,
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
+
+function buildMockPosts(count: number) {
+  return Array.from({ length: count }, (_, idx) => ({
+    id: `post-memo-${idx + 1}`,
+    content: `第 ${idx + 1} 条测试动态：分享 #React${(idx % 5) + 1} 与 #TypeScript 实践，感谢 @Alice 和 @官方反馈 的建议！参考文档 https://example.com/docs/perf-${idx + 1} 一起讨论 #前端性能`,
+    tags: [`React${(idx % 5) + 1}`, 'TypeScript', '前端性能'],
+    imageUrl: null,
+    createdAt: new Date(Date.now() - idx * 60_000).toISOString(),
+    updatedAt: new Date(Date.now() - idx * 60_000).toISOString(),
+    author: {
+      id: `author-${(idx % 6) + 1}`,
+      nickname: `开发者${(idx % 6) + 1}`,
+      avatarSeed: `seed-${idx + 1}`,
+      avatarUrl: null,
+      isOfficial: idx === 0,
+      officialBadge: idx === 0 ? '官方' : null,
+    },
+    mentions: [
+      {
+        userId: 'user-alice',
+        nickname: 'Alice',
+        matchedText: 'Alice',
+        isOfficial: false,
+        officialBadge: null,
+      },
+      {
+        userId: 'user-official',
+        nickname: '官方团队',
+        matchedText: '官方反馈',
+        isOfficial: true,
+        officialBadge: '官方',
+      },
+    ],
+    likesCount: idx + 1,
+    commentsCount: idx % 4,
+    bookmarksCount: idx % 3,
+    sharesCount: 0,
+    viewsCount: 100 + idx,
+    likedByMe: false,
+    bookmarkedByMe: false,
+    feedbackTicket: null,
+  }));
+}
+
+interface PerfMetrics {
+  postCardRenders: number;
+  renderedPostIds: string[];
+  hashtagTextParses: number;
+}
+
+declare global {
+  interface Window {
+    __ATD_METRICS__?: PerfMetrics;
+    __ATD_RESET_METRICS__?: () => void;
+  }
+}
+
+test.describe('Feed memoization & text parsing regression', () => {
+  test('splitContentByMentions reuses a pre-built lookup Map with identical MentionSegment output', () => {
+    const samples = [
+      '你好 @Alice 和 @alice_dev，以及 @官方反馈 和 @official！',
+      '邮箱 test@Alice.com 和未知 @nobody 不应被解析，但 @官方 应该解析。',
+      '纯文本内容，不包含任何提及。',
+      '',
+    ];
+
+    const lookup = buildMentionLookup(SAMPLE_MENTIONS);
+
+    for (const text of samples) {
+      expect(splitContentByMentions(text, lookup)).toEqual(
+        splitContentByMentions(text, SAMPLE_MENTIONS),
+      );
+    }
+
+    const emptyLookup = buildMentionLookup([]);
+    expect(emptyLookup.size).toBe(0);
+    expect(splitContentByMentions('hello @Alice', emptyLookup)).toEqual([
+      { type: 'text', value: 'hello @Alice' },
+    ]);
+    expect(splitContentByMentions('hello @Alice', undefined)).toEqual([
+      { type: 'text', value: 'hello @Alice' },
+    ]);
+  });
+
+  test('typing searchInput, showing toast, toggling account menu, and liking one post minimize PostCard renders and HashtagText parses', async ({
+    page,
+  }) => {
+    const mockPosts = buildMockPosts(36);
+
+    await page.addInitScript(() => {
+      const metrics: PerfMetrics = {
+        postCardRenders: 0,
+        renderedPostIds: [],
+        hashtagTextParses: 0,
+      };
+      window.__ATD_METRICS__ = metrics;
+      window.__ATD_RESET_METRICS__ = () => {
+        metrics.postCardRenders = 0;
+        metrics.renderedPostIds = [];
+        metrics.hashtagTextParses = 0;
+      };
+      window.__ATD_PERF_HOOK__ = {
+        onPostCardRender: (postId: string) => {
+          metrics.postCardRenders += 1;
+          metrics.renderedPostIds.push(postId);
+        },
+        onHashtagTextParse: () => {
+          metrics.hashtagTextParses += 1;
+        },
+      };
+    });
+
+    await page.route('**/api/auth/me', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ authenticated: true, user: MOCK_USER }),
+      }),
+    );
+
+    await page.route('**/api/auth/accounts', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          activeUserId: MOCK_USER.id,
+          accounts: [
+            {
+              id: MOCK_USER.id,
+              email: MOCK_USER.email,
+              nickname: MOCK_USER.nickname,
+              avatarSeed: MOCK_USER.avatarSeed,
+              avatarUrl: null,
+              isActive: true,
+            },
+          ],
+        }),
+      }),
+    );
+
+    await page.route('**/api/notifications/unread-count', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          notificationsUnread: 2,
+          messagesUnread: 1,
+        }),
+      }),
+    );
+
+    await page.route('**/api/discover/topics*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          topics: [
+            { tag: 'React1', postsCount: 12 },
+            { tag: 'TypeScript', postsCount: 36 },
+          ],
+        }),
+      }),
+    );
+
+    await page.route('**/api/discover/recommended-users*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ users: [] }),
+      }),
+    );
+
+    await page.route('**/api/link-preview*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ preview: null }),
+      }),
+    );
+
+    await page.route('**/api/posts?*', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          posts: mockPosts,
+          total: mockPosts.length,
+          siteName: 'dev社区',
+        }),
+      }),
+    );
+
+    await page.route('**/api/posts/post-memo-1/like', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ liked: true, likesCount: 2 }),
+      }),
+    );
+
+    await page.route('**/api/posts/post-memo-2/bookmark', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ bookmarked: true, bookmarksCount: 2 }),
+      }),
+    );
+
+    // Return an error on share so SharePostMenu triggers onToast without mutating post.sharesCount
+    await page.route('**/api/posts/post-memo-1/share', (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Simulated toast trigger' }),
+      }),
+    );
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+
+    // Wait for all 36 PostCards to mount
+    await expect(page.locator('article')).toHaveCount(36);
+
+    const initialMetrics = await page.evaluate(() => window.__ATD_METRICS__);
+    expect(initialMetrics?.postCardRenders).toBeGreaterThanOrEqual(36);
+    expect(initialMetrics?.hashtagTextParses).toBeGreaterThanOrEqual(36);
+
+    // 1. Typing 10 characters into searchInput should cause 0 PostCard re-renders and 0 HashtagText re-parses
+    await page.evaluate(() => window.__ATD_RESET_METRICS__?.());
+    const searchInput = page
+      .locator('aside input[placeholder*="搜索"]')
+      .first();
+    await expect(searchInput).toBeVisible();
+
+    const typeStart = Date.now();
+    await searchInput.pressSequentially('ReactHooks', { delay: 10 });
+    const typeDurationMs = Date.now() - typeStart;
+
+    const afterSearchMetrics = await page.evaluate(() => ({
+      ...window.__ATD_METRICS__,
+    }));
+    console.log(
+      `[PERF] 10-char search input: postCardRenders=${afterSearchMetrics.postCardRenders}, hashtagTextParses=${afterSearchMetrics.hashtagTextParses}, durationMs=${typeDurationMs}`,
+    );
+    expect(afterSearchMetrics.postCardRenders).toBe(0);
+    expect(afterSearchMetrics.hashtagTextParses).toBe(0);
+
+    // 2. Toggling accountMenuOpen should cause 0 PostCard re-renders
+    await page.evaluate(() => window.__ATD_RESET_METRICS__?.());
+    const accountTrigger = page.getByRole('button', {
+      name: /个人资料 MemoTester/,
+    });
+    await accountTrigger.click();
+    await expect(
+      page.getByRole('menu', { name: '个人资料选项' }),
+    ).toBeVisible();
+    await accountTrigger.click();
+    await expect(page.getByRole('menu', { name: '个人资料选项' })).toBeHidden();
+
+    const afterMenuMetrics = await page.evaluate(() => ({
+      ...window.__ATD_METRICS__,
+    }));
+    expect(afterMenuMetrics.postCardRenders).toBe(0);
+    expect(afterMenuMetrics.hashtagTextParses).toBe(0);
+
+    // 3. Showing toastMessage should cause 0 PostCard re-renders
+    await page.evaluate(() => window.__ATD_RESET_METRICS__?.());
+    const firstCard = page.locator('article').first();
+    await firstCard.getByRole('button', { name: '分享' }).click();
+    await page.getByRole('menuitem', { name: /复制链接/ }).click();
+    await expect(
+      page.getByRole('status').filter({ hasText: /分享|复制|Simulated/ }),
+    ).toBeVisible();
+
+    const afterToastMetrics = await page.evaluate(() => ({
+      ...window.__ATD_METRICS__,
+    }));
+    expect(afterToastMetrics.postCardRenders).toBe(0);
+    expect(afterToastMetrics.hashtagTextParses).toBe(0);
+
+    // 4. Liking a single post should re-render ONLY that PostCard and skip HashtagText re-parsing
+    await page.evaluate(() => window.__ATD_RESET_METRICS__?.());
+    await firstCard.getByRole('button', { name: '点赞' }).click();
+    await expect(firstCard.getByRole('button', { name: '点赞' })).toContainText(
+      '2',
+    );
+
+    const afterLikeMetrics = await page.evaluate(() => ({
+      ...window.__ATD_METRICS__,
+    }));
+    expect(afterLikeMetrics.postCardRenders).toBe(1);
+    expect(afterLikeMetrics.renderedPostIds).toEqual(['post-memo-1']);
+    expect(afterLikeMetrics.hashtagTextParses).toBe(0);
+
+    // 5. Bookmarking a single post should re-render ONLY that PostCard and skip HashtagText re-parsing
+    await page.evaluate(() => window.__ATD_RESET_METRICS__?.());
+    const secondCard = page.locator('article').nth(1);
+    await secondCard.getByRole('button', { name: '收藏' }).click();
+    await expect(
+      secondCard.getByRole('button', { name: '取消收藏' }),
+    ).toContainText('2');
+
+    const afterBookmarkMetrics = await page.evaluate(() => ({
+      ...window.__ATD_METRICS__,
+    }));
+    expect(afterBookmarkMetrics.postCardRenders).toBe(1);
+    expect(afterBookmarkMetrics.renderedPostIds).toEqual(['post-memo-2']);
+    expect(afterBookmarkMetrics.hashtagTextParses).toBe(0);
+  });
+});
