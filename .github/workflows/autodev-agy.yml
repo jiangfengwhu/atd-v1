@@ -4,53 +4,53 @@ on:
   workflow_dispatch:
     inputs:
       pr_branch:
-        description: "Target Draft PR branch containing docs/spec.json and docs/prd.md"
+        description: 'Target Draft PR branch containing docs/spec.json and docs/prd.md'
         required: true
         type: string
       pr_number:
-        description: "Draft PR number (optional, used for status comment)"
+        description: 'Draft PR number (optional, used for status comment)'
         required: false
-        default: ""
+        default: ''
         type: string
       run_id:
-        description: "AutoDev Studio Run ID"
+        description: 'AutoDev Studio Run ID'
         required: false
-        default: ""
+        default: ''
         type: string
       e2e_test_path:
-        description: "Vault-backed blind E2E test path for post-coding verification"
+        description: 'Vault-backed blind E2E test path for post-coding verification'
         required: false
-        default: ""
+        default: ''
         type: string
       revision_note:
-        description: "Optional approval rework instructions when re-running after changes_requested"
+        description: 'Optional approval rework instructions when re-running after changes_requested'
         required: false
-        default: ""
+        default: ''
         type: string
       agy_model:
-        description: "AGY model ID configured on the VPS (default: gemini-4-hydrogen-high)"
+        description: 'AGY model ID configured on the VPS (default: gemini-4-hydrogen-high)'
         required: false
-        default: "gemini-4-hydrogen-high"
+        default: 'gemini-4-hydrogen-high'
         type: string
       agy_mode:
-        description: "AGY execution mode (--mode: auto, accept-edits, plan)"
+        description: 'AGY execution mode (--mode: auto, accept-edits, plan)'
         required: false
-        default: "auto"
+        default: 'auto'
         type: string
       session_mode:
-        description: "Optional AGY conversation policy: fresh or resume"
+        description: 'Optional AGY conversation policy: fresh or resume'
         required: false
-        default: "fresh"
+        default: 'fresh'
         type: string
       resume_session_id:
-        description: "Optional previous AGY conversation ID to resume via --conversation"
+        description: 'Optional previous AGY conversation ID to resume via --conversation'
         required: false
-        default: ""
+        default: ''
         type: string
       max_repair_rounds:
-        description: "Max automatic repair rounds when blind E2E verification fails (resumes original AGY session)"
+        description: 'Max automatic repair rounds when blind E2E verification fails (resumes original AGY session)'
         required: false
-        default: "3"
+        default: '3'
         type: string
   pull_request:
     types: [labeled]
@@ -142,11 +142,11 @@ jobs:
           SESSION_MODE: ${{ inputs.session_mode || 'fresh' }}
           RESUME_SESSION_ID: ${{ inputs.resume_session_id || '' }}
           MAX_REPAIR_ROUNDS: ${{ inputs.max_repair_rounds || '3' }}
-          REPORT_CHANNEL_BRANCH: "autodev-plan-channel"
-          E2E_VAULT_PREFIX: ".autodev-e2e-vault"
-          VPS_CAPS_PATH: ".autodev-vps-capabilities.json"
-          CI: "true"
-          PLAYWRIGHT_HTML_OPEN: "never"
+          REPORT_CHANNEL_BRANCH: 'autodev-plan-channel'
+          E2E_VAULT_PREFIX: '.autodev-e2e-vault'
+          VPS_CAPS_PATH: '.autodev-vps-capabilities.json'
+          CI: 'true'
+          PLAYWRIGHT_HTML_OPEN: 'never'
         shell: bash
         run: |
           export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
@@ -799,11 +799,9 @@ jobs:
               } catch {}
               const scripts = pkg.scripts || {};
               const hasPlaywrightCfg = fs.existsSync('playwright.config.ts') || fs.existsSync('playwright.config.js');
-              if (scripts.typecheck) {
-                runCheck('check-type', 'TypeScript 类型检查 (typecheck)', 'npm', ['run', 'typecheck']);
-              }
-              if (scripts.lint) {
-                runCheck('check-lint', 'Biome 静态检查 (lint)', 'npm', ['run', 'lint']);
+              if (scripts.typecheck || scripts.lint) {
+                const sName = scripts.typecheck ? 'typecheck' : 'lint';
+                runCheck('check-type', 'TypeScript / Lint 静态检查 (' + sName + ')', 'npm', ['run', sName]);
               }
               if (scripts.build) {
                 runCheck('check-build', '生产构建检查 (npm run build)', 'npm', ['run', 'build']);
