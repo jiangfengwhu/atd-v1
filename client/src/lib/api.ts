@@ -162,7 +162,78 @@ export interface PublicUserProfile {
   repliesCount: number;
   bookmarksCount?: number;
   isFollowing: boolean;
+  isBlockedByMe?: boolean;
+  hasBlockedMe?: boolean;
+  isMutedByMe?: boolean;
+  muteNotifications?: boolean;
+  muteExpiresAt?: string | null;
   isSelf: boolean;
+}
+
+export interface BlockedUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  blockedAt: string;
+}
+
+export interface MutedUserItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  muteNotifications: boolean;
+  expiresAt: string | null;
+  mutedAt: string;
+}
+
+export interface MessageBlockState {
+  isBlockedByMe: boolean;
+  hasBlockedMe: boolean;
+}
+
+export type ReportTargetType = 'post' | 'comment' | 'user' | 'message';
+export type ReportStatus = 'pending' | 'resolved' | 'dismissed';
+export type ReportReasonCategory =
+  | 'spam'
+  | 'harassment'
+  | 'hate_speech'
+  | 'misinformation'
+  | 'inappropriate'
+  | 'impersonation'
+  | 'other';
+
+export interface AdminReportItem {
+  id: string;
+  targetType: ReportTargetType;
+  targetId: string;
+  reasonCategory: ReportReasonCategory;
+  reasonLabel: string;
+  details: string;
+  contentSnapshot: string;
+  snapshot: Record<string, unknown> | null;
+  status: ReportStatus;
+  statusLabel: string;
+  resolutionNote: string;
+  handledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  targetExists: boolean;
+  reporter: {
+    id: string;
+    nickname: string;
+    email: string;
+  };
+  targetAuthor: {
+    id: string;
+    nickname: string;
+    email: string;
+  };
 }
 
 export interface FollowUserItem {
@@ -767,7 +838,10 @@ export const api = {
         avatarSeed: string;
         avatarUrl: string;
         bio: string;
+        isOfficial?: boolean;
+        officialBadge?: string;
       };
+      blockState?: MessageBlockState;
       messages: DirectMessageItem[];
       total: number;
       hasMore: boolean;
@@ -933,5 +1007,123 @@ export const api = {
     }>('/api/admin/trends/sync', {
       method: 'POST',
       body: JSON.stringify(payload ?? {}),
+    }),
+
+  // Safety: Block, Mute, Report
+  blockUser: (userId: string) =>
+    requestJson<{
+      ok: true;
+      blocked: true;
+      isFollowing: false;
+      followersCount: number;
+      followingCount: number;
+    }>(`/api/users/${encodeURIComponent(userId)}/block`, {
+      method: 'POST',
+    }),
+
+  unblockUser: (userId: string) =>
+    requestJson<{ ok: true; blocked: false }>(
+      `/api/users/${encodeURIComponent(userId)}/block`,
+      { method: 'DELETE' },
+    ),
+
+  muteUser: (
+    userId: string,
+    payload?: { muteNotifications?: boolean; durationHours?: number | null },
+  ) =>
+    requestJson<{
+      ok: true;
+      muted: true;
+      muteNotifications: boolean;
+      expiresAt: string | null;
+    }>(`/api/users/${encodeURIComponent(userId)}/mute`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  unmuteUser: (userId: string) =>
+    requestJson<{ ok: true; muted: false }>(
+      `/api/users/${encodeURIComponent(userId)}/mute`,
+      { method: 'DELETE' },
+    ),
+
+  listBlockedUsers: () =>
+    requestJson<{ users: BlockedUserItem[] }>('/api/users/me/blocks'),
+
+  listMutedUsers: () =>
+    requestJson<{ users: MutedUserItem[] }>('/api/users/me/mutes'),
+
+  submitReport: (payload: {
+    targetType: ReportTargetType;
+    targetId: string;
+    reasonCategory: ReportReasonCategory;
+    details?: string;
+  }) =>
+    requestJson<{
+      ok: true;
+      duplicate: boolean;
+      message: string;
+      report: {
+        id: string;
+        targetType: ReportTargetType;
+        targetId: string;
+        reasonCategory: ReportReasonCategory;
+        reasonLabel: string;
+        status: ReportStatus;
+        statusLabel: string;
+        createdAt: string;
+      };
+    }>('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  adminListReports: (params?: {
+    status?: 'all' | ReportStatus;
+    targetType?: 'all' | ReportTargetType;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.status && params.status !== 'all') {
+      sp.set('status', params.status);
+    }
+    if (params?.targetType && params.targetType !== 'all') {
+      sp.set('targetType', params.targetType);
+    }
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.offset !== undefined) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return requestJson<{
+      reports: AdminReportItem[];
+      total: number;
+      counts: { pending: number; resolved: number; dismissed: number };
+    }>(`/api/admin/reports${qs ? `?${qs}` : ''}`);
+  },
+
+  adminHandleReport: (
+    reportId: string,
+    payload: {
+      status?: ReportStatus;
+      resolutionNote?: string;
+      deleteTarget?: boolean;
+    },
+  ) =>
+    requestJson<{
+      ok: true;
+      deletedTarget: boolean;
+      report: {
+        id: string;
+        targetType: ReportTargetType;
+        targetId: string;
+        status: ReportStatus;
+        statusLabel: string;
+        resolutionNote: string;
+        handledAt: string | null;
+        updatedAt: string;
+      };
+    }>(`/api/admin/reports/${encodeURIComponent(reportId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
 };

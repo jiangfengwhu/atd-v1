@@ -54,6 +54,7 @@ import {
   serializePost,
 } from '../lib/posts-query';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
+import { buildAuthorVisibilityFilter, hasBlockBetween } from '../lib/safety';
 import {
   escapeSqlLike,
   isValidImageUrl,
@@ -160,9 +161,15 @@ export function decodeCommentCursor(raw: string): DecodedCommentCursor | null {
 function buildRepliesStatementsForCommentIds(
   db: D1Database,
   commentIds: string[],
+  replySafety: { clauses: string[]; params: string[] } | null = null,
 ): D1PreparedStatement[] {
   const uniqueIds = Array.from(new Set(commentIds));
   if (uniqueIds.length === 0) return [];
+
+  const safetySql = replySafety
+    ? ` AND ${replySafety.clauses.join(' AND ')}`
+    : '';
+  const safetyParams = replySafety ? replySafety.params : [];
 
   const statements: D1PreparedStatement[] = [];
   for (let i = 0; i < uniqueIds.length; i += D1_REPLIES_IN_CHUNK_SIZE) {
@@ -186,10 +193,10 @@ function buildRepliesStatementsForCommentIds(
            LEFT JOIN user_profiles up ON up.user_id = u.id
            LEFT JOIN official_accounts oa ON oa.user_id = u.id
            LEFT JOIN users ru ON ru.id = r.reply_to_user_id
-           WHERE ${whereClause}
+           WHERE ${whereClause}${safetySql}
            ORDER BY r.created_at ASC, r.id ASC`,
         )
-        .bind(...chunk),
+        .bind(...chunk, ...safetyParams),
     );
   }
   return statements;
@@ -199,13 +206,21 @@ async function hydrateCommentPage(
   db: D1Database,
   postId: string,
   commentList: CommentRow[],
+  viewerUserId?: string | null,
 ) {
   if (commentList.length === 0) {
     return [];
   }
 
   const commentIds = commentList.map((cm) => cm.id);
-  const replyStmts = buildRepliesStatementsForCommentIds(db, commentIds);
+  const replySafety = viewerUserId
+    ? buildAuthorVisibilityFilter('r.author_id', viewerUserId)
+    : null;
+  const replyStmts = buildRepliesStatementsForCommentIds(
+    db,
+    commentIds,
+    replySafety,
+  );
   const commentMentionStmts = buildCommentMentionsStatementsForCommentIds(
     db,
     postId,
@@ -372,6 +387,12 @@ postRoutes.get('/', async (c) => {
     filterParams.push(tag);
   }
 
+  if (user) {
+    const safety = buildAuthorVisibilityFilter('p.author_id', user.id);
+    conditions.push(...safety.clauses);
+    filterParams.push(...safety.params);
+  }
+
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const fromPostsSql = tag
@@ -385,7 +406,7 @@ postRoutes.get('/', async (c) => {
         : 'ORDER BY p.created_at DESC';
 
   const countQuery =
-    tag && !q && sort !== 'following'
+    tag && !q && sort !== 'following' && !user
       ? 'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?'
       : `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
 
@@ -662,6 +683,15 @@ postRoutes.get('/:id/comments', async (c) => {
     }
   }
 
+  const user = await getSessionUser(c);
+  const commentSafety = user
+    ? buildAuthorVisibilityFilter('c.author_id', user.id)
+    : null;
+  const commentSafetySql = commentSafety
+    ? ` AND ${commentSafety.clauses.join(' AND ')}`
+    : '';
+  const commentSafetyParams = commentSafety ? commentSafety.params : [];
+
   const postExistsStmt = c.env.DB.prepare(
     'SELECT id FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
@@ -677,12 +707,13 @@ postRoutes.get('/:id/comments', async (c) => {
          JOIN users u ON u.id = c.author_id
          LEFT JOIN user_profiles up ON up.user_id = u.id
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE c.post_id = ?
+         WHERE c.post_id = ?${commentSafetySql}
            AND (c.created_at > ? OR (c.created_at = ? AND c.id > ?))
          ORDER BY c.created_at ASC, c.id ASC
          LIMIT ?`,
       ).bind(
         postId,
+        ...commentSafetyParams,
         decodedCursor.createdAt,
         decodedCursor.createdAt,
         decodedCursor.id,
@@ -698,14 +729,14 @@ postRoutes.get('/:id/comments', async (c) => {
          JOIN users u ON u.id = c.author_id
          LEFT JOIN user_profiles up ON up.user_id = u.id
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE c.post_id = ?
+         WHERE c.post_id = ?${commentSafetySql}
          ORDER BY c.created_at ASC, c.id ASC
          LIMIT ?`,
-      ).bind(postId, limit + 1);
+      ).bind(postId, ...commentSafetyParams, limit + 1);
 
   const totalCommentsStmt = c.env.DB.prepare(
-    'SELECT COUNT(*) AS total FROM comments WHERE post_id = ?',
-  ).bind(postId);
+    `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
+  ).bind(postId, ...commentSafetyParams);
 
   const [postExistsRes, commentRowsRes, totalRes] = await c.env.DB.batch([
     postExistsStmt,
@@ -733,6 +764,7 @@ postRoutes.get('/:id/comments', async (c) => {
     c.env.DB,
     postId,
     pageComments,
+    user?.id,
   );
 
   return c.json({
@@ -780,6 +812,14 @@ postRoutes.get('/:id', async (c) => {
     ? c.env.DB.prepare(postQuery).bind(user.id, user.id, postId)
     : c.env.DB.prepare(postQuery).bind(postId);
 
+  const commentSafety = user
+    ? buildAuthorVisibilityFilter('c.author_id', user.id)
+    : null;
+  const commentSafetySql = commentSafety
+    ? ` AND ${commentSafety.clauses.join(' AND ')}`
+    : '';
+  const commentSafetyParams = commentSafety ? commentSafety.params : [];
+
   const commentsStmt = c.env.DB.prepare(
     `SELECT c.id, c.post_id, c.content, c.created_at,
             u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -790,14 +830,14 @@ postRoutes.get('/:id', async (c) => {
      JOIN users u ON u.id = c.author_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
      LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE c.post_id = ?
+     WHERE c.post_id = ?${commentSafetySql}
      ORDER BY c.created_at ASC, c.id ASC
      LIMIT ? OFFSET ?`,
-  ).bind(postId, commentLimit + 1, commentOffset);
+  ).bind(postId, ...commentSafetyParams, commentLimit + 1, commentOffset);
 
   const totalCommentsStmt = c.env.DB.prepare(
-    'SELECT COUNT(*) AS total FROM comments WHERE post_id = ?',
-  ).bind(postId);
+    `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
+  ).bind(postId, ...commentSafetyParams);
 
   const [mentionsStmt] = buildMentionsStatementsForPostIds(c.env.DB, [postId]);
   const [ticketStmt] = buildFeedbackTicketsStatementsForPostIds(c.env.DB, [
@@ -836,6 +876,7 @@ postRoutes.get('/:id', async (c) => {
     c.env.DB,
     postId,
     pageComments,
+    user?.id,
   );
 
   const mentionsMap = mapMentionRows(
@@ -1576,6 +1617,22 @@ postRoutes.post('/:id/share-dm', async (c) => {
     return c.json({ error: '部分接收好友不存在' }, 404);
   }
 
+  const blockHit = await c.env.DB.prepare(
+    `SELECT 1 AS ok FROM user_blocks
+     WHERE (blocker_id = ? AND blocked_id IN (${recipientPlaceholders}))
+        OR (blocked_id = ? AND blocker_id IN (${recipientPlaceholders}))
+     LIMIT 1`,
+  )
+    .bind(user.id, ...uniqueRecipients, user.id, ...uniqueRecipients)
+    .first<{ ok: number }>();
+
+  if (blockHit?.ok) {
+    return c.json(
+      { error: '由于隐私或安全限制，暂时无法向所选用户发送私信' },
+      403,
+    );
+  }
+
   const authorIsOfficial = Boolean(postRow.author_is_official);
   const sharedPost: SharedPostSummary = {
     id: postRow.id,
@@ -1782,6 +1839,12 @@ postRoutes.post('/:id/comments', async (c) => {
     hasTicketStatusUpdate && (!user || body.asOfficial === true),
   );
 
+  if (!actAsOfficial && user && user.id !== post.author_id) {
+    if (await hasBlockBetween(c.env.DB, user.id, post.author_id)) {
+      return c.json({ error: '由于隐私或安全限制，暂时无法评论该动态' }, 403);
+    }
+  }
+
   const commentAuthor = actAsOfficial
     ? getOfficialFeedbackAuthor()
     : {
@@ -1964,6 +2027,16 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     return c.json({ error: '帖子或评论不存在' }, 404);
   }
 
+  const [blockedPostAuthor, blockedParentAuthor] = await Promise.all([
+    hasBlockBetween(c.env.DB, user.id, post.author_id),
+    parentComment.author_id === post.author_id
+      ? Promise.resolve(false)
+      : hasBlockBetween(c.env.DB, user.id, parentComment.author_id),
+  ]);
+  if (blockedPostAuthor || blockedParentAuthor) {
+    return c.json({ error: '由于隐私或安全限制，暂时无法回复该评论' }, 403);
+  }
+
   const body = await c.req
     .json<{ content?: unknown; replyToUserId?: unknown }>()
     .catch(() => null);
@@ -1986,6 +2059,9 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
       .first<{ id: string; nickname: string }>();
     if (!targetRow) {
       return c.json({ error: '被回复的用户不存在' }, 404);
+    }
+    if (await hasBlockBetween(c.env.DB, user.id, targetRow.id)) {
+      return c.json({ error: '由于隐私或安全限制，暂时无法回复该用户' }, 403);
     }
     replyToUser = { id: targetRow.id, nickname: targetRow.nickname };
   }

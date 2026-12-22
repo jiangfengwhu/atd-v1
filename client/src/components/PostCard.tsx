@@ -14,6 +14,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import type { PostItem, PostMentionItem, ShareChannel } from '@/lib/api';
@@ -45,6 +46,9 @@ interface PostCardProps {
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
+  onMuteAuthor?: (author: PostItem['author']) => void;
+  onBlockAuthor?: (author: PostItem['author']) => void;
+  onReportPost?: (post: PostItem) => void;
   onEditPost?: (post: PostItem) => void;
   onDeletePost?: (post: PostItem) => void;
   onViewHistory?: (post: PostItem) => void;
@@ -62,6 +66,9 @@ export const PostCard = React.memo(function PostCard({
   onToast,
   onOpenAuthor,
   onSelectTag,
+  onMuteAuthor,
+  onBlockAuthor,
+  onReportPost,
   onEditPost,
   onDeletePost,
   onViewHistory,
@@ -427,7 +434,7 @@ export const PostCard = React.memo(function PostCard({
               <span className="tabular-nums">{post.viewsCount ?? 0}</span>
             </span>
 
-            <div className="relative">
+            <div className="relative flex items-center gap-1">
               <SharePostMenu
                 post={post}
                 placement="down"
@@ -439,6 +446,26 @@ export const PostCard = React.memo(function PostCard({
                 }
                 onToast={onToast}
               />
+              {currentUserId !== post.author.id &&
+                (onMuteAuthor || onBlockAuthor || onReportPost) && (
+                  <SafetyActionMenu
+                    ariaLabel="更多动态操作"
+                    triggerTestId={`post-more-menu-${post.id}`}
+                    hideBlock={Boolean(post.author.isOfficial)}
+                    reportLabel="举报动态"
+                    onMute={
+                      onMuteAuthor ? () => onMuteAuthor(post.author) : undefined
+                    }
+                    onBlock={
+                      onBlockAuthor
+                        ? () => onBlockAuthor(post.author)
+                        : undefined
+                    }
+                    onReport={
+                      onReportPost ? () => onReportPost(post) : undefined
+                    }
+                  />
+                )}
             </div>
           </div>
         </div>

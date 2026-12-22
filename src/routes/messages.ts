@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
+import { getBlockStateBetween, hasBlockBetween } from '../lib/safety';
 import { escapeSqlLike, makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -11,9 +12,15 @@ export async function getMessagesUnreadCount(
 ): Promise<number> {
   const row = await db
     .prepare(
-      'SELECT COUNT(*) AS cnt FROM direct_messages WHERE receiver_id = ? AND is_read = 0',
+      `SELECT COUNT(*) AS cnt
+       FROM direct_messages
+       WHERE receiver_id = ? AND is_read = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE ub.blocker_id = ? AND ub.blocked_id = direct_messages.sender_id
+         )`,
     )
-    .bind(userId)
+    .bind(userId, userId)
     .first<{ cnt: number }>();
   return Number(row?.cnt ?? 0);
 }
@@ -24,6 +31,8 @@ interface PeerRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  is_official?: number;
+  official_badge?: string;
 }
 
 interface ShareRecipientRow {
@@ -81,6 +90,10 @@ INNER JOIN direct_messages dm ON dm.id = ca.last_message_id
 LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
 INNER JOIN users u ON u.id = CASE WHEN dm.sender_id = ? THEN dm.receiver_id ELSE dm.sender_id END
 LEFT JOIN user_profiles up ON up.user_id = u.id
+WHERE NOT EXISTS (
+  SELECT 1 FROM user_blocks ub
+  WHERE ub.blocker_id = ?1 AND ub.blocked_id = u.id
+)
 ORDER BY dm.created_at DESC, dm.id DESC`;
 
 interface DmConversationRow {
@@ -377,17 +390,23 @@ messageRoutes.get('/with/:peerId', async (c) => {
     return c.json({ error: '分页参数无效' }, 400);
   }
 
-  const peer = await c.env.DB.prepare(
-    `SELECT u.id, u.nickname, u.avatar_seed,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio
-     FROM users u
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     WHERE u.id = ?
-     LIMIT 1`,
-  )
-    .bind(peerId)
-    .first<PeerRow>();
+  const [peer, blockState] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+    )
+      .bind(peerId)
+      .first<PeerRow>(),
+    getBlockStateBetween(c.env.DB, user.id, peerId),
+  ]);
 
   if (!peer) {
     return c.json({ error: '用户不存在' }, 404);
@@ -448,6 +467,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
   const chronologicalRows = [...fetchedRows].reverse();
   const hasMore = offset + fetchedRows.length < total;
 
+  const peerIsOfficial = Boolean(peer.is_official);
   return c.json({
     peer: {
       id: peer.id,
@@ -455,7 +475,12 @@ messageRoutes.get('/with/:peerId', async (c) => {
       avatarSeed: peer.avatar_seed,
       avatarUrl: peer.avatar_url ?? '',
       bio: peer.bio ?? '',
+      isOfficial: peerIsOfficial,
+      ...(peerIsOfficial
+        ? { officialBadge: peer.official_badge || '官方' }
+        : {}),
     },
+    blockState,
     messages: chronologicalRows.map((m) => ({
       id: m.id,
       senderId: m.sender_id,
@@ -525,6 +550,13 @@ messageRoutes.post('/with/:peerId', async (c) => {
     .first<{ id: string }>();
   if (!peer) {
     return c.json({ error: '接收用户不存在' }, 404);
+  }
+
+  if (await hasBlockBetween(c.env.DB, user.id, peerId)) {
+    return c.json(
+      { error: '由于隐私或安全限制，暂时无法向该用户发送私信' },
+      403,
+    );
   }
 
   const body = await c.req.json<{ content?: unknown }>().catch(() => null);

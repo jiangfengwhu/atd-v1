@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   ExternalLink,
   FileText,
+  Flag,
   Key,
   Loader2,
   Lock,
@@ -17,6 +18,7 @@ import {
   Trash2,
   TrendingUp,
   Users,
+  XCircle,
 } from 'lucide-react';
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
@@ -32,11 +34,14 @@ import { useTheme } from '@/hooks/useTheme';
 import {
   type AdminFeedbackTicketItem,
   type AdminPostItem,
+  type AdminReportItem,
   type AdminSettings,
   type AdminTrendsStatusResponse,
   ApiError,
   api,
   type FeedbackTicketStatus,
+  type ReportStatus,
+  type ReportTargetType,
   type TrendFilterMode,
   type TrendGeo,
 } from '@/lib/api';
@@ -85,6 +90,34 @@ export function AdminPage() {
   );
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
+  // Content reports moderation
+  const [reports, setReports] = React.useState<AdminReportItem[]>([]);
+  const [reportCounts, setReportCounts] = React.useState<{
+    pending: number;
+    resolved: number;
+    dismissed: number;
+  }>({ pending: 0, resolved: 0, dismissed: 0 });
+  const [reportStatusFilter, setReportStatusFilter] = React.useState<
+    'all' | ReportStatus
+  >('all');
+  const [reportTypeFilter, setReportTypeFilter] = React.useState<
+    'all' | ReportTargetType
+  >('all');
+  const [reportNoteDrafts, setReportNoteDrafts] = React.useState<
+    Record<string, string>
+  >({});
+  const [loadingReports, setLoadingReports] = React.useState(false);
+  const [handlingReportId, setHandlingReportId] = React.useState<string | null>(
+    null,
+  );
+  const [deleteReportTarget, setDeleteReportTarget] =
+    React.useState<AdminReportItem | null>(null);
+  const [deleteReportError, setDeleteReportError] = React.useState<
+    string | null
+  >(null);
+  const [reportMsg, setReportMsg] = React.useState<string | null>(null);
+  const [reportErr, setReportErr] = React.useState<string | null>(null);
+
   // Feedback tickets
   const [tickets, setTickets] = React.useState<AdminFeedbackTicketItem[]>([]);
   const [ticketFilter, setTicketFilter] = React.useState<
@@ -116,11 +149,12 @@ export function AdminPage() {
   const [trendsErr, setTrendsErr] = React.useState<string | null>(null);
 
   const loadDashboard = React.useCallback(async () => {
-    const [cfg, postRes, ticketRes, trendsRes] = await Promise.all([
+    const [cfg, postRes, ticketRes, trendsRes, reportsRes] = await Promise.all([
       api.adminGetSettings(),
       api.adminListPosts(),
       api.adminListFeedbackTickets(),
       api.adminGetTrendsStatus(),
+      api.adminListReports({ status: 'all', targetType: 'all', limit: 50 }),
     ]);
     setSettings(cfg);
     setResendFromEmail(cfg.resendFromEmail);
@@ -132,7 +166,35 @@ export function AdminPage() {
     setTrendGeo(trendsRes.config.geo);
     setTrendMaxPosts(trendsRes.config.maxPostsPerRun);
     setTrendFilterMode(trendsRes.config.filterMode);
+    setReports(reportsRes.reports);
+    setReportCounts(reportsRes.counts);
   }, []);
+
+  const reloadReports = React.useCallback(
+    async (
+      nextStatus: 'all' | ReportStatus = reportStatusFilter,
+      nextType: 'all' | ReportTargetType = reportTypeFilter,
+    ) => {
+      setLoadingReports(true);
+      setReportErr(null);
+      try {
+        const res = await api.adminListReports({
+          status: nextStatus,
+          targetType: nextType,
+          limit: 50,
+        });
+        setReports(res.reports);
+        setReportCounts(res.counts);
+      } catch (err) {
+        setReportErr(
+          err instanceof ApiError ? err.message : '加载举报列表失败',
+        );
+      } finally {
+        setLoadingReports(false);
+      }
+    },
+    [reportStatusFilter, reportTypeFilter],
+  );
 
   React.useEffect(() => {
     document.title = '系统管理后台';
@@ -289,9 +351,65 @@ export function AdminPage() {
     setSettings(null);
     setPosts([]);
     setTickets([]);
+    setReports([]);
+    setReportCounts({ pending: 0, resolved: 0, dismissed: 0 });
     setDeleteTarget(null);
     setDeleteError(null);
+    setDeleteReportTarget(null);
+    setDeleteReportError(null);
     setTrendsStatus(null);
+  };
+
+  const handleReportAction = async (
+    report: AdminReportItem,
+    status: ReportStatus,
+    deleteTarget = false,
+  ) => {
+    setHandlingReportId(report.id);
+    setReportErr(null);
+    setReportMsg(null);
+    try {
+      const note = (
+        reportNoteDrafts[report.id] ??
+        report.resolutionNote ??
+        ''
+      ).trim();
+      const res = await api.adminHandleReport(report.id, {
+        status,
+        resolutionNote: note,
+        deleteTarget,
+      });
+      setReportMsg(
+        res.deletedTarget
+          ? `已删除目标内容并将举报标记为「${res.report.statusLabel}」`
+          : `举报已更新为「${res.report.statusLabel}」`,
+      );
+      if (res.deletedTarget && report.targetType === 'post') {
+        setPosts((prev) => prev.filter((p) => p.id !== report.targetId));
+      }
+      await reloadReports(reportStatusFilter, reportTypeFilter);
+    } catch (err) {
+      const msg = err instanceof ApiError ? err.message : '处理举报失败';
+      if (deleteTarget) {
+        setDeleteReportError(msg);
+      } else {
+        setReportErr(msg);
+      }
+      throw err;
+    } finally {
+      setHandlingReportId(null);
+    }
+  };
+
+  const handleConfirmDeleteReportTarget = async () => {
+    if (!deleteReportTarget || handlingReportId) return;
+    setDeleteReportError(null);
+    try {
+      await handleReportAction(deleteReportTarget, 'resolved', true);
+      setDeleteReportTarget(null);
+    } catch {
+      // Error already surfaced in deleteReportError
+    }
   };
 
   const handleSaveTrendsConfig = async (e: React.FormEvent) => {
@@ -1031,6 +1149,307 @@ export function AdminPage() {
           )}
         </section>
 
+        {/* Content Reports Moderation Queue */}
+        <section
+          data-testid="admin-reports-section"
+          className="rounded-2xl border border-line-subtle bg-surface p-6"
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Flag className="h-4 w-4 text-danger-fg" />
+              <h2 className="text-base font-bold text-ink-primary">
+                举报审核队列
+              </h2>
+              <Badge
+                variant={reportCounts.pending > 0 ? 'warning' : 'neutral'}
+                className="px-2 text-xs"
+              >
+                待处理 {reportCounts.pending}
+              </Badge>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: 'all', label: '全部状态' },
+                    {
+                      key: 'pending',
+                      label: `待处理 (${reportCounts.pending})`,
+                    },
+                    {
+                      key: 'resolved',
+                      label: `已处理 (${reportCounts.resolved})`,
+                    },
+                    {
+                      key: 'dismissed',
+                      label: `已驳回 (${reportCounts.dismissed})`,
+                    },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={`report-status-filter-${item.key}`}
+                    onClick={() => {
+                      setReportStatusFilter(item.key);
+                      void reloadReports(item.key, reportTypeFilter);
+                    }}
+                    className={cn(
+                      'rounded-full px-3 py-1 text-xs font-semibold transition',
+                      reportStatusFilter === item.key
+                        ? 'bg-accent text-accent-foreground shadow-sm'
+                        : 'bg-surface-muted text-ink-secondary hover:bg-surface-muted/80 hover:text-ink-primary',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: 'all', label: '全部类型' },
+                    { key: 'post', label: '动态' },
+                    { key: 'comment', label: '评论' },
+                    { key: 'user', label: '用户' },
+                    { key: 'message', label: '私信' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={`report-type-filter-${item.key}`}
+                    onClick={() => {
+                      setReportTypeFilter(item.key);
+                      void reloadReports(reportStatusFilter, item.key);
+                    }}
+                    className={cn(
+                      'rounded-full px-2.5 py-1 text-xs font-medium transition',
+                      reportTypeFilter === item.key
+                        ? 'border border-accent bg-accent-soft text-accent-text'
+                        : 'border border-line-subtle bg-surface-subtle text-ink-secondary hover:text-ink-primary',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {reportMsg && (
+            <Banner variant="success" className="mb-4">
+              {reportMsg}
+            </Banner>
+          )}
+          {reportErr && (
+            <Banner variant="danger" className="mb-4">
+              {reportErr}
+            </Banner>
+          )}
+
+          {loadingReports ? (
+            <div className="flex justify-center py-8 text-ink-muted">
+              <Loader2 className="h-5 w-5 animate-spin" />
+            </div>
+          ) : reports.length === 0 ? (
+            <p className="py-8 text-center text-xs text-ink-muted">
+              当前筛选条件下暂无举报记录
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {reports.map((report) => {
+                const isHandling = handlingReportId === report.id;
+                const noteValue =
+                  reportNoteDrafts[report.id] ?? report.resolutionNote ?? '';
+                const targetTypeLabel =
+                  report.targetType === 'post'
+                    ? '动态'
+                    : report.targetType === 'comment'
+                      ? '评论'
+                      : report.targetType === 'user'
+                        ? '用户'
+                        : '私信';
+                const snapshotContent =
+                  typeof report.snapshot?.content === 'string'
+                    ? report.snapshot.content
+                    : typeof report.snapshot?.bio === 'string'
+                      ? `${String(report.snapshot?.nickname || '')}：${report.snapshot.bio}`
+                      : typeof report.snapshot?.nickname === 'string'
+                        ? `用户：${report.snapshot.nickname}`
+                        : report.contentSnapshot;
+                const relatedPostId =
+                  report.targetType === 'post'
+                    ? report.targetId
+                    : typeof report.snapshot?.postId === 'string'
+                      ? report.snapshot.postId
+                      : null;
+
+                return (
+                  <div
+                    key={report.id}
+                    data-testid={`admin-report-card-${report.id}`}
+                    className="rounded-2xl border border-line-subtle bg-surface-subtle/60 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          variant={
+                            report.status === 'pending'
+                              ? 'warning'
+                              : report.status === 'resolved'
+                                ? 'success'
+                                : 'neutral'
+                          }
+                        >
+                          {report.statusLabel}
+                        </Badge>
+                        <Badge variant="neutral">{targetTypeLabel}</Badge>
+                        <Badge variant="danger">{report.reasonLabel}</Badge>
+                        {!report.targetExists && (
+                          <Badge variant="neutral">原内容已删除</Badge>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 text-xs text-ink-muted">
+                        <span>{formatRelativeTime(report.createdAt)}</span>
+                        {relatedPostId && report.targetExists && (
+                          <a
+                            href={`/posts/${encodeURIComponent(relatedPostId)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-accent-text hover:underline"
+                          >
+                            查看原帖
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-secondary">
+                      <span>
+                        举报人：
+                        <strong className="text-ink-primary">
+                          {report.reporter.nickname}
+                        </strong>
+                        {report.reporter.email
+                          ? ` (${report.reporter.email})`
+                          : ''}
+                      </span>
+                      <span>
+                        被举报作者：
+                        <strong className="text-ink-primary">
+                          {report.targetAuthor.nickname}
+                        </strong>
+                        {report.targetAuthor.email
+                          ? ` (${report.targetAuthor.email})`
+                          : ''}
+                      </span>
+                    </div>
+
+                    {report.details && (
+                      <p className="mt-2 text-xs text-ink-primary">
+                        <span className="font-semibold text-ink-muted">
+                          补充说明：
+                        </span>
+                        {report.details}
+                      </p>
+                    )}
+
+                    {snapshotContent && (
+                      <div className="mt-2.5 rounded-xl border border-line-subtle bg-surface px-3.5 py-2.5 text-xs">
+                        <div className="mb-1 text-[11px] font-semibold text-ink-muted">
+                          举报时内容快照（即使原内容已删除仍保留）
+                        </div>
+                        <p className="line-clamp-4 whitespace-pre-wrap break-words text-ink-secondary">
+                          {snapshotContent}
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+                      <Textarea
+                        rows={2}
+                        value={noteValue}
+                        onChange={(e) =>
+                          setReportNoteDrafts((prev) => ({
+                            ...prev,
+                            [report.id]: e.target.value,
+                          }))
+                        }
+                        placeholder="填写处理备注（可选）..."
+                        className="min-h-[56px] flex-1 text-xs"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isHandling}
+                          data-testid={`report-dismiss-btn-${report.id}`}
+                          onClick={() => {
+                            void handleReportAction(
+                              report,
+                              'dismissed',
+                              false,
+                            ).catch(() => {});
+                          }}
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          驳回忽略
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={isHandling}
+                          data-testid={`report-resolve-btn-${report.id}`}
+                          onClick={() => {
+                            void handleReportAction(
+                              report,
+                              'resolved',
+                              false,
+                            ).catch(() => {});
+                          }}
+                        >
+                          {isHandling ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                          )}
+                          标记已处理
+                        </Button>
+                        {(report.targetType === 'post' ||
+                          report.targetType === 'comment') &&
+                          report.targetExists && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="destructive"
+                              disabled={isHandling}
+                              data-testid={`report-delete-resolve-btn-${report.id}`}
+                              onClick={() => {
+                                setDeleteReportError(null);
+                                setDeleteReportTarget(report);
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              {report.targetType === 'post'
+                                ? '删帖并结案'
+                                : '删评并结案'}
+                            </Button>
+                          )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
         {/* Feedback Tickets Management */}
         <section
           data-testid="admin-feedback-tickets-section"
@@ -1298,6 +1717,28 @@ export function AdminPage() {
           </div>
         )}
       </ConfirmDialog>
+      <ConfirmDialog
+        open={Boolean(deleteReportTarget)}
+        onOpenChange={(open) => {
+          if (!handlingReportId && !open) {
+            setDeleteReportTarget(null);
+            setDeleteReportError(null);
+          }
+        }}
+        title={
+          deleteReportTarget?.targetType === 'post'
+            ? '确认删除被举报动态并结案？'
+            : '确认删除被举报评论并结案？'
+        }
+        description="删除后该内容将从社区永久移除（举报快照记录仍会保留用于审计），并将本条举报标记为已处理。"
+        confirmLabel="确认删除并结案"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={Boolean(handlingReportId)}
+        error={deleteReportError}
+        onConfirm={handleConfirmDeleteReportTarget}
+        testId="admin-delete-report-target-confirm-dialog"
+      />
     </div>
   );
 }

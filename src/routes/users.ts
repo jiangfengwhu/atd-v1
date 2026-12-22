@@ -5,11 +5,13 @@ import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
 } from '../lib/notifications';
+import { isOfficialUserId } from '../lib/official';
 import {
   buildPostSelectQuery,
   hydratePosts,
   type PostRow,
 } from '../lib/posts-query';
+import { hasBlockBetween } from '../lib/safety';
 import { escapeSqlLike, makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -405,6 +407,104 @@ userRoutes.get('/mention-candidates', async (c) => {
   });
 });
 
+userRoutes.get('/me/blocks', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const rows = await c.env.DB.prepare(
+    `SELECT u.id, u.nickname, u.avatar_seed,
+            COALESCE(up.avatar_url, '') AS avatar_url,
+            COALESCE(up.bio, '') AS bio,
+            ub.created_at AS blocked_at
+     FROM user_blocks ub
+     JOIN users u ON u.id = ub.blocked_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE ub.blocker_id = ?
+     ORDER BY ub.created_at DESC
+     LIMIT 200`,
+  )
+    .bind(sessionUser.id)
+    .all<{
+      id: string;
+      nickname: string;
+      avatar_seed: string;
+      avatar_url: string;
+      bio: string;
+      blocked_at: string;
+    }>();
+
+  return c.json({
+    users: (rows.results ?? []).map((r) => ({
+      id: r.id,
+      nickname: r.nickname,
+      avatarSeed: r.avatar_seed,
+      avatarUrl: r.avatar_url ?? '',
+      bio: r.bio ?? '',
+      blockedAt: r.blocked_at,
+    })),
+  });
+});
+
+userRoutes.get('/me/mutes', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const nowIso = new Date().toISOString();
+  const rows = await c.env.DB.prepare(
+    `SELECT u.id, u.nickname, u.avatar_seed,
+            COALESCE(up.avatar_url, '') AS avatar_url,
+            COALESCE(up.bio, '') AS bio,
+            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+            COALESCE(oa.badge_label, '') AS official_badge,
+            um.mute_notifications,
+            um.expires_at,
+            um.created_at AS muted_at
+     FROM user_mutes um
+     JOIN users u ON u.id = um.muted_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     WHERE um.muter_id = ?
+       AND (um.expires_at IS NULL OR um.expires_at > ?)
+     ORDER BY um.created_at DESC
+     LIMIT 200`,
+  )
+    .bind(sessionUser.id, nowIso)
+    .all<{
+      id: string;
+      nickname: string;
+      avatar_seed: string;
+      avatar_url: string;
+      bio: string;
+      is_official: number;
+      official_badge: string;
+      mute_notifications: number;
+      expires_at: string | null;
+      muted_at: string;
+    }>();
+
+  return c.json({
+    users: (rows.results ?? []).map((r) => {
+      const isOfficial = Boolean(r.is_official);
+      return {
+        id: r.id,
+        nickname: r.nickname,
+        avatarSeed: r.avatar_seed,
+        avatarUrl: r.avatar_url ?? '',
+        bio: r.bio ?? '',
+        isOfficial,
+        ...(isOfficial ? { officialBadge: r.official_badge || '官方' } : {}),
+        muteNotifications: Boolean(r.mute_notifications),
+        expiresAt: r.expires_at ?? null,
+        mutedAt: r.muted_at,
+      };
+    }),
+  });
+});
+
 userRoutes.get('/:id', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
@@ -464,12 +564,38 @@ userRoutes.get('/:id', async (c) => {
   }
 
   let followRelIdx = -1;
+  let blockedByMeIdx = -1;
+  let hasBlockedMeIdx = -1;
+  let mutedByMeIdx = -1;
   if (checkFollowRel) {
+    const nowIso = new Date().toISOString();
     followRelIdx = statements.length;
     statements.push(
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
       ).bind(sessionUser!.id, targetId),
+    );
+    blockedByMeIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+      ).bind(sessionUser!.id, targetId),
+    );
+    hasBlockedMeIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+      ).bind(targetId, sessionUser!.id),
+    );
+    mutedByMeIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        `SELECT mute_notifications, expires_at
+         FROM user_mutes
+         WHERE muter_id = ? AND muted_id = ?
+           AND (expires_at IS NULL OR expires_at > ?)
+         LIMIT 1`,
+      ).bind(sessionUser!.id, targetId, nowIso),
     );
   }
 
@@ -505,6 +631,24 @@ userRoutes.get('/:id', async (c) => {
     followRelIdx >= 0
       ? (batchResults[followRelIdx]?.results?.[0] as { ok: number } | undefined)
       : undefined;
+  const blockedByMeRel =
+    blockedByMeIdx >= 0
+      ? (batchResults[blockedByMeIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined)
+      : undefined;
+  const hasBlockedMeRel =
+    hasBlockedMeIdx >= 0
+      ? (batchResults[hasBlockedMeIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined)
+      : undefined;
+  const mutedByMeRel =
+    mutedByMeIdx >= 0
+      ? (batchResults[mutedByMeIdx]?.results?.[0] as
+          | { mute_notifications: number; expires_at: string | null }
+          | undefined)
+      : undefined;
 
   const isOfficial = Boolean(row.is_official);
   const userPayload: Record<string, unknown> = {
@@ -528,6 +672,15 @@ userRoutes.get('/:id', async (c) => {
     commentsCount: Number(commentsRow?.cnt ?? 0),
     repliesCount: Number(repliesRow?.cnt ?? 0),
     isFollowing: Boolean(followRel?.ok),
+    isBlockedByMe: Boolean(blockedByMeRel?.ok),
+    hasBlockedMe: Boolean(hasBlockedMeRel?.ok),
+    isMutedByMe: Boolean(mutedByMeRel),
+    ...(mutedByMeRel
+      ? {
+          muteNotifications: Boolean(mutedByMeRel.mute_notifications),
+          muteExpiresAt: mutedByMeRel.expires_at ?? null,
+        }
+      : {}),
     isSelf,
   };
 
@@ -548,6 +701,10 @@ userRoutes.post('/:id/follow', async (c) => {
   const targetId = c.req.param('id');
   if (targetId === sessionUser.id) {
     return c.json({ error: '不能关注自己' }, 400);
+  }
+
+  if (await hasBlockBetween(c.env.DB, sessionUser.id, targetId)) {
+    return c.json({ error: '由于隐私或安全限制，暂时无法关注该用户' }, 403);
   }
 
   const [targetUserRes, delRes] = await c.env.DB.batch([
@@ -635,6 +792,200 @@ userRoutes.post('/:id/follow', async (c) => {
     following,
     followersCount: Number(followersRow?.cnt ?? 0),
     followingCount: Number(myFollowingRow?.cnt ?? 0),
+  });
+});
+
+userRoutes.post('/:id/block', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再拉黑用户' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (targetId === sessionUser.id) {
+    return c.json({ error: '不能拉黑自己' }, 400);
+  }
+
+  const targetUser = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
+    .bind(targetId)
+    .first<{ id: string }>();
+  if (!targetUser) {
+    return c.json({ error: '目标用户不存在' }, 404);
+  }
+
+  if (await isOfficialUserId(c.env.DB, targetId)) {
+    return c.json(
+      { error: '官方服务账号不支持拉黑，如需减少动态展示请使用屏蔽功能' },
+      403,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+
+  // Atomically insert block, decrement followers_count for any existing mutual/one-way follows, and remove both follow directions
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      'INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+    ).bind(sessionUser.id, targetId, nowIso),
+    c.env.DB.prepare(
+      `UPDATE users
+       SET followers_count = MAX(
+         0,
+         followers_count - (
+           SELECT COUNT(*) FROM user_follows WHERE follower_id = ? AND following_id = ?
+         )
+       )
+       WHERE id = ?`,
+    ).bind(sessionUser.id, targetId, targetId),
+    c.env.DB.prepare(
+      `UPDATE users
+       SET followers_count = MAX(
+         0,
+         followers_count - (
+           SELECT COUNT(*) FROM user_follows WHERE follower_id = ? AND following_id = ?
+         )
+       )
+       WHERE id = ?`,
+    ).bind(targetId, sessionUser.id, sessionUser.id),
+    c.env.DB.prepare(
+      `DELETE FROM user_follows
+       WHERE (follower_id = ? AND following_id = ?)
+          OR (follower_id = ? AND following_id = ?)`,
+    ).bind(sessionUser.id, targetId, targetId, sessionUser.id),
+  ]);
+
+  const [targetFollowersRow, targetFollowingRow] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    ).bind(targetId),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+    ).bind(targetId),
+  ]);
+
+  return c.json({
+    ok: true,
+    blocked: true,
+    isFollowing: false,
+    followersCount: Number(
+      (targetFollowersRow.results?.[0] as { cnt: number } | undefined)?.cnt ??
+        0,
+    ),
+    followingCount: Number(
+      (targetFollowingRow.results?.[0] as { cnt: number } | undefined)?.cnt ??
+        0,
+    ),
+  });
+});
+
+userRoutes.delete('/:id/block', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (targetId === sessionUser.id) {
+    return c.json({ error: '无效的操作目标' }, 400);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?',
+  )
+    .bind(sessionUser.id, targetId)
+    .run();
+
+  return c.json({
+    ok: true,
+    blocked: false,
+  });
+});
+
+userRoutes.post('/:id/mute', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再屏蔽用户' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (targetId === sessionUser.id) {
+    return c.json({ error: '不能屏蔽自己' }, 400);
+  }
+
+  const targetUser = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
+    .bind(targetId)
+    .first<{ id: string }>();
+  if (!targetUser) {
+    return c.json({ error: '目标用户不存在' }, 404);
+  }
+
+  const body = await c.req
+    .json<{ muteNotifications?: unknown; durationHours?: unknown }>()
+    .catch(() => null);
+  const muteNotifications =
+    typeof body?.muteNotifications === 'boolean'
+      ? body.muteNotifications
+      : true;
+
+  let expiresAt: string | null = null;
+  if (body?.durationHours !== undefined && body?.durationHours !== null) {
+    const hours = Number(body.durationHours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 8760) {
+      return c.json({ error: '屏蔽有效期需为 1 到 8760 小时之间的数值' }, 400);
+    }
+    expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(muter_id, muted_id) DO UPDATE SET
+       mute_notifications = excluded.mute_notifications,
+       expires_at = excluded.expires_at,
+       created_at = excluded.created_at`,
+  )
+    .bind(
+      sessionUser.id,
+      targetId,
+      muteNotifications ? 1 : 0,
+      expiresAt,
+      nowIso,
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    muted: true,
+    muteNotifications,
+    expiresAt,
+  });
+});
+
+userRoutes.delete('/:id/mute', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (targetId === sessionUser.id) {
+    return c.json({ error: '无效的操作目标' }, 400);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM user_mutes WHERE muter_id = ? AND muted_id = ?',
+  )
+    .bind(sessionUser.id, targetId)
+    .run();
+
+  return c.json({
+    ok: true,
+    muted: false,
   });
 });
 
