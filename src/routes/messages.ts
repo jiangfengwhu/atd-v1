@@ -108,6 +108,100 @@ function serializeSharedPost(row: DmThreadRow): SharedPostSummary | null {
   };
 }
 
+export const SHARE_RECIPIENTS_QUERIES = {
+  defaultCandidates: `WITH dm_peers AS (
+    SELECT peer_id, MAX(created_at) AS last_dm_at
+    FROM (
+      SELECT receiver_id AS peer_id, created_at
+      FROM direct_messages
+      WHERE sender_id = ?
+      UNION ALL
+      SELECT sender_id AS peer_id, created_at
+      FROM direct_messages
+      WHERE receiver_id = ?
+    )
+    GROUP BY peer_id
+  ),
+  candidates AS (
+    SELECT peer_id AS user_id FROM dm_peers
+    UNION
+    SELECT following_id AS user_id FROM user_follows WHERE follower_id = ?
+    UNION
+    SELECT follower_id AS user_id FROM user_follows WHERE following_id = ?
+    UNION
+    SELECT id AS user_id FROM (
+      SELECT id FROM users ORDER BY created_at DESC, id LIMIT ?
+    )
+  )
+  SELECT
+    u.id,
+    u.nickname,
+    u.avatar_seed,
+    COALESCE(up.avatar_url, '') AS avatar_url,
+    COALESCE(up.bio, '') AS bio,
+    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+    COALESCE(oa.badge_label, '') AS official_badge,
+    CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+    CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
+    dp.last_dm_at AS last_dm_at
+  FROM candidates c
+  INNER JOIN users u ON u.id = c.user_id
+  LEFT JOIN dm_peers dp ON dp.peer_id = u.id
+  LEFT JOIN user_profiles up ON up.user_id = u.id
+  LEFT JOIN official_accounts oa ON oa.user_id = u.id
+  LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
+  LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
+  WHERE u.id != ?
+  ORDER BY
+    CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
+    CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
+    is_following DESC,
+    is_follower DESC,
+    dp.last_dm_at DESC,
+    u.created_at DESC
+  LIMIT ?`,
+  searchByNickname: `WITH dm_peers AS (
+    SELECT peer_id, MAX(created_at) AS last_dm_at
+    FROM (
+      SELECT receiver_id AS peer_id, created_at
+      FROM direct_messages
+      WHERE sender_id = ?
+      UNION ALL
+      SELECT sender_id AS peer_id, created_at
+      FROM direct_messages
+      WHERE receiver_id = ?
+    )
+    GROUP BY peer_id
+  )
+  SELECT
+    u.id,
+    u.nickname,
+    u.avatar_seed,
+    COALESCE(up.avatar_url, '') AS avatar_url,
+    COALESCE(up.bio, '') AS bio,
+    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+    COALESCE(oa.badge_label, '') AS official_badge,
+    CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+    CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
+    dp.last_dm_at AS last_dm_at
+  FROM users u
+  LEFT JOIN dm_peers dp ON dp.peer_id = u.id
+  LEFT JOIN user_profiles up ON up.user_id = u.id
+  LEFT JOIN official_accounts oa ON oa.user_id = u.id
+  LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
+  LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
+  WHERE u.id != ? AND u.nickname LIKE ? ESCAPE '\\'
+  ORDER BY
+    CASE WHEN LOWER(u.nickname) LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END ASC,
+    CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
+    CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
+    is_following DESC,
+    is_follower DESC,
+    dp.last_dm_at DESC,
+    u.created_at DESC
+  LIMIT ?`,
+} as const;
+
 export const messageRoutes = new Hono<AppEnv>();
 
 messageRoutes.get('/share-recipients', async (c) => {
@@ -124,64 +218,32 @@ messageRoutes.get('/share-recipients', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 30 的整数' }, 400);
   }
 
-  const whereParts = ['u.id != ?'];
-  const whereBindings: (string | number)[] = [user.id];
-
-  if (q) {
-    const likePattern = `%${escapeSqlLike(q)}%`;
-    whereParts.push("u.nickname LIKE ? ESCAPE '\\'");
-    whereBindings.push(likePattern);
-  }
-
-  const prefixPattern = q ? `${escapeSqlLike(q.toLowerCase())}%` : '';
-  const orderPrefixExpr = q
-    ? "CASE WHEN LOWER(u.nickname) LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END ASC,"
-    : '';
-  const orderBindings = q ? [prefixPattern] : [];
-
-  const rows = await c.env.DB.prepare(
-    `SELECT
-       u.id,
-       u.nickname,
-       u.avatar_seed,
-       COALESCE(up.avatar_url, '') AS avatar_url,
-       COALESCE(up.bio, '') AS bio,
-       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-       COALESCE(oa.badge_label, '') AS official_badge,
-       CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
-       CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
-       (
-         SELECT MAX(dm.created_at)
-         FROM direct_messages dm
-         WHERE (dm.sender_id = ? AND dm.receiver_id = u.id)
-            OR (dm.sender_id = u.id AND dm.receiver_id = ?)
-       ) AS last_dm_at
-     FROM users u
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
-     LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
-     WHERE ${whereParts.join(' AND ')}
-     ORDER BY
-       ${orderPrefixExpr}
-       CASE WHEN last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
-       CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
-       is_following DESC,
-       is_follower DESC,
-       last_dm_at DESC,
-       u.created_at DESC
-     LIMIT ?`,
-  )
-    .bind(
-      user.id,
-      user.id,
-      user.id,
-      user.id,
-      ...whereBindings,
-      ...orderBindings,
-      limit,
-    )
-    .all<ShareRecipientRow>();
+  const rows = q
+    ? await c.env.DB.prepare(SHARE_RECIPIENTS_QUERIES.searchByNickname)
+        .bind(
+          user.id,
+          user.id,
+          user.id,
+          user.id,
+          user.id,
+          `%${escapeSqlLike(q)}%`,
+          `${escapeSqlLike(q.toLowerCase())}%`,
+          limit,
+        )
+        .all<ShareRecipientRow>()
+    : await c.env.DB.prepare(SHARE_RECIPIENTS_QUERIES.defaultCandidates)
+        .bind(
+          user.id,
+          user.id,
+          user.id,
+          user.id,
+          limit + 1,
+          user.id,
+          user.id,
+          user.id,
+          limit,
+        )
+        .all<ShareRecipientRow>();
 
   return c.json({
     recipients: (rows.results ?? []).map((r) => {
