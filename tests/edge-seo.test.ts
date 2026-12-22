@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type {
+  Response as CfResponse,
   D1Database,
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
 import {
+  appendVaryHeader,
+  applySeoRewriter,
   buildHeadTagsHtml,
   buildHomeSeoDocument,
   buildHomeSeoUrl,
@@ -14,9 +17,11 @@ import {
   escapeHtml,
   extractPostHeadline,
   HOME_SEO_PAGE_SIZE,
+  isCrawlerUserAgent,
   parseHomeSeoQuery,
   renderTagsHtml,
   resolvePublicImageUrl,
+  type SeoDocument,
   serializeJsonLd,
 } from '../src/lib/edge-seo';
 
@@ -747,5 +752,279 @@ describe('edge-seo helpers', () => {
     assert.equal(zeroPostDoc.status, 404);
     assert.equal(zeroPostDoc.robots, 'noindex, nofollow');
     assert.equal(zeroPostDoc.cacheControl, 'no-store');
+  });
+
+  it('identifies search engine and social sharing crawlers case-insensitively without false positives on browsers', () => {
+    const crawlerUAs = [
+      'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      'googlebot/2.1',
+      'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
+      'Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)',
+      'BAIDUSPIDER',
+      'Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots)',
+      'DuckDuckBot/1.0; (+http://duckduckgo.com/duckduckbot.html)',
+      'Mozilla/5.0 (Linux; Android 5.0) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 (compatible; Bytespider; spider-feedback@bytedance.com)',
+      'Sogou web spider/4.0(+http://www.sogou.com/docs/help/webmasters.htm#07)',
+      'Twitterbot/1.0',
+      'twitterbot/1.0',
+      'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+      'LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)',
+      'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)',
+      'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
+      'TelegramBot (like TwitterBot)',
+      'WhatsApp/2.23.20.0',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.1 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)',
+    ];
+
+    for (const ua of crawlerUAs) {
+      assert.equal(
+        isCrawlerUserAgent(ua),
+        true,
+        `Expected crawler UA to match: ${ua}`,
+      );
+    }
+
+    const browserUAs: Array<string | null | undefined> = [
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+      'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x18003237) NetType/WIFI Language/zh_CN',
+      '',
+      null,
+      undefined,
+    ];
+
+    for (const ua of browserUAs) {
+      assert.equal(
+        isCrawlerUserAgent(ua),
+        false,
+        `Expected non-crawler UA not to match: ${String(ua)}`,
+      );
+    }
+  });
+
+  it('merges Vary: User-Agent cleanly without duplicates and respects wildcard', () => {
+    const emptyHeaders = new Headers();
+    appendVaryHeader(emptyHeaders, 'User-Agent');
+    assert.equal(emptyHeaders.get('Vary'), 'User-Agent');
+
+    const existingHeaders = new Headers({ Vary: 'Accept-Encoding' });
+    appendVaryHeader(existingHeaders, 'User-Agent');
+    assert.equal(existingHeaders.get('Vary'), 'Accept-Encoding, User-Agent');
+
+    const duplicateHeaders = new Headers({
+      Vary: 'Accept-Encoding, user-agent',
+    });
+    appendVaryHeader(duplicateHeaders, 'User-Agent');
+    assert.equal(duplicateHeaders.get('Vary'), 'Accept-Encoding, user-agent');
+
+    const wildcardHeaders = new Headers({ Vary: '*' });
+    appendVaryHeader(wildcardHeaders, 'User-Agent');
+    assert.equal(wildcardHeaders.get('Vary'), '*');
+  });
+
+  it('applySeoRewriter injects #root fallbackHtml only for crawlers while preserving head SEO, status, and Vary: User-Agent', async () => {
+    type Handler = {
+      element(el: {
+        setInnerContent(content: string, opts?: { html?: boolean }): void;
+        append(content: string, opts?: { html?: boolean }): void;
+      }): void;
+    };
+
+    class MockHTMLRewriter {
+      private handlers: Array<{ selector: string; handler: Handler }> = [];
+
+      on(selector: string, handler: Handler) {
+        this.handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        const handlers = this.handlers;
+        const transformedStream = response.text().then((rawHtml) => {
+          let html = rawHtml;
+          for (const { selector, handler } of handlers) {
+            if (selector === 'title') {
+              handler.element({
+                setInnerContent(content: string) {
+                  html = html.replace(
+                    /<title>[\s\S]*?<\/title>/,
+                    `<title>${escapeHtml(content)}</title>`,
+                  );
+                },
+                append() {},
+              });
+            } else if (selector === 'head') {
+              handler.element({
+                setInnerContent() {},
+                append(content: string) {
+                  html = html.replace('</head>', `${content}</head>`);
+                },
+              });
+            } else if (selector === '#root') {
+              handler.element({
+                setInnerContent(content: string) {
+                  html = html.replace(
+                    '<div id="root"></div>',
+                    `<div id="root">${content}</div>`,
+                  );
+                },
+                append() {},
+              });
+            }
+          }
+          return html;
+        });
+
+        const stream = new ReadableStream({
+          async start(controller) {
+            const text = await transformedStream;
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+    }
+
+    const globalObj = globalThis as unknown as {
+      HTMLRewriter?: unknown;
+    };
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    globalObj.HTMLRewriter = MockHTMLRewriter;
+
+    try {
+      const baseHtml =
+        '<!doctype html><html><head><title>dev社区</title></head><body><div id="root"></div></body></html>';
+
+      const doc: SeoDocument = {
+        status: 200,
+        title: '测试帖子 - 作者 | dev社区',
+        description: '测试描述',
+        canonicalUrl: 'https://dev.example.com/posts/p1',
+        ogType: 'article',
+        ogSiteName: 'dev社区',
+        twitterCard: 'summary',
+        jsonLd: {
+          '@context': 'https://schema.org',
+          '@type': 'DiscussionForumPosting',
+          headline: '测试帖子',
+        },
+        fallbackHtml: '<main data-edge-seo="post"><h1>测试帖子</h1></main>',
+        cacheControl: 'public, max-age=60',
+      };
+
+      // 1. Normal browser request: full <head> SEO & JSON-LD, empty #root, Vary: User-Agent
+      const browserBase = new Response(baseHtml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          Vary: 'Accept-Encoding',
+        },
+      }) as unknown as CfResponse;
+      const browserRes = applySeoRewriter(browserBase, doc, 'GET', {
+        injectFallbackHtml: false,
+      });
+      assert.equal(browserRes.status, 200);
+      assert.equal(
+        browserRes.headers.get('Vary'),
+        'Accept-Encoding, User-Agent',
+      );
+      const browserHtml = await browserRes.text();
+      assert.equal(
+        browserHtml.includes('<title>测试帖子 - 作者 | dev社区</title>'),
+        true,
+      );
+      assert.equal(
+        browserHtml.includes(
+          '<link rel="canonical" href="https://dev.example.com/posts/p1" />',
+        ),
+        true,
+      );
+      assert.equal(browserHtml.includes('application/ld+json'), true);
+      assert.equal(browserHtml.includes('<div id="root"></div>'), true);
+      assert.equal(browserHtml.includes('data-edge-seo="post"'), false);
+
+      // 2. Crawler request: full <head> SEO & JSON-LD AND #root fallbackHtml injected
+      const crawlerBase = new Response(baseHtml, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }) as unknown as CfResponse;
+      const crawlerRes = applySeoRewriter(crawlerBase, doc, 'GET', {
+        injectFallbackHtml: true,
+      });
+      assert.equal(crawlerRes.status, 200);
+      assert.equal(crawlerRes.headers.get('Vary'), 'User-Agent');
+      const crawlerHtml = await crawlerRes.text();
+      assert.equal(
+        crawlerHtml.includes('<title>测试帖子 - 作者 | dev社区</title>'),
+        true,
+      );
+      assert.equal(crawlerHtml.includes('application/ld+json'), true);
+      assert.equal(
+        crawlerHtml.includes(
+          '<div id="root"><main data-edge-seo="post"><h1>测试帖子</h1></main></div>',
+        ),
+        true,
+      );
+
+      // 3. 404 status and HEAD request keep X-Robots-Tag and Vary: User-Agent
+      const notFoundDoc: SeoDocument = {
+        status: 404,
+        title: '帖子不存在 - dev社区',
+        description: '您访问的帖子不存在或已被删除。',
+        robots: 'noindex, nofollow',
+        ogSiteName: 'dev社区',
+        fallbackHtml:
+          '<main data-edge-seo="not-found"><h1>帖子不存在</h1></main>',
+        cacheControl: 'no-store',
+      };
+      const notFoundBase = new Response(baseHtml, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }) as unknown as CfResponse;
+      const notFoundBrowserRes = applySeoRewriter(
+        notFoundBase,
+        notFoundDoc,
+        'GET',
+        { injectFallbackHtml: false },
+      );
+      assert.equal(notFoundBrowserRes.status, 404);
+      assert.equal(
+        notFoundBrowserRes.headers.get('X-Robots-Tag'),
+        'noindex, nofollow',
+      );
+      assert.equal(notFoundBrowserRes.headers.get('Vary'), 'User-Agent');
+      const notFoundBrowserHtml = await notFoundBrowserRes.text();
+      assert.equal(notFoundBrowserHtml.includes('<div id="root"></div>'), true);
+      assert.equal(
+        notFoundBrowserHtml.includes('data-edge-seo="not-found"'),
+        false,
+      );
+
+      const headBase = new Response(baseHtml, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      }) as unknown as CfResponse;
+      const headRes = applySeoRewriter(headBase, notFoundDoc, 'HEAD', {
+        injectFallbackHtml: false,
+      });
+      assert.equal(headRes.status, 404);
+      assert.equal(headRes.headers.get('Vary'), 'User-Agent');
+      assert.equal(headRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+      assert.equal(await headRes.text(), '');
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+    }
   });
 });
