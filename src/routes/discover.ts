@@ -161,7 +161,7 @@ discoverRoutes.get('/recommended-users', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 10 的整数' }, 400);
   }
 
-  const sessionUser = await getSessionUser(c.env.DB, c.req.header('cookie'));
+  const sessionUser = await getSessionUser(c);
   const viewerId = sessionUser?.id ?? '';
 
   const rows = viewerId

@@ -1,13 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { ensureAdminConfig } from '../lib/admin-config';
-import {
-  ADMIN_SESSION_COOKIE,
-  buildSessionCookie,
-  clearSessionCookie,
-  getCookieValue,
-  isHttpsRequest,
-} from '../lib/cookies';
+import { ADMIN_SESSION_COOKIE, isHttpsRequest } from '../lib/cookies';
 import {
   hashPasswordPBKDF2,
   randomTokenHex,
@@ -15,26 +9,16 @@ import {
   verifyPasswordPBKDF2,
 } from '../lib/crypto';
 import {
-  getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
+  replyAndTransitionFeedbackTicket,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import {
-  createOrUpdateNotification,
   getUnreadNotificationRecipientsForPost,
   pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
-import {
-  OFFICIAL_FEEDBACK_BADGE,
-  OFFICIAL_FEEDBACK_HANDLE,
-  OFFICIAL_FEEDBACK_NICKNAME,
-  OFFICIAL_FEEDBACK_USER_ID,
-} from '../lib/official';
-import {
-  buildDeletePostTagsStatements,
-  buildTopicHeatDeltaStatement,
-  TOPIC_HEAT_WEIGHTS,
-} from '../lib/post-tags';
+import { getOfficialFeedbackAuthor } from '../lib/official';
+import { buildDeletePostTagsStatements } from '../lib/post-tags';
 import {
   getTrendsAdminStatus,
   isValidTrendFilterMode,
@@ -56,17 +40,15 @@ const MAX_FAILED_LOGIN_ATTEMPTS = 8;
 const LOCK_DURATION_MS = 5 * 60 * 1000;
 
 export async function isValidAdminSession(
-  db: D1Database,
-  cookieHeader: string | undefined,
+  c: Context<AppEnv>,
 ): Promise<boolean> {
-  const token = getCookieValue(cookieHeader, ADMIN_SESSION_COOKIE);
+  const token = getCookie(c, ADMIN_SESSION_COOKIE);
   if (!token) return false;
   const tokenHash = await sha256Hex(token);
   const now = new Date().toISOString();
-  const row = await db
-    .prepare(
-      'SELECT id FROM admin_sessions WHERE token_hash = ? AND expires_at > ? LIMIT 1',
-    )
+  const row = await c.env.DB.prepare(
+    'SELECT id FROM admin_sessions WHERE token_hash = ? AND expires_at > ? LIMIT 1',
+  )
     .bind(tokenHash, now)
     .first<{ id: string }>();
   return Boolean(row);
@@ -124,15 +106,13 @@ adminRoutes.post('/login', async (c) => {
     .run();
 
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
-  c.header(
-    'Set-Cookie',
-    buildSessionCookie(
-      ADMIN_SESSION_COOKIE,
-      rawToken,
-      ADMIN_SESSION_TTL_SECONDS,
-      secure,
-    ),
-  );
+  setCookie(c, ADMIN_SESSION_COOKIE, rawToken, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    maxAge: ADMIN_SESSION_TTL_SECONDS,
+    secure,
+  });
 
   return c.json({
     ok: true,
@@ -141,7 +121,7 @@ adminRoutes.post('/login', async (c) => {
 });
 
 adminRoutes.get('/me', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ authenticated: false });
   }
@@ -153,7 +133,7 @@ adminRoutes.get('/me', async (c) => {
 });
 
 adminRoutes.post('/logout', async (c) => {
-  const token = getCookieValue(c.req.header('cookie'), ADMIN_SESSION_COOKIE);
+  const token = getCookie(c, ADMIN_SESSION_COOKIE);
   if (token) {
     const tokenHash = await sha256Hex(token);
     await c.env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash = ?')
@@ -161,12 +141,17 @@ adminRoutes.post('/logout', async (c) => {
       .run();
   }
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
-  c.header('Set-Cookie', clearSessionCookie(ADMIN_SESSION_COOKIE, secure));
+  deleteCookie(c, ADMIN_SESSION_COOKIE, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    secure,
+  });
   return c.json({ ok: true });
 });
 
 adminRoutes.post('/password', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -221,21 +206,19 @@ adminRoutes.post('/password', async (c) => {
     .run();
 
   const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
-  c.header(
-    'Set-Cookie',
-    buildSessionCookie(
-      ADMIN_SESSION_COOKIE,
-      rawToken,
-      ADMIN_SESSION_TTL_SECONDS,
-      secure,
-    ),
-  );
+  setCookie(c, ADMIN_SESSION_COOKIE, rawToken, {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax',
+    maxAge: ADMIN_SESSION_TTL_SECONDS,
+    secure,
+  });
 
   return c.json({ ok: true });
 });
 
 adminRoutes.get('/settings', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -269,7 +252,7 @@ adminRoutes.get('/settings', async (c) => {
 });
 
 adminRoutes.put('/settings', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -344,7 +327,7 @@ adminRoutes.put('/settings', async (c) => {
 });
 
 adminRoutes.get('/posts', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -387,7 +370,7 @@ adminRoutes.get('/posts', async (c) => {
 });
 
 adminRoutes.delete('/posts/:id', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -457,7 +440,7 @@ adminRoutes.delete('/posts/:id', async (c) => {
 });
 
 adminRoutes.get('/feedback-tickets', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -523,7 +506,7 @@ adminRoutes.get('/feedback-tickets', async (c) => {
 });
 
 adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -566,96 +549,27 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
     return c.json({ error: '反馈工单或关联帖子不存在' }, 404);
   }
 
-  const nextStatus = body.status;
-  const fromStatus = isValidFeedbackTicketStatus(ticket.status)
-    ? ticket.status
-    : 'pending';
-  const commentId = crypto.randomUUID();
-  const eventId = crypto.randomUUID();
-  const nowIso = new Date().toISOString();
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(
-      commentId,
-      ticket.post_id,
-      OFFICIAL_FEEDBACK_USER_ID,
-      content,
-      nowIso,
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'admin', ?)`,
-    ).bind(
-      eventId,
-      commentId,
-      ticket.id,
-      ticket.post_id,
-      fromStatus,
-      nextStatus,
-      nowIso,
-    ),
-    c.env.DB.prepare(
-      `UPDATE feedback_tickets
-       SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
-       WHERE id = ?`,
-    ).bind(nextStatus, content, commentId, nowIso, ticket.id),
-    c.env.DB.prepare(
-      'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
-    ).bind(ticket.post_id),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      ticket.post_id,
-      TOPIC_HEAT_WEIGHTS.comment,
-      nowIso,
-    ),
-  ]);
-
-  const statusLabel = getFeedbackTicketStatusLabel(nextStatus);
-  await createOrUpdateNotification(c.env, {
-    recipientId: ticket.author_id,
-    actorId: OFFICIAL_FEEDBACK_USER_ID,
-    type: 'comment',
-    postId: ticket.post_id,
-    commentId,
-    contentPreview: `[工单${statusLabel}] ${content}`,
+  const transition = await replyAndTransitionFeedbackTicket(c.env, {
+    ticket,
+    postAuthorId: ticket.author_id,
+    content,
+    toStatus: body.status,
+    actorType: 'admin',
+    author: getOfficialFeedbackAuthor(),
   });
 
   return c.json(
     {
       ok: true,
-      ticket: serializeFeedbackTicket({
-        id: ticket.id,
-        post_id: ticket.post_id,
-        feedback_queue_id: ticket.feedback_queue_id,
-        status: nextStatus,
-        status_note: content,
-        updated_by_admin: 1,
-        created_at: ticket.created_at,
-        updated_at: nowIso,
-      }),
+      ticket: transition.ticket,
       comment: {
-        id: commentId,
+        id: transition.commentId,
         postId: ticket.post_id,
         content,
-        author: {
-          id: OFFICIAL_FEEDBACK_USER_ID,
-          nickname: OFFICIAL_FEEDBACK_NICKNAME,
-          avatarSeed: OFFICIAL_FEEDBACK_HANDLE,
-          avatarUrl: '',
-          isOfficial: true,
-          officialBadge: OFFICIAL_FEEDBACK_BADGE,
-        },
-        ticketEvent: {
-          ticketId: ticket.id,
-          fromStatus,
-          toStatus: nextStatus,
-          fromStatusLabel: getFeedbackTicketStatusLabel(fromStatus),
-          toStatusLabel: statusLabel,
-        },
+        author: transition.author,
+        ticketEvent: transition.ticketEvent,
         replies: [],
-        createdAt: nowIso,
+        createdAt: transition.nowIso,
       },
     },
     201,
@@ -663,7 +577,7 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
 });
 
 adminRoutes.get('/trends/status', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -673,7 +587,7 @@ adminRoutes.get('/trends/status', async (c) => {
 });
 
 adminRoutes.put('/trends/config', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
@@ -749,7 +663,7 @@ adminRoutes.put('/trends/config', async (c) => {
 });
 
 adminRoutes.post('/trends/sync', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
+  const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }

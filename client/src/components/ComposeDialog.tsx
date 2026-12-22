@@ -1,4 +1,3 @@
-import * as React from 'react';
 import { PostComposer } from '@/components/PostComposer';
 import {
   Dialog,

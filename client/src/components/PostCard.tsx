@@ -6,8 +6,9 @@ import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
-import type { PostItem, ShareChannel } from '@/lib/api';
+import type { PostItem, PostMentionItem, ShareChannel } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import { getPerfHook } from '@/lib/perfHook';
 import {
   buildPostHref,
   buildTopicHref,
@@ -34,7 +35,7 @@ interface PostCardProps {
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
 }
 
-export function PostCard({
+export const PostCard = React.memo(function PostCard({
   post,
   onOpen,
   onToggleLike,
@@ -45,7 +46,15 @@ export function PostCard({
   onOpenAuthor,
   onSelectTag,
 }: PostCardProps) {
+  getPerfHook()?.onPostCardRender?.(post.id);
   const [imgError, setImgError] = React.useState(false);
+
+  const handleSelectMention = React.useCallback(
+    (mention: PostMentionItem) => {
+      onOpenAuthor?.(mention.userId);
+    },
+    [onOpenAuthor],
+  );
 
   const fallbackTags = React.useMemo(() => {
     if (!post.tags || post.tags.length === 0) return [];
@@ -159,11 +168,7 @@ export function PostCard({
               content={post.content}
               mentions={post.mentions}
               onSelectTag={onSelectTag}
-              onSelectMention={
-                onOpenAuthor
-                  ? (mention) => onOpenAuthor(mention.userId)
-                  : undefined
-              }
+              onSelectMention={onOpenAuthor ? handleSelectMention : undefined}
             />
           </p>
 
@@ -288,4 +293,4 @@ export function PostCard({
       </div>
     </article>
   );
-}
+});

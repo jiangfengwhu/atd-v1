@@ -128,19 +128,17 @@ export function splitEditorTextByMentions(
 }
 
 /**
- * Split plain text into plain segments and resolved clickable @mention segments.
- * Unresolved @tokens and email addresses remain untouched plain text.
+ * Build a case-insensitive mention lookup map once per mentions array so callers
+ * splitting multiple text segments can reuse it without per-segment allocations.
  */
-export function splitContentByMentions(
-  content: string,
+export function buildMentionLookup(
   mentions?: PostMentionItem[],
-): MentionSegment[] {
-  if (!content) return [];
+): ReadonlyMap<string, PostMentionItem> {
+  const lookup = new Map<string, PostMentionItem>();
   if (!mentions || mentions.length === 0) {
-    return [{ type: 'text', value: content }];
+    return lookup;
   }
 
-  const lookup = new Map<string, PostMentionItem>();
   for (const item of mentions) {
     if (item.matchedText) {
       lookup.set(item.matchedText.toLowerCase(), item);
@@ -153,6 +151,30 @@ export function splitContentByMentions(
         lookup.set(alias, item);
       }
     }
+  }
+
+  return lookup;
+}
+
+/**
+ * Split plain text into plain segments and resolved clickable @mention segments.
+ * Accepts either a raw mentions array or a pre-built lookup map from buildMentionLookup.
+ * Unresolved @tokens and email addresses remain untouched plain text.
+ */
+export function splitContentByMentions(
+  content: string,
+  mentions?: PostMentionItem[] | ReadonlyMap<string, PostMentionItem>,
+): MentionSegment[] {
+  if (!content) return [];
+  if (!mentions) {
+    return [{ type: 'text', value: content }];
+  }
+
+  const lookup = Array.isArray(mentions)
+    ? buildMentionLookup(mentions)
+    : mentions;
+  if (lookup.size === 0) {
+    return [{ type: 'text', value: content }];
   }
 
   const segments: MentionSegment[] = [];
