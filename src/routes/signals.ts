@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { constantTimeEqual, sha256Hex } from '../lib/crypto';
 import {
   getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
@@ -22,27 +23,6 @@ export const signalsRoutes = new Hono<AppEnv>();
 
 const APP_VERSION = '1.0.0';
 
-async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-}
-
-function timingSafeEqualStr(a: string, b: string): boolean {
-  const aBytes = new TextEncoder().encode(a);
-  const bBytes = new TextEncoder().encode(b);
-  if (aBytes.length !== bBytes.length || aBytes.length === 0) {
-    return false;
-  }
-  let diff = 0;
-  for (let i = 0; i < aBytes.length; i++) {
-    diff |= aBytes[i] ^ bBytes[i];
-  }
-  return diff === 0;
-}
-
 function isAuthorizedSyncRequest(
   env: Bindings,
   headerToken: string | undefined,
@@ -52,7 +32,7 @@ function isAuthorizedSyncRequest(
     return { ok: false, status: 503 };
   }
   const provided = (headerToken || '').trim();
-  if (!provided || !timingSafeEqualStr(provided, expected)) {
+  if (!provided || !constantTimeEqual(provided, expected)) {
     return { ok: false, status: 401 };
   }
   return { ok: true, status: 401 };
@@ -132,12 +112,11 @@ export async function tryPushToAutoDevStudio(params: {
 }
 
 async function resolveCallerHash(
-  db: Bindings['DB'],
-  cookieHeader: string | undefined,
+  c: Context<AppEnv>,
   clientIp: string | undefined,
 ): Promise<string> {
   try {
-    const user = await getSessionUser(db, cookieHeader);
+    const user = await getSessionUser(c);
     if (user?.id) {
       return (await sha256Hex(`user:${user.id}`)).slice(0, 24);
     }
@@ -175,11 +154,7 @@ signalsRoutes.post('/client-errors', async (c) => {
   const environment = sanitizeText(body.environment, 32) || 'production';
   const clientIp =
     c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for');
-  const userHash = await resolveCallerHash(
-    c.env.DB,
-    c.req.header('cookie'),
-    clientIp,
-  );
+  const userHash = await resolveCallerHash(c, clientIp);
 
   // Per-caller rate limit: max 25 client errors per 5 minutes
   const windowIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();

@@ -15,6 +15,7 @@ interface MobileTopicsBarProps {
   activeTag: string;
   sort: FeedSort;
   onSelectTag: (tag: string) => void;
+  onOpenDiscover: () => void;
 }
 
 export function MobileTopicsBar({
@@ -23,6 +24,7 @@ export function MobileTopicsBar({
   activeTag,
   sort,
   onSelectTag,
+  onOpenDiscover,
 }: MobileTopicsBarProps) {
   const displayTopics = React.useMemo(() => {
     if (!activeTag) return topics;
@@ -32,63 +34,64 @@ export function MobileTopicsBar({
 
   const effectiveSort: FeedSort = sort === 'hot' ? 'hot' : 'latest';
 
-  if (loading && displayTopics.length === 0) {
-    return (
-      <div
-        data-testid="mobile-topics-bar"
-        className="mb-3 flex items-center gap-2 overflow-x-auto pb-1 lg:hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {[1, 2, 3, 4, 5].map((i) => (
-          <div
-            key={i}
-            className="h-7 w-20 shrink-0 animate-pulse rounded-full bg-surface-muted"
-          />
-        ))}
-      </div>
-    );
-  }
-
-  if (displayTopics.length === 0) return null;
-
   return (
     <nav
-      aria-label="移动端热门话题"
+      aria-label="移动端热门话题与发现"
       data-testid="mobile-topics-bar"
-      className="mb-3 lg:hidden"
+      className="mb-3 flex items-center justify-between gap-2 lg:hidden"
     >
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-info-bg px-2.5 py-1 text-[11px] font-bold text-info-fg">
-          <Flame className="h-3 w-3" />
-          <span>热门</span>
-        </span>
-        {displayTopics.map((topic) => {
-          const isSelected = activeTag === topic.tag;
-          const href = isSelected
-            ? buildFeedHref({ sort: effectiveSort })
-            : buildTopicHref(topic.tag, { sort: effectiveSort });
-          return (
-            <a
-              key={topic.tag}
-              href={href}
-              aria-current={isSelected ? 'page' : undefined}
-              onClick={(e) =>
-                handleClientNavigation(e, () =>
-                  onSelectTag(isSelected ? '' : topic.tag),
-                )
-              }
-              className={cn(
-                'inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition',
-                isSelected
-                  ? 'border-accent bg-accent text-accent-foreground shadow-sm'
-                  : 'border-line-subtle bg-surface text-ink-secondary hover:border-accent/50 hover:text-accent-text',
-              )}
-            >
-              <Hash className="h-3 w-3 shrink-0 opacity-75" />
-              <span>{topic.tag}</span>
-            </a>
-          );
-        })}
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        {loading && displayTopics.length === 0 ? (
+          [1, 2, 3].map((i) => (
+            <div
+              key={i}
+              className="h-7 w-20 shrink-0 animate-pulse rounded-full bg-surface-muted"
+            />
+          ))
+        ) : displayTopics.length > 0 ? (
+          displayTopics.map((topic) => {
+            const isSelected = activeTag === topic.tag;
+            const href = isSelected
+              ? buildFeedHref({ sort: effectiveSort })
+              : buildTopicHref(topic.tag, { sort: effectiveSort });
+            return (
+              <a
+                key={topic.tag}
+                href={href}
+                aria-current={isSelected ? 'page' : undefined}
+                onClick={(e) =>
+                  handleClientNavigation(e, () =>
+                    onSelectTag(isSelected ? '' : topic.tag),
+                  )
+                }
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-semibold shadow-sm transition',
+                  isSelected
+                    ? 'border-accent bg-accent text-accent-foreground'
+                    : 'border-line-subtle bg-surface text-ink-secondary hover:border-accent/50 hover:text-accent-text',
+                )}
+              >
+                <Hash className="h-3 w-3 shrink-0 opacity-75" />
+                <span>{topic.tag}</span>
+              </a>
+            );
+          })
+        ) : (
+          <span className="truncate text-xs text-ink-muted">
+            探索热门话题与推荐创作者
+          </span>
+        )}
       </div>
+
+      <button
+        type="button"
+        data-testid="mobile-discover-trigger"
+        onClick={onOpenDiscover}
+        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info-border bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-text shadow-sm transition hover:bg-info-bg"
+      >
+        <Flame className="h-3.5 w-3.5 shrink-0" />
+        <span>发现 · 推荐</span>
+      </button>
     </nav>
   );
 }

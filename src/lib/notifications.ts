@@ -93,14 +93,6 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
   );
 }
 
-export async function getNotificationsUnreadCount(
-  db: D1Database,
-  userId: string,
-): Promise<number> {
-  const unreadByType = await getNotificationsUnreadByType(db, userId);
-  return sumUnreadByType(unreadByType);
-}
-
 export async function fetchSerializedNotification(
   db: D1Database,
   notificationId: string,
