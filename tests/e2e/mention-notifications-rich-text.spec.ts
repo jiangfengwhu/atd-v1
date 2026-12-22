@@ -270,13 +270,21 @@ test.describe
           });
         }
 
-        // 点击 @提及 标签筛选并标为已读
+        // 点击 @提及 标签筛选时不自动标为已读，点击「将本分类标为已读」后再标为已读
+        await mentionTab.click();
+        await expect(mentionTab).toHaveAttribute('aria-selected', 'true');
+        await expect(mentionTab).toContainText('3');
+
+        const markCategoryReadBtn = page.getByRole('button', {
+          name: '将本分类标为已读',
+        });
+        await expect(markCategoryReadBtn).toBeVisible();
         const readMentionPromise = page.waitForResponse(
           (r) =>
             r.url().includes('/api/notifications/read') &&
             r.request().method() === 'POST',
         );
-        await mentionTab.click();
+        await markCategoryReadBtn.click();
         expect((await readMentionPromise).status()).toBe(200);
 
         await expect
@@ -332,6 +340,7 @@ test.describe
         // 点击评论中的 #评论富文本 跳转话题页并按话题筛选信息流
         await commentTagLink.click();
         await expect(detailView).toBeHidden();
+        await expect(page).toHaveURL(/\/topics\//);
         await expect(
           page.getByRole('button', { name: '评论富文本' }),
         ).toBeVisible();

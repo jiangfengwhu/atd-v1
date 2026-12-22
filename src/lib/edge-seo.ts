@@ -1,0 +1,892 @@
+import type {
+  Element as CfElement,
+  HTMLRewriter as CfHTMLRewriter,
+  Request as CfRequest,
+  Response as CfResponse,
+  D1Database,
+} from '@cloudflare/workers-types';
+import type { Context } from 'hono';
+import type { AppEnv } from '../types';
+import { isValidImageUrl, makeContentPreview } from './validation';
+
+type HTMLRewriterConstructor = new () => CfHTMLRewriter;
+
+function createHtmlRewriter(): CfHTMLRewriter {
+  const ctor = (
+    globalThis as unknown as { HTMLRewriter: HTMLRewriterConstructor }
+  ).HTMLRewriter;
+  return new ctor();
+}
+
+const DEFAULT_SITE_NAME = 'dev社区';
+const PUBLIC_CACHE_CONTROL =
+  'public, max-age=60, s-maxage=120, stale-while-revalidate=300';
+const PRIVATE_CACHE_CONTROL = 'private, no-store';
+const NOT_FOUND_CACHE_CONTROL = 'no-store';
+const NOINDEX_ROBOTS = 'noindex, nofollow';
+
+export type SeoRouteMatch =
+  | { kind: 'home' }
+  | { kind: 'post'; id: string }
+  | { kind: 'user'; id: string }
+  | { kind: 'private'; label: string }
+  | { kind: 'passthrough' };
+
+export interface SeoDocument {
+  status: number;
+  title: string;
+  description: string;
+  canonicalUrl?: string;
+  robots?: string;
+  ogType?: 'website' | 'article' | 'profile';
+  ogSiteName: string;
+  ogImage?: string | null;
+  twitterCard?: 'summary' | 'summary_large_image';
+  jsonLd?: Record<string, unknown>;
+  fallbackHtml: string;
+  cacheControl: string;
+}
+
+interface SiteNameRow {
+  site_name: string | null;
+}
+
+interface SeoHomePostRow {
+  id: string;
+  author_id: string;
+  content: string;
+  tags_json: string;
+  likes_count: number;
+  comments_count: number;
+  created_at: string;
+  author_nickname: string;
+}
+
+interface SeoPostDetailRow {
+  id: string;
+  author_id: string;
+  content: string;
+  image_url: string;
+  tags_json: string;
+  likes_count: number;
+  comments_count: number;
+  created_at: string;
+  author_nickname: string;
+  author_avatar_url: string;
+  author_is_official: number;
+  author_official_badge: string;
+}
+
+interface SeoPostCommentRow {
+  id: string;
+  content: string;
+  created_at: string;
+  author_id: string;
+  author_nickname: string;
+}
+
+interface SeoUserProfileRow {
+  id: string;
+  nickname: string;
+  bio: string;
+  avatar_url: string;
+  created_at: string;
+  is_official: number;
+  official_badge: string;
+}
+
+interface SeoUserPostRow {
+  id: string;
+  content: string;
+  tags_json: string;
+  likes_count: number;
+  comments_count: number;
+  created_at: string;
+}
+
+interface CountRow {
+  cnt: number;
+}
+
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function serializeJsonLd(data: Record<string, unknown>): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function extractPostHeadline(content: string, maxLength = 50): string {
+  const cleaned = content.replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return '社区动态';
+  const firstLine =
+    cleaned
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) ?? cleaned;
+  const firstSentence =
+    firstLine.split(/(?<=[。！？.!?])\s+/u)[0]?.trim() || firstLine;
+  const sentenceByCjkPunct =
+    firstSentence.split(/[。！？]/u)[0]?.trim() || firstSentence;
+  const candidate =
+    sentenceByCjkPunct.length >= 6 ? sentenceByCjkPunct : firstSentence;
+  const normalized = candidate.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLength) {
+    return normalized;
+  }
+  return `${normalized.slice(0, maxLength)}...`;
+}
+
+export function resolvePublicImageUrl(
+  rawUrl: string | null | undefined,
+  origin: string,
+): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || !isValidImageUrl(trimmed)) return null;
+  try {
+    const resolved = new URL(trimmed, origin);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+      return null;
+    }
+    return resolved.toString();
+  } catch {
+    return null;
+  }
+}
+
+function parseTagsJson(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function safeDecodeParam(raw: string): string | null {
+  try {
+    const decoded = decodeURIComponent(raw).trim();
+    return decoded || null;
+  } catch {
+    return null;
+  }
+}
+
+export function classifySeoRoute(pathname: string): SeoRouteMatch {
+  const normalized =
+    pathname.length > 1 && pathname.endsWith('/')
+      ? pathname.slice(0, -1)
+      : pathname;
+
+  if (normalized === '/') {
+    return { kind: 'home' };
+  }
+
+  if (normalized === '/admin' || normalized.startsWith('/admin/')) {
+    return { kind: 'private', label: '管理后台' };
+  }
+  if (normalized === '/bookmarks') {
+    return { kind: 'private', label: '我的收藏' };
+  }
+  if (normalized === '/notifications') {
+    return { kind: 'private', label: '消息通知' };
+  }
+  if (normalized === '/messages') {
+    return { kind: 'private', label: '站内私信' };
+  }
+  if (normalized === '/profile') {
+    return { kind: 'private', label: '个人主页' };
+  }
+
+  if (normalized.startsWith('/posts/')) {
+    const rawId = normalized.slice('/posts/'.length).split('/')[0] ?? '';
+    const id = safeDecodeParam(rawId);
+    return { kind: 'post', id: id ?? '' };
+  }
+
+  if (normalized.startsWith('/users/')) {
+    const rawId = normalized.slice('/users/'.length).split('/')[0] ?? '';
+    const id = safeDecodeParam(rawId);
+    return { kind: 'user', id: id ?? '' };
+  }
+
+  return { kind: 'passthrough' };
+}
+
+function normalizeSiteName(row: SiteNameRow | undefined): string {
+  const value = row?.site_name?.trim();
+  return value || DEFAULT_SITE_NAME;
+}
+
+function renderTagsHtml(tags: string[]): string {
+  if (tags.length === 0) return '';
+  const items = tags.map((tag) => `<li>#${escapeHtml(tag)}</li>`).join('');
+  return `<ul aria-label="话题标签">${items}</ul>`;
+}
+
+function renderParagraphsHtml(content: string): string {
+  const paragraphs = content
+    .replace(/\r\n/g, '\n')
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (paragraphs.length === 0) return '';
+  return paragraphs
+    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br />')}</p>`)
+    .join('');
+}
+
+async function buildHomeSeoDocument(
+  db: D1Database,
+  origin: string,
+): Promise<SeoDocument> {
+  const [siteResult, postsResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db.prepare(
+      `SELECT p.id, p.author_id, p.content, p.tags_json,
+                p.likes_count, p.comments_count, p.created_at,
+                u.nickname AS author_nickname
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         ORDER BY p.created_at DESC
+         LIMIT 12`,
+    ),
+  ]);
+
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const posts = (postsResult?.results ?? []) as SeoHomePostRow[];
+  const canonicalUrl = `${origin}/`;
+  const description = `${siteName} - 面向开发者的技术交流、实践心得与动态分享社区。`;
+
+  const postListHtml = posts
+    .map((post) => {
+      const postPath = `/posts/${encodeURIComponent(post.id)}`;
+      const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
+      const headline = extractPostHeadline(post.content, 60);
+      const excerpt = makeContentPreview(post.content, 140);
+      const tags = parseTagsJson(post.tags_json);
+      return [
+        '<li class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">',
+        `<h3 class="text-base font-semibold"><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
+        `<p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(excerpt)}</p>`,
+        renderTagsHtml(tags),
+        `<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a> · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
+        '</li>',
+      ].join('');
+    })
+    .join('');
+
+  const fallbackHtml = [
+    '<main data-edge-seo="home" class="mx-auto max-w-3xl px-4 py-8">',
+    `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p></header>`,
+    '<section aria-label="最新公开帖子">',
+    '<h2 class="mb-4 text-lg font-semibold">最新动态</h2>',
+    postListHtml
+      ? `<ul class="space-y-4">${postListHtml}</ul>`
+      : '<p>暂无公开动态</p>',
+    '</section>',
+    '</main>',
+  ].join('');
+
+  return {
+    status: 200,
+    title: siteName,
+    description,
+    canonicalUrl,
+    ogType: 'website',
+    ogSiteName: siteName,
+    twitterCard: 'summary',
+    jsonLd: {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: siteName,
+      url: canonicalUrl,
+      description,
+    },
+    fallbackHtml,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+  };
+}
+
+function buildNotFoundSeoDocument(
+  siteName: string,
+  entityLabel: '帖子' | '用户',
+): SeoDocument {
+  const title = `${entityLabel}不存在 - ${siteName}`;
+  const description = `您访问的${entityLabel}不存在或已被删除。`;
+  const fallbackHtml = [
+    '<main data-edge-seo="not-found">',
+    `<h1>${escapeHtml(entityLabel)}不存在</h1>`,
+    `<p>${escapeHtml(description)}</p>`,
+    '<p><a href="/">返回社区首页</a></p>',
+    '</main>',
+  ].join('');
+
+  return {
+    status: 404,
+    title,
+    description,
+    robots: NOINDEX_ROBOTS,
+    ogSiteName: siteName,
+    fallbackHtml,
+    cacheControl: NOT_FOUND_CACHE_CONTROL,
+  };
+}
+
+async function buildPostSeoDocument(
+  db: D1Database,
+  origin: string,
+  postId: string,
+): Promise<SeoDocument> {
+  if (!postId) {
+    const siteRow = await db
+      .prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1')
+      .first<SiteNameRow>();
+    return buildNotFoundSeoDocument(
+      normalizeSiteName(siteRow ?? undefined),
+      '帖子',
+    );
+  }
+
+  const [siteResult, postResult, commentsResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
+                p.likes_count, p.comments_count, p.created_at,
+                u.nickname AS author_nickname,
+                COALESCE(up.avatar_url, '') AS author_avatar_url,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                COALESCE(oa.badge_label, '') AS author_official_badge
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         WHERE p.id = ?
+         LIMIT 1`,
+      )
+      .bind(postId),
+    db
+      .prepare(
+        `SELECT c.id, c.content, c.created_at,
+                u.id AS author_id, u.nickname AS author_nickname
+         FROM comments c
+         JOIN users u ON u.id = c.author_id
+         WHERE c.post_id = ?
+         ORDER BY c.created_at ASC
+         LIMIT 15`,
+      )
+      .bind(postId),
+  ]);
+
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const post = postResult?.results?.[0] as SeoPostDetailRow | undefined;
+
+  if (!post) {
+    return buildNotFoundSeoDocument(siteName, '帖子');
+  }
+
+  const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
+  const tags = parseTagsJson(post.tags_json);
+  const headline = extractPostHeadline(post.content, 50);
+  const title = `${headline} - ${post.author_nickname} | ${siteName}`;
+  const description = makeContentPreview(post.content, 160);
+  const canonicalUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
+  const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
+  const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
+  const postImageUrl = resolvePublicImageUrl(post.image_url, origin);
+
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'DiscussionForumPosting',
+    headline,
+    text: post.content,
+    url: canonicalUrl,
+    datePublished: post.created_at,
+    author: {
+      '@type': 'Person',
+      name: post.author_nickname,
+      url: authorUrl,
+    },
+    interactionStatistic: [
+      {
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/LikeAction',
+        userInteractionCount: post.likes_count,
+      },
+      {
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/CommentAction',
+        userInteractionCount: post.comments_count,
+      },
+    ],
+  };
+
+  if (postImageUrl) {
+    jsonLd.image = [postImageUrl];
+  }
+  if (tags.length > 0) {
+    jsonLd.keywords = tags.join(', ');
+  }
+  if (comments.length > 0) {
+    jsonLd.comment = comments.map((comment) => ({
+      '@type': 'Comment',
+      text: comment.content,
+      dateCreated: comment.created_at,
+      author: {
+        '@type': 'Person',
+        name: comment.author_nickname,
+        url: `${origin}/users/${encodeURIComponent(comment.author_id)}`,
+      },
+    }));
+  }
+
+  const imageHtml = postImageUrl
+    ? `<figure><img src="${escapeHtml(postImageUrl)}" alt="${escapeHtml(headline)}" /></figure>`
+    : '';
+
+  const commentsHtml =
+    comments.length > 0
+      ? [
+          '<section aria-label="评论列表">',
+          `<h2>评论（${post.comments_count}）</h2>`,
+          '<ul>',
+          ...comments.map(
+            (comment) =>
+              `<li><article><p><a href="${escapeHtml(`/users/${encodeURIComponent(comment.author_id)}`)}">${escapeHtml(comment.author_nickname)}</a> · <time datetime="${escapeHtml(comment.created_at)}">${escapeHtml(comment.created_at)}</time></p><p>${escapeHtml(comment.content)}</p></article></li>`,
+          ),
+          '</ul>',
+          '</section>',
+        ].join('')
+      : '';
+
+  const badgeHtml =
+    post.author_is_official === 1
+      ? ` <span>[${escapeHtml(post.author_official_badge || '官方')}]</span>`
+      : '';
+
+  const fallbackHtml = [
+    '<main data-edge-seo="post">',
+    '<article>',
+    `<header><h1>${escapeHtml(headline)}</h1><p>作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a>${badgeHtml} · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time></p></header>`,
+    renderParagraphsHtml(post.content),
+    imageHtml,
+    renderTagsHtml(tags),
+    `<p>${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
+    '</article>',
+    commentsHtml,
+    '<p><a href="/">返回社区首页</a></p>',
+    '</main>',
+  ].join('');
+
+  return {
+    status: 200,
+    title,
+    description,
+    canonicalUrl,
+    ogType: 'article',
+    ogSiteName: siteName,
+    ogImage: postImageUrl,
+    twitterCard: postImageUrl ? 'summary_large_image' : 'summary',
+    jsonLd,
+    fallbackHtml,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+  };
+}
+
+async function buildUserSeoDocument(
+  db: D1Database,
+  origin: string,
+  userId: string,
+): Promise<SeoDocument> {
+  if (!userId) {
+    const siteRow = await db
+      .prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1')
+      .first<SiteNameRow>();
+    return buildNotFoundSeoDocument(
+      normalizeSiteName(siteRow ?? undefined),
+      '用户',
+    );
+  }
+
+  const [
+    siteResult,
+    userResult,
+    postsCountResult,
+    followersCountResult,
+    followingCountResult,
+    recentPostsResult,
+  ] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT u.id, u.nickname, u.created_at,
+                COALESCE(up.avatar_url, '') AS avatar_url,
+                COALESCE(up.bio, '') AS bio,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                COALESCE(oa.badge_label, '') AS official_badge
+         FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         WHERE u.id = ?
+         LIMIT 1`,
+      )
+      .bind(userId),
+    db
+      .prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?')
+      .bind(userId),
+    db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+      )
+      .bind(userId),
+    db
+      .prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?')
+      .bind(userId),
+    db
+      .prepare(
+        `SELECT id, content, tags_json, likes_count, comments_count, created_at
+         FROM posts
+         WHERE author_id = ?
+         ORDER BY created_at DESC
+         LIMIT 12`,
+      )
+      .bind(userId),
+  ]);
+
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const profile = userResult?.results?.[0] as SeoUserProfileRow | undefined;
+
+  if (!profile) {
+    return buildNotFoundSeoDocument(siteName, '用户');
+  }
+
+  const postsCount =
+    (postsCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0;
+  const followersCount =
+    (followersCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0;
+  const followingCount =
+    (followingCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0;
+  const recentPosts = (recentPostsResult?.results ?? []) as SeoUserPostRow[];
+
+  const title = `${profile.nickname}的主页 - ${siteName}`;
+  const bio = profile.bio.trim();
+  const description = bio
+    ? makeContentPreview(bio, 160)
+    : `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`;
+  const canonicalUrl = `${origin}/users/${encodeURIComponent(profile.id)}`;
+  const avatarUrl = resolvePublicImageUrl(profile.avatar_url, origin);
+
+  const mainEntity: Record<string, unknown> = {
+    '@type': 'Person',
+    name: profile.nickname,
+    url: canonicalUrl,
+    description,
+    interactionStatistic: [
+      {
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/FollowAction',
+        userInteractionCount: followersCount,
+      },
+      {
+        '@type': 'InteractionCounter',
+        interactionType: 'https://schema.org/WriteAction',
+        userInteractionCount: postsCount,
+      },
+    ],
+  };
+  if (avatarUrl) {
+    mainEntity.image = avatarUrl;
+  }
+
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'ProfilePage',
+    name: title,
+    url: canonicalUrl,
+    description,
+    dateCreated: profile.created_at,
+    mainEntity,
+  };
+
+  const recentPostsHtml = recentPosts
+    .map((post) => {
+      const postPath = `/posts/${encodeURIComponent(post.id)}`;
+      const headline = extractPostHeadline(post.content, 60);
+      const excerpt = makeContentPreview(post.content, 140);
+      const tags = parseTagsJson(post.tags_json);
+      return [
+        '<article>',
+        `<h3><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
+        `<p>${escapeHtml(excerpt)}</p>`,
+        renderTagsHtml(tags),
+        `<p><time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
+        '</article>',
+      ].join('');
+    })
+    .join('');
+
+  const badgeHtml =
+    profile.is_official === 1
+      ? ` <span>[${escapeHtml(profile.official_badge || '官方')}]</span>`
+      : '';
+
+  const fallbackHtml = [
+    '<main data-edge-seo="user">',
+    '<header>',
+    `<h1>${escapeHtml(profile.nickname)}${badgeHtml}</h1>`,
+    `<p>${escapeHtml(description)}</p>`,
+    `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount}</p>`,
+    '</header>',
+    '<section aria-label="近期动态">',
+    '<h2>近期动态</h2>',
+    recentPostsHtml || '<p>暂无公开动态</p>',
+    '</section>',
+    '<p><a href="/">返回社区首页</a></p>',
+    '</main>',
+  ].join('');
+
+  return {
+    status: 200,
+    title,
+    description,
+    canonicalUrl,
+    ogType: 'profile',
+    ogSiteName: siteName,
+    ogImage: avatarUrl,
+    twitterCard: 'summary',
+    jsonLd,
+    fallbackHtml,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+  };
+}
+
+function buildPrivateSeoDocument(label: string): SeoDocument {
+  const title = `${label} - ${DEFAULT_SITE_NAME}`;
+  return {
+    status: 200,
+    title,
+    description: `${DEFAULT_SITE_NAME}${label}`,
+    robots: NOINDEX_ROBOTS,
+    ogSiteName: DEFAULT_SITE_NAME,
+    fallbackHtml: `<main data-edge-seo="private"><h1>${escapeHtml(label)}</h1></main>`,
+    cacheControl: PRIVATE_CACHE_CONTROL,
+  };
+}
+
+export function buildHeadTagsHtml(doc: SeoDocument): string {
+  const tags: string[] = [];
+
+  tags.push(
+    `<meta name="description" content="${escapeHtml(doc.description)}" />`,
+  );
+
+  if (doc.robots) {
+    tags.push(`<meta name="robots" content="${escapeHtml(doc.robots)}" />`);
+  }
+
+  if (doc.canonicalUrl) {
+    tags.push(
+      `<link rel="canonical" href="${escapeHtml(doc.canonicalUrl)}" />`,
+    );
+  }
+
+  if (doc.ogType && doc.canonicalUrl) {
+    tags.push(
+      `<meta property="og:site_name" content="${escapeHtml(doc.ogSiteName)}" />`,
+    );
+    tags.push(
+      `<meta property="og:type" content="${escapeHtml(doc.ogType)}" />`,
+    );
+    tags.push(
+      `<meta property="og:title" content="${escapeHtml(doc.title)}" />`,
+    );
+    tags.push(
+      `<meta property="og:description" content="${escapeHtml(doc.description)}" />`,
+    );
+    tags.push(
+      `<meta property="og:url" content="${escapeHtml(doc.canonicalUrl)}" />`,
+    );
+    if (doc.ogImage) {
+      tags.push(
+        `<meta property="og:image" content="${escapeHtml(doc.ogImage)}" />`,
+      );
+    }
+
+    const twitterCard = doc.twitterCard ?? 'summary';
+    tags.push(
+      `<meta name="twitter:card" content="${escapeHtml(twitterCard)}" />`,
+    );
+    tags.push(
+      `<meta name="twitter:title" content="${escapeHtml(doc.title)}" />`,
+    );
+    tags.push(
+      `<meta name="twitter:description" content="${escapeHtml(doc.description)}" />`,
+    );
+    if (doc.ogImage) {
+      tags.push(
+        `<meta name="twitter:image" content="${escapeHtml(doc.ogImage)}" />`,
+      );
+    }
+  }
+
+  if (doc.jsonLd) {
+    tags.push(
+      `<script type="application/ld+json">${serializeJsonLd(doc.jsonLd)}</script>`,
+    );
+  }
+
+  return `\n    ${tags.join('\n    ')}\n  `;
+}
+
+export function applySeoRewriter(
+  baseResponse: CfResponse,
+  doc: SeoDocument,
+  method: string,
+): Response {
+  const headers = new Headers(baseResponse.headers as unknown as HeadersInit);
+  headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('Cache-Control', doc.cacheControl);
+  headers.delete('Content-Length');
+  headers.delete('ETag');
+  if (doc.robots) {
+    headers.set('X-Robots-Tag', doc.robots);
+  }
+
+  if (method === 'HEAD') {
+    return new Response(null, {
+      status: doc.status,
+      headers,
+    });
+  }
+
+  const headTagsHtml = buildHeadTagsHtml(doc);
+  const responseWithStatus = new Response(
+    baseResponse.body as unknown as BodyInit | null,
+    {
+      status: doc.status,
+      headers,
+    },
+  );
+
+  return createHtmlRewriter()
+    .on('title', {
+      element(element: CfElement) {
+        element.setInnerContent(doc.title);
+      },
+    })
+    .on('head', {
+      element(element: CfElement) {
+        element.append(headTagsHtml, { html: true });
+      },
+    })
+    .on('#root', {
+      element(element: CfElement) {
+        element.setInnerContent(doc.fallbackHtml, { html: true });
+      },
+    })
+    .transform(
+      responseWithStatus as unknown as CfResponse,
+    ) as unknown as Response;
+}
+
+async function fetchBaseIndexHtml(
+  assets: NonNullable<AppEnv['Bindings']['ASSETS']>,
+  reqUrl: string,
+): Promise<CfResponse> {
+  const shellUrl = new URL('/', reqUrl);
+  return await assets.fetch(
+    new Request(shellUrl.toString(), {
+      method: 'GET',
+      headers: {
+        Accept: 'text/html',
+      },
+    }) as unknown as CfRequest,
+  );
+}
+
+export async function handleEdgeSeoRequest(
+  c: Context<AppEnv>,
+): Promise<Response> {
+  const assets = c.env.ASSETS;
+  if (!assets) {
+    return c.text('Not Found', 404);
+  }
+
+  const method = c.req.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    return (await assets.fetch(
+      c.req.raw as unknown as CfRequest,
+    )) as unknown as Response;
+  }
+
+  const reqUrl = new URL(c.req.url);
+  const routeMatch = classifySeoRoute(reqUrl.pathname);
+
+  if (routeMatch.kind === 'passthrough') {
+    return (await assets.fetch(
+      c.req.raw as unknown as CfRequest,
+    )) as unknown as Response;
+  }
+
+  const baseResponse = await fetchBaseIndexHtml(assets, c.req.url);
+  const contentType = baseResponse.headers.get('content-type') || '';
+  if (!baseResponse.ok || !contentType.toLowerCase().includes('text/html')) {
+    return baseResponse as unknown as Response;
+  }
+
+  if (routeMatch.kind === 'private') {
+    const privateDoc = buildPrivateSeoDocument(routeMatch.label);
+    return applySeoRewriter(baseResponse, privateDoc, method);
+  }
+
+  try {
+    let doc: SeoDocument;
+    if (routeMatch.kind === 'home') {
+      doc = await buildHomeSeoDocument(c.env.DB, reqUrl.origin);
+    } else if (routeMatch.kind === 'post') {
+      doc = await buildPostSeoDocument(c.env.DB, reqUrl.origin, routeMatch.id);
+    } else {
+      doc = await buildUserSeoDocument(c.env.DB, reqUrl.origin, routeMatch.id);
+    }
+    return applySeoRewriter(baseResponse, doc, method);
+  } catch (err) {
+    console.error(
+      'Edge SEO D1 query failed, falling back to raw index.html:',
+      err,
+    );
+    const fallbackHeaders = new Headers(
+      baseResponse.headers as unknown as HeadersInit,
+    );
+    fallbackHeaders.set('Cache-Control', 'no-store');
+    if (method === 'HEAD') {
+      return new Response(null, {
+        status: baseResponse.status,
+        headers: fallbackHeaders,
+      });
+    }
+    return new Response(baseResponse.body as unknown as BodyInit | null, {
+      status: baseResponse.status,
+      headers: fallbackHeaders,
+    });
+  }
+}

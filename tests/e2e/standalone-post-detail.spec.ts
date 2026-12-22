@@ -271,8 +271,12 @@ test.describe('Standalone Semantic Post Detail Page (/posts/:id)', () => {
       timeout: 10000,
     });
 
-    // Delete post returns to feed
+    // Delete post (with confirmation dialog) returns to feed
     await detailView.getByRole('button', { name: '删除' }).click();
+    const confirmDeleteDialog = page.getByTestId('delete-post-confirm-dialog');
+    await expect(confirmDeleteDialog).toBeVisible();
+    await confirmDeleteDialog.getByRole('button', { name: '确认删除' }).click();
+    await expect(confirmDeleteDialog).toBeHidden();
     await expect(page).toHaveURL(
       new RegExp(`/topics/${encodeURIComponent(filterTag)}\\?sort=hot$`),
     );

@@ -66,6 +66,25 @@ import { cn } from '@/lib/utils';
 
 const FEED_PAGE_SIZE = 36;
 
+function extractClientPostHeadline(content: string, maxLength = 50): string {
+  const cleaned = content.replace(/\r\n/g, '\n').trim();
+  if (!cleaned) return '社区动态';
+  const firstLine =
+    cleaned
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) ?? cleaned;
+  const firstSentence =
+    firstLine.split(/(?<=[。！？.!?])\s+/u)[0]?.trim() || firstLine;
+  const sentenceByCjkPunct =
+    firstSentence.split(/[。！？]/u)[0]?.trim() || firstSentence;
+  const candidate =
+    sentenceByCjkPunct.length >= 6 ? sentenceByCjkPunct : firstSentence;
+  const normalized = candidate.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxLength) return normalized;
+  return `${normalized.slice(0, maxLength)}...`;
+}
+
 export function CommunityPage() {
   const initialRoute = React.useMemo(
     () => parseRouteLocation(window.location.pathname, window.location.search),
@@ -116,9 +135,16 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
-  const [postDetailTitle, setPostDetailTitle] = React.useState<string | null>(
-    null,
-  );
+  const [detailPostMeta, setDetailPostMeta] = React.useState<{
+    postId: string;
+    title: string | null;
+    notFound: boolean;
+  } | null>(null);
+  const [viewingProfileMeta, setViewingProfileMeta] = React.useState<{
+    userId: string;
+    nickname: string | null;
+    notFound: boolean;
+  } | null>(null);
   const returnRouteRef = React.useRef<{
     view: Exclude<ActiveNav, 'post'>;
     profileUserId: string | null;
@@ -186,9 +212,6 @@ export function CommunityPage() {
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setDetailPostId(parsed.detailPostId);
-      if (parsed.view !== 'post') {
-        setPostDetailTitle(null);
-      }
       if (parsed.view === 'feed' && !parsed.detailPostId) {
         setActiveTag(parsed.activeTag);
         setSort(parsed.sort);
@@ -347,6 +370,18 @@ export function CommunityPage() {
   ]);
 
   React.useEffect(() => {
+    setDetailPostMeta((prev) =>
+      prev && prev.postId === detailPostId ? prev : null,
+    );
+  }, [detailPostId]);
+
+  React.useEffect(() => {
+    setViewingProfileMeta((prev) =>
+      prev && prev.userId === viewingUserId ? prev : null,
+    );
+  }, [viewingUserId]);
+
+  React.useEffect(() => {
     loadUser();
   }, [loadUser]);
 
@@ -357,35 +392,67 @@ export function CommunityPage() {
   }, [activeNav, currentFeedKey, loadPosts]);
 
   React.useEffect(() => {
-    let title = siteName;
-    if (activeNav === 'post') {
-      title = postDetailTitle
-        ? `${postDetailTitle} | ${siteName}`
-        : `动态详情 | ${siteName}`;
+    let nextTitle: string | null = null;
+    if (activeNav === 'post' && detailPostId) {
+      if (detailPostMeta && detailPostMeta.postId === detailPostId) {
+        if (detailPostMeta.title) {
+          nextTitle = `${detailPostMeta.title} | ${siteName}`;
+        } else if (detailPostMeta.notFound) {
+          nextTitle = `帖子不存在 - ${siteName}`;
+        }
+      } else {
+        const cachedPost = posts.find((p) => p.id === detailPostId);
+        if (cachedPost) {
+          const headline = extractClientPostHeadline(cachedPost.content, 50);
+          nextTitle = `${headline} - ${cachedPost.author.nickname} | ${siteName}`;
+        }
+      }
+    } else if (activeNav === 'profile') {
+      const targetProfileId =
+        viewingUserId === 'me' ? (user?.id ?? 'me') : viewingUserId;
+      if (
+        viewingProfileMeta &&
+        targetProfileId &&
+        viewingProfileMeta.userId === targetProfileId
+      ) {
+        if (viewingProfileMeta.nickname) {
+          nextTitle = `${viewingProfileMeta.nickname}的主页 - ${siteName}`;
+        } else if (viewingProfileMeta.notFound) {
+          nextTitle = `用户不存在 - ${siteName}`;
+        }
+      } else if (
+        user &&
+        (!viewingUserId || viewingUserId === 'me' || viewingUserId === user.id)
+      ) {
+        nextTitle = `${user.nickname}的主页 - ${siteName}`;
+      }
+    } else if (activeNav === 'bookmarks') {
+      nextTitle = `我的收藏 - ${siteName}`;
+    } else if (activeNav === 'notifications') {
+      nextTitle = `消息通知 - ${siteName}`;
+    } else if (activeNav === 'messages') {
+      nextTitle = `站内私信 - ${siteName}`;
     } else if (activeNav === 'feed') {
       if (activeTag) {
-        title =
+        nextTitle =
           page > 1
             ? `#${activeTag} - 第 ${page} 页 - ${siteName}`
             : `#${activeTag} - ${siteName}`;
       } else if (sort === 'hot') {
-        title =
+        nextTitle =
           page > 1
             ? `最热动态 - 第 ${page} 页 - ${siteName}`
             : `最热动态 - ${siteName}`;
       } else if (page > 1) {
-        title = `第 ${page} 页 - ${siteName}`;
+        nextTitle = `第 ${page} 页 - ${siteName}`;
+      } else {
+        nextTitle = siteName;
       }
-    } else if (activeNav === 'bookmarks') {
-      title = `收藏 - ${siteName}`;
-    } else if (activeNav === 'notifications') {
-      title = `通知 - ${siteName}`;
-    } else if (activeNav === 'messages') {
-      title = `私信 - ${siteName}`;
-    } else if (activeNav === 'profile') {
-      title = `主页 - ${siteName}`;
     }
-    document.title = title;
+
+    if (nextTitle) {
+      document.title = nextTitle;
+    }
 
     const canonicalPath = detailPostId
       ? buildPostHref(detailPostId)
@@ -411,9 +478,11 @@ export function CommunityPage() {
     sort,
     page,
     detailPostId,
-    postDetailTitle,
+    detailPostMeta,
+    posts,
+    viewingProfileMeta,
     viewingUserId,
-    user?.id,
+    user,
     getBasePathForView,
   ]);
 
@@ -462,7 +531,6 @@ export function CommunityPage() {
       };
     }
     setDetailPostId(postId);
-    setPostDetailTitle(null);
     setActiveNav('post');
     setAccountMenuOpen(false);
     syncUrl(buildPostHref(postId));
@@ -475,7 +543,6 @@ export function CommunityPage() {
   const closePostDetail = () => {
     const target = returnRouteRef.current;
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setActiveNav(target.view);
     setViewingUserId(target.profileUserId);
     if (window.location.pathname.startsWith('/posts/')) {
@@ -491,7 +558,6 @@ export function CommunityPage() {
 
   const goFeed = (options?: { resetFilters?: boolean }) => {
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setActiveNav('feed');
     setViewingUserId(null);
     setAccountMenuOpen(false);
@@ -513,7 +579,6 @@ export function CommunityPage() {
     setActiveNav('feed');
     setViewingUserId(null);
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setAccountMenuOpen(false);
     syncUrl(buildFeedHref({ tag: nextTag, sort }));
   };
@@ -534,7 +599,6 @@ export function CommunityPage() {
 
   const goBookmarks = () => {
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setActiveNav('bookmarks');
     setViewingUserId(null);
     setAccountMenuOpen(false);
@@ -546,14 +610,12 @@ export function CommunityPage() {
     if (!user) {
       requireAuthThen(() => {
         setDetailPostId(null);
-        setPostDetailTitle(null);
         setActiveNav('notifications');
         syncUrl('/notifications');
       });
       return;
     }
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setActiveNav('notifications');
     syncUrl('/notifications');
   };
@@ -563,7 +625,6 @@ export function CommunityPage() {
     if (!user) {
       requireAuthThen(() => {
         setDetailPostId(null);
-        setPostDetailTitle(null);
         setActiveNav('messages');
         setMessagePeerId(peerId ?? null);
         syncUrl('/messages');
@@ -571,7 +632,6 @@ export function CommunityPage() {
       return;
     }
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setActiveNav('messages');
     setMessagePeerId(peerId ?? null);
     syncUrl('/messages');
@@ -582,7 +642,6 @@ export function CommunityPage() {
     if (!user) {
       requireAuthThen(() => {
         setDetailPostId(null);
-        setPostDetailTitle(null);
         setActiveNav('profile');
         setViewingUserId('me');
         syncUrl('/profile');
@@ -590,7 +649,6 @@ export function CommunityPage() {
       return;
     }
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setActiveNav('profile');
     setViewingUserId(user.id);
     syncUrl('/profile');
@@ -598,7 +656,6 @@ export function CommunityPage() {
 
   const goUserProfile = (targetId: string) => {
     setDetailPostId(null);
-    setPostDetailTitle(null);
     setAccountMenuOpen(false);
     setActiveNav('profile');
     setViewingUserId(targetId);
@@ -1571,7 +1628,15 @@ export function CommunityPage() {
                   onToast={showToast}
                   onOpenAuthor={goUserProfile}
                   onSelectTag={handleSelectTagFromAnyView}
-                  onTitleChange={setPostDetailTitle}
+                  onPostLoaded={(loadedPost, loadErr) => {
+                    setDetailPostMeta({
+                      postId: detailPostId,
+                      title: loadedPost
+                        ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
+                        : null,
+                      notFound: Boolean(!loadedPost && loadErr),
+                    });
+                  }}
                 />
               )}
 
@@ -1719,6 +1784,13 @@ export function CommunityPage() {
                         setUser(updated);
                         setProfileRefreshKey((k) => k + 1);
                         feedLoadedKeyRef.current = null;
+                      }}
+                      onProfileLoaded={(loadedProfile, loadErr) => {
+                        setViewingProfileMeta({
+                          userId: resolvedProfileId,
+                          nickname: loadedProfile?.nickname ?? null,
+                          notFound: Boolean(!loadedProfile && loadErr),
+                        });
                       }}
                     />
                   ) : authLoaded ? (

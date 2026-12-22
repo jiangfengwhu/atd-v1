@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -85,7 +86,7 @@ interface PostDetailViewProps {
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
-  onTitleChange?: (title: string | null) => void;
+  onPostLoaded?: (post: PostItem | null, error: string | null) => void;
 }
 
 export function PostDetailView({
@@ -103,7 +104,7 @@ export function PostDetailView({
   onToast,
   onOpenAuthor,
   onSelectTag,
-  onTitleChange,
+  onPostLoaded,
 }: PostDetailViewProps) {
   const [post, setPost] = React.useState<PostItem | null>(null);
   const [comments, setComments] = React.useState<CommentItem[]>([]);
@@ -118,6 +119,8 @@ export function PostDetailView({
   const [replyText, setReplyText] = React.useState('');
   const [submittingReply, setSubmittingReply] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [isAdmin, setIsAdmin] = React.useState(false);
   const [selectedTicketStatus, setSelectedTicketStatus] = React.useState<
     '' | FeedbackTicketStatus
@@ -133,8 +136,8 @@ export function PostDetailView({
 
   const onPostUpdatedRef = React.useRef(onPostUpdated);
   onPostUpdatedRef.current = onPostUpdated;
-  const onTitleChangeRef = React.useRef(onTitleChange);
-  onTitleChangeRef.current = onTitleChange;
+  const onPostLoadedRef = React.useRef(onPostLoaded);
+  onPostLoadedRef.current = onPostLoaded;
   const viewedPostIdRef = React.useRef<string | null>(null);
 
   const currentUserId = currentUser?.id ?? null;
@@ -145,11 +148,12 @@ export function PostDetailView({
     setLoading(true);
     setError(null);
     setActionError(null);
+    setConfirmDeleteOpen(false);
+    setDeleteError(null);
     setReplyTarget(null);
     setReplyText('');
     setSelectedTicketStatus('');
     setRelatedPosts([]);
-    onTitleChangeRef.current?.(null);
 
     api
       .adminMe()
@@ -166,9 +170,7 @@ export function PostDetailView({
         if (cancelled) return;
         setPost(res.post);
         setComments(res.comments);
-
-        const summary = getPostSummaryTitle(res.post);
-        onTitleChangeRef.current?.(`${summary} - ${res.post.author.nickname}`);
+        onPostLoadedRef.current?.(res.post, null);
 
         if (viewedPostIdRef.current !== postId) {
           viewedPostIdRef.current = postId;
@@ -191,10 +193,10 @@ export function PostDetailView({
         if (cancelled) return;
         setPost(null);
         setComments([]);
-        setError(
-          err instanceof ApiError ? err.message : '动态不存在或无法加载',
-        );
-        onTitleChangeRef.current?.('动态不存在');
+        const message =
+          err instanceof ApiError ? err.message : '动态不存在或无法加载';
+        setError(message);
+        onPostLoadedRef.current?.(null, message);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -494,15 +496,25 @@ export function PostDetailView({
   };
 
   const handleDelete = async () => {
-    if (!post || !currentUser || currentUser.id !== post.author.id) return;
+    if (
+      !post ||
+      !currentUser ||
+      currentUser.id !== post.author.id ||
+      deleting
+    ) {
+      return;
+    }
     setDeleting(true);
-    setActionError(null);
+    setDeleteError(null);
     try {
       await api.deletePost(post.id);
+      setConfirmDeleteOpen(false);
       onPostDeleted(post.id);
       onBack();
     } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : '删除动态失败');
+      setDeleteError(
+        err instanceof ApiError ? err.message : '删除动态失败，请稍后重试',
+      );
     } finally {
       setDeleting(false);
     }
@@ -635,7 +647,10 @@ export function PostDetailView({
                   type="button"
                   size="sm"
                   variant="ghost"
-                  onClick={handleDelete}
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmDeleteOpen(true);
+                  }}
                   disabled={deleting}
                   className="shrink-0 text-red-500 hover:bg-red-50 hover:text-red-600 dark:text-red-400 dark:hover:bg-red-950/60"
                 >
@@ -1151,6 +1166,25 @@ export function PostDetailView({
           </a>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={(open) => {
+          if (!deleting) {
+            setConfirmDeleteOpen(open);
+            if (!open) setDeleteError(null);
+          }
+        }}
+        title="确认删除这条动态？"
+        description="删除后将永久移除该动态及其全部评论与互动记录，此操作无法撤销。"
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={handleDelete}
+        testId="delete-post-confirm-dialog"
+      />
     </div>
   );
 }
