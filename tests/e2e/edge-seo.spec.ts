@@ -274,4 +274,97 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
+
+  test('renders distinct edge SEO content, canonical, and prev/next tags for /?sort=hot and /?page=2', async ({
+    request,
+  }) => {
+    test.setTimeout(90_000);
+    const suffix = Date.now().toString(36).slice(-5);
+    const author = await loginUser(
+      request,
+      makeEmail('seo-pag'),
+      `分页作者_${suffix}`,
+    );
+
+    // Create 14 posts so page 1 has 12 and page 2 has at least 2 distinct posts
+    const createdIds: string[] = [];
+    for (let i = 1; i <= 14; i += 1) {
+      const marker = `边缘分页动态_${suffix}_idx_${String(i).padStart(2, '0')}`;
+      const res = await request.post('/api/posts', {
+        data: { content: `${marker} 用于验证边缘端排序与分页渲染` },
+      });
+      expect(res.status()).toBe(201);
+      const json = await res.json();
+      createdIds.push(json.post.id as string);
+    }
+
+    // Boost the oldest created post with likes & comments so it ranks at top of /?sort=hot
+    const oldestPostId = createdIds[0];
+    const likeRes = await request.post(`/api/posts/${oldestPostId}/like`);
+    expect(likeRes.status()).toBe(200);
+    for (let c = 1; c <= 3; c += 1) {
+      const commentRes = await request.post(
+        `/api/posts/${oldestPostId}/comments`,
+        { data: { content: `热帖互动评论 ${c} by ${author.nickname}` } },
+      );
+      expect(commentRes.status()).toBe(201);
+    }
+
+    // 1. Page 1 latest `/` should include newest post (idx_14) and rel="next" to /?page=2
+    const page1Res = await request.get('/');
+    expect(page1Res.status()).toBe(200);
+    const page1Html = await page1Res.text();
+    expect(page1Html).toContain(
+      '<link rel="canonical" href="http://127.0.0.1:8787/" />',
+    );
+    expect(page1Html).toContain(
+      '<link rel="next" href="http://127.0.0.1:8787/?page=2" />',
+    );
+    expect(page1Html).not.toContain('<link rel="prev"');
+    expect(page1Html).toContain('<a href="/?sort=hot">最热</a>');
+    expect(page1Html).toContain('<nav aria-label="分页导航"');
+    expect(page1Html).toContain(`边缘分页动态_${suffix}_idx_14`);
+
+    // 2. Page 2 latest `/?page=2` should have distinct posts (not idx_14), rel="prev" to `/`
+    const page2Res = await request.get('/?page=2');
+    expect(page2Res.status()).toBe(200);
+    const page2Html = await page2Res.text();
+    expect(page2Html).toContain('<title>第 2 页 - dev社区</title>');
+    expect(page2Html).toContain(
+      '<link rel="canonical" href="http://127.0.0.1:8787/?page=2" />',
+    );
+    expect(page2Html).toContain(
+      '<link rel="prev" href="http://127.0.0.1:8787/" />',
+    );
+    expect(page2Html).not.toContain(`边缘分页动态_${suffix}_idx_14`);
+    expect(page2Html).toContain(`边缘分页动态_${suffix}_idx_02`);
+
+    // 3. Hot sort `/?sort=hot` should surface the liked/commented oldest post on page 1
+    const hotRes = await request.get('/?sort=hot');
+    expect(hotRes.status()).toBe(200);
+    const hotHtml = await hotRes.text();
+    expect(hotHtml).toContain('<title>最热动态 - dev社区</title>');
+    expect(hotHtml).toContain(
+      '<link rel="canonical" href="http://127.0.0.1:8787/?sort=hot" />',
+    );
+    expect(hotHtml).toContain(
+      '<link rel="next" href="http://127.0.0.1:8787/?sort=hot&amp;page=2" />',
+    );
+    expect(hotHtml).toContain(
+      '<a href="/?sort=hot" aria-current="page">最热</a>',
+    );
+    expect(hotHtml).toContain(`边缘分页动态_${suffix}_idx_01`);
+
+    // 4. Out-of-range page `/?page=999` returns noindex, follow and empty post list
+    const outOfRangeRes = await request.get('/?page=999');
+    expect(outOfRangeRes.status()).toBe(200);
+    expect(outOfRangeRes.headers()['x-robots-tag']).toBe('noindex, follow');
+    const outOfRangeHtml = await outOfRangeRes.text();
+    expect(outOfRangeHtml).toContain(
+      '<meta name="robots" content="noindex, follow" />',
+    );
+    expect(outOfRangeHtml).toContain('<title>第 999 页 - dev社区</title>');
+    expect(outOfRangeHtml).toContain('当前页码超出范围');
+    expect(outOfRangeHtml).toContain('<a href="/">返回首页</a>');
+  });
 });

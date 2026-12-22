@@ -150,7 +150,7 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
     ).toHaveLength(1);
 
     // Anonymous switching to "我的关注" shows login empty state with 0 401 errors
-    await page.getByRole('tab', { name: '我的关注' }).click();
+    await page.getByRole('button', { name: '我的关注' }).click();
     await expect(page.getByText('登录后查看「我的关注」动态')).toBeVisible({
       timeout: 10000,
     });

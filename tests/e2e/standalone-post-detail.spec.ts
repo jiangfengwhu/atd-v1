@@ -199,11 +199,11 @@ test.describe('Standalone Semantic Post Detail Page (/posts/:id)', () => {
         res.url().includes('sort=hot') &&
         res.request().method() === 'GET',
     );
-    await page.getByRole('tab', { name: '最热' }).click();
+    await page.getByRole('link', { name: '最热' }).click();
     expect((await hotFeedPromise).status()).toBe(200);
-    await expect(page.getByRole('tab', { name: '最热' })).toHaveAttribute(
-      'aria-selected',
-      'true',
+    await expect(page.getByRole('link', { name: '最热' })).toHaveAttribute(
+      'aria-current',
+      'page',
     );
     await expect(card).toBeVisible({ timeout: 10000 });
 
@@ -219,9 +219,9 @@ test.describe('Standalone Semantic Post Detail Page (/posts/:id)', () => {
     await expect(page).toHaveURL(
       new RegExp(`/topics/${encodeURIComponent(filterTag)}\\?sort=hot$`),
     );
-    await expect(page.getByRole('tab', { name: '最热' })).toHaveAttribute(
-      'aria-selected',
-      'true',
+    await expect(page.getByRole('link', { name: '最热' })).toHaveAttribute(
+      'aria-current',
+      'page',
     );
     await expect(page.getByText('当前筛选：')).toBeVisible();
     await expect(page.getByRole('button', { name: filterTag })).toBeVisible();
