@@ -100,9 +100,12 @@ export function AdminPage() {
       .adminMe()
       .then(async (res) => {
         if (res.authenticated) {
+          const needsRotation = Boolean(res.mustChangeDefaultPassword);
           setAuthenticated(true);
-          setMustChangeDefault(Boolean(res.mustChangeDefaultPassword));
-          await loadDashboard();
+          setMustChangeDefault(needsRotation);
+          if (!needsRotation) {
+            await loadDashboard();
+          }
         }
       })
       .catch(() => {})
@@ -118,7 +121,9 @@ export function AdminPage() {
       setAuthenticated(true);
       setMustChangeDefault(res.mustChangeDefaultPassword);
       setLoginPassword('');
-      await loadDashboard();
+      if (!res.mustChangeDefaultPassword) {
+        await loadDashboard();
+      }
     } catch (err) {
       setLoginError(err instanceof ApiError ? err.message : '登录失败');
     } finally {
@@ -187,8 +192,12 @@ export function AdminPage() {
     e.preventDefault();
     setPwdMsg(null);
     setPwdErr(null);
-    if (newPassword.length < 6) {
-      setPwdErr('新密码至少需要 6 个字符');
+    if (newPassword.trim().toLowerCase() === 'admin') {
+      setPwdErr('禁止将管理员密码设置为默认密码');
+      return;
+    }
+    if (newPassword.length < 12) {
+      setPwdErr('新密码至少需要 12 个字符');
       return;
     }
     if (confirmPassword && newPassword !== confirmPassword) {
@@ -198,11 +207,12 @@ export function AdminPage() {
     setSavingPwd(true);
     try {
       await api.adminChangePassword(currentPassword, newPassword);
-      setMustChangeDefault(newPassword === 'admin');
+      setMustChangeDefault(false);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       setPwdMsg('管理员密码修改成功');
+      await loadDashboard();
     } catch (err) {
       setPwdErr(err instanceof ApiError ? err.message : '修改密码失败');
     } finally {
@@ -547,7 +557,7 @@ export function AdminPage() {
 
               <div className="space-y-1.5">
                 <label htmlFor="new-pwd" className="text-xs font-semibold text-zinc-700">
-                  新密码（至少 6 位）
+                  新密码（至少 12 位）
                 </label>
                 <Input
                   id="new-pwd"

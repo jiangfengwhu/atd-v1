@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
 import type { AppEnv } from '../types';
-import { ensureAdminConfig } from '../lib/admin-config';
+import { ensureAdminConfig, type AdminConfigRow } from '../lib/admin-config';
 import {
   ADMIN_SESSION_COOKIE,
   buildSessionCookie,
@@ -37,6 +37,7 @@ import {
 const ADMIN_SESSION_TTL_SECONDS = 24 * 60 * 60;
 const MAX_FAILED_LOGIN_ATTEMPTS = 8;
 const LOCK_DURATION_MS = 5 * 60 * 1000;
+const MIN_ADMIN_PASSWORD_LENGTH = 12;
 
 export async function isValidAdminSession(
   db: D1Database,
@@ -53,6 +54,39 @@ export async function isValidAdminSession(
   return Boolean(row);
 }
 
+type AdminAccessCheck =
+  | { ok: true; config: AdminConfigRow }
+  | { ok: false; status: 401 | 403; error: string };
+
+async function requireRotatedAdminSession(
+  db: D1Database,
+  cookieHeader: string | undefined,
+  bootstrapPassword?: string
+): Promise<AdminAccessCheck> {
+  const authed = await isValidAdminSession(db, cookieHeader);
+  if (!authed) {
+    return { ok: false, status: 401, error: '未授权访问管理后台' };
+  }
+  const config = await ensureAdminConfig(db, bootstrapPassword);
+  if (!config.password_hash.trim() || config.is_default_password !== 0) {
+    return {
+      ok: false,
+      status: 403,
+      error: '当前仍在使用默认管理员密码，请先修改密码后再访问管理功能',
+    };
+  }
+  return { ok: true, config };
+}
+
+export async function isRotatedAdminSession(
+  db: D1Database,
+  cookieHeader: string | undefined,
+  bootstrapPassword?: string
+): Promise<boolean> {
+  const access = await requireRotatedAdminSession(db, cookieHeader, bootstrapPassword);
+  return access.ok;
+}
+
 export const adminRoutes = new Hono<AppEnv>();
 
 adminRoutes.post('/login', async (c) => {
@@ -62,7 +96,13 @@ adminRoutes.post('/login', async (c) => {
     return c.json({ error: '请输入管理员密码' }, 400);
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(c.env.DB, c.env.ADMIN_BOOTSTRAP_PASSWORD);
+  if (!config.password_hash.trim()) {
+    return c.json(
+      { error: '管理员密码尚未配置，请先设置 ADMIN_BOOTSTRAP_PASSWORD 环境变量' },
+      503
+    );
+  }
   if (config.locked_until && new Date(config.locked_until).getTime() > Date.now()) {
     return c.json({ error: '密码错误次数过多，请稍后再试' }, 429);
   }
@@ -116,7 +156,7 @@ adminRoutes.get('/me', async (c) => {
   if (!authed) {
     return c.json({ authenticated: false });
   }
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(c.env.DB, c.env.ADMIN_BOOTSTRAP_PASSWORD);
   return c.json({
     authenticated: true,
     mustChangeDefaultPassword: Boolean(config.is_default_password),
@@ -146,25 +186,32 @@ adminRoutes.post('/password', async (c) => {
   const currentPassword = typeof body?.currentPassword === 'string' ? body.currentPassword : '';
   const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
 
-  const isRestoringDefault = newPassword === 'admin';
-  if (!currentPassword || (!isRestoringDefault && newPassword.length < 6) || newPassword.length > 128) {
-    return c.json({ error: '新密码长度需在 6 到 128 个字符之间' }, 400);
+  if (!currentPassword) {
+    return c.json({ error: '请输入当前管理员密码' }, 400);
+  }
+  if (newPassword.trim().toLowerCase() === 'admin') {
+    return c.json({ error: '禁止将管理员密码设置为默认密码' }, 400);
+  }
+  if (newPassword.length < MIN_ADMIN_PASSWORD_LENGTH || newPassword.length > 128) {
+    return c.json(
+      { error: `新密码长度需在 ${MIN_ADMIN_PASSWORD_LENGTH} 到 128 个字符之间` },
+      400
+    );
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(c.env.DB, c.env.ADMIN_BOOTSTRAP_PASSWORD);
   const validCurrent = await verifyPasswordPBKDF2(currentPassword, config.password_hash);
   if (!validCurrent) {
     return c.json({ error: '原密码不正确' }, 401);
   }
 
   const newHash = await hashPasswordPBKDF2(newPassword);
-  const isDefault = newPassword === 'admin' ? 1 : 0;
   const nowIso = new Date().toISOString();
 
   await c.env.DB.prepare(
-    'UPDATE admin_config SET password_hash = ?, is_default_password = ?, updated_at = ? WHERE id = 1'
+    'UPDATE admin_config SET password_hash = ?, is_default_password = 0, updated_at = ? WHERE id = 1'
   )
-    .bind(newHash, isDefault, nowIso)
+    .bind(newHash, nowIso)
     .run();
 
   // Invalidate all previous admin sessions and rotate current caller session
@@ -188,12 +235,16 @@ adminRoutes.post('/password', async (c) => {
 });
 
 adminRoutes.get('/settings', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
-  if (!authed) {
-    return c.json({ error: '未授权访问管理后台' }, 401);
+  const access = await requireRotatedAdminSession(
+    c.env.DB,
+    c.req.header('cookie'),
+    c.env.ADMIN_BOOTSTRAP_PASSWORD
+  );
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = access.config;
   const [usersRow, postsRow, commentsRow] = await Promise.all([
     c.env.DB.prepare('SELECT COUNT(*) AS count FROM users').first<{ count: number }>(),
     c.env.DB.prepare('SELECT COUNT(*) AS count FROM posts').first<{ count: number }>(),
@@ -216,9 +267,13 @@ adminRoutes.get('/settings', async (c) => {
 });
 
 adminRoutes.put('/settings', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
-  if (!authed) {
-    return c.json({ error: '未授权访问管理后台' }, 401);
+  const access = await requireRotatedAdminSession(
+    c.env.DB,
+    c.req.header('cookie'),
+    c.env.ADMIN_BOOTSTRAP_PASSWORD
+  );
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
   }
 
   const body = await c.req
@@ -228,7 +283,7 @@ adminRoutes.put('/settings', async (c) => {
     return c.json({ error: '请求体格式错误' }, 400);
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = access.config;
 
   let nextApiKey = config.resend_api_key;
   if (body.resendApiKey !== undefined) {
@@ -284,9 +339,13 @@ adminRoutes.put('/settings', async (c) => {
 });
 
 adminRoutes.get('/posts', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
-  if (!authed) {
-    return c.json({ error: '未授权访问管理后台' }, 401);
+  const access = await requireRotatedAdminSession(
+    c.env.DB,
+    c.req.header('cookie'),
+    c.env.ADMIN_BOOTSTRAP_PASSWORD
+  );
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
   }
 
   const rows = await c.env.DB.prepare(
@@ -327,9 +386,13 @@ adminRoutes.get('/posts', async (c) => {
 });
 
 adminRoutes.delete('/posts/:id', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
-  if (!authed) {
-    return c.json({ error: '未授权访问管理后台' }, 401);
+  const access = await requireRotatedAdminSession(
+    c.env.DB,
+    c.req.header('cookie'),
+    c.env.ADMIN_BOOTSTRAP_PASSWORD
+  );
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
   }
 
   const postId = c.req.param('id');
@@ -364,9 +427,13 @@ adminRoutes.delete('/posts/:id', async (c) => {
 });
 
 adminRoutes.get('/feedback-tickets', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
-  if (!authed) {
-    return c.json({ error: '未授权访问管理后台' }, 401);
+  const access = await requireRotatedAdminSession(
+    c.env.DB,
+    c.req.header('cookie'),
+    c.env.ADMIN_BOOTSTRAP_PASSWORD
+  );
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
   }
 
   const rawStatus = (c.req.query('status') || '').trim();
@@ -430,9 +497,13 @@ adminRoutes.get('/feedback-tickets', async (c) => {
 });
 
 adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
-  const authed = await isValidAdminSession(c.env.DB, c.req.header('cookie'));
-  if (!authed) {
-    return c.json({ error: '未授权访问管理后台' }, 401);
+  const access = await requireRotatedAdminSession(
+    c.env.DB,
+    c.req.header('cookie'),
+    c.env.ADMIN_BOOTSTRAP_PASSWORD
+  );
+  if (!access.ok) {
+    return c.json({ error: access.error }, access.status);
   }
 
   const ticketId = c.req.param('id');

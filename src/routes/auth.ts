@@ -221,7 +221,7 @@ authRoutes.post('/send-code', async (c) => {
     .bind(otpId, rawEmail, codeHash, expiresAt, now.toISOString())
     .run();
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(c.env.DB, c.env.ADMIN_BOOTSTRAP_PASSWORD);
   const resendApiKey = config.resend_api_key.trim() || (c.env.RESEND_API_KEY ?? '').trim();
   const fromEmail =
     config.resend_from_email.trim() ||

@@ -39,7 +39,7 @@ import {
 } from '../lib/feedback-tickets';
 import { sha256Hex } from '../lib/crypto';
 import { tryPushToAutoDevStudio } from './signals';
-import { isValidAdminSession } from './admin';
+import { isRotatedAdminSession } from './admin';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
 
@@ -162,7 +162,7 @@ postRoutes.get('/', async (c) => {
     return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(c.env.DB, c.env.ADMIN_BOOTSTRAP_PASSWORD);
 
   const conditions: string[] = [];
   const filterParams: (string | number)[] = [];
@@ -1085,7 +1085,7 @@ postRoutes.post('/:id/comments', async (c) => {
   const cookieHeader = c.req.header('cookie');
   const [user, isAdmin] = await Promise.all([
     getSessionUser(c.env.DB, cookieHeader),
-    isValidAdminSession(c.env.DB, cookieHeader),
+    isRotatedAdminSession(c.env.DB, cookieHeader, c.env.ADMIN_BOOTSTRAP_PASSWORD),
   ]);
 
   const body = await c.req

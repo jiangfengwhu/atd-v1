@@ -10,6 +10,7 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "test:unit": "npx esbuild tests/unit/admin-bootstrap-rotation.test.ts --bundle --platform=node --format=esm --outfile=/tmp/admin-bootstrap-rotation.test.mjs && node --test /tmp/admin-bootstrap-rotation.test.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {
