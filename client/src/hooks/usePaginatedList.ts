@@ -231,23 +231,18 @@ export function usePaginatedList<T>({
   }, []);
 
   const removeItem = React.useCallback((id: string, decrementTotal = true) => {
-    const existed = itemsRef.current.some((item) => getIdRef.current(item) === id);
-    if (!existed) return;
-    setItemsState((prev) => {
-      const next = prev.filter((item) => getIdRef.current(item) !== id);
-      itemsRef.current = next;
-      return next;
-    });
+    const nextItems = itemsRef.current.filter((item) => getIdRef.current(item) !== id);
+    if (nextItems.length === itemsRef.current.length) return;
+    itemsRef.current = nextItems;
+    setItemsState(nextItems);
     if (decrementTotal) {
-      setTotalState((prev) => {
-        const next = Math.max(0, prev - 1);
-        totalRef.current = next;
-        if (itemsRef.current.length >= next) {
-          hasMoreRef.current = false;
-          setHasMore(false);
-        }
-        return next;
-      });
+      const nextTotal = Math.max(0, totalRef.current - 1);
+      totalRef.current = nextTotal;
+      setTotalState(nextTotal);
+      if (nextItems.length >= nextTotal) {
+        hasMoreRef.current = false;
+        setHasMore(false);
+      }
     }
   }, []);
 

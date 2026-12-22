@@ -163,18 +163,26 @@ export function MessagesView({
       const res = await api.getMessagesWith(activePeerId, 50, offset);
       if (seq !== threadSeqRef.current) return;
 
-      const container = scrollContainerRef.current;
-      if (container) {
-        prevScrollHeightRef.current = container.scrollHeight;
-        prevScrollTopRef.current = container.scrollTop;
-        scrollActionRef.current = 'preserve';
-      }
+      const existingIds = new Set(messagesRef.current.map((m) => m.id));
+      const uniqueOlder = res.messages.filter((m) => !existingIds.has(m.id));
 
-      setMessages((prev) => {
-        const existingIds = new Set(prev.map((m) => m.id));
-        const uniqueOlder = res.messages.filter((m) => !existingIds.has(m.id));
-        return uniqueOlder.length > 0 ? [...uniqueOlder, ...prev] : prev;
-      });
+      if (uniqueOlder.length > 0) {
+        const container = scrollContainerRef.current;
+        if (container) {
+          prevScrollHeightRef.current = container.scrollHeight;
+          prevScrollTopRef.current = container.scrollTop;
+          scrollActionRef.current = 'preserve';
+        }
+
+        setMessages((prev) => {
+          const prevIds = new Set(prev.map((m) => m.id));
+          const toPrepend = uniqueOlder.filter((m) => !prevIds.has(m.id));
+          if (toPrepend.length === 0) return prev;
+          const next = [...toPrepend, ...prev];
+          messagesRef.current = next;
+          return next;
+        });
+      }
       setTotalMessages(res.total);
       setHasMoreMessages(Boolean(res.hasMore && res.messages.length > 0));
     } catch (err) {

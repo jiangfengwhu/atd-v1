@@ -144,14 +144,17 @@ export function ProfileView({
   const loadActivity = React.useCallback(
     async (tab: ActivityTab) => {
       await activity.loadInitial(async (offset, limit, isCurrent) => {
-        const res = await api.getUserActivity(userId, tab, limit, offset);
-        if (isCurrent()) {
-          setLoadedTab(tab);
+        try {
+          const res = await api.getUserActivity(userId, tab, limit, offset);
+          return {
+            items: res.items,
+            total: res.total,
+          };
+        } finally {
+          if (isCurrent()) {
+            setLoadedTab(tab);
+          }
         }
-        return {
-          items: res.items,
-          total: res.total,
-        };
       });
     },
     [activity.loadInitial, userId]
