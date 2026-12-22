@@ -298,28 +298,30 @@ test.describe
           )
           .toBe(0);
 
-        // 点击通知卡片打开目标动态详情弹窗
+        // 点击通知卡片打开目标动态详情页
         await page.getByText('在评论中提及了你').first().click();
-        const dialog = page.getByRole('dialog');
-        await expect(dialog).toBeVisible({ timeout: 10000 });
+        const detailView = page.getByTestId('post-detail-view');
+        await expect(detailView).toBeVisible({ timeout: 10000 });
 
-        // 校验评论与回复正文中的可点击 @mention、#hashtag 和外部链接
-        const mentionTags = dialog.locator('[data-testid="mention-tag"]');
-        await expect(mentionTags).toHaveCount(3); // 纯文本单栏正文 1 个 + 评论 1 个 + 回复 1 个
+        // 校验正文、评论与回复中的可点击 @mention、#hashtag 和外部链接
+        const mentionTags = detailView.locator('[data-testid="mention-tag"]');
+        await expect(mentionTags).toHaveCount(3); // 动态正文 1 个 + 评论 1 个 + 回复 1 个
 
         // 校验评论与回复中的可点击 #hashtag 链接
-        const commentTagLink = dialog.getByRole('link', {
+        const commentTagLink = detailView.getByRole('link', {
           name: '#评论富文本',
         });
-        const replyTagLink = dialog.getByRole('link', { name: '#回复富文本' });
+        const replyTagLink = detailView.getByRole('link', {
+          name: '#回复富文本',
+        });
         await expect(commentTagLink).toBeVisible();
         await expect(replyTagLink).toBeVisible();
 
         // 校验评论与回复中的外部链接在新标签页打开
-        const commentLink = dialog.getByRole('link', {
+        const commentLink = detailView.getByRole('link', {
           name: 'https://example.com/spec',
         });
-        const replyLink = dialog.getByRole('link', {
+        const replyLink = detailView.getByRole('link', {
           name: 'https://example.com/reply',
         });
         await expect(commentLink).toHaveAttribute('target', '_blank');
@@ -335,10 +337,13 @@ test.describe
         await mentionTags.nth(1).hover();
         await expect(page.getByText(viewer.nickname).first()).toBeVisible();
 
-        // 点击评论中的 #评论富文本 关闭弹窗并按话题筛选信息流
+        // 点击评论中的 #评论富文本 跳转话题页并按话题筛选信息流
         await commentTagLink.click();
-        await expect(dialog).toBeHidden();
+        await expect(detailView).toBeHidden();
         await expect(page).toHaveURL(/\/topics\//);
+        await expect(
+          page.getByRole('button', { name: '评论富文本' }),
+        ).toBeVisible();
       } finally {
         await ctxAuthor.close();
         await ctxCommenter.close();

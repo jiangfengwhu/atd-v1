@@ -236,8 +236,11 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       fullPage: false,
     });
 
-    // Close post detail dialog -> returns to `/` and updates title to siteName
-    await page.keyboard.press('Escape');
+    // Return from post detail page -> returns to `/` and updates title to siteName
+    await page
+      .getByTestId('post-detail-view')
+      .getByRole('button', { name: '返回' })
+      .click();
     await expect(page).toHaveURL('http://127.0.0.1:8787/');
     await expect(page).toHaveTitle('dev社区');
     await page.screenshot({

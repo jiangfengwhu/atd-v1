@@ -1,7 +1,7 @@
 import type * as React from 'react';
 
 export type ActiveNav =
-  'feed' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
+  'feed' | 'post' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
 
 export type FeedSort = 'latest' | 'hot' | 'following';
 
@@ -101,7 +101,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     const decoded = safeDecodeURIComponent(rawSegment)?.trim();
     if (decoded) {
       return {
-        view: 'feed',
+        view: 'post',
         profileUserId: null,
         detailPostId: decoded,
         activeTag: '',
@@ -133,11 +133,12 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     };
   }
 
+  const legacyTag = params.get('tag')?.trim() ?? '';
   return {
     view: 'feed',
     profileUserId: null,
     detailPostId: null,
-    activeTag: '',
+    activeTag: legacyTag,
     sort,
     page,
   };

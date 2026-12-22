@@ -313,8 +313,11 @@ test.describe
           )
           .toBe(2);
 
-        // 关闭详情弹窗后点击「全部标为已读」 -> 清除全部未读
-        await page.keyboard.press('Escape');
+        // 返回通知列表后点击「全部标为已读」 -> 清除全部未读
+        await page
+          .getByTestId('post-detail-view')
+          .getByRole('button', { name: '返回' })
+          .click();
         const markAllBtn = page.getByRole('button', { name: '全部标为已读' });
         await expect(markAllBtn).toBeEnabled();
         await markAllBtn.click();

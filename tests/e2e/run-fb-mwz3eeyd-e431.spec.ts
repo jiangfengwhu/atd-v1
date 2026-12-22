@@ -135,11 +135,11 @@ test.describe
       });
       expect(alignmentDiff).toBeLessThanOrEqual(3);
 
-      // 4) 验证详情弹窗中同样保持无框与图标认证
+      // 4) 验证独立详情页中同样保持无框与图标认证
       await card.click();
-      const dialog = page.getByRole('dialog').first();
-      await expect(dialog).toBeVisible({ timeout: 10000 });
-      const dialogOfficialMention = dialog
+      const detailView = page.getByTestId('post-detail-view');
+      await expect(detailView).toBeVisible({ timeout: 10000 });
+      const dialogOfficialMention = detailView
         .getByTestId('mention-tag-official')
         .first();
       await expect(dialogOfficialMention).toBeVisible();
@@ -330,15 +330,15 @@ test.describe
       ).toBeVisible();
       await expect(imagePost.getByTestId('link-preview-card')).toHaveCount(0);
 
-      // 4) 打开动态详情弹窗，同样展示链接预览卡片
+      // 4) 打开动态独立详情页，同样展示链接预览卡片
       await linkCardPost.getByText('非常清晰').click();
-      const dialog = page.getByRole('dialog').first();
-      await expect(dialog).toBeVisible({ timeout: 10000 });
-      const dialogPreview = dialog.getByTestId('link-preview-card');
-      await expect(dialogPreview).toBeVisible();
-      await expect(dialogPreview).toHaveAttribute('href', targetUrl);
-      await dialog.getByRole('button', { name: '关闭弹窗' }).click();
-      await expect(dialog).toHaveCount(0);
+      const detailView = page.getByTestId('post-detail-view');
+      await expect(detailView).toBeVisible({ timeout: 10000 });
+      const detailPreview = detailView.getByTestId('link-preview-card');
+      await expect(detailPreview).toBeVisible();
+      await expect(detailPreview).toHaveAttribute('href', targetUrl);
+      await detailView.getByRole('button', { name: '返回' }).click();
+      await expect(detailView).toHaveCount(0);
 
       // 5) 移动端 (375px) 预览卡片不引发横向溢出
       await page.setViewportSize({ width: 375, height: 812 });

@@ -62,7 +62,7 @@ test.describe('纯文本动态详情弹窗单栏布局验证', () => {
 
     await page.goto('/');
 
-    // 1. 桌面端：纯文本动态仅渲染一次 post.content，且弹窗采用单栏宽度 (max-w-2xl <= 672px)
+    // 1. 桌面端：纯文本动态在独立详情页单栏展示，不出现旧双栏卡片头，且评论输入框可见
     const plainCard = page
       .locator('article')
       .filter({ hasText: uniqueMarker })
@@ -70,27 +70,30 @@ test.describe('纯文本动态详情弹窗单栏布局验证', () => {
     await expect(plainCard).toBeVisible({ timeout: 10000 });
     await plainCard.getByText(uniqueMarker).click();
 
-    const dialog = page.getByRole('dialog').first();
-    await expect(dialog).toBeVisible({ timeout: 10000 });
-    await expect(dialog.getByText(uniqueMarker)).toHaveCount(1);
-    await expect(dialog.getByText('dev社区 · 动态详情')).toHaveCount(0);
+    const detailView = page.getByTestId('post-detail-view');
+    await expect(detailView).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(
+      detailView.locator('article p').filter({ hasText: uniqueMarker }),
+    ).toHaveCount(1);
+    await expect(detailView.getByText('dev社区 · 动态详情')).toHaveCount(0);
 
-    const desktopBox = await dialog.boundingBox();
+    const desktopBox = await detailView.boundingBox();
     expect(desktopBox).not.toBeNull();
     if (desktopBox) {
       expect(
         desktopBox.width,
-        '桌面端纯文本详情弹窗应采用 max-w-2xl 单栏宽度',
-      ).toBeLessThanOrEqual(700);
+        '桌面端纯文本详情页应保持单栏可读宽度',
+      ).toBeLessThanOrEqual(800);
       expect(desktopBox.width).toBeGreaterThanOrEqual(500);
     }
 
-    const desktopCommentInput = dialog
+    const desktopCommentInput = detailView
       .getByPlaceholder(/写下你的评论|登录后即可发表评论/)
       .first();
     await expect(desktopCommentInput).toBeVisible();
-    await dialog.getByRole('button', { name: '关闭弹窗' }).click();
-    await expect(dialog).toHaveCount(0);
+    await detailView.getByRole('button', { name: '返回' }).click();
+    await expect(detailView).toHaveCount(0);
 
     // 2. 桌面端：含 URL 的纯文本动态仍展示 LinkPreview，且正文仅渲染一次
     const linkCard = page
@@ -100,16 +103,18 @@ test.describe('纯文本动态详情弹窗单栏布局验证', () => {
     await expect(linkCard).toBeVisible({ timeout: 10000 });
     await linkCard.getByText(linkMarker).click();
 
-    const linkDialog = page.getByRole('dialog').first();
-    await expect(linkDialog).toBeVisible({ timeout: 10000 });
-    await expect(linkDialog.getByText(linkMarker)).toHaveCount(1);
-    const previewCard = linkDialog.getByTestId('link-preview-card');
+    const linkDetailView = page.getByTestId('post-detail-view');
+    await expect(linkDetailView).toBeVisible({ timeout: 10000 });
+    await expect(
+      linkDetailView.locator('article p').filter({ hasText: linkMarker }),
+    ).toHaveCount(1);
+    const previewCard = linkDetailView.getByTestId('link-preview-card');
     await expect(previewCard).toBeVisible();
     await expect(previewCard).toHaveAttribute('href', targetUrl);
-    await linkDialog.getByRole('button', { name: '关闭弹窗' }).click();
-    await expect(linkDialog).toHaveCount(0);
+    await linkDetailView.getByRole('button', { name: '返回' }).click();
+    await expect(linkDetailView).toHaveCount(0);
 
-    // 3. 移动端 (390x844)：长纯文本动态弹窗内正文仅渲染一次，且底部评论输入框保持在首屏视口内可见
+    // 3. 移动端 (390x844)：长纯文本动态单栏自然滚动，不超出 390px 视口宽度，且评论输入框与返回按钮可用
     await page.setViewportSize({ width: 390, height: 844 });
     const longCard = page
       .locator('article')
@@ -118,44 +123,33 @@ test.describe('纯文本动态详情弹窗单栏布局验证', () => {
     await expect(longCard).toBeVisible({ timeout: 10000 });
     await longCard.getByText(longMarker).click();
 
-    const mobileDialog = page.getByRole('dialog').first();
-    await expect(mobileDialog).toBeVisible({ timeout: 10000 });
-    await expect(mobileDialog.getByText(longMarker)).toHaveCount(1);
+    const mobileDetailView = page.getByTestId('post-detail-view');
+    await expect(mobileDetailView).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(
+      mobileDetailView.locator('article p').filter({ hasText: longMarker }),
+    ).toHaveCount(1);
 
-    const mobileDialogBox = await mobileDialog.boundingBox();
-    expect(mobileDialogBox).not.toBeNull();
-    if (mobileDialogBox) {
+    const mobileDetailBox = await mobileDetailView.boundingBox();
+    expect(mobileDetailBox).not.toBeNull();
+    if (mobileDetailBox) {
       expect(
-        mobileDialogBox.width,
-        '移动端详情弹窗不得超出 390px 视口宽度',
+        mobileDetailBox.width,
+        '移动端详情页不得超出 390px 视口宽度',
       ).toBeLessThanOrEqual(390);
-      expect(
-        mobileDialogBox.height,
-        '移动端详情弹窗高度应受限于 90vh 以固定头部与底部栏',
-      ).toBeLessThanOrEqual(844 * 0.91);
     }
 
-    const mobileCommentInput = mobileDialog
+    const mobileCommentInput = mobileDetailView
       .getByPlaceholder(/写下你的评论|登录后即可发表评论/)
       .first();
+    await mobileCommentInput.scrollIntoViewIfNeeded();
     await expect(mobileCommentInput).toBeVisible();
-    const inputBox = await mobileCommentInput.boundingBox();
-    expect(inputBox).not.toBeNull();
-    if (inputBox) {
-      expect(
-        inputBox.y,
-        '移动端评论输入框顶部应在视口内',
-      ).toBeGreaterThanOrEqual(0);
-      expect(
-        inputBox.y + inputBox.height,
-        '移动端评论输入框底部应在 844px 视口折叠线以上可见',
-      ).toBeLessThanOrEqual(844);
-    }
 
-    const closeBtn = mobileDialog.getByRole('button', { name: '关闭弹窗' });
-    await expect(closeBtn).toBeVisible();
-    await closeBtn.click();
-    await expect(mobileDialog).toHaveCount(0);
+    const backBtn = mobileDetailView.getByRole('button', { name: '返回' });
+    await backBtn.scrollIntoViewIfNeeded();
+    await expect(backBtn).toBeVisible();
+    await backBtn.click();
+    await expect(mobileDetailView).toHaveCount(0);
 
     expect(pageErrors, '不应产生前端未捕获异常').toEqual([]);
   });

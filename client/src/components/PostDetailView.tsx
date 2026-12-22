@@ -1,0 +1,1190 @@
+import {
+  ArrowLeft,
+  Bookmark,
+  ChevronRight,
+  CornerDownRight,
+  Eye,
+  Hash,
+  Heart,
+  Home,
+  Loader2,
+  MessageCircle,
+  Send,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { HashtagText } from '@/components/HashtagText';
+import { LinkPreview } from '@/components/LinkPreview';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { SharePostMenu } from '@/components/SharePostMenu';
+import {
+  TICKET_STATUS_META,
+  TicketStatusBadge,
+} from '@/components/TicketStatusBadge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import {
+  ApiError,
+  api,
+  type CommentItem,
+  type FeedbackTicketStatus,
+  type PostItem,
+  type ShareChannel,
+  type TrendingTopicItem,
+  type UserProfile,
+} from '@/lib/api';
+import { extractHashtagsFromContent } from '@/lib/hashtags';
+import {
+  buildPostHref,
+  buildTopicHref,
+  buildUserHref,
+  handleClientNavigation,
+} from '@/lib/routes';
+import { getPrimaryPreviewUrl } from '@/lib/urlParser';
+import { cn, formatRelativeTime } from '@/lib/utils';
+
+export function getPostSummaryTitle(post: PostItem): string {
+  const firstNonEmptyLine = post.content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+
+  if (!firstNonEmptyLine) {
+    return `${post.author.nickname} 的动态`;
+  }
+
+  const normalized = firstNonEmptyLine.replace(/\s+/g, ' ').trim();
+  if (!normalized) {
+    return `${post.author.nickname} 的动态`;
+  }
+
+  const maxLength = 42;
+  return normalized.length > maxLength
+    ? `${normalized.slice(0, maxLength)}…`
+    : normalized;
+}
+
+interface PostDetailViewProps {
+  postId: string;
+  currentUser: UserProfile | null;
+  shareSync?: { postId: string; sharesCount: number; seq: number } | null;
+  onBack: () => void;
+  onGoFeed: () => void;
+  onOpenPost: (postId: string) => void;
+  onRequireAuth: () => void;
+  onPostUpdated: (post: PostItem) => void;
+  onPostDeleted: (postId: string) => void;
+  onShareViaDm?: (post: PostItem) => void;
+  onPostShared?: (
+    postId: string,
+    sharesCount: number,
+    channel?: ShareChannel,
+  ) => void;
+  onToast?: (message: string) => void;
+  onOpenAuthor?: (userId: string) => void;
+  onSelectTag?: (tag: string) => void;
+  onPostLoaded?: (post: PostItem | null, error: string | null) => void;
+}
+
+export function PostDetailView({
+  postId,
+  currentUser,
+  shareSync,
+  onBack,
+  onGoFeed,
+  onOpenPost,
+  onRequireAuth,
+  onPostUpdated,
+  onPostDeleted,
+  onShareViaDm,
+  onPostShared,
+  onToast,
+  onOpenAuthor,
+  onSelectTag,
+  onPostLoaded,
+}: PostDetailViewProps) {
+  const [post, setPost] = React.useState<PostItem | null>(null);
+  const [comments, setComments] = React.useState<CommentItem[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [commentText, setCommentText] = React.useState('');
+  const [submittingComment, setSubmittingComment] = React.useState(false);
+  const [replyTarget, setReplyTarget] = React.useState<{
+    commentId: string;
+    replyToUserId?: string;
+    replyToNickname: string;
+  } | null>(null);
+  const [replyText, setReplyText] = React.useState('');
+  const [submittingReply, setSubmittingReply] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [isAdmin, setIsAdmin] = React.useState(false);
+  const [selectedTicketStatus, setSelectedTicketStatus] = React.useState<
+    '' | FeedbackTicketStatus
+  >('');
+  const [error, setError] = React.useState<string | null>(null);
+  const [actionError, setActionError] = React.useState<string | null>(null);
+
+  const [relatedPosts, setRelatedPosts] = React.useState<PostItem[]>([]);
+  const [relatedLabel, setRelatedLabel] = React.useState<string>('相关推荐');
+  const [relatedTopics, setRelatedTopics] = React.useState<TrendingTopicItem[]>(
+    [],
+  );
+
+  const onPostUpdatedRef = React.useRef(onPostUpdated);
+  onPostUpdatedRef.current = onPostUpdated;
+  const onPostLoadedRef = React.useRef(onPostLoaded);
+  onPostLoadedRef.current = onPostLoaded;
+  const viewedPostIdRef = React.useRef<string | null>(null);
+
+  const currentUserId = currentUser?.id ?? null;
+
+  React.useEffect(() => {
+    void currentUserId;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setActionError(null);
+    setConfirmDeleteOpen(false);
+    setDeleteError(null);
+    setReplyTarget(null);
+    setReplyText('');
+    setSelectedTicketStatus('');
+    setRelatedPosts([]);
+
+    api
+      .adminMe()
+      .then((res) => {
+        if (!cancelled) setIsAdmin(Boolean(res.authenticated));
+      })
+      .catch(() => {
+        if (!cancelled) setIsAdmin(false);
+      });
+
+    api
+      .getPost(postId)
+      .then((res) => {
+        if (cancelled) return;
+        setPost(res.post);
+        setComments(res.comments);
+        onPostLoadedRef.current?.(res.post, null);
+
+        if (viewedPostIdRef.current !== postId) {
+          viewedPostIdRef.current = postId;
+          api
+            .recordPostView(postId)
+            .then((viewRes) => {
+              if (cancelled) return;
+              const nextPost = { ...res.post, viewsCount: viewRes.viewsCount };
+              setPost((prev) =>
+                prev && prev.id === postId
+                  ? { ...prev, viewsCount: viewRes.viewsCount }
+                  : prev,
+              );
+              onPostUpdatedRef.current(nextPost);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setPost(null);
+        setComments([]);
+        const message =
+          err instanceof ApiError ? err.message : '动态不存在或无法加载';
+        setError(message);
+        onPostLoadedRef.current?.(null, message);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [postId, currentUserId]);
+
+  const loadedPostId = post?.id ?? null;
+  const loadedAuthorId = post?.author.id ?? null;
+  const loadedAuthorNickname = post?.author.nickname ?? '';
+  const loadedPrimaryTag = post?.tags[0] ?? null;
+
+  // Load lightweight related posts (same tag or same author) and hot topics
+  React.useEffect(() => {
+    if (!loadedPostId || !loadedAuthorId) return;
+    let cancelled = false;
+
+    const loadRelated = async () => {
+      try {
+        let collected: PostItem[] = [];
+        let heading = `${loadedAuthorNickname} 的更多动态`;
+
+        if (loadedPrimaryTag) {
+          heading = `#${loadedPrimaryTag} 相关动态`;
+          const tagRes = await api
+            .listPosts({ tag: loadedPrimaryTag, limit: 5 })
+            .catch(() => null);
+          if (tagRes) {
+            collected = tagRes.posts.filter((item) => item.id !== loadedPostId);
+          }
+        }
+
+        if (collected.length < 3) {
+          const authorRes = await api
+            .getUserActivity<PostItem>(loadedAuthorId, 'posts', 5, 0)
+            .catch(() => null);
+          if (authorRes) {
+            const seen = new Set(collected.map((item) => item.id));
+            seen.add(loadedPostId);
+            for (const item of authorRes.items) {
+              if (!seen.has(item.id)) {
+                seen.add(item.id);
+                collected.push(item);
+              }
+            }
+            if (!loadedPrimaryTag || collected.length > 0) {
+              heading =
+                loadedPrimaryTag &&
+                collected.some((item) => item.tags.includes(loadedPrimaryTag))
+                  ? `#${loadedPrimaryTag} 与作者相关动态`
+                  : `${loadedAuthorNickname} 的更多动态`;
+            }
+          }
+        }
+
+        if (!cancelled) {
+          setRelatedPosts(collected.slice(0, 4));
+          setRelatedLabel(heading);
+        }
+      } catch {
+        // Ignore non-critical recommendation failures
+      }
+    };
+
+    const loadTopics = async () => {
+      try {
+        const res = await api.getDiscoverTopics(6);
+        if (!cancelled) {
+          setRelatedTopics(res.topics);
+        }
+      } catch {
+        // Ignore non-critical topic failures
+      }
+    };
+
+    void loadRelated();
+    void loadTopics();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [loadedPostId, loadedAuthorId, loadedAuthorNickname, loadedPrimaryTag]);
+
+  React.useEffect(() => {
+    if (!shareSync) return;
+    setPost((prev) =>
+      prev && prev.id === shareSync.postId
+        ? { ...prev, sharesCount: shareSync.sharesCount }
+        : prev,
+    );
+  }, [shareSync]);
+
+  const fallbackTags = React.useMemo(() => {
+    if (!post?.tags || post.tags.length === 0) return [];
+    const inlineSet = new Set(extractHashtagsFromContent(post.content));
+    return post.tags.filter((t) => !inlineSet.has(t));
+  }, [post]);
+
+  const primaryPreviewUrl = React.useMemo(() => {
+    if (!post || post.imageUrl) return null;
+    return getPrimaryPreviewUrl(post.content);
+  }, [post]);
+
+  const headingTitle = React.useMemo(
+    () => (post ? getPostSummaryTitle(post) : ''),
+    [post],
+  );
+
+  const primaryTag = post?.tags[0] ?? null;
+
+  const displayTopics = React.useMemo(() => {
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const tag of post?.tags ?? []) {
+      if (!seen.has(tag)) {
+        seen.add(tag);
+        merged.push(tag);
+      }
+    }
+    for (const item of relatedTopics) {
+      if (!seen.has(item.tag)) {
+        seen.add(item.tag);
+        merged.push(item.tag);
+      }
+    }
+    return merged.slice(0, 8);
+  }, [post?.tags, relatedTopics]);
+
+  const handleTagLinkClick = (tag: string, e?: React.MouseEvent) => {
+    if (!onSelectTag) return;
+    if (e) {
+      handleClientNavigation(e, () => onSelectTag(tag));
+      return;
+    }
+    onSelectTag(tag);
+  };
+
+  const handleAuthorLinkClick = (userId: string, e?: React.MouseEvent) => {
+    if (!onOpenAuthor) return;
+    if (e) {
+      handleClientNavigation(e, () => onOpenAuthor(userId));
+      return;
+    }
+    onOpenAuthor(userId);
+  };
+
+  const handleHomeLinkClick = (e: React.MouseEvent) => {
+    handleClientNavigation(e, onGoFeed);
+  };
+
+  const handleRelatedPostClick = (
+    targetPostId: string,
+    e: React.MouseEvent,
+  ) => {
+    handleClientNavigation(e, () => onOpenPost(targetPostId));
+  };
+
+  const handleToggleLike = async () => {
+    if (!post) return;
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    try {
+      const res = await api.toggleLike(post.id);
+      const updated = {
+        ...post,
+        likedByMe: res.liked,
+        likesCount: res.likesCount,
+      };
+      setPost(updated);
+      onPostUpdated(updated);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      }
+    }
+  };
+
+  const handleToggleBookmark = async () => {
+    if (!post) return;
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    try {
+      const res = await api.toggleBookmark(post.id);
+      const updated = {
+        ...post,
+        bookmarkedByMe: res.bookmarked,
+        bookmarksCount: res.bookmarksCount,
+      };
+      setPost(updated);
+      onPostUpdated(updated);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      }
+    }
+  };
+
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!post) return;
+    const canAdminUpdate = Boolean(
+      isAdmin && post.feedbackTicket && selectedTicketStatus,
+    );
+    if (!currentUser && !canAdminUpdate) {
+      onRequireAuth();
+      return;
+    }
+    const text = commentText.trim();
+    if (!text) return;
+
+    setSubmittingComment(true);
+    setActionError(null);
+    try {
+      const res = await api.addComment(
+        post.id,
+        text,
+        canAdminUpdate && selectedTicketStatus
+          ? { ticketStatus: selectedTicketStatus }
+          : undefined,
+      );
+      setComments((prev) => [
+        ...prev,
+        { ...res.comment, replies: res.comment.replies ?? [] },
+      ]);
+      const updated = {
+        ...post,
+        commentsCount: post.commentsCount + 1,
+        ...(res.feedbackTicket ? { feedbackTicket: res.feedbackTicket } : {}),
+      };
+      setPost(updated);
+      onPostUpdated(updated);
+      setCommentText('');
+      setSelectedTicketStatus('');
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : '发表评论失败');
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
+  const handleOpenReply = (
+    commentId: string,
+    replyToNickname: string,
+    replyToUserId?: string,
+  ) => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    setReplyTarget({ commentId, replyToNickname, replyToUserId });
+    setReplyText('');
+  };
+
+  const handleSubmitReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!post || !replyTarget) return;
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const text = replyText.trim();
+    if (!text) return;
+
+    setSubmittingReply(true);
+    setActionError(null);
+    try {
+      const res = await api.addReply(
+        post.id,
+        replyTarget.commentId,
+        text,
+        replyTarget.replyToUserId,
+      );
+      setComments((prev) =>
+        prev.map((cm) =>
+          cm.id === replyTarget.commentId
+            ? { ...cm, replies: [...(cm.replies ?? []), res.reply] }
+            : cm,
+        ),
+      );
+      const updated = { ...post, commentsCount: post.commentsCount + 1 };
+      setPost(updated);
+      onPostUpdated(updated);
+      setReplyTarget(null);
+      setReplyText('');
+    } catch (err) {
+      setActionError(err instanceof ApiError ? err.message : '发表回复失败');
+    } finally {
+      setSubmittingReply(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (
+      !post ||
+      !currentUser ||
+      currentUser.id !== post.author.id ||
+      deleting
+    ) {
+      return;
+    }
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await api.deletePost(post.id);
+      setConfirmDeleteOpen(false);
+      onPostDeleted(post.id);
+      onBack();
+    } catch (err) {
+      setDeleteError(
+        err instanceof ApiError ? err.message : '删除动态失败，请稍后重试',
+      );
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  return (
+    <div data-testid="post-detail-view" className="pt-3 pb-6 md:pt-5 space-y-4">
+      {/* Top Back Button + Semantic Breadcrumb */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white px-3.5 py-2.5 shadow-card dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onBack}
+            aria-label="返回"
+            className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            <span>返回</span>
+          </Button>
+
+          <span
+            aria-hidden="true"
+            className="h-4 w-px shrink-0 bg-slate-200 dark:bg-slate-700"
+          />
+
+          <nav
+            aria-label="面包屑"
+            className="flex min-w-0 items-center gap-1 text-xs text-slate-500 dark:text-slate-400"
+          >
+            <ol className="flex min-w-0 items-center gap-1">
+              <li className="shrink-0">
+                <a
+                  href="/"
+                  onClick={handleHomeLinkClick}
+                  className="inline-flex items-center gap-1 font-medium text-slate-600 transition-colors hover:text-blue-600 dark:text-slate-300 dark:hover:text-blue-400"
+                >
+                  <Home className="h-3.5 w-3.5" />
+                  <span>首页</span>
+                </a>
+              </li>
+              {primaryTag && (
+                <>
+                  <li
+                    aria-hidden="true"
+                    className="shrink-0 text-slate-300 dark:text-slate-600"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </li>
+                  <li className="min-w-0 truncate max-w-[140px] sm:max-w-[200px]">
+                    <a
+                      href={buildTopicHref(primaryTag)}
+                      onClick={(e) => handleTagLinkClick(primaryTag, e)}
+                      className="font-medium text-blue-600 transition-colors hover:underline dark:text-blue-400"
+                    >
+                      #{primaryTag}
+                    </a>
+                  </li>
+                </>
+              )}
+              <li
+                aria-hidden="true"
+                className="shrink-0 text-slate-300 dark:text-slate-600"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </li>
+              <li
+                aria-current="page"
+                className="truncate font-semibold text-slate-800 dark:text-slate-100"
+              >
+                动态详情
+              </li>
+            </ol>
+          </nav>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="flex min-h-[320px] flex-col items-center justify-center gap-3 rounded-2xl border border-slate-200/80 bg-white p-10 shadow-card dark:border-slate-800 dark:bg-slate-900">
+          <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            正在加载动态详情...
+          </p>
+        </div>
+      ) : post ? (
+        <>
+          {/* Main Semantic Article */}
+          <article className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-card dark:border-slate-800 dark:bg-slate-900">
+            {/* Author Header */}
+            <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+              <div className="flex min-w-0 items-center gap-3">
+                <a
+                  href={buildUserHref(post.author.id)}
+                  onClick={(e) => handleAuthorLinkClick(post.author.id, e)}
+                  aria-label={`查看 ${post.author.nickname} 的主页`}
+                  className="shrink-0 transition-opacity hover:opacity-80"
+                >
+                  <AvatarBadge
+                    nickname={post.author.nickname}
+                    seed={post.author.avatarSeed}
+                    avatarUrl={post.author.avatarUrl}
+                    size="md"
+                  />
+                </a>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <a
+                      href={buildUserHref(post.author.id)}
+                      onClick={(e) => handleAuthorLinkClick(post.author.id, e)}
+                      className="truncate text-sm font-bold text-slate-900 transition-colors hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                    >
+                      {post.author.nickname}
+                    </a>
+                    {post.author.isOfficial && (
+                      <OfficialBadge label={post.author.officialBadge} />
+                    )}
+                  </div>
+                  <time
+                    dateTime={post.createdAt}
+                    className="block text-xs text-slate-400 dark:text-slate-500"
+                  >
+                    {formatRelativeTime(post.createdAt)}
+                  </time>
+                </div>
+              </div>
+
+              {currentUser?.id === post.author.id && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setConfirmDeleteOpen(true);
+                  }}
+                  disabled={deleting}
+                  className="shrink-0 text-red-500 hover:bg-red-50 hover:text-red-600 dark:text-red-400 dark:hover:bg-red-950/60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除
+                </Button>
+              )}
+            </header>
+
+            {/* Article Body */}
+            <div className="px-5 py-5 space-y-4">
+              {post.feedbackTicket && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2.5 dark:border-slate-700/80 dark:bg-slate-800/70">
+                  <TicketStatusBadge status={post.feedbackTicket.status} />
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                    工单编号 {post.feedbackTicket.id.slice(0, 12)}
+                  </span>
+                </div>
+              )}
+
+              <h1 className="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-slate-900 dark:text-slate-50 break-words">
+                {headingTitle}
+              </h1>
+
+              {post.content.trim().length > 0 && (
+                <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-slate-800 dark:text-slate-200 break-words">
+                  <HashtagText
+                    content={post.content}
+                    mentions={post.mentions}
+                    onSelectTag={(tag) => handleTagLinkClick(tag)}
+                    onSelectMention={(mention) =>
+                      handleAuthorLinkClick(mention.userId)
+                    }
+                  />
+                </p>
+              )}
+
+              {post.imageUrl ? (
+                <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-950/95 dark:border-slate-800">
+                  <img
+                    src={post.imageUrl}
+                    alt={headingTitle || '动态配图'}
+                    className="mx-auto max-h-[560px] w-full object-contain"
+                  />
+                </div>
+              ) : primaryPreviewUrl ? (
+                <LinkPreview url={primaryPreviewUrl} />
+              ) : null}
+
+              {(post.tags.length > 0 || fallbackTags.length > 0) && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {post.tags.map((tag) => (
+                    <a
+                      key={tag}
+                      href={buildTopicHref(tag)}
+                      onClick={(e) => handleTagLinkClick(tag, e)}
+                      className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-blue-600 transition-colors hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
+                    >
+                      <Hash className="h-3 w-3" />
+                      {tag}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Action Bar: Like, Bookmark, Share, Views */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-5 py-3.5 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleToggleLike}
+                  aria-label="点赞"
+                  className={cn(
+                    'h-8 rounded-full gap-1.5 px-3 text-xs',
+                    post.likedByMe &&
+                      'border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-400 dark:hover:bg-rose-950',
+                  )}
+                >
+                  <Heart
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      post.likedByMe && 'fill-current',
+                    )}
+                  />
+                  <span className="tabular-nums">{post.likesCount}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={post.bookmarkedByMe ? 'default' : 'outline'}
+                  onClick={handleToggleBookmark}
+                  aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
+                  className={cn(
+                    'h-8 rounded-full gap-1.5 px-3 text-xs',
+                    post.bookmarkedByMe &&
+                      'bg-amber-500 text-white hover:bg-amber-600 dark:bg-amber-600 dark:text-white dark:hover:bg-amber-500',
+                  )}
+                >
+                  <Bookmark
+                    className={cn(
+                      'h-3.5 w-3.5',
+                      post.bookmarkedByMe && 'fill-current',
+                    )}
+                  />
+                  <span className="tabular-nums">
+                    {post.bookmarksCount ?? 0}
+                  </span>
+                </Button>
+                <SharePostMenu
+                  post={post}
+                  placement="down"
+                  align="left"
+                  triggerVariant="detail"
+                  onShareViaDm={(targetPost) => onShareViaDm?.(targetPost)}
+                  onShareSuccess={(sharedPostId, sharesCount, channel) => {
+                    const updated = { ...post, sharesCount };
+                    setPost(updated);
+                    onPostUpdated(updated);
+                    onPostShared?.(sharedPostId, sharesCount, channel);
+                  }}
+                  onToast={onToast}
+                />
+              </div>
+
+              <span className="inline-flex items-center gap-1 text-xs text-slate-400 dark:text-slate-500">
+                <Eye className="h-3.5 w-3.5" />
+                <span className="tabular-nums">{post.viewsCount ?? 0}</span>
+              </span>
+            </div>
+          </article>
+
+          {/* Comments Section */}
+          <section
+            aria-label="评论区"
+            className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card space-y-4 dark:border-slate-800 dark:bg-slate-900"
+          >
+            <div className="flex items-center gap-1.5 text-sm font-bold text-slate-800 dark:text-slate-100">
+              <MessageCircle className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+              <h2>评论 ({post.commentsCount})</h2>
+            </div>
+
+            {actionError && (
+              <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950/60 dark:text-red-400">
+                {actionError}
+              </div>
+            )}
+
+            {isAdmin && post.feedbackTicket && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-blue-200/80 bg-blue-50/50 px-3 py-2 dark:border-blue-800/70 dark:bg-blue-950/40">
+                <span className="text-xs font-semibold text-blue-700 dark:text-blue-300">
+                  管理员工单联动：
+                </span>
+                <select
+                  aria-label="变更工单状态"
+                  data-testid="admin-ticket-status-select"
+                  value={selectedTicketStatus}
+                  onChange={(e) =>
+                    setSelectedTicketStatus(
+                      e.target.value as '' | FeedbackTicketStatus,
+                    )
+                  }
+                  className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                >
+                  <option value="">仅回复（不变更状态）</option>
+                  {(
+                    ['confirmed', 'in_progress', 'launched', 'closed'] as const
+                  ).map((st) => (
+                    <option key={st} value={st}>
+                      更新为：{TICKET_STATUS_META[st].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <form onSubmit={handleAddComment} className="flex gap-2">
+              <Input
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder={
+                  currentUser ||
+                  (isAdmin && post.feedbackTicket && selectedTicketStatus)
+                    ? '写下你的评论或补充建议...'
+                    : '登录后即可发表评论'
+                }
+                maxLength={1000}
+                className="h-10 rounded-full"
+              />
+              <Button
+                type="submit"
+                disabled={submittingComment || !commentText.trim()}
+                className="h-10 shrink-0 rounded-full px-4"
+              >
+                {submittingComment ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Send className="h-4 w-4" />
+                )}
+                发送
+              </Button>
+            </form>
+
+            {comments.length === 0 ? (
+              <p className="py-8 text-center text-xs text-slate-400 dark:text-slate-500">
+                还没有评论，来做第一个留言的人吧
+              </p>
+            ) : (
+              <ul className="space-y-3">
+                {comments.map((cm) => {
+                  const replies = cm.replies ?? [];
+                  const isReplyingHere = replyTarget?.commentId === cm.id;
+                  return (
+                    <li
+                      key={cm.id}
+                      className="rounded-2xl bg-slate-50/90 p-3.5 text-sm space-y-2 dark:bg-slate-800/60"
+                    >
+                      <div className="flex gap-2.5">
+                        <a
+                          href={buildUserHref(cm.author.id)}
+                          onClick={(e) =>
+                            handleAuthorLinkClick(cm.author.id, e)
+                          }
+                          aria-label={`查看 ${cm.author.nickname} 的主页`}
+                          className="shrink-0 mt-0.5"
+                        >
+                          <AvatarBadge
+                            nickname={cm.author.nickname}
+                            seed={cm.author.avatarSeed}
+                            avatarUrl={cm.author.avatarUrl}
+                            size="sm"
+                          />
+                        </a>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <a
+                                href={buildUserHref(cm.author.id)}
+                                onClick={(e) =>
+                                  handleAuthorLinkClick(cm.author.id, e)
+                                }
+                                className="truncate font-semibold text-slate-800 transition-colors hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                              >
+                                {cm.author.nickname}
+                              </a>
+                              {cm.author.isOfficial && (
+                                <OfficialBadge
+                                  label={cm.author.officialBadge}
+                                />
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <time
+                                dateTime={cm.createdAt}
+                                className="text-[11px] text-slate-400 dark:text-slate-500"
+                              >
+                                {formatRelativeTime(cm.createdAt)}
+                              </time>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenReply(
+                                    cm.id,
+                                    cm.author.nickname,
+                                    cm.author.id,
+                                  )
+                                }
+                                className="text-xs font-medium text-slate-500 transition-colors hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+                              >
+                                回复
+                              </button>
+                            </div>
+                          </div>
+                          {cm.ticketEvent && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <TicketStatusBadge
+                                status={cm.ticketEvent.toStatus}
+                                prefix="工单状态："
+                                testId="comment-ticket-status"
+                              />
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                ({cm.ticketEvent.fromStatusLabel} →{' '}
+                                {cm.ticketEvent.toStatusLabel})
+                              </span>
+                            </div>
+                          )}
+                          <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300 break-words">
+                            <HashtagText
+                              content={cm.content}
+                              mentions={cm.mentions}
+                              onSelectTag={(tag) => handleTagLinkClick(tag)}
+                              onSelectMention={(mention) =>
+                                handleAuthorLinkClick(mention.userId)
+                              }
+                            />
+                          </p>
+                        </div>
+                      </div>
+
+                      {replies.length > 0 && (
+                        <ul className="ml-6 sm:ml-8 space-y-2 border-l-2 border-slate-200/80 pl-3 dark:border-slate-700">
+                          {replies.map((rp) => (
+                            <li key={rp.id} className="flex gap-2 text-xs">
+                              <a
+                                href={buildUserHref(rp.author.id)}
+                                onClick={(e) =>
+                                  handleAuthorLinkClick(rp.author.id, e)
+                                }
+                                aria-label={`查看 ${rp.author.nickname} 的主页`}
+                                className="shrink-0 mt-0.5"
+                              >
+                                <AvatarBadge
+                                  nickname={rp.author.nickname}
+                                  seed={rp.author.avatarSeed}
+                                  avatarUrl={rp.author.avatarUrl}
+                                  size="sm"
+                                />
+                              </a>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    <a
+                                      href={buildUserHref(rp.author.id)}
+                                      onClick={(e) =>
+                                        handleAuthorLinkClick(rp.author.id, e)
+                                      }
+                                      className="font-semibold text-slate-800 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
+                                    >
+                                      {rp.author.nickname}
+                                    </a>
+                                    {rp.replyToUser && (
+                                      <span className="text-slate-400 dark:text-slate-500">
+                                        回复 @{rp.replyToUser.nickname}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <time
+                                      dateTime={rp.createdAt}
+                                      className="text-[11px] text-slate-400 dark:text-slate-500"
+                                    >
+                                      {formatRelativeTime(rp.createdAt)}
+                                    </time>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleOpenReply(
+                                          cm.id,
+                                          rp.author.nickname,
+                                          rp.author.id,
+                                        )
+                                      }
+                                      className="text-[11px] font-medium text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
+                                    >
+                                      回复
+                                    </button>
+                                  </div>
+                                </div>
+                                <p className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300 break-words">
+                                  <HashtagText
+                                    content={rp.content}
+                                    mentions={rp.mentions}
+                                    onSelectTag={(tag) =>
+                                      handleTagLinkClick(tag)
+                                    }
+                                    onSelectMention={(mention) =>
+                                      handleAuthorLinkClick(mention.userId)
+                                    }
+                                  />
+                                </p>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      {isReplyingHere && (
+                        <form
+                          onSubmit={handleSubmitReply}
+                          className="ml-6 sm:ml-8 flex items-center gap-2 pt-1"
+                        >
+                          <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <Input
+                            value={replyText}
+                            onChange={(e) => setReplyText(e.target.value)}
+                            placeholder={`回复 @${replyTarget.replyToNickname}...`}
+                            maxLength={1000}
+                            className="h-8 text-xs"
+                            autoFocus
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            disabled={submittingReply || !replyText.trim()}
+                            className="h-8 rounded-xl px-3 text-xs"
+                          >
+                            {submittingReply ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              '发送'
+                            )}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setReplyTarget(null)}
+                            className="h-8 px-2 text-xs"
+                          >
+                            取消
+                          </Button>
+                        </form>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </section>
+
+          {/* Related Topics & Recommended Posts for Internal Linking */}
+          {(relatedPosts.length > 0 || displayTopics.length > 0) && (
+            <aside
+              aria-label="相关推荐"
+              className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-card space-y-5 dark:border-slate-800 dark:bg-slate-900"
+            >
+              {displayTopics.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    <Hash className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                    <h2>相关话题</h2>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {displayTopics.map((tag) => (
+                      <a
+                        key={tag}
+                        href={buildTopicHref(tag)}
+                        onClick={(e) => handleTagLinkClick(tag, e)}
+                        className="inline-flex items-center gap-0.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-medium text-blue-600 transition-colors hover:border-blue-200 hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400 dark:hover:bg-slate-700"
+                      >
+                        <Hash className="h-3 w-3" />
+                        <span>{tag}</span>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {relatedPosts.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-700 dark:text-slate-200">
+                    <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+                    <h2>{relatedLabel}</h2>
+                  </div>
+                  <ul className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {relatedPosts.map((item) => {
+                      const itemTitle = getPostSummaryTitle(item);
+                      return (
+                        <li
+                          key={item.id}
+                          className="py-2.5 first:pt-0 last:pb-0"
+                        >
+                          <a
+                            href={buildPostHref(item.id)}
+                            onClick={(e) => handleRelatedPostClick(item.id, e)}
+                            className="group block rounded-xl px-2 py-1.5 -mx-2 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/70"
+                          >
+                            <p className="line-clamp-2 text-sm font-semibold text-slate-800 transition-colors group-hover:text-blue-600 dark:text-slate-100 dark:group-hover:text-blue-400">
+                              {itemTitle}
+                            </p>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                              <span>{item.author.nickname}</span>
+                              <span>·</span>
+                              <time dateTime={item.createdAt}>
+                                {formatRelativeTime(item.createdAt)}
+                              </time>
+                              <span>·</span>
+                              <span>{item.likesCount} 赞</span>
+                              <span>·</span>
+                              <span>{item.commentsCount} 评论</span>
+                            </div>
+                          </a>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </aside>
+          )}
+        </>
+      ) : (
+        /* Standalone 404 / Error State */
+        <div
+          data-testid="post-detail-error"
+          className="flex flex-col items-center justify-center rounded-2xl border border-slate-200/80 bg-white px-6 py-16 text-center shadow-card space-y-4 dark:border-slate-800 dark:bg-slate-900"
+        >
+          <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+            无法访问该动态
+          </h1>
+          <p className="max-w-sm text-sm text-slate-500 dark:text-slate-400">
+            {error || '该动态不存在或已被删除'}
+          </p>
+          <a
+            href="/"
+            onClick={handleHomeLinkClick}
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-slate-900 px-5 text-xs font-semibold text-white transition-colors hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
+          >
+            <Home className="h-3.5 w-3.5" />
+            返回社区首页
+          </a>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={confirmDeleteOpen}
+        onOpenChange={(open) => {
+          if (!deleting) {
+            setConfirmDeleteOpen(open);
+            if (!open) setDeleteError(null);
+          }
+        }}
+        title="确认删除这条动态？"
+        description="删除后将永久移除该动态及其全部评论与互动记录，此操作无法撤销。"
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={handleDelete}
+        testId="delete-post-confirm-dialog"
+      />
+    </div>
+  );
+}

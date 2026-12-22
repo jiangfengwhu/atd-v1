@@ -138,9 +138,12 @@ export function PostCard({
                   handleClientNavigation(e, () => onOpen(post.id));
                 }}
                 aria-label={`查看 ${post.author.nickname} 的动态详情`}
-                className="shrink-0 text-xs text-slate-400 transition-colors hover:text-slate-600 hover:underline dark:text-slate-500 dark:hover:text-slate-300"
+                className="shrink-0 text-xs text-slate-400 transition-colors hover:text-blue-600 hover:underline dark:text-slate-500 dark:hover:text-blue-400"
               >
-                · {formatRelativeTime(post.createdAt)}
+                ·{' '}
+                <time dateTime={post.createdAt}>
+                  {formatRelativeTime(post.createdAt)}
+                </time>
               </a>
             </div>
             {post.feedbackTicket && (

@@ -339,7 +339,7 @@ test.describe
       );
       await expect(page).toHaveTitle(new RegExp(`#${navTag}`));
 
-      // 3. Click post link -> /posts/:id (detail dialog opens)
+      // 3. Click post link -> /posts/:id (standalone detail view opens)
       const topicCard = page
         .locator('article')
         .filter({ hasText: `浏览器前进后退测试动态 #${navTag}` })
@@ -350,14 +350,16 @@ test.describe
       await expect(page).toHaveURL(
         new RegExp(`/posts/${encodeURIComponent(postId)}$`),
       );
-      await expect(page.getByRole('dialog')).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByTestId('post-detail-view')).toBeVisible({
+        timeout: 10_000,
+      });
 
-      // 4. Back -> /topics/:tag (dialog closes, topic stays active)
+      // 4. Back -> /topics/:tag (detail view closes, topic stays active)
       await page.goBack();
       await expect(page).toHaveURL(
         new RegExp(`/topics/${encodeURIComponent(navTag)}$`),
       );
-      await expect(page.getByRole('dialog')).toHaveCount(0);
+      await expect(page.getByTestId('post-detail-view')).toHaveCount(0);
 
       // 5. Click author link -> /profile (or /users/:id)
       await topicCard
