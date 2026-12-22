@@ -6,9 +6,11 @@ import {
   Eye,
   Hash,
   Heart,
+  History,
   Home,
   Loader2,
   MessageCircle,
+  Pencil,
   Send,
   Sparkles,
   Trash2,
@@ -16,9 +18,11 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { EditPostDialog } from '@/components/EditPostDialog';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { PostEditHistoryDialog } from '@/components/PostEditHistoryDialog';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import {
   TICKET_STATUS_META,
@@ -130,6 +134,24 @@ export function PostDetailView({
   const [deleting, setDeleting] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [editDialogOpen, setEditDialogOpen] = React.useState(false);
+  const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
+  const [deleteCommentTarget, setDeleteCommentTarget] = React.useState<{
+    id: string;
+    repliesCount: number;
+  } | null>(null);
+  const [deletingComment, setDeletingComment] = React.useState(false);
+  const [deleteCommentError, setDeleteCommentError] = React.useState<
+    string | null
+  >(null);
+  const [deleteReplyTarget, setDeleteReplyTarget] = React.useState<{
+    commentId: string;
+    replyId: string;
+  } | null>(null);
+  const [deletingReply, setDeletingReply] = React.useState(false);
+  const [deleteReplyError, setDeleteReplyError] = React.useState<string | null>(
+    null,
+  );
   const [isAdmin, setIsAdmin] = React.useState(false);
   const [selectedTicketStatus, setSelectedTicketStatus] = React.useState<
     '' | FeedbackTicketStatus
@@ -159,6 +181,12 @@ export function PostDetailView({
     setActionError(null);
     setConfirmDeleteOpen(false);
     setDeleteError(null);
+    setEditDialogOpen(false);
+    setHistoryDialogOpen(false);
+    setDeleteCommentTarget(null);
+    setDeleteCommentError(null);
+    setDeleteReplyTarget(null);
+    setDeleteReplyError(null);
     setReplyTarget(null);
     setReplyText('');
     setSelectedTicketStatus('');
@@ -531,6 +559,69 @@ export function PostDetailView({
     }
   };
 
+  const handleConfirmDeleteComment = async () => {
+    if (!post || !deleteCommentTarget || deletingComment) return;
+    setDeletingComment(true);
+    setDeleteCommentError(null);
+    try {
+      const res = await api.deleteComment(post.id, deleteCommentTarget.id);
+      setComments((prev) =>
+        prev.filter((cm) => cm.id !== deleteCommentTarget.id),
+      );
+      if (replyTarget?.commentId === deleteCommentTarget.id) {
+        setReplyTarget(null);
+        setReplyText('');
+      }
+      const updated = { ...post, commentsCount: res.commentsCount };
+      setPost(updated);
+      onPostUpdated(updated);
+      setDeleteCommentTarget(null);
+      onToast?.('评论已删除');
+    } catch (err) {
+      setDeleteCommentError(
+        err instanceof ApiError ? err.message : '删除评论失败，请稍后重试',
+      );
+    } finally {
+      setDeletingComment(false);
+    }
+  };
+
+  const handleConfirmDeleteReply = async () => {
+    if (!post || !deleteReplyTarget || deletingReply) return;
+    setDeletingReply(true);
+    setDeleteReplyError(null);
+    try {
+      const res = await api.deleteReply(
+        post.id,
+        deleteReplyTarget.commentId,
+        deleteReplyTarget.replyId,
+      );
+      setComments((prev) =>
+        prev.map((cm) =>
+          cm.id === deleteReplyTarget.commentId
+            ? {
+                ...cm,
+                replies: (cm.replies ?? []).filter(
+                  (rp) => rp.id !== deleteReplyTarget.replyId,
+                ),
+              }
+            : cm,
+        ),
+      );
+      const updated = { ...post, commentsCount: res.commentsCount };
+      setPost(updated);
+      onPostUpdated(updated);
+      setDeleteReplyTarget(null);
+      onToast?.('回复已删除');
+    } catch (err) {
+      setDeleteReplyError(
+        err instanceof ApiError ? err.message : '删除回复失败，请稍后重试',
+      );
+    } finally {
+      setDeletingReply(false);
+    }
+  };
+
   return (
     <div data-testid="post-detail-view" className="pt-3 pb-6 md:pt-5 space-y-4">
       {/* Top Back Button + Semantic Breadcrumb */}
@@ -636,30 +727,58 @@ export function PostDetailView({
                       <OfficialBadge label={post.author.officialBadge} />
                     )}
                   </div>
-                  <time
-                    dateTime={post.createdAt}
-                    className="block text-xs text-ink-muted"
-                  >
-                    {formatRelativeTime(post.createdAt)}
-                  </time>
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
+                    <time dateTime={post.createdAt}>
+                      {formatRelativeTime(post.createdAt)}
+                    </time>
+                    {post.editedAt && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          type="button"
+                          data-testid="post-edited-badge"
+                          onClick={() => setHistoryDialogOpen(true)}
+                          title={`最近编辑于 ${formatRelativeTime(post.editedAt)}，点击查看编辑历史`}
+                          className="inline-flex items-center gap-1 rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
+                        >
+                          <History className="h-3 w-3" />
+                          <span>已编辑</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
 
               {currentUser?.id === post.author.id && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setDeleteError(null);
-                    setConfirmDeleteOpen(true);
-                  }}
-                  disabled={deleting}
-                  className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  删除
-                </Button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-testid="edit-post-button"
+                    onClick={() => setEditDialogOpen(true)}
+                    disabled={deleting}
+                    className="shrink-0 text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    编辑
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setDeleteError(null);
+                      setConfirmDeleteOpen(true);
+                    }}
+                    disabled={deleting}
+                    className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    删除
+                  </Button>
+                </div>
               )}
             </header>
 
@@ -863,6 +982,12 @@ export function PostDetailView({
                 {comments.map((cm) => {
                   const replies = cm.replies ?? [];
                   const isReplyingHere = replyTarget?.commentId === cm.id;
+                  const canDeleteComment =
+                    isAdmin ||
+                    (Boolean(currentUser) &&
+                      !cm.ticketEvent &&
+                      (currentUser?.id === cm.author.id ||
+                        currentUser?.id === post.author.id));
                   return (
                     <li
                       key={cm.id}
@@ -922,6 +1047,22 @@ export function PostDetailView({
                               >
                                 回复
                               </button>
+                              {canDeleteComment && (
+                                <button
+                                  type="button"
+                                  data-testid={`delete-comment-btn-${cm.id}`}
+                                  onClick={() => {
+                                    setDeleteCommentError(null);
+                                    setDeleteCommentTarget({
+                                      id: cm.id,
+                                      repliesCount: replies.length,
+                                    });
+                                  }}
+                                  className="text-xs font-medium text-ink-muted transition-colors hover:text-danger-fg"
+                                >
+                                  删除
+                                </button>
+                              )}
                             </div>
                           </div>
                           {cm.ticketEvent && (
@@ -1007,6 +1148,26 @@ export function PostDetailView({
                                     >
                                       回复
                                     </button>
+                                    {(isAdmin ||
+                                      (Boolean(currentUser) &&
+                                        (currentUser?.id === rp.author.id ||
+                                          currentUser?.id ===
+                                            post.author.id))) && (
+                                      <button
+                                        type="button"
+                                        data-testid={`delete-reply-btn-${rp.id}`}
+                                        onClick={() => {
+                                          setDeleteReplyError(null);
+                                          setDeleteReplyTarget({
+                                            commentId: cm.id,
+                                            replyId: rp.id,
+                                          });
+                                        }}
+                                        className="text-[11px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
+                                      >
+                                        删除
+                                      </button>
+                                    )}
                                   </div>
                                 </div>
                                 <p className="mt-0.5 whitespace-pre-wrap text-ink-secondary break-words">
@@ -1180,6 +1341,65 @@ export function PostDetailView({
         error={deleteError}
         onConfirm={handleDelete}
         testId="delete-post-confirm-dialog"
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteCommentTarget)}
+        onOpenChange={(open) => {
+          if (!deletingComment && !open) {
+            setDeleteCommentTarget(null);
+            setDeleteCommentError(null);
+          }
+        }}
+        title="确认删除这条评论？"
+        description={
+          deleteCommentTarget && deleteCommentTarget.repliesCount > 0
+            ? `删除后将同时移除其下属的 ${deleteCommentTarget.repliesCount} 条回复，此操作无法撤销。`
+            : '删除后该评论将被永久移除，此操作无法撤销。'
+        }
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={deletingComment}
+        error={deleteCommentError}
+        onConfirm={handleConfirmDeleteComment}
+        testId="delete-comment-confirm-dialog"
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteReplyTarget)}
+        onOpenChange={(open) => {
+          if (!deletingReply && !open) {
+            setDeleteReplyTarget(null);
+            setDeleteReplyError(null);
+          }
+        }}
+        title="确认删除这条回复？"
+        description="删除后该回复将被永久移除，此操作无法撤销。"
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={deletingReply}
+        error={deleteReplyError}
+        onConfirm={handleConfirmDeleteReply}
+        testId="delete-reply-confirm-dialog"
+      />
+
+      <EditPostDialog
+        open={editDialogOpen}
+        post={post}
+        onOpenChange={setEditDialogOpen}
+        onSaved={(updated) => {
+          setPost(updated);
+          onPostUpdated(updated);
+          onToast?.('动态已更新');
+        }}
+      />
+
+      <PostEditHistoryDialog
+        open={historyDialogOpen}
+        postId={post?.id ?? null}
+        onOpenChange={setHistoryDialogOpen}
       />
     </div>
   );

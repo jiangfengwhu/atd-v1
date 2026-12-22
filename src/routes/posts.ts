@@ -29,10 +29,12 @@ import {
 import {
   clearUnreadLikeNotification,
   createOrUpdateNotification,
+  pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
 import { getOfficialFeedbackAuthor, isOfficialUserId } from '../lib/official';
 import {
   buildInsertPostTagsStatements,
+  buildSyncPostTagsStatements,
   buildTopicHeatDeltaStatement,
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
@@ -401,6 +403,8 @@ postRoutes.post('/', async (c) => {
           isOfficial: authorIsOfficial,
         },
         createdAt: nowIso,
+        updatedAt: nowIso,
+        editedAt: null,
       },
     },
     201,
@@ -601,6 +605,275 @@ postRoutes.get('/:id', async (c) => {
         createdAt: cm.created_at,
       };
     }),
+  });
+});
+
+postRoutes.get('/:id/history', async (c) => {
+  const postId = c.req.param('id');
+  const limitRaw = c.req.query('limit');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 20;
+
+  if (limitRaw === '' || !Number.isInteger(limit) || limit < 1 || limit > 50) {
+    return c.json({ error: '历史记录数量参数无效' }, 400);
+  }
+
+  const post = await c.env.DB.prepare(
+    'SELECT id, edited_at FROM posts WHERE id = ? LIMIT 1',
+  )
+    .bind(postId)
+    .first<{ id: string; edited_at: string | null }>();
+
+  if (!post) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const rows = await c.env.DB.prepare(
+    `SELECT h.id, h.post_id, h.editor_id, h.previous_content, h.previous_image_url, h.previous_tags_json, h.edited_at,
+            u.nickname AS editor_nickname, u.avatar_seed AS editor_avatar_seed,
+            COALESCE(up.avatar_url, '') AS editor_avatar_url
+     FROM post_edit_history h
+     LEFT JOIN users u ON u.id = h.editor_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE h.post_id = ?
+     ORDER BY h.edited_at DESC
+     LIMIT ?`,
+  )
+    .bind(postId, limit)
+    .all<{
+      id: string;
+      post_id: string;
+      editor_id: string;
+      previous_content: string;
+      previous_image_url: string;
+      previous_tags_json: string;
+      edited_at: string;
+      editor_nickname: string | null;
+      editor_avatar_seed: string | null;
+      editor_avatar_url: string | null;
+    }>();
+
+  const history = (rows.results ?? []).map((row) => {
+    let previousTags: string[] = [];
+    try {
+      const parsed = JSON.parse(row.previous_tags_json);
+      if (Array.isArray(parsed)) {
+        previousTags = parsed.filter((x): x is string => typeof x === 'string');
+      }
+    } catch {
+      previousTags = [];
+    }
+    return {
+      id: row.id,
+      postId: row.post_id,
+      editorId: row.editor_id,
+      editor: {
+        id: row.editor_id,
+        nickname: row.editor_nickname ?? '已注销用户',
+        avatarSeed: row.editor_avatar_seed ?? row.editor_id,
+        avatarUrl: row.editor_avatar_url ?? '',
+      },
+      previousContent: row.previous_content,
+      previousImageUrl: row.previous_image_url ?? '',
+      previousTags,
+      editedAt: row.edited_at,
+    };
+  });
+
+  return c.json({
+    postId: post.id,
+    editedAt: post.edited_at ?? null,
+    history,
+  });
+});
+
+postRoutes.patch('/:id', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再编辑动态' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const existing = await c.env.DB.prepare(
+    `SELECT id, author_id, content, image_url, tags_json, created_at, updated_at, edited_at
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(postId)
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      image_url: string;
+      tags_json: string;
+      created_at: string;
+      updated_at: string;
+      edited_at: string | null;
+    }>();
+
+  if (!existing) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+  if (existing.author_id !== user.id) {
+    return c.json({ error: '无权编辑他人发布的帖子' }, 403);
+  }
+
+  const body = await c.req
+    .json<{ content?: unknown; imageUrl?: unknown; tags?: unknown }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const content = typeof body.content === 'string' ? body.content.trim() : '';
+  if (content.length < 1 || content.length > 5000) {
+    return c.json({ error: '正文长度需在 1 到 5000 个字符之间' }, 400);
+  }
+
+  let imageUrl = existing.image_url;
+  if (body.imageUrl !== undefined) {
+    if (body.imageUrl === null) {
+      imageUrl = '';
+    } else if (typeof body.imageUrl === 'string') {
+      imageUrl = body.imageUrl.trim();
+    } else {
+      return c.json(
+        { error: '图片链接仅支持站内上传路径或 http/https 地址' },
+        400,
+      );
+    }
+  }
+  if (!isValidImageUrl(imageUrl)) {
+    return c.json(
+      { error: '图片链接仅支持站内上传路径或 http/https 地址' },
+      400,
+    );
+  }
+
+  const extraTags = sanitizeTags(body.tags);
+  if (extraTags === null) {
+    return c.json({ error: '话题标签格式无效' }, 400);
+  }
+
+  const tags = mergePostTags(content, extraTags);
+  let previousTags: string[] = [];
+  try {
+    const parsed = JSON.parse(existing.tags_json);
+    if (Array.isArray(parsed)) {
+      previousTags = parsed.filter((x): x is string => typeof x === 'string');
+    }
+  } catch {
+    previousTags = [];
+  }
+
+  const hasChanged =
+    content !== existing.content ||
+    imageUrl !== existing.image_url ||
+    JSON.stringify(tags) !== JSON.stringify(previousTags);
+
+  if (hasChanged) {
+    const mentionTokens = extractMentionTokens(content);
+    const [mentions, existingMentionsRes] = await Promise.all([
+      resolveMentionedUsers(c.env.DB, mentionTokens),
+      c.env.DB.prepare(
+        'SELECT mentioned_user_id FROM post_mentions WHERE post_id = ?',
+      )
+        .bind(postId)
+        .all<{ mentioned_user_id: string }>(),
+    ]);
+
+    const existingMentionUserIds = new Set(
+      (existingMentionsRes.results ?? []).map((r) => r.mentioned_user_id),
+    );
+    const nowIso = new Date().toISOString();
+    const historyId = crypto.randomUUID();
+
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO post_edit_history
+           (id, post_id, editor_id, previous_content, previous_image_url, previous_tags_json, edited_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        historyId,
+        postId,
+        user.id,
+        existing.content,
+        existing.image_url,
+        existing.tags_json,
+        nowIso,
+      ),
+      c.env.DB.prepare(
+        `UPDATE posts
+         SET content = ?, image_url = ?, tags_json = ?, updated_at = ?, edited_at = ?
+         WHERE id = ?`,
+      ).bind(content, imageUrl, JSON.stringify(tags), nowIso, nowIso, postId),
+      ...buildSyncPostTagsStatements(
+        c.env.DB,
+        postId,
+        existing.created_at,
+        previousTags,
+        tags,
+        nowIso,
+      ),
+      c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
+        postId,
+      ),
+      ...mentions.map((m) =>
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
+           VALUES (?, ?, ?, ?)`,
+        ).bind(postId, m.userId, m.matchedText, nowIso),
+      ),
+    ]);
+
+    const newlyMentionedRecipients = mentions.filter(
+      (m) =>
+        m.userId !== user.id &&
+        !m.isOfficial &&
+        !m.isFeedbackAccount &&
+        !existingMentionUserIds.has(m.userId),
+    );
+
+    if (newlyMentionedRecipients.length > 0) {
+      const mentionPreview = makeContentPreview(content, 160);
+      runInBackground(
+        c,
+        async () => {
+          await Promise.all(
+            newlyMentionedRecipients.map((m) =>
+              createOrUpdateNotification(c.env, {
+                recipientId: m.userId,
+                actorId: user.id,
+                type: 'mention',
+                postId,
+                commentId: null,
+                contentPreview: mentionPreview,
+              }),
+            ),
+          );
+        },
+        'post-edit-mention-notifications',
+      );
+    }
+  }
+
+  const postQuery = buildPostSelectQuery({
+    includeViewerState: true,
+    whereClause: 'WHERE p.id = ?',
+    limitClause: 'LIMIT 1',
+  });
+  const updatedRow = await c.env.DB.prepare(postQuery)
+    .bind(user.id, user.id, postId)
+    .first<PostRow>();
+
+  if (!updatedRow) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const [hydratedPost] = await hydratePosts(c.env.DB, [updatedRow]);
+  return c.json({
+    ok: true,
+    post: hydratedPost,
   });
 });
 
@@ -1551,4 +1824,265 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     },
     201,
   );
+});
+
+postRoutes.delete('/:id/comments/:commentId', async (c) => {
+  const [user, isAdmin] = await Promise.all([
+    getSessionUser(c),
+    isValidAdminSession(c),
+  ]);
+
+  if (!user && !isAdmin) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+
+  const [post, comment, ticketEvent, replyCountRow] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<{ id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      'SELECT id, post_id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
+    )
+      .bind(commentId, postId)
+      .first<{ id: string; post_id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      'SELECT id, ticket_id FROM comment_ticket_events WHERE comment_id = ? LIMIT 1',
+    )
+      .bind(commentId)
+      .first<{ id: string; ticket_id: string }>(),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM comment_replies WHERE comment_id = ? AND post_id = ?',
+    )
+      .bind(commentId, postId)
+      .first<{ cnt: number }>(),
+  ]);
+
+  if (!post || !comment) {
+    return c.json({ error: '帖子或评论不存在' }, 404);
+  }
+
+  if (ticketEvent && !isAdmin) {
+    return c.json({ error: '该评论关联工单状态变更记录，仅管理员可删除' }, 403);
+  }
+
+  const canDelete =
+    isAdmin ||
+    (user !== null &&
+      (comment.author_id === user.id || post.author_id === user.id));
+  if (!canDelete) {
+    return c.json({ error: '无权删除该评论' }, 403);
+  }
+
+  const replyCount = Math.max(0, Number(replyCountRow?.cnt ?? 0));
+  const decrement = 1 + replyCount;
+
+  const unreadRecipientsRes = await c.env.DB.prepare(
+    `SELECT DISTINCT recipient_id
+     FROM notifications
+     WHERE post_id = ? AND comment_id = ? AND is_read = 0`,
+  )
+    .bind(postId, commentId)
+    .all<{ recipient_id: string }>();
+  const affectedRecipients = (unreadRecipientsRes.results ?? []).map(
+    (r) => r.recipient_id,
+  );
+
+  const nowIso = new Date().toISOString();
+  const statements = [
+    c.env.DB.prepare(
+      `DELETE FROM comment_mentions
+       WHERE post_id = ?
+         AND (
+           (target_type = 'comment' AND target_id = ?)
+           OR (
+             target_type = 'reply'
+             AND target_id IN (
+               SELECT id FROM comment_replies WHERE comment_id = ? AND post_id = ?
+             )
+           )
+         )`,
+    ).bind(postId, commentId, commentId, postId),
+    c.env.DB.prepare(
+      'DELETE FROM notifications WHERE post_id = ? AND comment_id = ?',
+    ).bind(postId, commentId),
+    ...(ticketEvent
+      ? [
+          c.env.DB.prepare(
+            'DELETE FROM comment_ticket_events WHERE comment_id = ?',
+          ).bind(commentId),
+          c.env.DB.prepare(
+            `UPDATE feedback_tickets
+             SET last_reply_comment_id = NULL
+             WHERE id = ? AND last_reply_comment_id = ?`,
+          ).bind(ticketEvent.ticket_id, commentId),
+        ]
+      : []),
+    c.env.DB.prepare(
+      'DELETE FROM comment_replies WHERE comment_id = ? AND post_id = ?',
+    ).bind(commentId, postId),
+    c.env.DB.prepare('DELETE FROM comments WHERE id = ? AND post_id = ?').bind(
+      commentId,
+      postId,
+    ),
+    c.env.DB.prepare(
+      `UPDATE posts
+       SET comments_count = MAX(0, comments_count - ?)
+       WHERE id = ?
+       RETURNING comments_count`,
+    ).bind(decrement, postId),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      -decrement * TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
+  ];
+
+  const batchRes = await c.env.DB.batch(statements);
+  const updateIdx = statements.length - 2;
+  const updatedPostRow = batchRes[updateIdx]?.results?.[0] as
+    | { comments_count: number }
+    | undefined;
+  const commentsCount = Math.max(
+    0,
+    Number(updatedPostRow?.comments_count ?? 0),
+  );
+
+  if (affectedRecipients.length > 0) {
+    runInBackground(
+      c,
+      () => pushNotificationReadSyncForUsers(c.env, affectedRecipients),
+      'comment-delete-notification-sync',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    deletedCommentId: commentId,
+    deletedRepliesCount: replyCount,
+    commentsCount,
+  });
+});
+
+postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
+  const [user, isAdmin] = await Promise.all([
+    getSessionUser(c),
+    isValidAdminSession(c),
+  ]);
+
+  if (!user && !isAdmin) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+  const replyId = c.req.param('replyId');
+
+  const [post, reply] = await Promise.all([
+    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+      .bind(postId)
+      .first<{ id: string; author_id: string }>(),
+    c.env.DB.prepare(
+      `SELECT id, comment_id, post_id, author_id, content
+       FROM comment_replies
+       WHERE id = ? AND comment_id = ? AND post_id = ?
+       LIMIT 1`,
+    )
+      .bind(replyId, commentId, postId)
+      .first<{
+        id: string;
+        comment_id: string;
+        post_id: string;
+        author_id: string;
+        content: string;
+      }>(),
+  ]);
+
+  if (!post || !reply) {
+    return c.json({ error: '帖子或回复不存在' }, 404);
+  }
+
+  const canDelete =
+    isAdmin ||
+    (user !== null &&
+      (reply.author_id === user.id || post.author_id === user.id));
+  if (!canDelete) {
+    return c.json({ error: '无权删除该回复' }, 403);
+  }
+
+  const contentPreview = reply.content.slice(0, 160);
+  const unreadRecipientsRes = await c.env.DB.prepare(
+    `SELECT DISTINCT recipient_id
+     FROM notifications
+     WHERE post_id = ?
+       AND comment_id = ?
+       AND actor_id = ?
+       AND type IN ('comment', 'mention')
+       AND content_preview = ?
+       AND is_read = 0`,
+  )
+    .bind(postId, commentId, reply.author_id, contentPreview)
+    .all<{ recipient_id: string }>();
+  const affectedRecipients = (unreadRecipientsRes.results ?? []).map(
+    (r) => r.recipient_id,
+  );
+
+  const nowIso = new Date().toISOString();
+  const statements = [
+    c.env.DB.prepare(
+      `DELETE FROM comment_mentions
+       WHERE target_type = 'reply' AND target_id = ? AND post_id = ?`,
+    ).bind(replyId, postId),
+    c.env.DB.prepare(
+      `DELETE FROM notifications
+       WHERE post_id = ?
+         AND comment_id = ?
+         AND actor_id = ?
+         AND type IN ('comment', 'mention')
+         AND content_preview = ?`,
+    ).bind(postId, commentId, reply.author_id, contentPreview),
+    c.env.DB.prepare(
+      `DELETE FROM comment_replies
+       WHERE id = ? AND comment_id = ? AND post_id = ?`,
+    ).bind(replyId, commentId, postId),
+    c.env.DB.prepare(
+      `UPDATE posts
+       SET comments_count = MAX(0, comments_count - 1)
+       WHERE id = ?
+       RETURNING comments_count`,
+    ).bind(postId),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      -TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
+  ];
+
+  const batchRes = await c.env.DB.batch(statements);
+  const updatedPostRow = batchRes[3]?.results?.[0] as
+    | { comments_count: number }
+    | undefined;
+  const commentsCount = Math.max(
+    0,
+    Number(updatedPostRow?.comments_count ?? 0),
+  );
+
+  if (affectedRecipients.length > 0) {
+    runInBackground(
+      c,
+      () => pushNotificationReadSyncForUsers(c.env, affectedRecipients),
+      'reply-delete-notification-sync',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    deletedReplyId: replyId,
+    commentId,
+    commentsCount,
+  });
 });

@@ -29,6 +29,9 @@ export async function deletePostCascade(
     env.DB.prepare('DELETE FROM comment_mentions WHERE post_id = ?').bind(
       postId,
     ),
+    env.DB.prepare('DELETE FROM post_edit_history WHERE post_id = ?').bind(
+      postId,
+    ),
     env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM post_bookmarks WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM post_metrics WHERE post_id = ?').bind(postId),
