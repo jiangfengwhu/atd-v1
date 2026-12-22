@@ -17,5 +17,12 @@
       "@/*": ["./client/src/*"]
     }
   },
-  "include": ["src/**/*.ts", "client/src/**/*.ts", "client/src/**/*.tsx", "tests/**/*.ts", "playwright.config.ts", "vite.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "client/src/**/*.ts",
+    "client/src/**/*.tsx",
+    "tests/**/*.ts",
+    "playwright.config.ts",
+    "vite.config.ts"
+  ]
 }

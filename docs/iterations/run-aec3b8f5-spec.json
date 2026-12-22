@@ -60,10 +60,7 @@
       "summary": "获取动态流列表，新增 sort=following 我的关注流，适配无标题动态模型与默认 dev社区 站点名",
       "requestSchema": "Query: { q?: string, tag?: string, sort?: 'latest' | 'hot' | 'following', limit?: number(1-50), offset?: number(>=0) }",
       "responseSchema": "{ posts: Array<{ id, content, imageUrl, tags, likesCount, commentsCount, viewsCount, bookmarksCount, sharesCount, likedByMe, bookmarkedByMe, author, createdAt }>, total: number, siteName: string }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-2",
@@ -72,10 +69,7 @@
       "summary": "X.com 风格纯正文发布动态，无需 title，自动解析正文 #话题 并合并可选 tags 持久化",
       "requestSchema": "Body: { content: string(1-5000), imageUrl?: string, tags?: string[] }",
       "responseSchema": "201 { ok: true, post: { id, content, imageUrl, tags, likesCount, commentsCount, viewsCount, bookmarksCount, sharesCount, likedByMe, bookmarkedByMe, author, createdAt } }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-3",
@@ -84,9 +78,7 @@
       "summary": "获取当前登录用户的通知总未读数、按分类拆分的未读数及私信未读数",
       "requestSchema": "Headers: Cookie(session)",
       "responseSchema": "{ notificationsUnread: number, unreadByType: { comment: number, like: number, follow: number }, messagesUnread: number, totalUnread: number }",
-      "errorCodes": [
-        "401"
-      ]
+      "errorCodes": ["401"]
     },
     {
       "id": "API-4",
@@ -95,10 +87,7 @@
       "summary": "分页按分类获取通知列表并返回分类型未读计数，关联动态摘要改由正文截取",
       "requestSchema": "Query: { type?: 'all' | 'comment' | 'like' | 'follow', limit?: number(1-50), offset?: number(>=0) }",
       "responseSchema": "{ notifications: Array<{ id, type, isRead, contentPreview, createdAt, actor, post: { id, content, contentPreview, imageUrl } | null, commentId }>, total: number, unreadCount: number, unreadByType: { comment: number, like: number, follow: number } }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-5",
@@ -107,10 +96,7 @@
       "summary": "标记通知已读，新增按分类批量已读 { type }，并实时推送最新分项未读计数",
       "requestSchema": "Body: { all: true } | { ids: string[] } | { type: 'all' | 'comment' | 'like' | 'follow' }",
       "responseSchema": "{ ok: true, unreadCount: number, unreadByType: { comment: number, like: number, follow: number } }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-6",
@@ -119,12 +105,7 @@
       "summary": "供左侧「收藏」独立页面读取当前用户收藏列表（tab=bookmarks），适配无标题动态返回结构与隐私隔离",
       "requestSchema": "Query: { tab: 'bookmarks' | 'posts' | 'likes' | 'comments' | 'replies', limit?: number(1-50), offset?: number(>=0) }",
       "responseSchema": "{ tab: string, items: Array<PostItem | CommentActivityItem | ReplyActivityItem>, total: number }",
-      "errorCodes": [
-        "400",
-        "401",
-        "403",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "403", "404"]
     }
   ],
   "tasks": [
@@ -147,9 +128,7 @@
       "title": "通知分类型未读红点与点击分类一键标为已读",
       "module": "notifications",
       "description": "1. 在 src/lib/notifications.ts 新增 getNotificationsUnreadByType 统计 comment/like/follow 三类未读数，并随 GET /api/notifications、GET /api/notifications/unread-count、POST /api/notifications/read 及 WebSocket 推送事件返回 unreadByType。2. 扩展 POST /api/notifications/read 支持 { type: 'all' | 'comment' | 'like' | 'follow' } 参数（非法 type 返回 400），仅更新当前用户对应分类下的未读通知并广播实时同步事件。3. 升级 client/src/components/NotificationsView.tsx、client/src/lib/api.ts 与 realtime.ts：在「全部」「评论」「点赞」「关注」分类标签上展示各自未读红点/角标；用户点击某分类标签且该分类存在未读时，串行先调用分类已读再拉取列表，立即消除该分类红点并同步更新左侧导航总未读角标，同时将点赞/评论通知的动态摘要改为正文节选展示。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "用户收到新的评论、点赞或关注提醒后，进入通知中心可在对应的「评论」「点赞」「关注」分类标签上直观看到未读红点提示",
         "用户直接点击「评论」「点赞」或「关注」任一分类标签后，该分类下的所有未读提醒立即批量标为已读且该分类红点消失，无需逐条点开",
@@ -163,9 +142,7 @@
       "title": "首页三栏独立滚动布局、dev社区品牌升级、吸顶Tab栏、右侧搜索与配色紧凑视觉重塑",
       "module": "layout/theme",
       "description": "1. 在 client/src/index.css 添加全局隐藏滚动条样式（html/body/* 设置 scrollbar-width: none 与 ::-webkit-scrollbar display: none），保持平滑滚动。2. 重构 client/src/pages/CommunityPage.tsx 与 DiscoverSidebar.tsx 桌面端三栏布局：移除破坏 sticky 的外层 overflow-x-hidden，桌面端采用视口高度三栏容器（md:h-screen md:overflow-hidden），使左侧导航区、中间动态流、右侧发现栏各自独立纵向滚动互不带动（左栏底部账号菜单独立挂载防止被裁切）。3. 将 client/index.html、CommunityPage.tsx、AdminPage.tsx 默认品牌名改为「dev社区」，彻底删除首页「轻图文 · 慢生活灵感角落」与「把日常瞬间写成光」Hero 区块。4. 将「最新」「最热」升级为全宽 X.com 风格吸顶 Tab 栏并新增「我的关注」Tab，宽度与动态栏完全一致，滚动时吸附在动态区顶部；未登录点击「我的关注」展示友好登录引导。5. 将搜索框迁移至右侧发现栏顶部（热门话题卡片上方），保留移动端紧凑搜索入口。6. 全站去除红紫渐变（rose/fuchsia/indigo）AI 味配色，统一为清爽克制的开发者社区中性 Slate + Tech Blue（#2563EB / #0F172A）主题；收紧动态卡片上下间距与内边距。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "桌面端首页呈三栏布局，用户上下滚动中间动态流时，左侧导航栏与右侧发现栏保持原地不动，且三栏各自可独立上下滚动",
         "站点名称在浏览器标题与导航栏显示为「dev社区」，原「轻图文 · 慢生活灵感角落」与「把日常瞬间写成光」内容块已彻底删除",
@@ -180,10 +157,7 @@
       "title": "左侧导航栏新增「收藏」Tab 与专属收藏页面",
       "module": "bookmarks",
       "description": "1. 在 CommunityPage.tsx 左侧主导航栏与移动端底部导航栏新增「收藏」Tab（使用 Bookmark 图标），支持点击直接跳转至 /bookmarks 路由与浏览器前进后退同步。2. 新建 client/src/components/BookmarksView.tsx 专属收藏页，调用 GET /api/users/me/activity?tab=bookmarks 加载当前用户收藏动态列表，支持查看详情、点赞、分享、点击正文 #话题 跳转筛选，以及直接取消收藏后即时移出列表并同步动态流状态。3. 未登录访问 /bookmarks 展示登录引导卡片；切换或退出账号时正确刷新或回退视图；保留个人主页原有「收藏」Tab 兼容。",
-      "dependsOn": [
-        "T-01",
-        "T-03"
-      ],
+      "dependsOn": ["T-01", "T-03"],
       "acceptanceCriteria": [
         "左侧导航栏与移动端底部导航均新增「收藏」入口，已登录用户点击后直接进入专属收藏页面展示自己收藏的全部动态",
         "用户在收藏页面可直接取消收藏某条动态，该动态会立即从收藏列表中移除，并同步更新动态的收藏状态",
@@ -196,10 +170,7 @@
       "title": "X.com 风格无标题发布器（拖拽/粘贴配图与正文 #话题 实时解析渲染）",
       "module": "compose/feed",
       "description": "1. 抽离通用无标题发布组件 client/src/components/PostComposer.tsx，同时用于首页动态流顶部快捷发布框与左侧按钮触发的 ComposeDialog.tsx：移除标题输入框与独立自定义标签表单，仅保留正文输入框、实时提取的 #话题 预览胶囊、本地选图与裁剪编辑。2. 为发布器实现拖拽图片（dragenter/dragover/dragleave/drop 高亮提示与文件校验）与剪贴板粘贴图片（onPaste 拦截图片文件自动预览并保留纯文本正常粘贴），支持超过 2MB 提示裁剪或拒绝非图片文件，并支持 Ctrl/Cmd+Enter 快捷发布。3. 改造 PostCard.tsx、PostDetailDialog.tsx、ProfileView.tsx 与 AdminPage.tsx：取消标题行展示，正文内联高亮渲染可点击的 #话题 令牌（点击触发话题筛选），并对未出现在正文中的历史标签保留紧凑兜底标签展示；无图详情页、评论记录与管理后台均改为基于正文摘要渲染。",
-      "dependsOn": [
-        "T-01",
-        "T-03"
-      ],
+      "dependsOn": ["T-01", "T-03"],
       "acceptanceCriteria": [
         "用户在首页顶部快捷发布区或点击发布按钮打开的发布窗中创作动态时，仅需填写正文，界面不存在标题输入框",
         "用户将图片文件拖拽到发布区域，或复制/截图图片后直接在输入框内粘贴时，界面立即识别并展示配图预览，支持裁剪或移除后随动态一起发布",

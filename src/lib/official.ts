@@ -29,7 +29,10 @@ export function isReservedOfficialNickname(nickname: string): boolean {
 /**
  * Check whether an email belongs to an official system account that must not log in via OTP.
  */
-export async function isOfficialAccountEmail(db: D1Database, email: string): Promise<boolean> {
+export async function isOfficialAccountEmail(
+  db: D1Database,
+  email: string,
+): Promise<boolean> {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return false;
   if (normalized === OFFICIAL_FEEDBACK_EMAIL) return true;
@@ -40,7 +43,7 @@ export async function isOfficialAccountEmail(db: D1Database, email: string): Pro
        FROM users u
        JOIN official_accounts oa ON oa.user_id = u.id
        WHERE LOWER(u.email) = ?
-       LIMIT 1`
+       LIMIT 1`,
     )
     .bind(normalized)
     .first<{ ok: number }>();
@@ -51,7 +54,10 @@ export async function isOfficialAccountEmail(db: D1Database, email: string): Pro
 /**
  * Check whether a user ID belongs to an official system account.
  */
-export async function isOfficialUserId(db: D1Database, userId: string): Promise<boolean> {
+export async function isOfficialUserId(
+  db: D1Database,
+  userId: string,
+): Promise<boolean> {
   if (!userId) return false;
   if (userId === OFFICIAL_FEEDBACK_USER_ID) return true;
   const row = await db

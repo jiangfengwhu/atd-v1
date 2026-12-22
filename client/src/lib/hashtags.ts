@@ -1,4 +1,5 @@
-const HASHTAG_PATTERN = /(?:^|(?<![a-zA-Z0-9_/]))#([\u4e00-\u9fa5a-zA-Z0-9_-]+)/g;
+const HASHTAG_PATTERN =
+  /(?:^|(?<![a-zA-Z0-9_/]))#([\u4e00-\u9fa5a-zA-Z0-9_-]+)/g;
 
 export interface ContentSegment {
   type: 'text' | 'tag';
@@ -14,9 +15,7 @@ export function extractHashtagsFromContent(content: string): string[] {
   if (!content) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  HASHTAG_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = HASHTAG_PATTERN.exec(content)) !== null) {
+  for (const match of content.matchAll(HASHTAG_PATTERN)) {
     const clean = match[1].trim().slice(0, 20);
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
@@ -32,21 +31,20 @@ export function extractHashtagsFromContent(content: string): string[] {
 export function splitContentByHashtags(content: string): ContentSegment[] {
   if (!content) return [];
   const segments: ContentSegment[] = [];
-  HASHTAG_PATTERN.lastIndex = 0;
   let lastIndex = 0;
-  let match: RegExpExecArray | null;
 
-  while ((match = HASHTAG_PATTERN.exec(content)) !== null) {
+  for (const match of content.matchAll(HASHTAG_PATTERN)) {
+    const matchIndex = match.index ?? 0;
     const fullMatch = match[0];
     const tagRaw = match[1];
     const tagClean = tagRaw.trim().slice(0, 20);
     if (!tagClean) continue;
 
-    if (match.index > lastIndex) {
+    if (matchIndex > lastIndex) {
       segments.push({
         type: 'text',
-        value: content.slice(lastIndex, match.index),
-        raw: content.slice(lastIndex, match.index),
+        value: content.slice(lastIndex, matchIndex),
+        raw: content.slice(lastIndex, matchIndex),
       });
     }
 
@@ -56,7 +54,7 @@ export function splitContentByHashtags(content: string): ContentSegment[] {
       raw: fullMatch,
     });
 
-    lastIndex = match.index + fullMatch.length;
+    lastIndex = matchIndex + fullMatch.length;
   }
 
   if (lastIndex < content.length) {

@@ -1,14 +1,14 @@
 import { Hono } from 'hono';
-import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
 import {
   getNotificationsUnreadByType,
-  serializeNotification,
-  sumUnreadByType,
   type NotificationRow,
   type NotificationType,
+  serializeNotification,
+  sumUnreadByType,
 } from '../lib/notifications';
 import { pushUserEvent } from '../lib/realtime';
+import type { AppEnv } from '../types';
+import { getSessionUser } from './auth';
 
 const VALID_TYPES = new Set(['all', 'comment', 'like', 'follow']);
 
@@ -46,7 +46,9 @@ notificationRoutes.get('/', async (c) => {
   const filterBindings = type === 'all' ? [user.id] : [user.id, type];
 
   const [countRow, unreadByType, rows] = await Promise.all([
-    c.env.DB.prepare(`SELECT COUNT(*) AS total FROM notifications n WHERE ${whereSql}`)
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total FROM notifications n WHERE ${whereSql}`,
+    )
       .bind(...filterBindings)
       .first<{ total: number }>(),
     getNotificationsUnreadByType(c.env.DB, user.id),
@@ -62,7 +64,7 @@ notificationRoutes.get('/', async (c) => {
        LEFT JOIN posts p ON p.id = n.post_id
        WHERE ${whereSql}
        ORDER BY n.created_at DESC
-       LIMIT ? OFFSET ?`
+       LIMIT ? OFFSET ?`,
     )
       .bind(...filterBindings, limit, offset)
       .all<NotificationRow>(),
@@ -85,7 +87,7 @@ notificationRoutes.get('/unread-count', async (c) => {
   const [unreadByType, dmRow] = await Promise.all([
     getNotificationsUnreadByType(c.env.DB, user.id),
     c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM direct_messages WHERE receiver_id = ? AND is_read = 0'
+      'SELECT COUNT(*) AS cnt FROM direct_messages WHERE receiver_id = ? AND is_read = 0',
     )
       .bind(user.id)
       .first<{ cnt: number }>(),
@@ -121,13 +123,13 @@ notificationRoutes.post('/read', async (c) => {
 
     if (body.type === 'all') {
       await c.env.DB.prepare(
-        'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0'
+        'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0',
       )
         .bind(user.id)
         .run();
     } else {
       await c.env.DB.prepare(
-        'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND type = ? AND is_read = 0'
+        'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND type = ? AND is_read = 0',
       )
         .bind(user.id, body.type)
         .run();
@@ -149,7 +151,7 @@ notificationRoutes.post('/read', async (c) => {
 
   if (body.all === true) {
     await c.env.DB.prepare(
-      'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0'
+      'UPDATE notifications SET is_read = 1 WHERE recipient_id = ? AND is_read = 0',
     )
       .bind(user.id)
       .run();
@@ -166,8 +168,15 @@ notificationRoutes.post('/read', async (c) => {
     return c.json({ ok: true, unreadCount, unreadByType });
   }
 
-  if (!Array.isArray(body.ids) || body.ids.length < 1 || body.ids.length > 100) {
-    return c.json({ error: '请指定要标记已读的通知 ID、分类或设置 all: true' }, 400);
+  if (
+    !Array.isArray(body.ids) ||
+    body.ids.length < 1 ||
+    body.ids.length > 100
+  ) {
+    return c.json(
+      { error: '请指定要标记已读的通知 ID、分类或设置 all: true' },
+      400,
+    );
   }
 
   const cleanIds: string[] = [];
@@ -183,7 +192,7 @@ notificationRoutes.post('/read', async (c) => {
   await c.env.DB.prepare(
     `UPDATE notifications
      SET is_read = 1
-     WHERE recipient_id = ? AND is_read = 0 AND id IN (${placeholders})`
+     WHERE recipient_id = ? AND is_read = 0 AND id IN (${placeholders})`,
   )
     .bind(user.id, ...uniqueIds)
     .run();

@@ -7,7 +7,9 @@ const STORAGE_KEY = 'dev-community-theme';
 
 function getSystemTheme(): ResolvedTheme {
   if (typeof window === 'undefined' || !window.matchMedia) return 'light';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return window.matchMedia('(prefers-color-scheme: dark)').matches
+    ? 'dark'
+    : 'light';
 }
 
 function readStoredTheme(): ThemeMode {
@@ -39,8 +41,12 @@ function applyThemeToDocument(resolved: ResolvedTheme) {
  * Manage global light/dark/system theme state with DOM class sync and localStorage persistence.
  */
 export function useTheme() {
-  const [theme, setThemeState] = React.useState<ThemeMode>(() => readStoredTheme());
-  const [systemTheme, setSystemTheme] = React.useState<ResolvedTheme>(() => getSystemTheme());
+  const [theme, setThemeState] = React.useState<ThemeMode>(() =>
+    readStoredTheme(),
+  );
+  const [systemTheme, setSystemTheme] = React.useState<ResolvedTheme>(() =>
+    getSystemTheme(),
+  );
 
   const resolvedTheme: ResolvedTheme = theme === 'system' ? systemTheme : theme;
 

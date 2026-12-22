@@ -1,26 +1,26 @@
-import * as React from 'react';
 import {
   Flame,
-  Users,
   Hash,
-  RefreshCw,
-  UserPlus,
-  UserCheck,
   Loader2,
+  RefreshCw,
   Search,
+  UserCheck,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
-  api,
   ApiError,
+  api,
   type RecommendedUserItem,
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { OfficialBadge } from '@/components/OfficialBadge';
 import { cn } from '@/lib/utils';
 
 interface DiscoverSidebarProps {
@@ -57,7 +57,9 @@ export function DiscoverSidebar({
   const [users, setUsers] = React.useState<RecommendedUserItem[]>([]);
   const [usersLoading, setUsersLoading] = React.useState(true);
   const [usersError, setUsersError] = React.useState<string | null>(null);
-  const [followPendingId, setFollowPendingId] = React.useState<string | null>(null);
+  const [followPendingId, setFollowPendingId] = React.useState<string | null>(
+    null,
+  );
 
   const loadTopics = React.useCallback(async () => {
     setTopicsLoading(true);
@@ -66,7 +68,9 @@ export function DiscoverSidebar({
       const res = await api.getDiscoverTopics(8);
       setTopics(res.topics);
     } catch (err) {
-      setTopicsError(err instanceof ApiError ? err.message : '加载热门话题失败');
+      setTopicsError(
+        err instanceof ApiError ? err.message : '加载热门话题失败',
+      );
     } finally {
       setTopicsLoading(false);
     }
@@ -86,10 +90,13 @@ export function DiscoverSidebar({
   }, []);
 
   React.useEffect(() => {
+    void refreshKey;
     loadTopics();
   }, [loadTopics, refreshKey]);
 
   React.useEffect(() => {
+    void currentUser?.id;
+    void refreshKey;
     loadUsers();
   }, [loadUsers, currentUser?.id, refreshKey]);
 
@@ -109,8 +116,8 @@ export function DiscoverSidebar({
                 isFollowing: res.following,
                 followersCount: res.followersCount,
               }
-            : u
-        )
+            : u,
+        ),
       );
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -171,19 +178,31 @@ export function DiscoverSidebar({
         {topicsLoading ? (
           <div className="space-y-2">
             {[1, 2, 3, 4].map((i) => (
-              <div key={i} className="h-9 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800" />
+              <div
+                key={i}
+                className="h-9 animate-pulse rounded-xl bg-slate-100 dark:bg-slate-800"
+              />
             ))}
           </div>
         ) : topicsError ? (
           <div className="py-4 text-center">
-            <p className="text-xs text-red-500 dark:text-red-400">{topicsError}</p>
-            <Button variant="outline" size="sm" onClick={loadTopics} className="mt-2 h-7 text-xs">
+            <p className="text-xs text-red-500 dark:text-red-400">
+              {topicsError}
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={loadTopics}
+              className="mt-2 h-7 text-xs"
+            >
               <RefreshCw className="h-3 w-3" />
               重试
             </Button>
           </div>
         ) : topics.length === 0 ? (
-          <p className="py-4 text-center text-xs text-slate-400 dark:text-slate-500">暂无热门话题</p>
+          <p className="py-4 text-center text-xs text-slate-400 dark:text-slate-500">
+            暂无热门话题
+          </p>
         ) : (
           <div className="space-y-1">
             {topics.map((topic, idx) => {
@@ -197,7 +216,7 @@ export function DiscoverSidebar({
                     'flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition',
                     isSelected
                       ? 'bg-blue-50 text-blue-600 ring-1 ring-blue-200 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800'
-                      : 'hover:bg-slate-50 text-slate-800 dark:text-slate-200 dark:hover:bg-slate-800/80'
+                      : 'hover:bg-slate-50 text-slate-800 dark:text-slate-200 dark:hover:bg-slate-800/80',
                   )}
                 >
                   <div className="min-w-0 flex items-center gap-2.5">
@@ -206,7 +225,7 @@ export function DiscoverSidebar({
                         'flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] font-bold',
                         idx < 3
                           ? 'bg-slate-900 text-white dark:bg-blue-600'
-                          : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                          : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400',
                       )}
                     >
                       {idx + 1}
@@ -217,7 +236,9 @@ export function DiscoverSidebar({
                     </span>
                   </div>
                   <span className="shrink-0 text-[11px] text-slate-400 tabular-nums dark:text-slate-500">
-                    {topic.postsCount > 0 ? `${topic.postsCount} 篇动态` : '推荐'}
+                    {topic.postsCount > 0
+                      ? `${topic.postsCount} 篇动态`
+                      : '推荐'}
                   </span>
                 </button>
               );
@@ -251,20 +272,32 @@ export function DiscoverSidebar({
           </div>
         ) : usersError ? (
           <div className="py-4 text-center">
-            <p className="text-xs text-red-500 dark:text-red-400">{usersError}</p>
-            <Button variant="outline" size="sm" onClick={loadUsers} className="mt-2 h-7 text-xs">
+            <p className="text-xs text-red-500 dark:text-red-400">
+              {usersError}
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={loadUsers}
+              className="mt-2 h-7 text-xs"
+            >
               <RefreshCw className="h-3 w-3" />
               重试
             </Button>
           </div>
         ) : users.length === 0 ? (
-          <p className="py-4 text-center text-xs text-slate-400 dark:text-slate-500">暂无更多推荐作者</p>
+          <p className="py-4 text-center text-xs text-slate-400 dark:text-slate-500">
+            暂无更多推荐作者
+          </p>
         ) : (
           <ul className="space-y-3">
             {users.map((u) => {
               const pending = followPendingId === u.id;
               return (
-                <li key={u.id} className="flex items-center justify-between gap-2.5">
+                <li
+                  key={u.id}
+                  className="flex items-center justify-between gap-2.5"
+                >
                   <button
                     type="button"
                     onClick={() => onOpenUserProfile(u.id)}
@@ -278,11 +311,16 @@ export function DiscoverSidebar({
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">{u.nickname}</p>
-                        {u.isOfficial && <OfficialBadge label={u.officialBadge} />}
+                        <p className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
+                          {u.nickname}
+                        </p>
+                        {u.isOfficial && (
+                          <OfficialBadge label={u.officialBadge} />
+                        )}
                       </div>
                       <p className="truncate text-[11px] text-slate-400 dark:text-slate-500">
-                        {u.bio || `${u.followersCount} 粉丝 · ${u.postsCount} 动态`}
+                        {u.bio ||
+                          `${u.followersCount} 粉丝 · ${u.postsCount} 动态`}
                       </p>
                     </div>
                   </button>
@@ -295,7 +333,8 @@ export function DiscoverSidebar({
                     onClick={() => handleToggleFollow(u.id)}
                     className={cn(
                       'h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold',
-                      !u.isFollowing && 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500'
+                      !u.isFollowing &&
+                        'bg-slate-900 text-white hover:bg-slate-800 dark:bg-blue-600 dark:text-white dark:hover:bg-blue-500',
                     )}
                   >
                     {pending ? (

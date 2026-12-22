@@ -1,13 +1,15 @@
 import * as React from 'react';
-import { CommunityPage } from '@/pages/CommunityPage';
 import { AdminPage } from '@/pages/AdminPage';
+import { CommunityPage } from '@/pages/CommunityPage';
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname === '/admin/';
 }
 
 export function App() {
-  const [pathname, setPathname] = React.useState(() => window.location.pathname);
+  const [pathname, setPathname] = React.useState(
+    () => window.location.pathname,
+  );
 
   React.useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
