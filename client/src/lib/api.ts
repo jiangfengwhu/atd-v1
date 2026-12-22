@@ -255,6 +255,60 @@ export interface NotificationItem {
   commentId: string | null;
 }
 
+export type TrendGeo = 'US' | 'TW' | 'HK' | 'JP' | 'SG' | 'GB';
+export type TrendFilterMode = 'tech_only' | 'balanced' | 'all';
+
+export interface AdminTrendConfig {
+  enabled: boolean;
+  geo: TrendGeo;
+  maxPostsPerRun: number;
+  filterMode: TrendFilterMode;
+  dedupWindowHours: number;
+  updatedAt: string;
+}
+
+export interface AdminTrendRunItem {
+  id: string;
+  triggerSource: 'cron' | 'manual';
+  geo: string;
+  status: 'running' | 'success' | 'skipped' | 'failed';
+  fetchedCount: number;
+  matchedCount: number;
+  publishedCount: number;
+  updatedCount: number;
+  errorMessage: string;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface AdminTrendTopicItem {
+  id: string;
+  trendKey: string;
+  geo: string;
+  rawTitle: string;
+  normalizedTag: string;
+  approxTraffic: string;
+  approxTrafficNum: number;
+  relevanceScore: number;
+  sourceAttribution: string;
+  status: string;
+  postId: string | null;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface AdminTrendsStatusResponse {
+  config: AdminTrendConfig;
+  recentRuns: AdminTrendRunItem[];
+  recentTopics: AdminTrendTopicItem[];
+  stats: {
+    totalRuns: number;
+    totalPublished: number;
+    lastRunAt: string | null;
+    lastRunStatus: string | null;
+  };
+}
+
 export interface AdminSettings {
   hasResendApiKey: boolean;
   resendApiKeyMasked: string;
@@ -746,5 +800,37 @@ export const api = {
     }>(`/api/admin/feedback-tickets/${encodeURIComponent(ticketId)}/reply`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  adminGetTrendsStatus: () =>
+    requestJson<AdminTrendsStatusResponse>('/api/admin/trends/status'),
+
+  adminUpdateTrendsConfig: (payload: {
+    enabled?: boolean;
+    geo?: TrendGeo;
+    maxPostsPerRun?: number;
+    filterMode?: TrendFilterMode;
+    dedupWindowHours?: number;
+  }) =>
+    requestJson<{ ok: true; config: AdminTrendConfig }>(
+      '/api/admin/trends/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  adminTriggerTrendsSync: (payload?: {
+    geo?: TrendGeo;
+    maxPostsPerRun?: number;
+    filterMode?: TrendFilterMode;
+  }) =>
+    requestJson<{
+      ok: true;
+      run: AdminTrendRunItem;
+      publishedPostIds: string[];
+    }>('/api/admin/trends/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
     }),
 };

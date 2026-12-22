@@ -1,4 +1,10 @@
+import type {
+  ExecutionContext,
+  ExportedHandler,
+  ScheduledController,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { runTrendsSync } from './lib/trends';
 import { adminRoutes } from './routes/admin';
 import { authRoutes, getSessionUser } from './routes/auth';
 import { discoverRoutes } from './routes/discover';
@@ -9,11 +15,11 @@ import { postRoutes } from './routes/posts';
 import { captureServerErrorToAutoDev, signalsRoutes } from './routes/signals';
 import { uploadRoutes } from './routes/uploads';
 import { userRoutes } from './routes/users';
-import type { AppEnv } from './types';
+import type { AppEnv, Bindings } from './types';
 
 export { UserRealtimeHub } from './realtime/user-hub';
 
-const app = new Hono<AppEnv>();
+export const app = new Hono<AppEnv>();
 
 function isSameOriginWebSocketRequest(
   reqUrlStr: string,
@@ -122,4 +128,25 @@ app.all('*', async (c) => {
   return c.text('Not Found', 404);
 });
 
-export default app;
+const workerHandler: ExportedHandler<Bindings> = {
+  fetch: (request, env, ctx) => app.fetch(request, env, ctx),
+  scheduled(
+    controller: ScheduledController,
+    env: Bindings,
+    ctx: ExecutionContext,
+  ) {
+    const scheduledNow = controller.scheduledTime
+      ? new Date(controller.scheduledTime)
+      : new Date();
+    ctx.waitUntil(
+      runTrendsSync(env.DB, {
+        triggerSource: 'cron',
+        now: scheduledNow,
+      }).catch((err) => {
+        console.error('Scheduled trends sync failed:', err);
+      }),
+    );
+  },
+};
+
+export default workerHandler;

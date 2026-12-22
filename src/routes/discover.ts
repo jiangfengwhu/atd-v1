@@ -3,24 +3,28 @@ import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
 const FALLBACK_TOPICS = [
-  '日常碎碎念',
-  '摄影美学',
-  '好物分享',
-  '咖啡时光',
-  '数码桌搭',
-  '城市漫步',
-  '胶片日记',
-  '周末探店',
-  '读书笔记',
-  '极简生活',
-  '旅行攻略',
-  '美食记录',
+  'AI工程',
+  'Cloudflare',
+  '前端架构',
+  '开源工具',
+  'TypeScript',
+  '全栈开发',
+  '大模型应用',
+  '云原生',
+  '系统设计',
+  '性能优化',
+  '开发效率',
+  '技术趋势',
 ];
 
 interface TopicAggregateRow {
   tag: string;
   posts_count: number;
   heat_score: number;
+}
+
+interface TrendTopicTagRow {
+  normalized_tag: string;
 }
 
 interface RecommendedUserRow {
@@ -66,6 +70,36 @@ discoverRoutes.get('/topics', async (c) => {
 
   if (topics.length < limit) {
     const existingTags = new Set(topics.map((t) => t.tag));
+
+    // Prefer recent active trend_topics tags before developer static fallbacks
+    try {
+      const trendRows = await c.env.DB.prepare(
+        `SELECT normalized_tag
+         FROM trend_topics
+         WHERE status != 'removed'
+           AND normalized_tag != ''
+         ORDER BY last_seen_at DESC, approx_traffic_num DESC
+         LIMIT ?`,
+      )
+        .bind(limit * 2)
+        .all<TrendTopicTagRow>();
+
+      for (const row of trendRows.results ?? []) {
+        if (topics.length >= limit) break;
+        const trendTag = (row.normalized_tag || '').trim();
+        if (!trendTag || existingTags.has(trendTag)) continue;
+        existingTags.add(trendTag);
+        topics.push({
+          tag: trendTag,
+          postsCount: 0,
+          heatScore: 0,
+        });
+      }
+    } catch (err) {
+      // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
+      console.warn('Failed to query trend_topics for discover fallback:', err);
+    }
+
     for (const fallbackTag of FALLBACK_TOPICS) {
       if (topics.length >= limit) break;
       if (!existingTags.has(fallbackTag)) {
