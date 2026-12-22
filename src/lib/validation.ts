@@ -12,7 +12,9 @@ export const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2MB
 
 export function isValidEmail(email: string): boolean {
   const trimmed = email.trim();
-  return trimmed.length >= 3 && trimmed.length <= 254 && EMAIL_REGEX.test(trimmed);
+  return (
+    trimmed.length >= 3 && trimmed.length <= 254 && EMAIL_REGEX.test(trimmed)
+  );
 }
 
 export function isValidFromEmail(value: string): boolean {
@@ -37,15 +39,14 @@ export function isValidImageUrl(url: string): boolean {
   }
 }
 
-const HASHTAG_PATTERN = /(?:^|(?<![a-zA-Z0-9_/]))#([\u4e00-\u9fa5a-zA-Z0-9_-]+)/g;
+const HASHTAG_PATTERN =
+  /(?:^|(?<![a-zA-Z0-9_/]))#([\u4e00-\u9fa5a-zA-Z0-9_-]+)/g;
 
 export function extractHashtagsFromContent(content: string): string[] {
   if (!content) return [];
   const seen = new Set<string>();
   const out: string[] = [];
-  HASHTAG_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = HASHTAG_PATTERN.exec(content)) !== null) {
+  for (const match of content.matchAll(HASHTAG_PATTERN)) {
     const clean = match[1].trim().slice(0, 20);
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
@@ -99,10 +100,17 @@ export function maskApiKey(key: string): string {
   return `${trimmed.slice(0, 4)}••••••••${trimmed.slice(-4)}`;
 }
 
-export function detectImageMimeFromMagicBytes(bytes: Uint8Array): string | null {
+export function detectImageMimeFromMagicBytes(
+  bytes: Uint8Array,
+): string | null {
   if (bytes.length < 4) return null;
   // PNG: 89 50 4E 47
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47
+  ) {
     return 'image/png';
   }
   // JPEG: FF D8 FF
@@ -110,7 +118,12 @@ export function detectImageMimeFromMagicBytes(bytes: Uint8Array): string | null 
     return 'image/jpeg';
   }
   // GIF: GIF8
-  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+  if (
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38
+  ) {
     return 'image/gif';
   }
   // WEBP: RIFF....WEBP

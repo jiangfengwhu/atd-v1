@@ -1,5 +1,5 @@
-import * as React from 'react';
 import { ArrowUpRight, Globe, Link2 } from 'lucide-react';
+import * as React from 'react';
 import { buildUrlPreviewSummary } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
 
@@ -40,7 +40,8 @@ function fetchLinkPreviewMeta(url: string): Promise<LinkPreviewMeta | null> {
       const meta: LinkPreviewMeta = {
         resolved: Boolean(data.resolved),
         title: typeof data.title === 'string' ? data.title : '',
-        description: typeof data.description === 'string' ? data.description : '',
+        description:
+          typeof data.description === 'string' ? data.description : '',
         imageUrl: typeof data.imageUrl === 'string' ? data.imageUrl : '',
         siteName: typeof data.siteName === 'string' ? data.siteName : '',
         host: typeof data.host === 'string' ? data.host : '',
@@ -63,10 +64,14 @@ interface LinkPreviewProps {
   compact?: boolean;
 }
 
-export function LinkPreview({ url, className, compact = false }: LinkPreviewProps) {
+export function LinkPreview({
+  url,
+  className,
+  compact = false,
+}: LinkPreviewProps) {
   const summary = React.useMemo(() => buildUrlPreviewSummary(url), [url]);
   const [remoteMeta, setRemoteMeta] = React.useState<LinkPreviewMeta | null>(
-    () => clientPreviewCache.get(url) ?? null
+    () => clientPreviewCache.get(url) ?? null,
   );
   const [imgError, setImgError] = React.useState(false);
 
@@ -119,7 +124,7 @@ export function LinkPreview({ url, className, compact = false }: LinkPreviewProp
       data-preview-url={url}
       className={cn(
         'group/link block w-full overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/75 text-left transition-all duration-150 hover:border-blue-300/90 hover:bg-blue-50/30 dark:border-slate-700/80 dark:bg-slate-800/60 dark:hover:border-blue-500/60 dark:hover:bg-slate-800',
-        className
+        className,
       )}
     >
       {coverImageUrl ? (
@@ -132,7 +137,7 @@ export function LinkPreview({ url, className, compact = false }: LinkPreviewProp
               onError={() => setImgError(true)}
               className={cn(
                 'w-full object-cover transition-transform duration-300 group-hover/link:scale-[1.01]',
-                compact ? 'max-h-48' : 'max-h-60'
+                compact ? 'max-h-48' : 'max-h-60',
               )}
             />
             <span className="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-full bg-slate-900/75 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">

@@ -69,7 +69,11 @@ export function installGlobalErrorReporter(): void {
     reportClientError({
       errorName: err?.name || 'RuntimeError',
       message: event.message || err?.message || 'Unhandled window error',
-      stack: err?.stack || (event.filename ? `at ${event.filename}:${event.lineno}:${event.colno}` : ''),
+      stack:
+        err?.stack ||
+        (event.filename
+          ? `at ${event.filename}:${event.lineno}:${event.colno}`
+          : ''),
     });
   });
 
@@ -77,7 +81,9 @@ export function installGlobalErrorReporter(): void {
     const reason = event.reason;
     const isErr = reason instanceof Error;
     reportClientError({
-      errorName: isErr ? reason.name || 'UnhandledRejection' : 'UnhandledRejection',
+      errorName: isErr
+        ? reason.name || 'UnhandledRejection'
+        : 'UnhandledRejection',
       message: isErr
         ? reason.message || 'Unhandled promise rejection'
         : typeof reason === 'string'

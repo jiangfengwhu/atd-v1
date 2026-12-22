@@ -59,10 +59,7 @@
       "summary": "更新当前登录用户的昵称、个人简介与头像链接（向后兼容仅修改昵称）",
       "requestSchema": "{ nickname?: string (1..30 chars), bio?: string (0..200 chars), avatarUrl?: string ('' | '/api/uploads/...' | 'http(s)://...') }",
       "responseSchema": "{ ok: true, user: { id: string, email: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string, createdAt: string } }",
-      "errorCodes": [
-        "400",
-        "401"
-      ]
+      "errorCodes": ["400", "401"]
     },
     {
       "id": "API-2",
@@ -71,10 +68,7 @@
       "summary": "获取指定用户（支持 :id='me' 获取本人）的个人主页资料、关注/粉丝及发帖互动统计",
       "requestSchema": "Path param id: userId | 'me'",
       "responseSchema": "{ user: { id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string, email?: string (only when isSelf), createdAt: string, postsCount: number, followingCount: number, followersCount: number, likesCount: number, commentsCount: number, repliesCount: number, isFollowing: boolean, isSelf: boolean } }",
-      "errorCodes": [
-        "401",
-        "404"
-      ]
+      "errorCodes": ["401", "404"]
     },
     {
       "id": "API-3",
@@ -83,11 +77,7 @@
       "summary": "关注或取消关注指定用户（幂等切换，禁止关注自己）",
       "requestSchema": "Path param id: targetUserId (session cookie required)",
       "responseSchema": "{ ok: true, following: boolean, followersCount: number, followingCount: number }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     },
     {
       "id": "API-4",
@@ -96,10 +86,7 @@
       "summary": "分页获取指定用户的关注列表或粉丝列表",
       "requestSchema": "Query: type='following'|'followers', limit?: number (1..50, default 30), offset?: number (>=0)",
       "responseSchema": "{ type: 'following'|'followers', users: [{ id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string, isFollowing: boolean, followedAt: string }], total: number }",
-      "errorCodes": [
-        "400",
-        "404"
-      ]
+      "errorCodes": ["400", "404"]
     },
     {
       "id": "API-5",
@@ -108,10 +95,7 @@
       "summary": "分页获取指定用户个人主页四类内容：历史发帖(posts)、点赞(likes)、评论(comments)、回复(replies)",
       "requestSchema": "Query: tab='posts'|'likes'|'comments'|'replies', limit?: number (1..50, default 24), offset?: number (>=0)",
       "responseSchema": "{ tab: 'posts'|'likes'|'comments'|'replies', items: Array<PostItem | CommentActivityItem | ReplyActivityItem>, total: number }",
-      "errorCodes": [
-        "400",
-        "404"
-      ]
+      "errorCodes": ["400", "404"]
     },
     {
       "id": "API-6",
@@ -120,11 +104,7 @@
       "summary": "对指定帖子下的某条一级评论发表回复并更新帖子评论总数",
       "requestSchema": "{ content: string (1..1000 chars), replyToUserId?: string }",
       "responseSchema": "{ ok: true, reply: { id: string, commentId: string, postId: string, content: string, author: { id: string, nickname: string, avatarSeed: string, avatarUrl: string }, replyToUser: { id: string, nickname: string } | null, createdAt: string } }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     },
     {
       "id": "API-7",
@@ -133,9 +113,7 @@
       "summary": "获取当前登录用户的私信会话列表、最新一条消息摘要与全局未读消息总数",
       "requestSchema": "Session cookie required",
       "responseSchema": "{ conversations: [{ peer: { id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string }, lastMessage: { id: string, senderId: string, content: string, createdAt: string }, unreadCount: number }], totalUnread: number }",
-      "errorCodes": [
-        "401"
-      ]
+      "errorCodes": ["401"]
     },
     {
       "id": "API-8",
@@ -144,11 +122,7 @@
       "summary": "获取当前用户与指定对象的私信历史记录，并将对方发来的未读消息自动标记为已读",
       "requestSchema": "Path param peerId; Query: limit?: number (1..100, default 50), offset?: number (>=0)",
       "responseSchema": "{ peer: { id: string, nickname: string, avatarSeed: string, avatarUrl: string, bio: string }, messages: [{ id: string, senderId: string, receiverId: string, content: string, isRead: boolean, createdAt: string }] }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     },
     {
       "id": "API-9",
@@ -157,11 +131,7 @@
       "summary": "向指定社区用户发送一条私信（禁止发给自己，校验目标存在性与正文长度）",
       "requestSchema": "{ content: string (1..2000 chars) }",
       "responseSchema": "{ ok: true, message: { id: string, conversationKey: string, senderId: string, receiverId: string, content: string, isRead: false, createdAt: string } }",
-      "errorCodes": [
-        "400",
-        "401",
-        "404"
-      ]
+      "errorCodes": ["400", "401", "404"]
     }
   ],
   "tasks": [
@@ -184,9 +154,7 @@
       "title": "站内私信后端服务与未读消息计数管理",
       "module": "backend/direct-messages",
       "description": "新建 src/routes/messages.ts 并挂载至 /api/messages，基于 direct_messages 表与规范化 conversation_key（按字典序拼接双方 userId）实现会话列表与全局未读数统计（GET /api/messages/conversations）、与指定用户的消息历史拉取及自动已读标记（GET /api/messages/with/:peerId）和发送私信（POST /api/messages/with/:peerId）。校验登录态、禁止给自己发送私信、校验目标用户存在及消息正文 1..2000 字符，严格隔离会话访问权限确保第三方用户无法读取他人私信。",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "已登录用户向社区其他用户发送私信后，双方在私信记录中都能看到消息内容，刷新页面后历史对话保持完整。",
         "接收方收到新私信后，私信入口会展示未读消息数量提示，点开对应会话查看消息后该会话未读提示自动清零。",
@@ -199,10 +167,7 @@
       "title": "左右分栏布局重构与左侧导航栏交互升级",
       "module": "frontend/layout-navigation",
       "description": "重构 client/src/pages/CommunityPage.tsx 与 client/src/App.tsx 为响应式左右分栏布局：桌面端左侧固定导航栏（约 240px）顶部展示品牌标识，中部依次展示「动态」「私信」（带未读角标）「主页」三项核心导航与「发布图文」主按钮，底部固定个人资料按钮（已登录时展示真实头像与昵称，点击弹出操作菜单包含「查看主页」「编辑资料」及「退出登录」选项；未登录时展示「登录」按钮打开邮箱验证码登录弹窗）。移动端小屏自动折叠为底部导航栏。升级 AvatarBadge 组件支持渲染自定义 avatarUrl 并在图片加载失败时平滑回退渐变首字母头像。严格维持 /admin 隐藏路由独立且公开导航无任何入口。",
-      "dependsOn": [
-        "T-01",
-        "T-02"
-      ],
+      "dependsOn": ["T-01", "T-02"],
       "acceptanceCriteria": [
         "用户在桌面端打开社区首页时看到清晰的左右分栏结构，左侧导航栏依次展示动态、私信、主页选项，点击后右侧主内容区平滑切换对应页面。",
         "左侧导航栏底部展示个人资料按钮，已登录用户点击后会弹出包含退出登录在内的功能选项，点击退出登录后立即清除登录状态并恢复未登录视图。",
@@ -216,11 +181,7 @@
       "title": "个人主页全功能视图、评论回复交互与私信中心前端实现",
       "module": "frontend/profile-messages",
       "description": "扩展 client/src/lib/api.ts 接入用户主页、关注粉丝、评论回复与私信接口；新增个人主页页面组件（支持查看本人主页与点击帖子/评论/私信作者进入他人主页），包含封面与头像展示、本人可点击更换头像（复用圆形裁剪上传）与编辑昵称/个人简介、他人主页展示关注/已关注按钮与「发私信」直达按钮、可点击展开的关注/粉丝用户列表弹窗、以及基于 @radix-ui/react-tabs 的「历史发帖」「点赞」「评论」「回复」四标签页。升级 PostDetailDialog.tsx 支持针对单条评论发起二级回复并嵌套渲染；新增私信中心双栏组件（会话列表与未读徽标 + 聊天消息流 + 发送框 + 轻量定时轮询）。",
-      "dependsOn": [
-        "T-02",
-        "T-03",
-        "T-05"
-      ],
+      "dependsOn": ["T-02", "T-03", "T-05"],
       "acceptanceCriteria": [
         "用户进入自己的个人主页后，可以上传并裁剪更换头像、编辑昵称与个人简介，保存后新头像和简介立即在主页及左侧导航栏生效。",
         "用户在个人主页可以切换浏览历史发帖、点赞、评论和回复四个列表，点击关注数或粉丝数可查看对应的用户列表并点进对方主页。",
@@ -234,9 +195,7 @@
       "title": "图文发布图片编辑与裁剪能力（集成 react-easy-crop）",
       "module": "frontend/image-editor",
       "description": "在 package.json 中安装 GitHub 开源库 react-easy-crop，编写浏览器 HTML5 Canvas 裁剪与旋转导出工具 client/src/lib/image-crop.ts（自动控制导出图片体积 ≤ 2MB）以及通用裁剪弹窗 client/src/components/ImageCropDialog.tsx（支持拖拽移动、缩放滑块、90° 左/右旋转、1:1 / 4:3 / 3:4 / 16:9 常见比例切换、重置以及头像专用圆形 1:1 裁剪模式）。升级 ComposeDialog.tsx：选择本地图片后保持非阻塞立即预览与直接发布能力，同时在配图预览区提供清晰的「裁剪/编辑」按钮打开编辑弹窗，确认裁剪后更新待上传文件与预览图，并向个人主页头像更换流程复用该裁剪组件。",
-      "dependsOn": [
-        "T-03"
-      ],
+      "dependsOn": ["T-03"],
       "acceptanceCriteria": [
         "用户在发布图文弹窗选择本地图片后，可点击裁剪或编辑按钮进入图片编辑界面，自由拖拽调整构图、放大缩小、旋转方向以及切换常见裁剪比例。",
         "用户在编辑界面点击确认裁剪后，发布弹窗中的配图预览立即变为裁剪后的新图片，点击立即发布后社区动态中展示的是编辑后的配图。",

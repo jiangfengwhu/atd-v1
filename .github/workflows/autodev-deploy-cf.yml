@@ -4,34 +4,34 @@ on:
   workflow_dispatch:
     inputs:
       target_branch:
-        description: 'Branch to build and deploy to Cloudflare Workers'
+        description: "Branch to build and deploy to Cloudflare Workers"
         required: false
-        default: 'main'
+        default: "main"
         type: string
       worker_name:
-        description: 'Optional Worker name override (defaults to wrangler.toml name)'
+        description: "Optional Worker name override (defaults to wrangler.toml name)"
         required: false
-        default: ''
+        default: ""
         type: string
   workflow_call:
     inputs:
       target_branch:
-        description: 'Branch to build and deploy to Cloudflare Workers'
+        description: "Branch to build and deploy to Cloudflare Workers"
         required: false
-        default: 'main'
+        default: "main"
         type: string
       worker_name:
-        description: 'Optional Worker name override (defaults to wrangler.toml name)'
+        description: "Optional Worker name override (defaults to wrangler.toml name)"
         required: false
-        default: ''
+        default: ""
         type: string
   push:
     branches:
       - main
     paths-ignore:
-      - 'docs/**'
-      - 'README.md'
-      - '.github/**'
+      - "docs/**"
+      - "README.md"
+      - ".github/**"
 
 permissions:
   contents: read

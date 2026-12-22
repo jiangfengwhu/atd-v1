@@ -14,7 +14,11 @@ function createImage(url: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.addEventListener('load', () => resolve(img));
     img.addEventListener('error', (err) => reject(err));
-    if (!url.startsWith('blob:') && !url.startsWith('data:') && !url.startsWith('/')) {
+    if (
+      !url.startsWith('blob:') &&
+      !url.startsWith('data:') &&
+      !url.startsWith('/')
+    ) {
       img.crossOrigin = 'anonymous';
     }
     img.src = url;
@@ -28,12 +32,18 @@ function getRadianAngle(degreeValue: number): number {
 function rotateSize(width: number, height: number, rotation: number) {
   const rotRad = getRadianAngle(rotation);
   return {
-    width: Math.abs(Math.cos(rotRad) * width) + Math.abs(Math.sin(rotRad) * height),
-    height: Math.abs(Math.sin(rotRad) * width) + Math.abs(Math.cos(rotRad) * height),
+    width:
+      Math.abs(Math.cos(rotRad) * width) + Math.abs(Math.sin(rotRad) * height),
+    height:
+      Math.abs(Math.sin(rotRad) * width) + Math.abs(Math.cos(rotRad) * height),
   };
 }
 
-function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality?: number,
+): Promise<Blob | null> {
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), type, quality);
   });
@@ -42,7 +52,7 @@ function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number)
 async function exportCanvasWithinLimit(
   canvas: HTMLCanvasElement,
   fileName: string,
-  options?: { preferPng?: boolean; maxBytes?: number }
+  options?: { preferPng?: boolean; maxBytes?: number },
 ): Promise<File> {
   const maxBytes = options?.maxBytes ?? MAX_IMAGE_EXPORT_BYTES;
   const preferPng = options?.preferPng ?? true;
@@ -84,22 +94,32 @@ async function exportCanvasWithinLimit(
     smallCanvas.height = Math.max(1, Math.round(targetHeight * scale));
     const smallCtx = smallCanvas.getContext('2d');
     if (!smallCtx) continue;
-    smallCtx.drawImage(sourceForJpeg, 0, 0, smallCanvas.width, smallCanvas.height);
+    smallCtx.drawImage(
+      sourceForJpeg,
+      0,
+      0,
+      smallCanvas.width,
+      smallCanvas.height,
+    );
 
     for (const quality of [0.8, 0.66, 0.5]) {
       const scaledBlob = await canvasToBlob(smallCanvas, 'image/jpeg', quality);
       if (scaledBlob && scaledBlob.size <= maxBytes) {
-        return new File([scaledBlob], `${baseName}.jpg`, { type: 'image/jpeg' });
+        return new File([scaledBlob], `${baseName}.jpg`, {
+          type: 'image/jpeg',
+        });
       }
     }
   }
 
-  throw new Error('图片体积过大，自动压缩后仍超过 2MB，请选择更小的图片或尝试裁剪');
+  throw new Error(
+    '图片体积过大，自动压缩后仍超过 2MB，请选择更小的图片或尝试裁剪',
+  );
 }
 
 export async function compressImageFile(
   file: File,
-  maxBytes = MAX_IMAGE_EXPORT_BYTES
+  maxBytes = MAX_IMAGE_EXPORT_BYTES,
 ): Promise<{ file: File; compressed: boolean }> {
   if (file.size <= maxBytes) {
     return { file, compressed: false };
@@ -122,10 +142,14 @@ export async function compressImageFile(
     ctx.drawImage(image, 0, 0, width, height);
     const mime = (file.type || '').toLowerCase();
     const preferPng = mime === 'image/png';
-    const compressedFile = await exportCanvasWithinLimit(canvas, file.name || 'image.jpg', {
-      preferPng,
-      maxBytes,
-    });
+    const compressedFile = await exportCanvasWithinLimit(
+      canvas,
+      file.name || 'image.jpg',
+      {
+        preferPng,
+        maxBytes,
+      },
+    );
     return { file: compressedFile, compressed: true };
   } finally {
     URL.revokeObjectURL(objectUrl);
@@ -136,7 +160,7 @@ export async function getCroppedImageFile(
   imageSrc: string,
   pixelCrop: Area | null,
   rotation = 0,
-  fileName = 'cropped-image.jpg'
+  fileName = 'cropped-image.jpg',
 ): Promise<File> {
   const image = await createImage(imageSrc);
   const rotRad = getRadianAngle(rotation);
@@ -144,7 +168,7 @@ export async function getCroppedImageFile(
   const { width: bBoxWidth, height: bBoxHeight } = rotateSize(
     image.naturalWidth || image.width,
     image.naturalHeight || image.height,
-    rotation
+    rotation,
   );
 
   const stageCanvas = document.createElement('canvas');
@@ -187,7 +211,7 @@ export async function getCroppedImageFile(
     0,
     0,
     targetWidth,
-    targetHeight
+    targetHeight,
   );
 
   return exportCanvasWithinLimit(outCanvas, fileName, {

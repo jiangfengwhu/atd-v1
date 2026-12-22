@@ -21,14 +21,14 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: '仅演练并输出待处理 PR 列表及状态（不实际合并、更新分支、评论或部署）'
+        description: "仅演练并输出待处理 PR 列表及状态（不实际合并、更新分支、评论或部署）"
         required: false
         default: false
         type: boolean
       pr_number:
-        description: '可选：指定单个 PR 编号；留空时扫描所有符合条件的存量开放 Stitch PR'
+        description: "可选：指定单个 PR 编号；留空时扫描所有符合条件的存量开放 Stitch PR"
         required: false
-        default: ''
+        default: ""
         type: string
 
 permissions:

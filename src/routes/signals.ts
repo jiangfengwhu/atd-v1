@@ -1,19 +1,19 @@
 import { Hono } from 'hono';
-import type { AppEnv, Bindings } from '../types';
-import { getSessionUser } from './auth';
-import { createOrUpdateNotification } from '../lib/notifications';
-import {
-  OFFICIAL_FEEDBACK_BADGE,
-  OFFICIAL_FEEDBACK_HANDLE,
-  OFFICIAL_FEEDBACK_NICKNAME,
-  OFFICIAL_FEEDBACK_USER_ID,
-  ensureOfficialFeedbackAccount,
-} from '../lib/official';
 import {
   getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
+import { createOrUpdateNotification } from '../lib/notifications';
+import {
+  ensureOfficialFeedbackAccount,
+  OFFICIAL_FEEDBACK_BADGE,
+  OFFICIAL_FEEDBACK_HANDLE,
+  OFFICIAL_FEEDBACK_NICKNAME,
+  OFFICIAL_FEEDBACK_USER_ID,
+} from '../lib/official';
+import type { AppEnv, Bindings } from '../types';
+import { getSessionUser } from './auth';
 
 export const signalsRoutes = new Hono<AppEnv>();
 
@@ -40,7 +40,10 @@ function timingSafeEqualStr(a: string, b: string): boolean {
   return diff === 0;
 }
 
-function isAuthorizedSyncRequest(env: Bindings, headerToken: string | undefined): { ok: boolean; status: 401 | 503 } {
+function isAuthorizedSyncRequest(
+  env: Bindings,
+  headerToken: string | undefined,
+): { ok: boolean; status: 401 | 503 } {
   const expected = (env.AUTODEV_INGEST_TOKEN || '').trim();
   if (!expected) {
     return { ok: false, status: 503 };
@@ -54,7 +57,7 @@ function isAuthorizedSyncRequest(env: Bindings, headerToken: string | undefined)
 
 function sanitizeText(val: unknown, maxLen: number): string {
   if (typeof val !== 'string') return '';
-  return val.replace(/\u0000/g, '').trim().slice(0, maxLen);
+  return val.replaceAll('\u0000', '').trim().slice(0, maxLen);
 }
 
 function sanitizeRoute(val: unknown): string {
@@ -113,7 +116,7 @@ export async function tryPushToAutoDevStudio(params: {
     });
     if (res.ok) {
       await params.env.DB.prepare(
-        `UPDATE ${params.table} SET synced = 1 WHERE id = ?`
+        `UPDATE ${params.table} SET synced = 1 WHERE id = ?`,
       )
         .bind(params.rowId)
         .run();
@@ -128,7 +131,7 @@ export async function tryPushToAutoDevStudio(params: {
 async function resolveCallerHash(
   db: Bindings['DB'],
   cookieHeader: string | undefined,
-  clientIp: string | undefined
+  clientIp: string | undefined,
 ): Promise<string> {
   try {
     const user = await getSessionUser(db, cookieHeader);
@@ -167,13 +170,18 @@ signalsRoutes.post('/client-errors', async (c) => {
   const route = sanitizeRoute(body.route);
   const appVersion = sanitizeText(body.appVersion, 32) || APP_VERSION;
   const environment = sanitizeText(body.environment, 32) || 'production';
-  const clientIp = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for');
-  const userHash = await resolveCallerHash(c.env.DB, c.req.header('cookie'), clientIp);
+  const clientIp =
+    c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for');
+  const userHash = await resolveCallerHash(
+    c.env.DB,
+    c.req.header('cookie'),
+    clientIp,
+  );
 
   // Per-caller rate limit: max 25 client errors per 5 minutes
   const windowIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   const rateRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM autodev_error_queue WHERE user_hash = ? AND created_at >= ?'
+    'SELECT COUNT(*) AS cnt FROM autodev_error_queue WHERE user_hash = ? AND created_at >= ?',
   )
     .bind(userHash, windowIso)
     .first<{ cnt: number }>();
@@ -192,7 +200,7 @@ signalsRoutes.post('/client-errors', async (c) => {
   await c.env.DB.prepare(
     `INSERT INTO autodev_error_queue
       (id, source, error_name, message, stack, route, http_status, app_version, environment, user_hash, metadata_json, synced, created_at)
-     VALUES (?, 'frontend', ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?)`
+     VALUES (?, 'frontend', ?, ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?)`,
   )
     .bind(
       id,
@@ -204,7 +212,7 @@ signalsRoutes.post('/client-errors', async (c) => {
       environment,
       userHash,
       JSON.stringify(metadata),
-      createdAt
+      createdAt,
     )
     .run();
 
@@ -228,7 +236,7 @@ signalsRoutes.post('/client-errors', async (c) => {
         table: 'autodev_error_queue',
         rowId: id,
         payload: pushPayload,
-      })
+      }),
     );
   } catch {
     // executionCtx unavailable
@@ -251,7 +259,9 @@ export function captureServerErrorToAutoDev(params: {
       const id = `err_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
       const createdAt = new Date().toISOString();
       const errorName = sanitizeText(params.err?.name, 120) || 'WorkerError';
-      const message = sanitizeText(params.err?.message || String(params.err), 1500) || 'Unhandled Worker error';
+      const message =
+        sanitizeText(params.err?.message || String(params.err), 1500) ||
+        'Unhandled Worker error';
       const stack = sanitizeText(params.err?.stack, 6000);
       const route = sanitizeRoute(params.reqUrl);
       const metadata = { sourceApp: 'atd-v1-community' };
@@ -259,7 +269,7 @@ export function captureServerErrorToAutoDev(params: {
       await params.env.DB.prepare(
         `INSERT INTO autodev_error_queue
           (id, source, error_name, message, stack, route, http_status, app_version, environment, user_hash, metadata_json, synced, created_at)
-         VALUES (?, 'backend', ?, ?, ?, ?, 500, ?, 'production', 'worker', ?, 0, ?)`
+         VALUES (?, 'backend', ?, ?, ?, ?, 500, ?, 'production', 'worker', ?, 0, ?)`,
       )
         .bind(
           id,
@@ -269,7 +279,7 @@ export function captureServerErrorToAutoDev(params: {
           route,
           APP_VERSION,
           JSON.stringify(metadata),
-          createdAt
+          createdAt,
         )
         .run();
 
@@ -306,20 +316,31 @@ export function captureServerErrorToAutoDev(params: {
  * Authenticated pull endpoint for AutoDev Studio zero-loss sync.
  */
 signalsRoutes.get('/signals/pull', async (c) => {
-  const auth = isAuthorizedSyncRequest(c.env, c.req.header('x-autodev-ingest-token'));
+  const auth = isAuthorizedSyncRequest(
+    c.env,
+    c.req.header('x-autodev-ingest-token'),
+  );
   if (!auth.ok) {
-    return c.json({ error: auth.status === 503 ? 'Sync token not configured' : 'Unauthorized' }, auth.status);
+    return c.json(
+      {
+        error:
+          auth.status === 503 ? 'Sync token not configured' : 'Unauthorized',
+      },
+      auth.status,
+    );
   }
 
   const rawLimit = Number(c.req.query('limit') || '50');
-  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 50;
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(100, Math.floor(rawLimit)))
+    : 50;
 
   const fbRows = await c.env.DB.prepare(
     `SELECT id, content, category, page_route, user_hash, app_version, metadata_json, created_at
      FROM autodev_feedback_queue
      WHERE synced = 0
      ORDER BY created_at ASC
-     LIMIT ?`
+     LIMIT ?`,
   )
     .bind(limit)
     .all<{
@@ -338,7 +359,7 @@ signalsRoutes.get('/signals/pull', async (c) => {
      FROM autodev_error_queue
      WHERE synced = 0
      ORDER BY created_at ASC
-     LIMIT ?`
+     LIMIT ?`,
   )
     .bind(limit)
     .all<{
@@ -359,7 +380,9 @@ signalsRoutes.get('/signals/pull', async (c) => {
   const parseMeta = (raw: string): Record<string, unknown> => {
     try {
       const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+      return parsed && typeof parsed === 'object'
+        ? (parsed as Record<string, unknown>)
+        : {};
     } catch {
       return {};
     }
@@ -396,42 +419,74 @@ signalsRoutes.get('/signals/pull', async (c) => {
  * Authenticated ACK endpoint for AutoDev Studio zero-loss sync.
  */
 signalsRoutes.post('/signals/ack', async (c) => {
-  const auth = isAuthorizedSyncRequest(c.env, c.req.header('x-autodev-ingest-token'));
+  const auth = isAuthorizedSyncRequest(
+    c.env,
+    c.req.header('x-autodev-ingest-token'),
+  );
   if (!auth.ok) {
-    return c.json({ error: auth.status === 503 ? 'Sync token not configured' : 'Unauthorized' }, auth.status);
+    return c.json(
+      {
+        error:
+          auth.status === 503 ? 'Sync token not configured' : 'Unauthorized',
+      },
+      auth.status,
+    );
   }
 
   let body: { feedbackIds?: unknown; errorIds?: unknown };
   try {
-    body = (await c.req.json()) as { feedbackIds?: unknown; errorIds?: unknown };
+    body = (await c.req.json()) as {
+      feedbackIds?: unknown;
+      errorIds?: unknown;
+    };
   } catch {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
 
   const feedbackIds = Array.isArray(body.feedbackIds)
-    ? body.feedbackIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64).slice(0, 100)
+    ? body.feedbackIds
+        .filter(
+          (id): id is string =>
+            typeof id === 'string' && id.length > 0 && id.length <= 64,
+        )
+        .slice(0, 100)
     : [];
   const errorIds = Array.isArray(body.errorIds)
-    ? body.errorIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 64).slice(0, 100)
+    ? body.errorIds
+        .filter(
+          (id): id is string =>
+            typeof id === 'string' && id.length > 0 && id.length <= 64,
+        )
+        .slice(0, 100)
     : [];
 
   for (const id of feedbackIds) {
-    await c.env.DB.prepare('UPDATE autodev_feedback_queue SET synced = 1 WHERE id = ?')
+    await c.env.DB.prepare(
+      'UPDATE autodev_feedback_queue SET synced = 1 WHERE id = ?',
+    )
       .bind(id)
       .run();
   }
   for (const id of errorIds) {
-    await c.env.DB.prepare('UPDATE autodev_error_queue SET synced = 1 WHERE id = ?')
+    await c.env.DB.prepare(
+      'UPDATE autodev_error_queue SET synced = 1 WHERE id = ?',
+    )
       .bind(id)
       .run();
   }
 
   // Opportunistic retention cleanup: delete synced rows older than 14 days
-  const cutoffIso = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
-  await c.env.DB.prepare('DELETE FROM autodev_feedback_queue WHERE synced = 1 AND created_at < ?')
+  const cutoffIso = new Date(
+    Date.now() - 14 * 24 * 60 * 60 * 1000,
+  ).toISOString();
+  await c.env.DB.prepare(
+    'DELETE FROM autodev_feedback_queue WHERE synced = 1 AND created_at < ?',
+  )
     .bind(cutoffIso)
     .run();
-  await c.env.DB.prepare('DELETE FROM autodev_error_queue WHERE synced = 1 AND created_at < ?')
+  await c.env.DB.prepare(
+    'DELETE FROM autodev_error_queue WHERE synced = 1 AND created_at < ?',
+  )
     .bind(cutoffIso)
     .run();
 
@@ -448,9 +503,18 @@ signalsRoutes.post('/signals/ack', async (c) => {
  * and pushes an in-app + realtime WebSocket notification to the post author.
  */
 signalsRoutes.post('/signals/feedback-reply', async (c) => {
-  const auth = isAuthorizedSyncRequest(c.env, c.req.header('x-autodev-ingest-token'));
+  const auth = isAuthorizedSyncRequest(
+    c.env,
+    c.req.header('x-autodev-ingest-token'),
+  );
   if (!auth.ok) {
-    return c.json({ error: auth.status === 503 ? 'Sync token not configured' : 'Unauthorized' }, auth.status);
+    return c.json(
+      {
+        error:
+          auth.status === 503 ? 'Sync token not configured' : 'Unauthorized',
+      },
+      auth.status,
+    );
   }
 
   let body: {
@@ -473,7 +537,10 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
   const content = sanitizeText(body.content, 1000);
 
   if (!postIdInput && !ticketIdInput && !queueIdInput) {
-    return c.json({ error: 'postId, ticketId, or feedbackQueueId is required' }, 400);
+    return c.json(
+      { error: 'postId, ticketId, or feedbackQueueId is required' },
+      400,
+    );
   }
   if (!isValidFeedbackTicketStatus(rawTicketStatus)) {
     return c.json({ error: 'Invalid ticketStatus' }, 400);
@@ -495,7 +562,7 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
   if (postIdInput) {
     ticketRow = await c.env.DB.prepare(
       `SELECT id, post_id, author_id, feedback_queue_id, status, created_at
-       FROM feedback_tickets WHERE post_id = ? LIMIT 1`
+       FROM feedback_tickets WHERE post_id = ? LIMIT 1`,
     )
       .bind(postIdInput)
       .first<TicketLookupRow>();
@@ -503,7 +570,7 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
   if (!ticketRow && ticketIdInput) {
     ticketRow = await c.env.DB.prepare(
       `SELECT id, post_id, author_id, feedback_queue_id, status, created_at
-       FROM feedback_tickets WHERE id = ? LIMIT 1`
+       FROM feedback_tickets WHERE id = ? LIMIT 1`,
     )
       .bind(ticketIdInput)
       .first<TicketLookupRow>();
@@ -511,7 +578,7 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
   if (!ticketRow && queueIdInput) {
     ticketRow = await c.env.DB.prepare(
       `SELECT id, post_id, author_id, feedback_queue_id, status, created_at
-       FROM feedback_tickets WHERE feedback_queue_id = ? LIMIT 1`
+       FROM feedback_tickets WHERE feedback_queue_id = ? LIMIT 1`,
     )
       .bind(queueIdInput)
       .first<TicketLookupRow>();
@@ -521,7 +588,9 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
     return c.json({ error: 'Feedback ticket not found' }, 404);
   }
 
-  const post = await c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+  const post = await c.env.DB.prepare(
+    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(ticketRow.post_id)
     .first<{ id: string; author_id: string }>();
   if (!post) {
@@ -531,7 +600,7 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
   await ensureOfficialFeedbackAccount(c.env.DB);
 
   const existingDuplicate = await c.env.DB.prepare(
-    'SELECT id FROM comments WHERE post_id = ? AND author_id = ? AND content = ? LIMIT 1'
+    'SELECT id FROM comments WHERE post_id = ? AND author_id = ? AND content = ? LIMIT 1',
   )
     .bind(post.id, OFFICIAL_FEEDBACK_USER_ID, content)
     .first<{ id: string }>();
@@ -554,7 +623,9 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
     });
   }
 
-  const fromStatus = isValidFeedbackTicketStatus(ticketRow.status) ? ticketRow.status : 'pending';
+  const fromStatus = isValidFeedbackTicketStatus(ticketRow.status)
+    ? ticketRow.status
+    : 'pending';
   const toStatus = rawTicketStatus;
   const commentId = crypto.randomUUID();
   const eventId = crypto.randomUUID();
@@ -562,19 +633,27 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
 
   await c.env.DB.batch([
     c.env.DB.prepare(
-      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)'
+      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
     ).bind(commentId, post.id, OFFICIAL_FEEDBACK_USER_ID, content, nowIso),
-    c.env.DB.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').bind(
-      post.id
-    ),
+    c.env.DB.prepare(
+      'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
+    ).bind(post.id),
     c.env.DB.prepare(
       `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'autodev', ?)`
-    ).bind(eventId, commentId, ticketRow.id, post.id, fromStatus, toStatus, nowIso),
+       VALUES (?, ?, ?, ?, ?, ?, 'autodev', ?)`,
+    ).bind(
+      eventId,
+      commentId,
+      ticketRow.id,
+      post.id,
+      fromStatus,
+      toStatus,
+      nowIso,
+    ),
     c.env.DB.prepare(
       `UPDATE feedback_tickets
        SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
-       WHERE id = ?`
+       WHERE id = ?`,
     ).bind(toStatus, content, commentId, nowIso, ticketRow.id),
   ]);
 
@@ -610,6 +689,6 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
         updated_at: nowIso,
       }),
     },
-    201
+    201,
   );
 });

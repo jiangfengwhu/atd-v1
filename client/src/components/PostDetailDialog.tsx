@@ -1,18 +1,35 @@
-import * as React from 'react';
 import {
-  Heart,
-  MessageCircle,
-  Trash2,
-  Send,
-  Loader2,
-  Hash,
-  CornerDownRight,
   Bookmark,
+  CornerDownRight,
   Eye,
+  Hash,
+  Heart,
+  Loader2,
+  MessageCircle,
+  Send,
+  Trash2,
 } from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { HashtagText } from '@/components/HashtagText';
+import { LinkPreview } from '@/components/LinkPreview';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { SharePostMenu } from '@/components/SharePostMenu';
 import {
-  api,
+  TICKET_STATUS_META,
+  TicketStatusBadge,
+} from '@/components/TicketStatusBadge';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import {
   ApiError,
+  api,
   type CommentItem,
   type FeedbackTicketStatus,
   type PostItem,
@@ -21,15 +38,6 @@ import {
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { HashtagText } from '@/components/HashtagText';
-import { LinkPreview } from '@/components/LinkPreview';
-import { OfficialBadge } from '@/components/OfficialBadge';
-import { SharePostMenu } from '@/components/SharePostMenu';
-import { TICKET_STATUS_META, TicketStatusBadge } from '@/components/TicketStatusBadge';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 interface PostDetailDialogProps {
@@ -41,7 +49,11 @@ interface PostDetailDialogProps {
   onPostUpdated: (post: PostItem) => void;
   onPostDeleted: (postId: string) => void;
   onShareViaDm?: (post: PostItem) => void;
-  onPostShared?: (postId: string, sharesCount: number, channel?: ShareChannel) => void;
+  onPostShared?: (
+    postId: string,
+    sharesCount: number,
+    channel?: ShareChannel,
+  ) => void;
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
@@ -120,7 +132,9 @@ export function PostDetailDialog({
             if (cancelled) return;
             const nextPost = { ...res.post, viewsCount: viewRes.viewsCount };
             setPost((prev) =>
-              prev && prev.id === postId ? { ...prev, viewsCount: viewRes.viewsCount } : prev
+              prev && prev.id === postId
+                ? { ...prev, viewsCount: viewRes.viewsCount }
+                : prev,
             );
             onPostUpdatedRef.current(nextPost);
           })
@@ -128,7 +142,9 @@ export function PostDetailDialog({
       })
       .catch((err) => {
         if (cancelled) return;
-        setError(err instanceof ApiError ? err.message : '动态不存在或无法加载');
+        setError(
+          err instanceof ApiError ? err.message : '动态不存在或无法加载',
+        );
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -144,7 +160,7 @@ export function PostDetailDialog({
     setPost((prev) =>
       prev && prev.id === shareSync.postId
         ? { ...prev, sharesCount: shareSync.sharesCount }
-        : prev
+        : prev,
     );
   }, [shareSync]);
 
@@ -174,7 +190,11 @@ export function PostDetailDialog({
     }
     try {
       const res = await api.toggleLike(post.id);
-      const updated = { ...post, likedByMe: res.liked, likesCount: res.likesCount };
+      const updated = {
+        ...post,
+        likedByMe: res.liked,
+        likesCount: res.likesCount,
+      };
       setPost(updated);
       onPostUpdated(updated);
     } catch (err) {
@@ -209,7 +229,9 @@ export function PostDetailDialog({
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!post) return;
-    const canAdminUpdate = Boolean(isAdmin && post.feedbackTicket && selectedTicketStatus);
+    const canAdminUpdate = Boolean(
+      isAdmin && post.feedbackTicket && selectedTicketStatus,
+    );
     if (!currentUser && !canAdminUpdate) {
       onRequireAuth();
       return;
@@ -225,9 +247,12 @@ export function PostDetailDialog({
         text,
         canAdminUpdate && selectedTicketStatus
           ? { ticketStatus: selectedTicketStatus }
-          : undefined
+          : undefined,
       );
-      setComments((prev) => [...prev, { ...res.comment, replies: res.comment.replies ?? [] }]);
+      setComments((prev) => [
+        ...prev,
+        { ...res.comment, replies: res.comment.replies ?? [] },
+      ]);
       const updated = {
         ...post,
         commentsCount: post.commentsCount + 1,
@@ -247,7 +272,7 @@ export function PostDetailDialog({
   const handleOpenReply = (
     commentId: string,
     replyToNickname: string,
-    replyToUserId?: string
+    replyToUserId?: string,
   ) => {
     if (!currentUser) {
       onRequireAuth();
@@ -274,14 +299,14 @@ export function PostDetailDialog({
         post.id,
         replyTarget.commentId,
         text,
-        replyTarget.replyToUserId
+        replyTarget.replyToUserId,
       );
       setComments((prev) =>
         prev.map((cm) =>
           cm.id === replyTarget.commentId
             ? { ...cm, replies: [...(cm.replies ?? []), res.reply] }
-            : cm
-        )
+            : cm,
+        ),
       );
       const updated = { ...post, commentsCount: post.commentsCount + 1 };
       setPost(updated);
@@ -349,10 +374,14 @@ export function PostDetailDialog({
                         content={post.content}
                         mentions={post.mentions}
                         onSelectTag={(tag) => handleTagClick(tag)}
-                        onSelectMention={(mention) => navigateToUser(mention.userId)}
+                        onSelectMention={(mention) =>
+                          navigateToUser(mention.userId)
+                        }
                       />
                     </p>
-                    {primaryPreviewUrl && <LinkPreview url={primaryPreviewUrl} />}
+                    {primaryPreviewUrl && (
+                      <LinkPreview url={primaryPreviewUrl} />
+                    )}
                   </div>
                   {post.tags.length > 0 ? (
                     <div className="flex flex-wrap gap-1.5">
@@ -370,7 +399,8 @@ export function PostDetailDialog({
                     </div>
                   ) : (
                     <div className="text-xs text-slate-400 dark:text-slate-500">
-                      {post.author.nickname} · {formatRelativeTime(post.createdAt)}
+                      {post.author.nickname} ·{' '}
+                      {formatRelativeTime(post.createdAt)}
                     </div>
                   )}
                 </div>
@@ -404,7 +434,9 @@ export function PostDetailDialog({
                         <OfficialBadge label={post.author.officialBadge} />
                       )}
                     </div>
-                    <p className="text-xs text-slate-400 dark:text-slate-500">{formatRelativeTime(post.createdAt)}</p>
+                    <p className="text-xs text-slate-400 dark:text-slate-500">
+                      {formatRelativeTime(post.createdAt)}
+                    </p>
                   </div>
                 </button>
 
@@ -439,7 +471,9 @@ export function PostDetailDialog({
                     content={post.content}
                     mentions={post.mentions}
                     onSelectTag={(tag) => handleTagClick(tag)}
-                    onSelectMention={(mention) => navigateToUser(mention.userId)}
+                    onSelectMention={(mention) =>
+                      navigateToUser(mention.userId)
+                    }
                   />
                 </p>
 
@@ -460,7 +494,9 @@ export function PostDetailDialog({
                 )}
 
                 {error && (
-                  <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950/60 dark:text-red-400">{error}</div>
+                  <div className="rounded-xl bg-red-50 px-3 py-2 text-xs text-red-600 dark:bg-red-950/60 dark:text-red-400">
+                    {error}
+                  </div>
                 )}
 
                 <div className="border-t border-slate-100 pt-4 space-y-3.5 dark:border-slate-800">
@@ -501,13 +537,17 @@ export function PostDetailDialog({
                                   <div className="flex min-w-0 items-center gap-1.5">
                                     <button
                                       type="button"
-                                      onClick={() => navigateToUser(cm.author.id)}
+                                      onClick={() =>
+                                        navigateToUser(cm.author.id)
+                                      }
                                       className="truncate font-semibold text-slate-800 hover:text-blue-600 transition-colors dark:text-slate-100 dark:hover:text-blue-400"
                                     >
                                       {cm.author.nickname}
                                     </button>
                                     {cm.author.isOfficial && (
-                                      <OfficialBadge label={cm.author.officialBadge} />
+                                      <OfficialBadge
+                                        label={cm.author.officialBadge}
+                                      />
                                     )}
                                   </div>
                                   <div className="flex items-center gap-2 shrink-0">
@@ -517,7 +557,11 @@ export function PostDetailDialog({
                                     <button
                                       type="button"
                                       onClick={() =>
-                                        handleOpenReply(cm.id, cm.author.nickname, cm.author.id)
+                                        handleOpenReply(
+                                          cm.id,
+                                          cm.author.nickname,
+                                          cm.author.id,
+                                        )
                                       }
                                       className="text-xs font-medium text-slate-500 hover:text-blue-600 transition-colors dark:text-slate-400 dark:hover:text-blue-400"
                                     >
@@ -538,17 +582,24 @@ export function PostDetailDialog({
                                     </span>
                                   </div>
                                 )}
-                                <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">{cm.content}</p>
+                                <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
+                                  {cm.content}
+                                </p>
                               </div>
                             </div>
 
                             {replies.length > 0 && (
                               <ul className="ml-8 space-y-2 border-l-2 border-slate-200/80 pl-3 dark:border-slate-700">
                                 {replies.map((rp) => (
-                                  <li key={rp.id} className="flex gap-2 text-xs">
+                                  <li
+                                    key={rp.id}
+                                    className="flex gap-2 text-xs"
+                                  >
                                     <button
                                       type="button"
-                                      onClick={() => navigateToUser(rp.author.id)}
+                                      onClick={() =>
+                                        navigateToUser(rp.author.id)
+                                      }
                                       className="shrink-0 mt-0.5"
                                     >
                                       <AvatarBadge
@@ -563,7 +614,9 @@ export function PostDetailDialog({
                                         <div className="flex flex-wrap items-center gap-1">
                                           <button
                                             type="button"
-                                            onClick={() => navigateToUser(rp.author.id)}
+                                            onClick={() =>
+                                              navigateToUser(rp.author.id)
+                                            }
                                             className="font-semibold text-slate-800 hover:text-blue-600 dark:text-slate-100 dark:hover:text-blue-400"
                                           >
                                             {rp.author.nickname}
@@ -584,7 +637,7 @@ export function PostDetailDialog({
                                               handleOpenReply(
                                                 cm.id,
                                                 rp.author.nickname,
-                                                rp.author.id
+                                                rp.author.id,
                                               )
                                             }
                                             className="text-[11px] font-medium text-slate-500 hover:text-blue-600 dark:text-slate-400 dark:hover:text-blue-400"
@@ -619,7 +672,9 @@ export function PostDetailDialog({
                                 <Button
                                   type="submit"
                                   size="sm"
-                                  disabled={submittingReply || !replyText.trim()}
+                                  disabled={
+                                    submittingReply || !replyText.trim()
+                                  }
                                   className="h-8 rounded-xl px-3 text-xs"
                                 >
                                   {submittingReply ? (
@@ -659,10 +714,16 @@ export function PostDetailDialog({
                       aria-label="点赞"
                       className={cn(
                         'h-8 rounded-full gap-1 px-2.5 text-xs',
-                        post.likedByMe && 'border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-400 dark:hover:bg-rose-950'
+                        post.likedByMe &&
+                          'border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-400 dark:hover:bg-rose-950',
                       )}
                     >
-                      <Heart className={cn('h-3.5 w-3.5', post.likedByMe && 'fill-current')} />
+                      <Heart
+                        className={cn(
+                          'h-3.5 w-3.5',
+                          post.likedByMe && 'fill-current',
+                        )}
+                      />
                       <span>{post.likesCount}</span>
                     </Button>
                     <Button
@@ -673,11 +734,15 @@ export function PostDetailDialog({
                       aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
                       className={cn(
                         'h-8 rounded-full gap-1 px-2.5 text-xs',
-                        post.bookmarkedByMe && 'bg-amber-500 text-white hover:bg-amber-600 dark:bg-amber-600 dark:text-white dark:hover:bg-amber-500'
+                        post.bookmarkedByMe &&
+                          'bg-amber-500 text-white hover:bg-amber-600 dark:bg-amber-600 dark:text-white dark:hover:bg-amber-500',
                       )}
                     >
                       <Bookmark
-                        className={cn('h-3.5 w-3.5', post.bookmarkedByMe && 'fill-current')}
+                        className={cn(
+                          'h-3.5 w-3.5',
+                          post.bookmarkedByMe && 'fill-current',
+                        )}
                       />
                       <span>{post.bookmarksCount ?? 0}</span>
                     </Button>
@@ -712,12 +777,21 @@ export function PostDetailDialog({
                       data-testid="admin-ticket-status-select"
                       value={selectedTicketStatus}
                       onChange={(e) =>
-                        setSelectedTicketStatus(e.target.value as '' | FeedbackTicketStatus)
+                        setSelectedTicketStatus(
+                          e.target.value as '' | FeedbackTicketStatus,
+                        )
                       }
                       className="rounded-lg border border-blue-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                     >
                       <option value="">仅回复（不变更状态）</option>
-                      {(['confirmed', 'in_progress', 'launched', 'closed'] as const).map((st) => (
+                      {(
+                        [
+                          'confirmed',
+                          'in_progress',
+                          'launched',
+                          'closed',
+                        ] as const
+                      ).map((st) => (
                         <option key={st} value={st}>
                           更新为：{TICKET_STATUS_META[st].label}
                         </option>
@@ -731,7 +805,8 @@ export function PostDetailDialog({
                     value={commentText}
                     onChange={(e) => setCommentText(e.target.value)}
                     placeholder={
-                      currentUser || (isAdmin && post.feedbackTicket && selectedTicketStatus)
+                      currentUser ||
+                      (isAdmin && post.feedbackTicket && selectedTicketStatus)
                         ? '写下你的评论或补充建议...'
                         : '登录后即可发表评论'
                     }

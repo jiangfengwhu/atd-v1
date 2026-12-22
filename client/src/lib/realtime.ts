@@ -66,12 +66,16 @@ class RealtimeClient {
   connect() {
     this.shouldStayConnected = true;
     if (!this.visibilityBound && typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      document.addEventListener(
+        'visibilitychange',
+        this.handleVisibilityChange,
+      );
       this.visibilityBound = true;
     }
     if (
       this.ws &&
-      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+      (this.ws.readyState === WebSocket.OPEN ||
+        this.ws.readyState === WebSocket.CONNECTING)
     ) {
       return;
     }
@@ -84,7 +88,10 @@ class RealtimeClient {
     this.clearReconnectTimer();
     this.clearHeartbeat();
     if (this.visibilityBound && typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      document.removeEventListener(
+        'visibilitychange',
+        this.handleVisibilityChange,
+      );
       this.visibilityBound = false;
     }
     if (this.ws) {
@@ -182,7 +189,7 @@ class RealtimeClient {
     if (!this.shouldStayConnected || this.reconnectTimer !== null) return;
     const delay = Math.min(
       MAX_RECONNECT_MS,
-      BASE_RECONNECT_MS * Math.pow(2, this.reconnectAttempts)
+      BASE_RECONNECT_MS * 2 ** this.reconnectAttempts,
     );
     this.reconnectAttempts += 1;
     this.reconnectTimer = window.setTimeout(() => {
