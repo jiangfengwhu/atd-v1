@@ -4,6 +4,7 @@ import {
   ChevronRight,
   CornerDownRight,
   Eye,
+  Flag,
   Hash,
   Heart,
   History,
@@ -13,6 +14,7 @@ import {
   MessageCircle,
   Pencil,
   Plus,
+  RefreshCw,
   Send,
   Sparkles,
   Trash2,
@@ -23,10 +25,16 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
+import {
+  MuteOptionsDialog,
+  type MuteTarget,
+} from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostEditHistoryDialog } from '@/components/PostEditHistoryDialog';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
+import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { RepostMenu } from '@/components/RepostMenu';
+import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import {
   TICKET_STATUS_META,
@@ -104,7 +112,11 @@ interface PostDetailViewProps {
   onToast?: (message: string) => void;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
-  onPostLoaded?: (post: PostItem | null, error: string | null) => void;
+  onPostLoaded?: (
+    post: PostItem | null,
+    error: string | null,
+    meta?: { notFound?: boolean },
+  ) => void;
 }
 
 export function PostDetailView({
@@ -174,7 +186,22 @@ export function PostDetailView({
     '' | FeedbackTicketStatus
   >('');
   const [error, setError] = React.useState<string | null>(null);
+  const [errorKind, setErrorKind] = React.useState<
+    'not_found' | 'transient' | null
+  >(null);
+  const [reloadKey, setReloadKey] = React.useState(0);
   const [actionError, setActionError] = React.useState<string | null>(null);
+
+  const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
+    null,
+  );
+  const [muteTarget, setMuteTarget] = React.useState<MuteTarget | null>(null);
+  const [blockTarget, setBlockTarget] = React.useState<{
+    userId: string;
+    nickname: string;
+  } | null>(null);
+  const [blocking, setBlocking] = React.useState(false);
+  const [blockError, setBlockError] = React.useState<string | null>(null);
 
   const [relatedPosts, setRelatedPosts] = React.useState<PostItem[]>([]);
   const [relatedLabel, setRelatedLabel] = React.useState<string>('相关推荐');
@@ -192,9 +219,11 @@ export function PostDetailView({
 
   React.useEffect(() => {
     void currentUserId;
+    void reloadKey;
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setErrorKind(null);
     setActionError(null);
     setConfirmDeleteOpen(false);
     setDeleteError(null);
@@ -227,7 +256,9 @@ export function PostDetailView({
         if (cancelled) return;
         setPost(res.post);
         setComments(res.comments);
-        onPostLoadedRef.current?.(res.post, null);
+        setError(null);
+        setErrorKind(null);
+        onPostLoadedRef.current?.(res.post, null, { notFound: false });
 
         if (viewedPostIdRef.current !== postId) {
           viewedPostIdRef.current = postId;
@@ -250,10 +281,16 @@ export function PostDetailView({
         if (cancelled) return;
         setPost(null);
         setComments([]);
+        const isNotFound = err instanceof ApiError && err.status === 404;
         const message =
-          err instanceof ApiError ? err.message : '动态不存在或无法加载';
+          err instanceof ApiError
+            ? err.message
+            : isNotFound
+              ? '该动态不存在或已被删除'
+              : '网络异常或服务暂时不可用，请稍后重试';
         setError(message);
-        onPostLoadedRef.current?.(null, message);
+        setErrorKind(isNotFound ? 'not_found' : 'transient');
+        onPostLoadedRef.current?.(null, message, { notFound: isNotFound });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -262,7 +299,7 @@ export function PostDetailView({
     return () => {
       cancelled = true;
     };
-  }, [postId, currentUserId]);
+  }, [postId, currentUserId, reloadKey]);
 
   const loadedPostId = post?.id ?? null;
   const loadedAuthorId = post?.author.id ?? null;
@@ -359,6 +396,53 @@ export function PostDetailView({
     shareSync,
     postSync,
     onRequireAuth,
+    onActionError: onToast,
+    onLikeOptimistic: (targetPostId) => {
+      if (!post || post.id !== targetPostId) return undefined;
+      const prevLiked = post.likedByMe;
+      const prevCount = post.likesCount;
+      const nextLiked = !prevLiked;
+      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+      setPost((prev) =>
+        prev && prev.id === targetPostId
+          ? { ...prev, likedByMe: nextLiked, likesCount: nextCount }
+          : prev,
+      );
+      return () => {
+        setPost((prev) =>
+          prev && prev.id === targetPostId
+            ? { ...prev, likedByMe: prevLiked, likesCount: prevCount }
+            : prev,
+        );
+      };
+    },
+    onBookmarkOptimistic: (targetPostId) => {
+      if (!post || post.id !== targetPostId) return undefined;
+      const prevBookmarked = post.bookmarkedByMe;
+      const prevCount = post.bookmarksCount;
+      const nextBookmarked = !prevBookmarked;
+      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+      setPost((prev) =>
+        prev && prev.id === targetPostId
+          ? {
+              ...prev,
+              bookmarkedByMe: nextBookmarked,
+              bookmarksCount: nextCount,
+            }
+          : prev,
+      );
+      return () => {
+        setPost((prev) =>
+          prev && prev.id === targetPostId
+            ? {
+                ...prev,
+                bookmarkedByMe: prevBookmarked,
+                bookmarksCount: prevCount,
+              }
+            : prev,
+        );
+      };
+    },
     onLikeToggled: (targetPostId, res) => {
       if (!post || post.id !== targetPostId) return;
       const updated = {
@@ -885,7 +969,7 @@ export function PostDetailView({
                 </div>
               </div>
 
-              {currentUser?.id === post.author.id && (
+              {currentUser?.id === post.author.id ? (
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     type="button"
@@ -926,6 +1010,48 @@ export function PostDetailView({
                     删除
                   </Button>
                 </div>
+              ) : (
+                <SafetyActionMenu
+                  ariaLabel="更多动态操作"
+                  triggerTestId="post-detail-more-menu"
+                  hideBlock={Boolean(post.author.isOfficial)}
+                  reportLabel="举报动态"
+                  onMute={() => {
+                    if (!currentUser) {
+                      onRequireAuth();
+                      return;
+                    }
+                    setMuteTarget({
+                      userId: post.author.id,
+                      nickname: post.author.nickname,
+                    });
+                  }}
+                  onBlock={() => {
+                    if (!currentUser) {
+                      onRequireAuth();
+                      return;
+                    }
+                    setBlockError(null);
+                    setBlockTarget({
+                      userId: post.author.id,
+                      nickname: post.author.nickname,
+                    });
+                  }}
+                  onReport={() => {
+                    if (!currentUser) {
+                      onRequireAuth();
+                      return;
+                    }
+                    setReportTarget({
+                      targetType: 'post',
+                      targetId: post.id,
+                      targetAuthorId: post.author.id,
+                      targetAuthorNickname: post.author.nickname,
+                      targetAuthorIsOfficial: post.author.isOfficial,
+                      previewText: post.content,
+                    });
+                  }}
+                />
               )}
             </header>
 
@@ -1364,6 +1490,32 @@ export function PostDetailView({
                               >
                                 回复
                               </button>
+                              {currentUser?.id !== cm.author.id && (
+                                <button
+                                  type="button"
+                                  data-testid={`report-comment-btn-${cm.id}`}
+                                  onClick={() => {
+                                    if (!currentUser) {
+                                      onRequireAuth();
+                                      return;
+                                    }
+                                    setReportTarget({
+                                      targetType: 'comment',
+                                      targetId: cm.id,
+                                      targetAuthorId: cm.author.id,
+                                      targetAuthorNickname: cm.author.nickname,
+                                      targetAuthorIsOfficial:
+                                        cm.author.isOfficial,
+                                      previewText: cm.content,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-0.5 text-xs font-medium text-ink-muted transition-colors hover:text-danger-fg"
+                                  aria-label="举报评论"
+                                >
+                                  <Flag className="h-3 w-3" />
+                                  <span>举报</span>
+                                </button>
+                              )}
                               {canDeleteComment && (
                                 <button
                                   type="button"
@@ -1465,6 +1617,30 @@ export function PostDetailView({
                                     >
                                       回复
                                     </button>
+                                    {currentUser?.id !== rp.author.id && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (!currentUser) {
+                                            onRequireAuth();
+                                            return;
+                                          }
+                                          setReportTarget({
+                                            targetType: 'comment',
+                                            targetId: rp.id,
+                                            targetAuthorId: rp.author.id,
+                                            targetAuthorNickname:
+                                              rp.author.nickname,
+                                            targetAuthorIsOfficial:
+                                              rp.author.isOfficial,
+                                            previewText: rp.content,
+                                          });
+                                        }}
+                                        className="text-[11px] font-medium text-ink-muted hover:text-danger-fg"
+                                      >
+                                        举报
+                                      </button>
+                                    )}
                                     {(isAdmin ||
                                       (Boolean(currentUser) &&
                                         (currentUser?.id === rp.author.id ||
@@ -1621,23 +1797,47 @@ export function PostDetailView({
           )}
         </>
       ) : (
-        /* Standalone 404 / Error State */
+        /* Standalone 404 / Transient Error State */
         <div
           data-testid="post-detail-error"
+          data-error-kind={errorKind ?? 'transient'}
           className="flex flex-col items-center justify-center rounded-2xl border border-line-subtle bg-surface px-6 py-16 text-center shadow-card space-y-4"
         >
-          <h1 className="text-lg font-bold text-ink-primary">无法访问该动态</h1>
+          <h1 className="text-lg font-bold text-ink-primary">
+            {errorKind === 'not_found' ? '无法访问该动态' : '动态加载失败'}
+          </h1>
           <p className="max-w-sm text-sm text-ink-secondary">
-            {error || '该动态不存在或已被删除'}
+            {error ||
+              (errorKind === 'not_found'
+                ? '该动态不存在或已被删除'
+                : '网络异常或服务暂时不可用，请稍后重试')}
           </p>
-          <a
-            href="/"
-            onClick={handleHomeLinkClick}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-full bg-accent px-5 text-xs font-semibold text-accent-foreground transition-colors hover:bg-accent-hover"
-          >
-            <Home className="h-3.5 w-3.5" />
-            返回社区首页
-          </a>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {errorKind !== 'not_found' && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => setReloadKey((k) => k + 1)}
+                className="h-9 rounded-full px-5 text-xs font-semibold"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重新加载
+              </Button>
+            )}
+            <a
+              href="/"
+              onClick={handleHomeLinkClick}
+              className={cn(
+                'inline-flex h-9 items-center justify-center gap-1.5 rounded-full px-5 text-xs font-semibold transition-colors',
+                errorKind === 'not_found'
+                  ? 'bg-accent text-accent-foreground hover:bg-accent-hover'
+                  : 'border border-line-subtle bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+              )}
+            >
+              <Home className="h-3.5 w-3.5" />
+              返回社区首页
+            </a>
+          </div>
         </div>
       )}
 
@@ -1658,6 +1858,104 @@ export function PostDetailView({
         error={deleteError}
         onConfirm={handleDelete}
         testId="delete-post-confirm-dialog"
+      />
+
+      <ConfirmDialog
+        open={Boolean(blockTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setBlockTarget(null);
+            setBlockError(null);
+          }
+        }}
+        title={`确认拉黑 ${blockTarget?.nickname || '该用户'}？`}
+        description="拉黑后将解除双方关注关系，阻断私信、评论与通知，并在动态流中隐藏对方内容。"
+        confirmLabel="确认拉黑"
+        loading={blocking}
+        error={blockError}
+        testId="block-user-confirm-dialog"
+        onConfirm={async () => {
+          if (!blockTarget || blocking) return;
+          setBlocking(true);
+          setBlockError(null);
+          try {
+            await api.blockUser(blockTarget.userId);
+            const blockedId = blockTarget.userId;
+            const nickname = blockTarget.nickname;
+            setComments((prev) =>
+              prev
+                .filter((cm) => cm.author.id !== blockedId)
+                .map((cm) => ({
+                  ...cm,
+                  replies: (cm.replies ?? []).filter(
+                    (rp) => rp.author.id !== blockedId,
+                  ),
+                })),
+            );
+            setBlockTarget(null);
+            onToast?.(`已拉黑 ${nickname}`);
+          } catch (err) {
+            setBlockError(err instanceof ApiError ? err.message : '拉黑失败');
+          } finally {
+            setBlocking(false);
+          }
+        }}
+      />
+
+      <MuteOptionsDialog
+        open={Boolean(muteTarget)}
+        target={muteTarget}
+        onOpenChange={(open) => {
+          if (!open) setMuteTarget(null);
+        }}
+        onMuted={({ userId: mutedId, nickname }) => {
+          setComments((prev) =>
+            prev
+              .filter((cm) => cm.author.id !== mutedId)
+              .map((cm) => ({
+                ...cm,
+                replies: (cm.replies ?? []).filter(
+                  (rp) => rp.author.id !== mutedId,
+                ),
+              })),
+          );
+          onToast?.(`已屏蔽 ${nickname}`);
+        }}
+      />
+
+      <ReportDialog
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onOpenChange={(open) => {
+          if (!open) setReportTarget(null);
+        }}
+        onSubmitted={(msg) => onToast?.(msg)}
+        onQuickMuted={(mutedId, nickname) => {
+          setComments((prev) =>
+            prev
+              .filter((cm) => cm.author.id !== mutedId)
+              .map((cm) => ({
+                ...cm,
+                replies: (cm.replies ?? []).filter(
+                  (rp) => rp.author.id !== mutedId,
+                ),
+              })),
+          );
+          onToast?.(`已屏蔽 ${nickname || '该用户'}`);
+        }}
+        onQuickBlocked={(blockedId, nickname) => {
+          setComments((prev) =>
+            prev
+              .filter((cm) => cm.author.id !== blockedId)
+              .map((cm) => ({
+                ...cm,
+                replies: (cm.replies ?? []).filter(
+                  (rp) => rp.author.id !== blockedId,
+                ),
+              })),
+          );
+          onToast?.(`已拉黑 ${nickname || '该用户'}`);
+        }}
       />
 
       <ConfirmDialog

@@ -64,6 +64,9 @@ export interface UsePostActionsOptions {
   postSync?: PostSyncState | null;
   onRequireAuth?: () => void;
   onUnauthorized?: () => void;
+  onLikeOptimistic?: (postId: string) => (() => void) | undefined;
+  onBookmarkOptimistic?: (postId: string) => (() => void) | undefined;
+  onActionError?: (message: string) => void;
   onLikeToggled?: (postId: string, result: LikeToggleResult) => void;
   onBookmarkToggled?: (postId: string, result: BookmarkToggleResult) => void;
   onRepostToggled?: (postId: string, result: RepostToggleResult) => void;
@@ -110,6 +113,8 @@ export function usePostActions(
 ): UsePostActionsReturn {
   const optionsRef = React.useRef(options);
   optionsRef.current = options;
+  const likeInFlightRef = React.useRef<Set<string>>(new Set());
+  const bookmarkInFlightRef = React.useRef<Set<string>>(new Set());
 
   const { shareSync, postSync } = options;
 
@@ -131,6 +136,11 @@ export function usePostActions(
         onRequireAuth?.();
         return;
       }
+      if (likeInFlightRef.current.has(postId)) {
+        return;
+      }
+      likeInFlightRef.current.add(postId);
+      const rollback = optionsRef.current.onLikeOptimistic?.(postId);
       try {
         const res = await api.toggleLike(postId);
         optionsRef.current.onLikeToggled?.(postId, {
@@ -138,12 +148,19 @@ export function usePostActions(
           likesCount: res.likesCount,
         });
       } catch (err) {
+        rollback?.();
         if (err instanceof ApiError && err.status === 401) {
           (
             optionsRef.current.onUnauthorized ??
             optionsRef.current.onRequireAuth
           )?.();
+        } else {
+          const message =
+            err instanceof ApiError ? err.message : '点赞失败，请稍后重试';
+          optionsRef.current.onActionError?.(message);
         }
+      } finally {
+        likeInFlightRef.current.delete(postId);
       }
     },
     [],
@@ -157,6 +174,11 @@ export function usePostActions(
         onRequireAuth?.();
         return;
       }
+      if (bookmarkInFlightRef.current.has(postId)) {
+        return;
+      }
+      bookmarkInFlightRef.current.add(postId);
+      const rollback = optionsRef.current.onBookmarkOptimistic?.(postId);
       try {
         const res = await api.toggleBookmark(postId);
         optionsRef.current.onBookmarkToggled?.(postId, {
@@ -164,12 +186,19 @@ export function usePostActions(
           bookmarksCount: res.bookmarksCount,
         });
       } catch (err) {
+        rollback?.();
         if (err instanceof ApiError && err.status === 401) {
           (
             optionsRef.current.onUnauthorized ??
             optionsRef.current.onRequireAuth
           )?.();
+        } else {
+          const message =
+            err instanceof ApiError ? err.message : '收藏失败，请稍后重试';
+          optionsRef.current.onActionError?.(message);
         }
+      } finally {
+        bookmarkInFlightRef.current.delete(postId);
       }
     },
     [],

@@ -107,6 +107,51 @@ export function BookmarksView({
     shareSync,
     postSync,
     onRequireAuth,
+    onActionError: onToast,
+    onLikeOptimistic: (postId) => {
+      const target = items.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevLiked = target.likedByMe;
+      const prevCount = target.likesCount;
+      const nextLiked = !prevLiked;
+      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          likedByMe: nextLiked,
+          likesCount: nextCount,
+        }),
+      );
+      return () => {
+        setItems((prev) =>
+          patchPostInList(prev, postId, {
+            likedByMe: prevLiked,
+            likesCount: prevCount,
+          }),
+        );
+      };
+    },
+    onBookmarkOptimistic: (postId) => {
+      const target = items.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevBookmarked = target.bookmarkedByMe;
+      const prevCount = target.bookmarksCount;
+      const nextBookmarked = !prevBookmarked;
+      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          bookmarkedByMe: nextBookmarked,
+          bookmarksCount: nextCount,
+        }),
+      );
+      return () => {
+        setItems((prev) =>
+          patchPostInList(prev, postId, {
+            bookmarkedByMe: prevBookmarked,
+            bookmarksCount: prevCount,
+          }),
+        );
+      };
+    },
     onLikeToggled: (postId, res) => {
       setItems((prev) =>
         patchPostInList(prev, postId, {

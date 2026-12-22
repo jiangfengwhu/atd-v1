@@ -1,6 +1,10 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
 import { pushUserEvent } from './realtime';
+import {
+  buildNotificationVisibilityFilter,
+  shouldSuppressNotification,
+} from './safety';
 import { makeContentPreview } from './validation';
 
 export type NotificationType =
@@ -63,14 +67,16 @@ export async function getNotificationsUnreadByType(
   db: D1Database,
   userId: string,
 ): Promise<UnreadByType> {
+  const safety = buildNotificationVisibilityFilter('n.actor_id', userId);
   const rows = await db
     .prepare(
-      `SELECT type, COUNT(*) AS cnt
-       FROM notifications
-       WHERE recipient_id = ? AND is_read = 0
-       GROUP BY type`,
+      `SELECT n.type, COUNT(*) AS cnt
+       FROM notifications n
+       WHERE n.recipient_id = ? AND n.is_read = 0
+         AND ${safety.clauses.join(' AND ')}
+       GROUP BY n.type`,
     )
-    .bind(userId)
+    .bind(userId, ...safety.params)
     .all<{ type: NotificationType; cnt: number }>();
 
   const summary: UnreadByType = {
@@ -146,6 +152,10 @@ export async function createOrUpdateNotification(
 ): Promise<void> {
   const { recipientId, actorId, type } = params;
   if (!recipientId || !actorId || recipientId === actorId) {
+    return;
+  }
+
+  if (await shouldSuppressNotification(env.DB, recipientId, actorId)) {
     return;
   }
 

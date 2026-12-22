@@ -12,14 +12,24 @@ import {
   MessageCircle,
   MessageSquare,
   RefreshCw,
+  Shield,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import {
+  MuteOptionsDialog,
+  type MuteTarget,
+} from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
+import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import { SafetyActionMenu } from '@/components/SafetyActionMenu';
+import { SafetyListsDialog } from '@/components/SafetyListsDialog';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -75,6 +85,12 @@ interface ProfileViewProps {
     channel?: ShareChannel,
   ) => void;
   onToast?: (message: string) => void;
+  onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
+  onBookmarkChanged?: (
+    postId: string,
+    bookmarked: boolean,
+    bookmarksCount: number,
+  ) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
   onProfileLoaded?: (
     profile: PublicUserProfile | null,
@@ -97,6 +113,8 @@ export function ProfileView({
   onShareViaDm,
   onPostShared,
   onToast,
+  onLikeChanged,
+  onBookmarkChanged,
   onCurrentUserUpdated,
   onProfileLoaded,
 }: ProfileViewProps) {
@@ -107,7 +125,22 @@ export function ProfileView({
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
   const [loadedTab, setLoadedTab] = React.useState<ActivityTab>('posts');
 
-  const [followPending, setFollowPending] = React.useState(false);
+  const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const followInFlightRef = React.useRef<Set<string>>(new Set());
+  const optimisticLikeDeltaRef = React.useRef<Map<string, number>>(new Map());
+  const optimisticBookmarkDeltaRef = React.useRef<Map<string, number>>(
+    new Map(),
+  );
+  const lastLocalLikeSyncRef = React.useRef<{
+    postId: string;
+    liked: boolean;
+  } | null>(null);
+  const lastLocalBookmarkSyncRef = React.useRef<{
+    postId: string;
+    bookmarked: boolean;
+  } | null>(null);
   const [followsModalType, setFollowsModalType] = React.useState<
     'following' | 'followers' | null
   >(null);
@@ -115,6 +148,15 @@ export function ProfileView({
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+
+  const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
+    null,
+  );
+  const [muteTarget, setMuteTarget] = React.useState<MuteTarget | null>(null);
+  const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
+  const [safetyBusy, setSafetyBusy] = React.useState(false);
+  const [safetyError, setSafetyError] = React.useState<string | null>(null);
 
   const activity = usePaginatedList<
     PostItem | CommentActivityItem | ReplyActivityItem
@@ -213,17 +255,46 @@ export function ProfileView({
     loadActivity(activeTab);
   }, [activeTab, loadActivity, refreshKey]);
 
+  const followPending = profile ? followPendingIds.has(profile.id) : false;
+
   const handleToggleFollow = async () => {
     if (!profile) return;
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    setFollowPending(true);
+    const targetId = profile.id;
+    if (followInFlightRef.current.has(targetId)) {
+      return;
+    }
+    const prevFollowing = profile.isFollowing;
+    const prevFollowersCount = profile.followersCount;
+    const nextFollowing = !prevFollowing;
+    const nextFollowersCount = Math.max(
+      0,
+      prevFollowersCount + (nextFollowing ? 1 : -1),
+    );
+
+    followInFlightRef.current.add(targetId);
+    setFollowPendingIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetId);
+      return next;
+    });
+    setProfile((prev) =>
+      prev && prev.id === targetId
+        ? {
+            ...prev,
+            isFollowing: nextFollowing,
+            followersCount: nextFollowersCount,
+          }
+        : prev,
+    );
+
     try {
-      const res = await api.toggleFollow(profile.id);
+      const res = await api.toggleFollow(targetId);
       setProfile((prev) =>
-        prev
+        prev && prev.id === targetId
           ? {
               ...prev,
               isFollowing: res.following,
@@ -232,11 +303,131 @@ export function ProfileView({
           : prev,
       );
     } catch (err) {
+      setProfile((prev) =>
+        prev && prev.id === targetId
+          ? {
+              ...prev,
+              isFollowing: prevFollowing,
+              followersCount: prevFollowersCount,
+            }
+          : prev,
+      );
       if (err instanceof ApiError && err.status === 401) {
         onRequireAuth();
+      } else {
+        onToast?.(
+          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+        );
       }
     } finally {
-      setFollowPending(false);
+      followInFlightRef.current.delete(targetId);
+      setFollowPendingIds((prev) => {
+        if (!prev.has(targetId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
+    }
+  };
+
+  const handleToggleModalFollow = async (
+    targetUser: FollowUserItem,
+    e: React.MouseEvent,
+  ) => {
+    e.stopPropagation();
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const targetId = targetUser.id;
+    if (followInFlightRef.current.has(targetId)) {
+      return;
+    }
+
+    const prevFollowing = targetUser.isFollowing;
+    const nextFollowing = !prevFollowing;
+    const isSelfProfile = Boolean(profile?.isSelf);
+    const optimisticDelta = nextFollowing ? 1 : -1;
+
+    followInFlightRef.current.add(targetId);
+    setFollowPendingIds((prev) => {
+      const next = new Set(prev);
+      next.add(targetId);
+      return next;
+    });
+    follows.setItems((prev) =>
+      prev.map((item) =>
+        item.id === targetId ? { ...item, isFollowing: nextFollowing } : item,
+      ),
+    );
+    if (isSelfProfile) {
+      setProfile((prev) =>
+        prev?.isSelf
+          ? {
+              ...prev,
+              followingCount: Math.max(
+                0,
+                prev.followingCount + optimisticDelta,
+              ),
+            }
+          : prev,
+      );
+    }
+
+    try {
+      const res = await api.toggleFollow(targetId);
+      follows.setItems((prev) =>
+        prev.map((item) =>
+          item.id === targetId ? { ...item, isFollowing: res.following } : item,
+        ),
+      );
+      if (isSelfProfile && res.following !== nextFollowing) {
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                followingCount: Math.max(
+                  0,
+                  prev.followingCount - optimisticDelta,
+                ),
+              }
+            : prev,
+        );
+      }
+    } catch (err) {
+      follows.setItems((prev) =>
+        prev.map((item) =>
+          item.id === targetId ? { ...item, isFollowing: prevFollowing } : item,
+        ),
+      );
+      if (isSelfProfile) {
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                followingCount: Math.max(
+                  0,
+                  prev.followingCount - optimisticDelta,
+                ),
+              }
+            : prev,
+        );
+      }
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      } else {
+        onToast?.(
+          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+        );
+      }
+    } finally {
+      followInFlightRef.current.delete(targetId);
+      setFollowPendingIds((prev) => {
+        if (!prev.has(targetId)) return prev;
+        const next = new Set(prev);
+        next.delete(targetId);
+        return next;
+      });
     }
   };
 
@@ -272,7 +463,11 @@ export function ProfileView({
       );
       onCurrentUserUpdated(updated.user);
     } catch (err) {
-      setProfileError(err instanceof ApiError ? err.message : '头像更新失败');
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      } else {
+        onToast?.(err instanceof ApiError ? err.message : '头像更新失败');
+      }
     } finally {
       setUploadingAvatar(false);
     }
@@ -291,6 +486,112 @@ export function ProfileView({
     shareSync,
     postSync,
     onRequireAuth,
+    onActionError: onToast,
+    onLikeOptimistic: (postId) => {
+      if (!isPostTab) return undefined;
+      const target = (activity.items as PostItem[]).find(
+        (item) => item.id === postId,
+      );
+      if (!target) return undefined;
+      const prevLiked = target.likedByMe;
+      const prevCount = target.likesCount;
+      const nextLiked = !prevLiked;
+      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
+      const delta = nextLiked ? 1 : -1;
+      const isSelfProfile = Boolean(profile?.isSelf);
+
+      activity.setItems((prev) =>
+        patchPostInList(prev as PostItem[], postId, {
+          likedByMe: nextLiked,
+          likesCount: nextCount,
+        }),
+      );
+      if (isSelfProfile) {
+        optimisticLikeDeltaRef.current.set(postId, delta);
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                likesCount: Math.max(0, (prev.likesCount ?? 0) + delta),
+              }
+            : prev,
+        );
+      }
+
+      return () => {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            likedByMe: prevLiked,
+            likesCount: prevCount,
+          }),
+        );
+        if (isSelfProfile) {
+          optimisticLikeDeltaRef.current.delete(postId);
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(0, (prev.likesCount ?? 0) - delta),
+                }
+              : prev,
+          );
+        }
+      };
+    },
+    onBookmarkOptimistic: (postId) => {
+      if (!isPostTab) return undefined;
+      const target = (activity.items as PostItem[]).find(
+        (item) => item.id === postId,
+      );
+      if (!target) return undefined;
+      const prevBookmarked = target.bookmarkedByMe;
+      const prevCount = target.bookmarksCount;
+      const nextBookmarked = !prevBookmarked;
+      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
+      const delta = nextBookmarked ? 1 : -1;
+      const isSelfProfile = Boolean(profile?.isSelf);
+
+      activity.setItems((prev) =>
+        patchPostInList(prev as PostItem[], postId, {
+          bookmarkedByMe: nextBookmarked,
+          bookmarksCount: nextCount,
+        }),
+      );
+      if (isSelfProfile) {
+        optimisticBookmarkDeltaRef.current.set(postId, delta);
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                bookmarksCount: Math.max(0, (prev.bookmarksCount ?? 0) + delta),
+              }
+            : prev,
+        );
+      }
+
+      return () => {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            bookmarkedByMe: prevBookmarked,
+            bookmarksCount: prevCount,
+          }),
+        );
+        if (isSelfProfile) {
+          optimisticBookmarkDeltaRef.current.delete(postId);
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) - delta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      };
+    },
     onLikeToggled: (postId, res) => {
       if (isPostTab) {
         activity.setItems((prev) =>
@@ -300,6 +601,37 @@ export function ProfileView({
           }),
         );
       }
+      const appliedDelta = optimisticLikeDeltaRef.current.get(postId) ?? 0;
+      optimisticLikeDeltaRef.current.delete(postId);
+      if (profile?.isSelf) {
+        if (appliedDelta === 0) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(
+                    0,
+                    (prev.likesCount ?? 0) + (res.liked ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        } else if (appliedDelta > 0 !== res.liked) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(
+                    0,
+                    (prev.likesCount ?? 0) - appliedDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      }
+      lastLocalLikeSyncRef.current = { postId, liked: res.liked };
+      onLikeChanged?.(postId, res.liked, res.likesCount);
     },
     onBookmarkToggled: (postId, res) => {
       if (loadedTab === 'bookmarks' && !res.bookmarked && profile?.isSelf) {
@@ -312,17 +644,40 @@ export function ProfileView({
           }),
         );
       }
-      setProfile((prev) =>
-        prev && prev.isSelf
-          ? {
-              ...prev,
-              bookmarksCount: Math.max(
-                0,
-                (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1),
-              ),
-            }
-          : prev,
-      );
+      const appliedDelta = optimisticBookmarkDeltaRef.current.get(postId) ?? 0;
+      optimisticBookmarkDeltaRef.current.delete(postId);
+      if (profile?.isSelf) {
+        if (appliedDelta === 0) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        } else if (appliedDelta > 0 !== res.bookmarked) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) - appliedDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      }
+      lastLocalBookmarkSyncRef.current = {
+        postId,
+        bookmarked: res.bookmarked,
+      };
+      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
     },
     onRepostToggled: (postId, res) => {
       if (
@@ -361,56 +716,86 @@ export function ProfileView({
       }
     },
     onPostSynced: (postId, patch) => {
-      if (!isPostTab) return;
-      const existing = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (
-        loadedTab === 'bookmarks' &&
-        patch.bookmarkedByMe === false &&
-        profile?.isSelf
-      ) {
-        activity.removeItem(postId, true);
-      } else {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, patch),
-        );
+      const existing = isPostTab
+        ? (activity.items as PostItem[]).find((item) => item.id === postId)
+        : undefined;
+      if (isPostTab) {
+        if (
+          loadedTab === 'bookmarks' &&
+          patch.bookmarkedByMe === false &&
+          profile?.isSelf
+        ) {
+          activity.removeItem(postId, true);
+        } else {
+          activity.setItems((prev) =>
+            patchPostInList(prev as PostItem[], postId, patch),
+          );
+        }
       }
-      if (
-        existing &&
-        profile?.isSelf &&
+
+      const isPureBookmarkSync =
         patch.bookmarkedByMe !== undefined &&
-        existing.bookmarkedByMe !== patch.bookmarkedByMe
-      ) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                bookmarksCount: Math.max(
-                  0,
-                  (prev.bookmarksCount ?? 0) + (patch.bookmarkedByMe ? 1 : -1),
-                ),
-              }
-            : prev,
-        );
-      }
-      if (
-        existing &&
-        profile?.isSelf &&
+        patch.likedByMe === undefined &&
+        patch.viewsCount === undefined &&
+        patch.commentsCount === undefined &&
+        patch.sharesCount === undefined &&
+        patch.feedbackTicket === undefined;
+
+      const isPureLikeSync =
         patch.likedByMe !== undefined &&
-        existing.likedByMe !== patch.likedByMe
-      ) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                likesCount: Math.max(
-                  0,
-                  (prev.likesCount ?? 0) + (patch.likedByMe ? 1 : -1),
-                ),
-              }
-            : prev,
-        );
+        patch.bookmarkedByMe === undefined &&
+        patch.viewsCount === undefined &&
+        patch.commentsCount === undefined &&
+        patch.sharesCount === undefined &&
+        patch.feedbackTicket === undefined;
+
+      if (profile?.isSelf && patch.bookmarkedByMe !== undefined) {
+        if (
+          lastLocalBookmarkSyncRef.current?.postId === postId &&
+          lastLocalBookmarkSyncRef.current.bookmarked === patch.bookmarkedByMe
+        ) {
+          lastLocalBookmarkSyncRef.current = null;
+        } else if (
+          (existing && existing.bookmarkedByMe !== patch.bookmarkedByMe) ||
+          (!existing && isPureBookmarkSync)
+        ) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  bookmarksCount: Math.max(
+                    0,
+                    (prev.bookmarksCount ?? 0) +
+                      (patch.bookmarkedByMe ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        }
+      }
+
+      if (profile?.isSelf && patch.likedByMe !== undefined) {
+        if (
+          lastLocalLikeSyncRef.current?.postId === postId &&
+          lastLocalLikeSyncRef.current.liked === patch.likedByMe
+        ) {
+          lastLocalLikeSyncRef.current = null;
+        } else if (
+          (existing && existing.likedByMe !== patch.likedByMe) ||
+          (!existing && isPureLikeSync)
+        ) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  likesCount: Math.max(
+                    0,
+                    (prev.likesCount ?? 0) + (patch.likedByMe ? 1 : -1),
+                  ),
+                }
+              : prev,
+          );
+        }
       }
     },
     onPostShared,
@@ -505,16 +890,29 @@ export function ProfileView({
 
             <div className="flex flex-wrap items-center gap-2">
               {profile.isSelf ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={onOpenEditProfile}
-                  className="h-9 px-4"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  编辑资料
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onOpenEditProfile}
+                    className="h-9 px-4"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    编辑资料
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="profile-safety-lists-btn"
+                    onClick={() => setSafetyListsOpen(true)}
+                    className="h-9 px-3.5"
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    隐私与安全
+                  </Button>
+                </>
               ) : (
                 <>
                   <Button
@@ -522,7 +920,11 @@ export function ProfileView({
                     variant={profile.isFollowing ? 'outline' : 'gradient'}
                     size="sm"
                     onClick={handleToggleFollow}
-                    disabled={followPending}
+                    disabled={
+                      followPending ||
+                      Boolean(profile.isBlockedByMe) ||
+                      Boolean(profile.hasBlockedMe)
+                    }
                     className="h-9 px-4"
                   >
                     {profile.isFollowing ? (
@@ -541,6 +943,10 @@ export function ProfileView({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disabled={
+                      Boolean(profile.isBlockedByMe) ||
+                      Boolean(profile.hasBlockedMe)
+                    }
                     onClick={() => {
                       if (!currentUser) {
                         onRequireAuth();
@@ -553,10 +959,183 @@ export function ProfileView({
                     <MessageSquare className="h-3.5 w-3.5" />
                     发私信
                   </Button>
+                  <SafetyActionMenu
+                    ariaLabel="用户安全操作"
+                    triggerTestId="profile-safety-menu"
+                    triggerClassName="h-9 w-9 border border-line-strong bg-surface"
+                    isMuted={Boolean(profile.isMutedByMe)}
+                    isBlocked={Boolean(profile.isBlockedByMe)}
+                    hideBlock={Boolean(profile.isOfficial)}
+                    reportLabel="举报用户"
+                    onMute={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setMuteTarget({
+                        userId: profile.id,
+                        nickname: profile.nickname,
+                      });
+                    }}
+                    onUnmute={async () => {
+                      if (!currentUser || safetyBusy) return;
+                      setSafetyBusy(true);
+                      try {
+                        await api.unmuteUser(profile.id);
+                        setProfile((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                isMutedByMe: false,
+                                muteNotifications: false,
+                                muteExpiresAt: null,
+                              }
+                            : prev,
+                        );
+                        onToast?.(`已取消屏蔽 ${profile.nickname}`);
+                      } catch (err) {
+                        onToast?.(
+                          err instanceof ApiError
+                            ? err.message
+                            : '取消屏蔽失败',
+                        );
+                      } finally {
+                        setSafetyBusy(false);
+                      }
+                    }}
+                    onBlock={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setSafetyError(null);
+                      setConfirmBlockOpen(true);
+                    }}
+                    onUnblock={async () => {
+                      if (!currentUser || safetyBusy) return;
+                      setSafetyBusy(true);
+                      try {
+                        await api.unblockUser(profile.id);
+                        setProfile((prev) =>
+                          prev ? { ...prev, isBlockedByMe: false } : prev,
+                        );
+                        onToast?.(`已解除对 ${profile.nickname} 的拉黑`);
+                      } catch (err) {
+                        onToast?.(
+                          err instanceof ApiError
+                            ? err.message
+                            : '解除拉黑失败',
+                        );
+                      } finally {
+                        setSafetyBusy(false);
+                      }
+                    }}
+                    onReport={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setReportTarget({
+                        targetType: 'user',
+                        targetId: profile.id,
+                        targetAuthorId: profile.id,
+                        targetAuthorNickname: profile.nickname,
+                        targetAuthorIsOfficial: profile.isOfficial,
+                        previewText: profile.bio || profile.nickname,
+                      });
+                    }}
+                  />
                 </>
               )}
             </div>
           </div>
+
+          {!profile.isSelf && profile.isBlockedByMe && (
+            <Banner
+              variant="danger"
+              className="mt-4 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>你已拉黑该用户，已解除关注并阻断私信与评论互动。</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={safetyBusy}
+                onClick={async () => {
+                  setSafetyBusy(true);
+                  try {
+                    await api.unblockUser(profile.id);
+                    setProfile((prev) =>
+                      prev ? { ...prev, isBlockedByMe: false } : prev,
+                    );
+                    onToast?.(`已解除对 ${profile.nickname} 的拉黑`);
+                  } catch (err) {
+                    onToast?.(
+                      err instanceof ApiError ? err.message : '解除拉黑失败',
+                    );
+                  } finally {
+                    setSafetyBusy(false);
+                  }
+                }}
+                className="h-7 px-2.5 text-xs"
+              >
+                解除拉黑
+              </Button>
+            </Banner>
+          )}
+
+          {!profile.isSelf &&
+            !profile.isBlockedByMe &&
+            profile.hasBlockedMe && (
+              <Banner variant="warning" className="mt-4">
+                由于对方的隐私设置，暂时无法关注或向其发送私信。
+              </Banner>
+            )}
+
+          {!profile.isSelf && profile.isMutedByMe && (
+            <Banner
+              variant="warning"
+              className="mt-4 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>
+                你已屏蔽该用户
+                {profile.muteNotifications ? '（已静音通知）' : ''}
+                ，首页动态流将隐藏其内容。
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={safetyBusy}
+                onClick={async () => {
+                  setSafetyBusy(true);
+                  try {
+                    await api.unmuteUser(profile.id);
+                    setProfile((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            isMutedByMe: false,
+                            muteNotifications: false,
+                            muteExpiresAt: null,
+                          }
+                        : prev,
+                    );
+                    onToast?.(`已取消屏蔽 ${profile.nickname}`);
+                  } catch (err) {
+                    onToast?.(
+                      err instanceof ApiError ? err.message : '取消屏蔽失败',
+                    );
+                  } finally {
+                    setSafetyBusy(false);
+                  }
+                }}
+                className="h-7 px-2.5 text-xs"
+              >
+                取消屏蔽
+              </Button>
+            </Banner>
+          )}
 
           <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
             {profile.bio || '这个人很低调，还没有填写个人简介 ✨'}
@@ -952,42 +1531,76 @@ export function ProfileView({
           ) : (
             <div className="mt-3 max-h-80 overflow-y-auto pr-1">
               <ul className="space-y-2.5">
-                {follows.items.map((u) => (
-                  <li
-                    key={u.id}
-                    onClick={() => {
-                      setFollowsModalType(null);
-                      follows.reset();
-                      onOpenUserProfile(u.id);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
+                {follows.items.map((u) => {
+                  const isSelfItem = currentUser?.id === u.id;
+                  const pending = followPendingIds.has(u.id);
+                  return (
+                    <li
+                      key={u.id}
+                      onClick={() => {
                         setFollowsModalType(null);
                         follows.reset();
                         onOpenUserProfile(u.id);
-                      }
-                    }}
-                    className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <AvatarBadge
-                        nickname={u.nickname}
-                        seed={u.avatarSeed}
-                        avatarUrl={u.avatarUrl}
-                        size="md"
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-ink-primary">
-                          {u.nickname}
-                        </p>
-                        <p className="truncate text-xs text-ink-muted">
-                          {u.bio || '暂无个人简介'}
-                        </p>
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setFollowsModalType(null);
+                          follows.reset();
+                          onOpenUserProfile(u.id);
+                        }
+                      }}
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <AvatarBadge
+                          nickname={u.nickname}
+                          seed={u.avatarSeed}
+                          avatarUrl={u.avatarUrl}
+                          size="md"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-sm font-semibold text-ink-primary">
+                              {u.nickname}
+                            </p>
+                            {u.isOfficial && (
+                              <OfficialBadge label={u.officialBadge} />
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-ink-muted">
+                            {u.bio || '暂无个人简介'}
+                          </p>
+                        </div>
                       </div>
-                    </div>
-                  </li>
-                ))}
+                      {!isSelfItem && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={u.isFollowing ? 'outline' : 'default'}
+                          disabled={pending}
+                          onClick={(e) => handleToggleModalFollow(u, e)}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
+                        >
+                          {pending ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : u.isFollowing ? (
+                            <>
+                              <UserCheck className="h-3 w-3" />
+                              已关注
+                            </>
+                          ) : (
+                            <>
+                              <UserPlus className="h-3 w-3" />
+                              关注
+                            </>
+                          )}
+                        </Button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
               <LoadMoreFooter
                 compact
@@ -1018,6 +1631,94 @@ export function ProfileView({
           />
         </React.Suspense>
       )}
+
+      <SafetyListsDialog
+        open={safetyListsOpen}
+        onOpenChange={setSafetyListsOpen}
+        onOpenUser={onOpenUserProfile}
+        onChanged={(msg) => onToast?.(msg)}
+      />
+
+      <ConfirmDialog
+        open={confirmBlockOpen}
+        onOpenChange={(open) => {
+          setConfirmBlockOpen(open);
+          if (!open) setSafetyError(null);
+        }}
+        title={`确认拉黑 ${profile.nickname}？`}
+        description="拉黑后将自动解除双方关注关系，阻断后续私信、评论与通知，并在动态流和私信列表中隐藏对方内容。"
+        confirmLabel="确认拉黑"
+        loading={safetyBusy}
+        error={safetyError}
+        testId="profile-block-confirm-dialog"
+        onConfirm={async () => {
+          if (safetyBusy) return;
+          setSafetyBusy(true);
+          setSafetyError(null);
+          try {
+            const res = await api.blockUser(profile.id);
+            setProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    isBlockedByMe: true,
+                    isFollowing: false,
+                    followersCount: res.followersCount,
+                    followingCount: res.followingCount,
+                  }
+                : prev,
+            );
+            setConfirmBlockOpen(false);
+            onToast?.(`已拉黑 ${profile.nickname}`);
+          } catch (err) {
+            setSafetyError(err instanceof ApiError ? err.message : '拉黑失败');
+          } finally {
+            setSafetyBusy(false);
+          }
+        }}
+      />
+
+      <MuteOptionsDialog
+        open={Boolean(muteTarget)}
+        target={muteTarget}
+        onOpenChange={(open) => {
+          if (!open) setMuteTarget(null);
+        }}
+        onMuted={({ muteNotifications, expiresAt, nickname }) => {
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  isMutedByMe: true,
+                  muteNotifications,
+                  muteExpiresAt: expiresAt,
+                }
+              : prev,
+          );
+          onToast?.(`已屏蔽 ${nickname}`);
+        }}
+      />
+
+      <ReportDialog
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onOpenChange={(open) => {
+          if (!open) setReportTarget(null);
+        }}
+        onSubmitted={(msg) => onToast?.(msg)}
+        onQuickMuted={() => {
+          setProfile((prev) =>
+            prev
+              ? { ...prev, isMutedByMe: true, muteNotifications: true }
+              : prev,
+          );
+        }}
+        onQuickBlocked={() => {
+          setProfile((prev) =>
+            prev ? { ...prev, isBlockedByMe: true, isFollowing: false } : prev,
+          );
+        }}
+      />
     </div>
   );
 }
