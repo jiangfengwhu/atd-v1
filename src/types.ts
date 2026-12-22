@@ -1,13 +1,9 @@
-import type { D1Database, DurableObjectNamespace } from '@cloudflare/workers-types';
-
-export interface AssetsFetcher {
-  fetch(input: Request | URL | string): Promise<Response>;
-}
+import type { D1Database, DurableObjectNamespace, Fetcher } from '@cloudflare/workers-types';
 
 export interface Bindings {
   DB: D1Database;
   USER_REALTIME?: DurableObjectNamespace;
-  ASSETS?: AssetsFetcher;
+  ASSETS?: Fetcher;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   ALLOW_DEV_OTP_FALLBACK?: string;
