@@ -3,7 +3,6 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import {
-  ensureOfficialFeedbackAccount,
   OFFICIAL_FEEDBACK_ALIASES,
   OFFICIAL_FEEDBACK_USER_ID,
 } from './official';
@@ -69,8 +68,6 @@ export async function resolveMentionedUsers(
   tokens: string[],
 ): Promise<ResolvedMention[]> {
   if (tokens.length === 0) return [];
-
-  await ensureOfficialFeedbackAccount(db);
 
   const loweredTokens = Array.from(new Set(tokens.map((t) => t.toLowerCase())));
   const includesOfficialAlias = loweredTokens.some((t) =>

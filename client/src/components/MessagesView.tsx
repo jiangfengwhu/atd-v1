@@ -66,13 +66,27 @@ export function MessagesView({
   );
   const [activePeer, setActivePeer] = React.useState<PeerSummary | null>(null);
   const [messages, setMessages] = React.useState<DirectMessageItem[]>([]);
+  const [totalMessages, setTotalMessages] = React.useState(0);
+  const [hasMoreMessages, setHasMoreMessages] = React.useState(false);
   const [loadingThread, setLoadingThread] = React.useState(false);
+  const [loadingOlder, setLoadingOlder] = React.useState(false);
   const [threadError, setThreadError] = React.useState<string | null>(null);
+  const [loadOlderError, setLoadOlderError] = React.useState<string | null>(
+    null,
+  );
 
   const [draft, setDraft] = React.useState('');
   const [sending, setSending] = React.useState(false);
-  const messagesContainerRef = React.useRef<HTMLDivElement | null>(null);
-  const prevPeerIdRef = React.useRef<string | null>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const messagesRef = React.useRef<DirectMessageItem[]>([]);
+  messagesRef.current = messages;
+  const threadSeqRef = React.useRef(0);
+  const loadingOlderRef = React.useRef(false);
+  const scrollActionRef = React.useRef<
+    'bottom-instant' | 'bottom-smooth' | 'preserve' | 'none'
+  >('none');
+  const prevScrollHeightRef = React.useRef(0);
+  const prevScrollTopRef = React.useRef(0);
 
   React.useEffect(() => {
     if (initialPeerId) {
@@ -105,14 +119,24 @@ export function MessagesView({
 
   const loadThread = React.useCallback(
     async (peerId: string, silent = false) => {
+      const seq = ++threadSeqRef.current;
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+      setLoadOlderError(null);
       if (!silent) {
         setLoadingThread(true);
         setThreadError(null);
+        setHasMoreMessages(false);
+        setTotalMessages(0);
       }
       try {
-        const res = await api.getMessagesWith(peerId);
+        const res = await api.getMessagesWith(peerId, 50, 0);
+        if (seq !== threadSeqRef.current) return;
         setActivePeer(res.peer);
+        scrollActionRef.current = 'bottom-instant';
         setMessages(res.messages);
+        setTotalMessages(res.total);
+        setHasMoreMessages(Boolean(res.hasMore && res.messages.length > 0));
         // Clear unread badge for this conversation and refresh global unread count
         setConversations((prev) =>
           prev.map((conv) =>
@@ -120,22 +144,78 @@ export function MessagesView({
           ),
         );
         const refreshed = await api.listConversations().catch(() => null);
-        if (refreshed) {
+        if (refreshed && seq === threadSeqRef.current) {
           setConversations(refreshed.conversations);
           onUnreadUpdated(refreshed.totalUnread);
         }
       } catch (err) {
+        if (seq !== threadSeqRef.current) return;
         if (!silent) {
           setThreadError(
             err instanceof ApiError ? err.message : '加载聊天记录失败',
           );
         }
       } finally {
-        if (!silent) setLoadingThread(false);
+        if (!silent && seq === threadSeqRef.current) setLoadingThread(false);
       }
     },
     [onUnreadUpdated],
   );
+
+  const handleLoadOlder = React.useCallback(async () => {
+    if (
+      !activePeerId ||
+      loadingThread ||
+      loadingOlderRef.current ||
+      !hasMoreMessages
+    ) {
+      return;
+    }
+
+    const seq = threadSeqRef.current;
+    const offset = messagesRef.current.length;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    setLoadOlderError(null);
+
+    try {
+      const res = await api.getMessagesWith(activePeerId, 50, offset);
+      if (seq !== threadSeqRef.current) return;
+
+      const existingIds = new Set(messagesRef.current.map((m) => m.id));
+      const uniqueOlder = res.messages.filter((m) => !existingIds.has(m.id));
+
+      if (uniqueOlder.length > 0) {
+        const container = scrollContainerRef.current;
+        if (container) {
+          prevScrollHeightRef.current = container.scrollHeight;
+          prevScrollTopRef.current = container.scrollTop;
+          scrollActionRef.current = 'preserve';
+        }
+
+        setMessages((prev) => {
+          const prevIds = new Set(prev.map((m) => m.id));
+          const toPrepend = uniqueOlder.filter((m) => !prevIds.has(m.id));
+          if (toPrepend.length === 0) return prev;
+          const next = [...toPrepend, ...prev];
+          messagesRef.current = next;
+          return next;
+        });
+      }
+      setTotalMessages(res.total);
+      setHasMoreMessages(Boolean(res.hasMore && res.messages.length > 0));
+    } catch (err) {
+      if (seq !== threadSeqRef.current) return;
+      setLoadOlderError(
+        err instanceof ApiError ? err.message : '加载更早消息失败，请稍后重试',
+      );
+    } finally {
+      if (seq === threadSeqRef.current) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    }
+  }, [activePeerId, hasMoreMessages, loadingThread]);
 
   React.useEffect(() => {
     loadConversations(false);
@@ -143,8 +223,14 @@ export function MessagesView({
 
   React.useEffect(() => {
     if (!activePeerId) {
+      threadSeqRef.current += 1;
+      loadingOlderRef.current = false;
       setActivePeer(null);
       setMessages([]);
+      setTotalMessages(0);
+      setHasMoreMessages(false);
+      setLoadingOlder(false);
+      setLoadOlderError(null);
       return;
     }
     loadThread(activePeerId, false);
@@ -160,9 +246,19 @@ export function MessagesView({
         const isViewingThread = activePeerId === peerId;
 
         if (isViewingThread) {
-          setMessages((prev) =>
-            prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
+          const alreadyExists = messagesRef.current.some(
+            (m) => m.id === msg.id,
           );
+          if (!alreadyExists) {
+            scrollActionRef.current = 'bottom-smooth';
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === msg.id)) return prev;
+              const next = [...prev, msg];
+              messagesRef.current = next;
+              return next;
+            });
+            setTotalMessages((t) => t + 1);
+          }
           if (isIncoming) {
             api.markConversationRead(peerId).catch(() => {});
           }
@@ -238,29 +334,26 @@ export function MessagesView({
     });
   }, [activePeerId, currentUser.id, loadConversations, onUnreadUpdated]);
 
-  React.useEffect(() => {
-    const container = messagesContainerRef.current;
-    if (!container) {
-      prevPeerIdRef.current = activePeerId;
-      return;
-    }
+  React.useLayoutEffect(() => {
+    void messages;
+    const container = scrollContainerRef.current;
+    const action = scrollActionRef.current;
+    if (!container || action === 'none') return;
+    scrollActionRef.current = 'none';
 
-    const peerChanged = prevPeerIdRef.current !== activePeerId;
-    prevPeerIdRef.current = activePeerId;
-
-    if (peerChanged) {
+    if (action === 'preserve') {
+      const delta = container.scrollHeight - prevScrollHeightRef.current;
+      container.scrollTop = prevScrollTopRef.current + delta;
+    } else if (action === 'bottom-instant') {
       container.scrollTop = container.scrollHeight;
-      return;
+    } else if (action === 'bottom-smooth') {
+      if (typeof container.scrollTo === 'function') {
+        container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      } else {
+        container.scrollTop = container.scrollHeight;
+      }
     }
-
-    if (messages.length === 0) return;
-
-    if (typeof container.scrollTo === 'function') {
-      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
-    } else {
-      container.scrollTop = container.scrollHeight;
-    }
-  }, [messages.length, activePeerId]);
+  }, [messages]);
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -272,11 +365,19 @@ export function MessagesView({
     setThreadError(null);
     try {
       const res = await api.sendMessage(activePeerId, text);
-      setMessages((prev) =>
-        prev.some((m) => m.id === res.message.id)
-          ? prev
-          : [...prev, res.message],
+      const alreadyExists = messagesRef.current.some(
+        (m) => m.id === res.message.id,
       );
+      if (!alreadyExists) {
+        scrollActionRef.current = 'bottom-smooth';
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === res.message.id)) return prev;
+          const next = [...prev, res.message];
+          messagesRef.current = next;
+          return next;
+        });
+        setTotalMessages((t) => t + 1);
+      }
       setDraft('');
       loadConversations(true);
     } catch (err) {
@@ -492,10 +593,69 @@ export function MessagesView({
               </div>
 
               <div
-                ref={messagesContainerRef}
+                ref={scrollContainerRef}
                 data-testid="messages-scroll-container"
                 className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-zinc-50/50 p-4 sm:p-5 md:max-h-[400px] dark:bg-slate-950/60"
               >
+                {messages.length > 0 && (
+                  <div className="flex flex-col items-center justify-center pb-1">
+                    {loadOlderError ? (
+                      <div className="flex flex-col items-center gap-1.5 rounded-xl border border-red-200/80 bg-red-50/80 px-3 py-2 text-center dark:border-red-900/60 dark:bg-red-950/40">
+                        <p className="text-xs font-medium text-red-600 dark:text-red-400">
+                          {loadOlderError}
+                        </p>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={loadingOlder}
+                          onClick={handleLoadOlder}
+                          className="h-7 px-3 text-xs"
+                        >
+                          {loadingOlder ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              加载中...
+                            </>
+                          ) : (
+                            <>
+                              <RefreshCw className="h-3 w-3" />
+                              重新加载
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    ) : hasMoreMessages ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={loadingOlder}
+                        onClick={handleLoadOlder}
+                        className="h-8 rounded-full px-4 text-xs font-semibold"
+                      >
+                        {loadingOlder ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            加载中...
+                          </>
+                        ) : (
+                          '加载更早消息'
+                        )}
+                      </Button>
+                    ) : (
+                      <span className="text-[11px] text-zinc-400 dark:text-slate-500">
+                        已显示全部内容
+                      </span>
+                    )}
+                    {totalMessages > 0 && hasMoreMessages && (
+                      <span className="mt-1 text-[11px] text-zinc-400 tabular-nums dark:text-slate-500">
+                        已加载 {messages.length} /{' '}
+                        {Math.max(totalMessages, messages.length)}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {messages.length === 0 ? (
                   <p className="py-12 text-center text-xs text-zinc-400 dark:text-slate-500">
                     还没有消息记录，发送第一句问候吧 👋

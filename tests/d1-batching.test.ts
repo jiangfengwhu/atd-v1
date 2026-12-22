@@ -6,13 +6,20 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
-import app from '../src/index';
 import {
   fetchFeedbackTicketsForPostIds,
   fetchTicketEventsForCommentIds,
 } from '../src/lib/feedback-tickets';
 import { fetchMentionsForPostIds } from '../src/lib/mentions';
+import { postRoutes } from '../src/routes/posts';
+import { userRoutes } from '../src/routes/users';
+import type { AppEnv } from '../src/types';
+
+const app = new Hono<AppEnv>();
+app.route('/api/posts', postRoutes);
+app.route('/api/users', userRoutes);
 
 interface QueryStats {
   roundTrips: number;
