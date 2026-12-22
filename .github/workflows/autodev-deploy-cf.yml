@@ -120,12 +120,7 @@ jobs:
           D1_EOF
 
           if [ -f "wrangler.toml" ] && [ -d "migrations" ] && ls migrations/*.sql >/dev/null 2>&1; then
-            DB_NAME=$(node <<'DB_NAME_EOF'
-          const fs = require('fs');
-          const m = fs.readFileSync('wrangler.toml', 'utf8').match(/database_name\s*=\s*"([^"]+)"/);
-          console.log(m ? m[1] : '');
-          DB_NAME_EOF
-            )
+            DB_NAME=$(node -e "const fs=require('fs');const m=fs.readFileSync('wrangler.toml','utf8').match(/database_name\s*=\s*"([^"]+)"/);console.log(m?m[1]:'')")
             if [ -n "${DB_NAME}" ]; then
               echo "Applying remote D1 migrations to ${DB_NAME}..."
               npx --yes wrangler d1 migrations apply "${DB_NAME}" --remote
