@@ -1,21 +1,14 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { constantTimeEqual, sha256Hex } from '../lib/crypto';
 import {
-  getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
+  replyAndTransitionFeedbackTicket,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
-import { createOrUpdateNotification } from '../lib/notifications';
 import {
-  OFFICIAL_FEEDBACK_BADGE,
-  OFFICIAL_FEEDBACK_HANDLE,
-  OFFICIAL_FEEDBACK_NICKNAME,
+  getOfficialFeedbackAuthor,
   OFFICIAL_FEEDBACK_USER_ID,
 } from '../lib/official';
-import {
-  buildTopicHeatDeltaStatement,
-  TOPIC_HEAT_WEIGHTS,
-} from '../lib/post-tags';
 import type { AppEnv, Bindings } from '../types';
 import { getSessionUser } from './auth';
 
@@ -112,12 +105,11 @@ export async function tryPushToAutoDevStudio(params: {
 }
 
 async function resolveCallerHash(
-  db: Bindings['DB'],
-  cookieHeader: string | undefined,
+  c: Context<AppEnv>,
   clientIp: string | undefined,
 ): Promise<string> {
   try {
-    const user = await getSessionUser(db, cookieHeader);
+    const user = await getSessionUser(c);
     if (user?.id) {
       return (await sha256Hex(`user:${user.id}`)).slice(0, 24);
     }
@@ -155,11 +147,7 @@ signalsRoutes.post('/client-errors', async (c) => {
   const environment = sanitizeText(body.environment, 32) || 'production';
   const clientIp =
     c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for');
-  const userHash = await resolveCallerHash(
-    c.env.DB,
-    c.req.header('cookie'),
-    clientIp,
-  );
+  const userHash = await resolveCallerHash(c, clientIp);
 
   // Per-caller rate limit: max 25 client errors per 5 minutes
   const windowIso = new Date(Date.now() - 5 * 60 * 1000).toISOString();
@@ -604,77 +592,21 @@ signalsRoutes.post('/signals/feedback-reply', async (c) => {
     });
   }
 
-  const fromStatus = isValidFeedbackTicketStatus(ticketRow.status)
-    ? ticketRow.status
-    : 'pending';
-  const toStatus = rawTicketStatus;
-  const commentId = crypto.randomUUID();
-  const eventId = crypto.randomUUID();
-  const nowIso = new Date().toISOString();
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(commentId, post.id, OFFICIAL_FEEDBACK_USER_ID, content, nowIso),
-    c.env.DB.prepare(
-      'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
-    ).bind(post.id),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      post.id,
-      TOPIC_HEAT_WEIGHTS.comment,
-      nowIso,
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'autodev', ?)`,
-    ).bind(
-      eventId,
-      commentId,
-      ticketRow.id,
-      post.id,
-      fromStatus,
-      toStatus,
-      nowIso,
-    ),
-    c.env.DB.prepare(
-      `UPDATE feedback_tickets
-       SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
-       WHERE id = ?`,
-    ).bind(toStatus, content, commentId, nowIso, ticketRow.id),
-  ]);
-
-  const toStatusLabel = getFeedbackTicketStatusLabel(toStatus);
-  await createOrUpdateNotification(c.env, {
-    recipientId: post.author_id,
-    actorId: OFFICIAL_FEEDBACK_USER_ID,
-    type: 'comment',
-    postId: post.id,
-    commentId,
-    contentPreview: `[工单${toStatusLabel}] ${content}`,
+  const transition = await replyAndTransitionFeedbackTicket(c.env, {
+    ticket: ticketRow,
+    postAuthorId: post.author_id,
+    content,
+    toStatus: rawTicketStatus,
+    actorType: 'autodev',
+    author: getOfficialFeedbackAuthor(),
   });
 
   return c.json(
     {
       ok: true,
-      commentId,
-      author: {
-        id: OFFICIAL_FEEDBACK_USER_ID,
-        nickname: OFFICIAL_FEEDBACK_NICKNAME,
-        avatarSeed: OFFICIAL_FEEDBACK_HANDLE,
-        isOfficial: true,
-        officialBadge: OFFICIAL_FEEDBACK_BADGE,
-      },
-      feedbackTicket: serializeFeedbackTicket({
-        id: ticketRow.id,
-        post_id: ticketRow.post_id,
-        feedback_queue_id: ticketRow.feedback_queue_id,
-        status: toStatus,
-        status_note: content,
-        updated_by_admin: 1,
-        created_at: ticketRow.created_at,
-        updated_at: nowIso,
-      }),
+      commentId: transition.commentId,
+      author: transition.author,
+      feedbackTicket: transition.ticket,
     },
     201,
   );
