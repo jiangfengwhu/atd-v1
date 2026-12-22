@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { test, expect, type APIRequestContext } from '@playwright/test';
+import { type APIRequestContext, expect, test } from '@playwright/test';
 import { PROFILE_ACTIVITY_QUERIES } from '../../src/routes/users';
 
 interface SqliteStatement {
@@ -36,18 +36,26 @@ function applyAllMigrations(db: SqliteDatabase): void {
   }
 }
 
-function explainQueryPlan(db: SqliteDatabase, sql: string, params: unknown[]): string[] {
+function explainQueryPlan(
+  db: SqliteDatabase,
+  sql: string,
+  params: unknown[],
+): string[] {
   const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params);
   return rows.map((row) => String(row.detail ?? ''));
 }
 
-function assertNoTableScan(plan: string[], forbiddenAliases: string[], queryName: string): void {
+function assertNoTableScan(
+  plan: string[],
+  forbiddenAliases: string[],
+  queryName: string,
+): void {
   for (const line of plan) {
     for (const alias of forbiddenAliases) {
       const pattern = new RegExp(`^SCAN\\s+${alias}(\\b|$)`, 'i');
       expect(
         pattern.test(line),
-        `[${queryName}] unexpected full table scan "${line}" for "${alias}". Full plan:\n${plan.join('\n')}`
+        `[${queryName}] unexpected full table scan "${line}" for "${alias}". Full plan:\n${plan.join('\n')}`,
       ).toBe(false);
     }
   }
@@ -61,9 +69,11 @@ function makeEmail(prefix: string): string {
 async function loginUser(
   request: APIRequestContext,
   email: string,
-  nickname: string
+  nickname: string,
 ): Promise<{ id: string; email: string; nickname: string }> {
-  const sendRes = await request.post('/api/auth/send-code', { data: { email } });
+  const sendRes = await request.post('/api/auth/send-code', {
+    data: { email },
+  });
   expect(sendRes.status()).toBe(200);
   const sendJson = await sendRes.json();
   expect(sendJson.devCode).toMatch(/^\d{6}$/);
@@ -84,23 +94,29 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
       applyAllMigrations(db);
 
       // 1) GET /api/users/:id — likes count
-      const likesCountPlan = explainQueryPlan(db, PROFILE_ACTIVITY_QUERIES.profileLikesCount, [
-        'u-1',
-      ]);
+      const likesCountPlan = explainQueryPlan(
+        db,
+        PROFILE_ACTIVITY_QUERIES.profileLikesCount,
+        ['u-1'],
+      );
       assertNoTableScan(likesCountPlan, ['post_likes'], 'profileLikesCount');
       expect(likesCountPlan.join('\n')).toContain(
-        'SEARCH post_likes USING COVERING INDEX idx_post_likes_user_created'
+        'SEARCH post_likes USING COVERING INDEX idx_post_likes_user_created',
       );
 
       // 2) GET /api/users/:id — comments count
       const commentsCountPlan = explainQueryPlan(
         db,
         PROFILE_ACTIVITY_QUERIES.profileCommentsCount,
-        ['u-1']
+        ['u-1'],
       );
-      assertNoTableScan(commentsCountPlan, ['comments'], 'profileCommentsCount');
+      assertNoTableScan(
+        commentsCountPlan,
+        ['comments'],
+        'profileCommentsCount',
+      );
       expect(commentsCountPlan.join('\n')).toContain(
-        'SEARCH comments USING COVERING INDEX idx_comments_author_created'
+        'SEARCH comments USING COVERING INDEX idx_comments_author_created',
       );
 
       // 3) GET /api/users/:id/activity?tab=posts (auth & anon)
@@ -110,26 +126,38 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
           PROFILE_ACTIVITY_QUERIES.activityPostsListAuth,
           ['u-viewer', 'u-viewer', 'u-1', 20, 0],
         ],
-        ['activityPostsListAnon', PROFILE_ACTIVITY_QUERIES.activityPostsListAnon, ['u-1', 20, 0]],
+        [
+          'activityPostsListAnon',
+          PROFILE_ACTIVITY_QUERIES.activityPostsListAnon,
+          ['u-1', 20, 0],
+        ],
       ] as const) {
         const plan = explainQueryPlan(db, sql, [...params]);
         assertNoTableScan(plan, ['posts', 'p'], name);
-        expect(plan.join('\n'), `${name} should use idx_posts_author_created`).toContain(
-          'idx_posts_author_created'
-        );
-        expect(plan.join('\n'), `${name} should not use temp B-tree for ORDER BY`).not.toContain(
-          'USE TEMP B-TREE FOR ORDER BY'
-        );
+        expect(
+          plan.join('\n'),
+          `${name} should use idx_posts_author_created`,
+        ).toContain('idx_posts_author_created');
+        expect(
+          plan.join('\n'),
+          `${name} should not use temp B-tree for ORDER BY`,
+        ).not.toContain('USE TEMP B-TREE FOR ORDER BY');
       }
 
       // 4) GET /api/users/:id/activity?tab=likes (count, auth & anon)
       const activityLikesCountPlan = explainQueryPlan(
         db,
         PROFILE_ACTIVITY_QUERIES.activityLikesCount,
-        ['u-1']
+        ['u-1'],
       );
-      assertNoTableScan(activityLikesCountPlan, ['post_likes', 'pl'], 'activityLikesCount');
-      expect(activityLikesCountPlan.join('\n')).toContain('idx_post_likes_user_created');
+      assertNoTableScan(
+        activityLikesCountPlan,
+        ['post_likes', 'pl'],
+        'activityLikesCount',
+      );
+      expect(activityLikesCountPlan.join('\n')).toContain(
+        'idx_post_likes_user_created',
+      );
 
       for (const [name, sql, params] of [
         [
@@ -137,39 +165,55 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
           PROFILE_ACTIVITY_QUERIES.activityLikesListAuth,
           ['u-viewer', 'u-viewer', 'u-1', 20, 0],
         ],
-        ['activityLikesListAnon', PROFILE_ACTIVITY_QUERIES.activityLikesListAnon, ['u-1', 20, 0]],
+        [
+          'activityLikesListAnon',
+          PROFILE_ACTIVITY_QUERIES.activityLikesListAnon,
+          ['u-1', 20, 0],
+        ],
       ] as const) {
         const plan = explainQueryPlan(db, sql, [...params]);
         assertNoTableScan(plan, ['post_likes', 'pl', 'posts', 'p'], name);
-        expect(plan.join('\n'), `${name} should use idx_post_likes_user_created`).toContain(
-          'idx_post_likes_user_created'
-        );
-        expect(plan.join('\n'), `${name} should not use temp B-tree for ORDER BY`).not.toContain(
-          'USE TEMP B-TREE FOR ORDER BY'
-        );
+        expect(
+          plan.join('\n'),
+          `${name} should use idx_post_likes_user_created`,
+        ).toContain('idx_post_likes_user_created');
+        expect(
+          plan.join('\n'),
+          `${name} should not use temp B-tree for ORDER BY`,
+        ).not.toContain('USE TEMP B-TREE FOR ORDER BY');
       }
 
       // 5) GET /api/users/:id/activity?tab=comments (count & list)
       const activityCommentsCountPlan = explainQueryPlan(
         db,
         PROFILE_ACTIVITY_QUERIES.activityCommentsCount,
-        ['u-1']
+        ['u-1'],
       );
-      assertNoTableScan(activityCommentsCountPlan, ['comments', 'cm'], 'activityCommentsCount');
-      expect(activityCommentsCountPlan.join('\n')).toContain('idx_comments_author_created');
+      assertNoTableScan(
+        activityCommentsCountPlan,
+        ['comments', 'cm'],
+        'activityCommentsCount',
+      );
+      expect(activityCommentsCountPlan.join('\n')).toContain(
+        'idx_comments_author_created',
+      );
 
       const activityCommentsListPlan = explainQueryPlan(
         db,
         PROFILE_ACTIVITY_QUERIES.activityCommentsList,
-        ['u-1', 20, 0]
+        ['u-1', 20, 0],
       );
       assertNoTableScan(
         activityCommentsListPlan,
         ['comments', 'cm', 'posts', 'p'],
-        'activityCommentsList'
+        'activityCommentsList',
       );
-      expect(activityCommentsListPlan.join('\n')).toContain('idx_comments_author_created');
-      expect(activityCommentsListPlan.join('\n')).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+      expect(activityCommentsListPlan.join('\n')).toContain(
+        'idx_comments_author_created',
+      );
+      expect(activityCommentsListPlan.join('\n')).not.toContain(
+        'USE TEMP B-TREE FOR ORDER BY',
+      );
 
       // 6 & 7) Replies count (profile & activity) and replies list
       for (const [name, sql, params] of [
@@ -191,19 +235,27 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
       ] as const) {
         const plan = explainQueryPlan(db, sql, [...params]);
         const joined = plan.join('\n');
-        assertNoTableScan(plan, ['comment_replies', 'cr', 'comments', 'cm', 'posts', 'p'], name);
-        expect(joined, `${name} should seek idx_comment_replies_author`).toContain(
-          'idx_comment_replies_author'
+        assertNoTableScan(
+          plan,
+          ['comment_replies', 'cr', 'comments', 'cm', 'posts', 'p'],
+          name,
         );
-        expect(joined, `${name} should seek idx_comment_replies_reply_to_created`).toContain(
-          'idx_comment_replies_reply_to_created'
-        );
-        expect(joined, `${name} should seek idx_comments_author_created`).toContain(
-          'idx_comments_author_created'
-        );
-        expect(joined, `${name} should seek idx_comment_replies_comment`).toContain(
-          'idx_comment_replies_comment'
-        );
+        expect(
+          joined,
+          `${name} should seek idx_comment_replies_author`,
+        ).toContain('idx_comment_replies_author');
+        expect(
+          joined,
+          `${name} should seek idx_comment_replies_reply_to_created`,
+        ).toContain('idx_comment_replies_reply_to_created');
+        expect(
+          joined,
+          `${name} should seek idx_comments_author_created`,
+        ).toContain('idx_comments_author_created');
+        expect(
+          joined,
+          `${name} should seek idx_comment_replies_comment`,
+        ).toContain('idx_comment_replies_comment');
       }
     } finally {
       db.close();
@@ -217,32 +269,56 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
 
       const now = '2026-01-01T00:00:00.000Z';
       db.prepare(
-        'INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
       ).run('u-a', 'a@example.com', 'UserA', 'seed-a', now, now);
       db.prepare(
-        'INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+        'INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
       ).run('u-b', 'b@example.com', 'UserB', 'seed-b', now, now);
       db.prepare(
-        'INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        'INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
       ).run('p-1', 'u-a', 'Post 1', '', '[]', 0, 1, now, now);
       db.prepare(
-        'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)'
+        'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
       ).run('c-1', 'p-1', 'u-a', 'Comment by A', now);
 
       // Self-reply matching all 3 UNION branches: cr.author_id=u-a, cm.author_id=u-a, cr.reply_to_user_id=u-a
       db.prepare(
-        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run('r-self', 'c-1', 'p-1', 'u-a', 'u-a', 'Self reply', '2026-01-01T00:01:00.000Z');
+        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        'r-self',
+        'c-1',
+        'p-1',
+        'u-a',
+        'u-a',
+        'Self reply',
+        '2026-01-01T00:01:00.000Z',
+      );
 
       // Received reply from UserB on UserA's comment
       db.prepare(
-        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run('r-recv', 'c-1', 'p-1', 'u-b', 'u-a', 'Reply from B', '2026-01-01T00:02:00.000Z');
+        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        'r-recv',
+        'c-1',
+        'p-1',
+        'u-b',
+        'u-a',
+        'Reply from B',
+        '2026-01-01T00:02:00.000Z',
+      );
 
       // Orphan reply pointing to a missing comment (must be excluded by both profile and activity counts)
       db.prepare(
-        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      ).run('r-orphan', 'c-missing', 'p-1', 'u-a', null, 'Orphan', '2026-01-01T00:03:00.000Z');
+        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(
+        'r-orphan',
+        'c-missing',
+        'p-1',
+        'u-a',
+        null,
+        'Orphan',
+        '2026-01-01T00:03:00.000Z',
+      );
 
       const profileCount = db
         .prepare(PROFILE_ACTIVITY_QUERIES.profileRepliesCount)
@@ -269,8 +345,16 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
     const ctxA = await browser.newContext();
     const ctxB = await browser.newContext();
     try {
-      const userA = await loginUser(ctxA.request, makeEmail('idx-a'), 'IndexUserA');
-      const userB = await loginUser(ctxB.request, makeEmail('idx-b'), 'IndexUserB');
+      const userA = await loginUser(
+        ctxA.request,
+        makeEmail('idx-a'),
+        'IndexUserA',
+      );
+      const userB = await loginUser(
+        ctxB.request,
+        makeEmail('idx-b'),
+        'IndexUserB',
+      );
 
       // User A creates a post
       const postRes = await ctxA.request.post('/api/posts', {
@@ -284,23 +368,26 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
       expect(likeRes.status()).toBe(200);
 
       // User A comments on their own post
-      const commentRes = await ctxA.request.post(`/api/posts/${post.id}/comments`, {
-        data: { content: 'Top-level comment by A' },
-      });
+      const commentRes = await ctxA.request.post(
+        `/api/posts/${post.id}/comments`,
+        {
+          data: { content: 'Top-level comment by A' },
+        },
+      );
       expect(commentRes.status()).toBe(201);
       const { comment } = await commentRes.json();
 
       // User A replies to their own comment (self-reply matching multiple UNION branches)
       const selfReplyRes = await ctxA.request.post(
         `/api/posts/${post.id}/comments/${comment.id}/replies`,
-        { data: { content: 'Self reply by A', replyToUserId: userA.id } }
+        { data: { content: 'Self reply by A', replyToUserId: userA.id } },
       );
       expect(selfReplyRes.status()).toBe(201);
 
       // User B replies to User A's comment
       const bReplyRes = await ctxB.request.post(
         `/api/posts/${post.id}/comments/${comment.id}/replies`,
-        { data: { content: 'Reply from B to A', replyToUserId: userA.id } }
+        { data: { content: 'Reply from B to A', replyToUserId: userA.id } },
       );
       expect(bReplyRes.status()).toBe(201);
 
@@ -313,7 +400,9 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
       expect(profileJson.user.repliesCount).toBe(2);
 
       // Verify GET /api/users/:id/activity?tab=replies deduplication & direction
-      const repliesRes = await ctxA.request.get(`/api/users/${userA.id}/activity?tab=replies`);
+      const repliesRes = await ctxA.request.get(
+        `/api/users/${userA.id}/activity?tab=replies`,
+      );
       expect(repliesRes.status()).toBe(200);
       const repliesJson = await repliesRes.json();
       expect(repliesJson.total).toBe(2);
@@ -324,7 +413,9 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
       expect(repliesJson.items[1].direction).toBe('sent');
 
       // Verify User B likes tab
-      const likesRes = await ctxB.request.get(`/api/users/${userB.id}/activity?tab=likes`);
+      const likesRes = await ctxB.request.get(
+        `/api/users/${userB.id}/activity?tab=likes`,
+      );
       expect(likesRes.status()).toBe(200);
       const likesJson = await likesRes.json();
       expect(likesJson.total).toBe(1);

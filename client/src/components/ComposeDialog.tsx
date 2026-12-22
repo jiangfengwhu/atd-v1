@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { PostItem, UserProfile } from '@/lib/api';
+import { PostComposer } from '@/components/PostComposer';
 import {
   Dialog,
   DialogContent,
@@ -7,7 +7,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { PostComposer } from '@/components/PostComposer';
+import type { PostItem, UserProfile } from '@/lib/api';
 
 interface ComposeDialogProps {
   open: boolean;
@@ -28,7 +28,8 @@ export function ComposeDialog({
         <DialogHeader>
           <DialogTitle className="text-lg">发布动态</DialogTitle>
           <DialogDescription>
-            输入正文即可发布，通过 #话题 自动标记主题，支持直接拖拽/粘贴图片，粘贴外链自动识别。
+            输入正文即可发布，通过 #话题
+            自动标记主题，支持点击选择、拖拽或粘贴图片，粘贴外链自动识别。
           </DialogDescription>
         </DialogHeader>
 

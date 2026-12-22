@@ -70,7 +70,7 @@ export type RealtimeServerEvent =
 export async function pushUserEvent(
   env: Pick<Bindings, 'USER_REALTIME'>,
   userId: string,
-  event: RealtimeServerEvent
+  event: RealtimeServerEvent,
 ): Promise<void> {
   if (!env.USER_REALTIME || !userId) return;
   try {

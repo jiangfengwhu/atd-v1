@@ -52,7 +52,7 @@ export async function hashPasswordPBKDF2(password: string): Promise<string> {
     encoder.encode(password),
     'PBKDF2',
     false,
-    ['deriveBits']
+    ['deriveBits'],
   );
   const derived = await crypto.subtle.deriveBits(
     {
@@ -62,12 +62,15 @@ export async function hashPasswordPBKDF2(password: string): Promise<string> {
       hash: 'SHA-256',
     },
     keyMaterial,
-    256
+    256,
   );
   return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${bytesToHex(salt)}$${bytesToHex(new Uint8Array(derived))}`;
 }
 
-export async function verifyPasswordPBKDF2(password: string, stored: string): Promise<boolean> {
+export async function verifyPasswordPBKDF2(
+  password: string,
+  stored: string,
+): Promise<boolean> {
   const parts = stored.split('$');
   if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') {
     return false;
@@ -75,7 +78,12 @@ export async function verifyPasswordPBKDF2(password: string, stored: string): Pr
   const iterations = Number(parts[1]);
   const saltHex = parts[2];
   const expectedHex = parts[3];
-  if (!Number.isFinite(iterations) || iterations < 1000 || !saltHex || !expectedHex) {
+  if (
+    !Number.isFinite(iterations) ||
+    iterations < 1000 ||
+    !saltHex ||
+    !expectedHex
+  ) {
     return false;
   }
 
@@ -85,7 +93,7 @@ export async function verifyPasswordPBKDF2(password: string, stored: string): Pr
     encoder.encode(password),
     'PBKDF2',
     false,
-    ['deriveBits']
+    ['deriveBits'],
   );
   const derived = await crypto.subtle.deriveBits(
     {
@@ -95,7 +103,7 @@ export async function verifyPasswordPBKDF2(password: string, stored: string): Pr
       hash: 'SHA-256',
     },
     keyMaterial,
-    256
+    256,
   );
   const actualHex = bytesToHex(new Uint8Array(derived));
   return constantTimeEqual(actualHex, expectedHex);
