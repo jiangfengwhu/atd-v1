@@ -118,3 +118,106 @@ export function buildDeletePostTagsStatements(
     db.prepare('DELETE FROM post_tags WHERE post_id = ?').bind(postId),
   ];
 }
+
+const POST_HEAT_SUBQUERY_SQL = `(
+  SELECT
+    ${TOPIC_BASE_HEAT}
+    + COALESCE(p.likes_count, 0) * ${TOPIC_HEAT_WEIGHTS.like}
+    + COALESCE(p.comments_count, 0) * ${TOPIC_HEAT_WEIGHTS.comment}
+    + COALESCE(pm.views_count, 0) * ${TOPIC_HEAT_WEIGHTS.view}
+    + COALESCE(pm.bookmarks_count, 0) * ${TOPIC_HEAT_WEIGHTS.bookmark}
+    + COALESCE(pm.shares_count, 0) * ${TOPIC_HEAT_WEIGHTS.share}
+  FROM posts p
+  LEFT JOIN post_metrics pm ON pm.post_id = p.id
+  WHERE p.id = ?
+)`;
+
+/**
+ * Returns statements that differentially sync post_tags and topic_stats when a post's
+ * tags are edited:
+ * - Newly added tags are inserted into post_tags (preserving postCreatedAt) and
+ *   increment topic_stats.posts_count (+1) and heat_score (+TOPIC_BASE_HEAT).
+ * - Removed tags decrement topic_stats.posts_count (-1) and subtract this post's
+ *   current heat contribution (clamped to >= 0), prune zero-post topic_stats rows,
+ *   and delete the removed post_tags rows.
+ */
+export function buildSyncPostTagsStatements(
+  db: D1Database,
+  postId: string,
+  existingTags: readonly string[],
+  nextTags: readonly string[],
+  postCreatedAt: string,
+  updatedAt: string,
+): D1PreparedStatement[] {
+  const normalize = (list: readonly string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of list) {
+      const t = raw.trim();
+      if (!t || seen.has(t)) continue;
+      seen.add(t);
+      out.push(t);
+    }
+    return out;
+  };
+
+  const prevList = normalize(existingTags);
+  const nextList = normalize(nextTags);
+  const prevSet = new Set(prevList);
+  const nextSet = new Set(nextList);
+
+  const removedTags = prevList.filter((t) => !nextSet.has(t));
+  const addedTags = nextList.filter((t) => !prevSet.has(t));
+
+  const statements: D1PreparedStatement[] = [];
+
+  for (const tag of removedTags) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE topic_stats
+           SET posts_count = MAX(0, posts_count - 1),
+               heat_score = CASE
+                 WHEN posts_count <= 1 THEN 0
+                 ELSE MAX(0, heat_score - COALESCE(${POST_HEAT_SUBQUERY_SQL}, 0))
+               END,
+               updated_at = ?
+           WHERE tag = ?
+             AND EXISTS (SELECT 1 FROM post_tags WHERE post_id = ? AND tag = ?)`,
+        )
+        .bind(postId, updatedAt, tag, postId, tag),
+      db
+        .prepare(
+          `DELETE FROM topic_stats
+           WHERE tag = ? AND posts_count <= 0`,
+        )
+        .bind(tag),
+      db
+        .prepare('DELETE FROM post_tags WHERE post_id = ? AND tag = ?')
+        .bind(postId, tag),
+    );
+  }
+
+  for (const tag of addedTags) {
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(postId, tag, postCreatedAt),
+      db
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 1, ?, ?)
+           ON CONFLICT(tag) DO UPDATE SET
+             posts_count = topic_stats.posts_count + 1,
+             heat_score = topic_stats.heat_score + excluded.heat_score,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(tag, TOPIC_BASE_HEAT, updatedAt),
+    );
+  }
+
+  return statements;
+}
