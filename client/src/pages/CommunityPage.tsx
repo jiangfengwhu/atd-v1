@@ -198,6 +198,8 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
+  const [detailInitialEditMode, setDetailInitialEditMode] =
+    React.useState(false);
   const [detailPostMeta, setDetailPostMeta] = React.useState<{
     postId: string;
     title: string | null;
@@ -613,7 +615,7 @@ export function CommunityPage() {
   }, []);
 
   const openPostDetail = React.useCallback(
-    (postId: string) => {
+    (postId: string, options?: { editMode?: boolean }) => {
       if (activeNavRef.current !== 'post') {
         const nextReturn = {
           view: activeNavRef.current,
@@ -622,6 +624,7 @@ export function CommunityPage() {
         returnRouteRef.current = nextReturn;
         setReturnRoute(nextReturn);
       }
+      setDetailInitialEditMode(Boolean(options?.editMode));
       setDetailPostId(postId);
       setActiveNav('post');
       setAccountMenuOpen(false);
@@ -632,6 +635,13 @@ export function CommunityPage() {
       window.scrollTo({ top: 0 });
     },
     [syncUrl],
+  );
+
+  const openPostForEdit = React.useCallback(
+    (postId: string) => {
+      openPostDetail(postId, { editMode: true });
+    },
+    [openPostDetail],
   );
 
   const closePostDetail = () => {
@@ -1699,7 +1709,9 @@ export function CommunityPage() {
                         <PostCard
                           key={post.id}
                           post={post}
+                          currentUserId={user?.id}
                           onOpen={openPostDetail}
+                          onEdit={openPostForEdit}
                           onToggleLike={handleToggleLike}
                           onToggleBookmark={handleToggleBookmark}
                           onShareViaDm={handleRequestShareViaDm}
@@ -1729,6 +1741,8 @@ export function CommunityPage() {
                   <PostDetailView
                     postId={detailPostId}
                     currentUser={user}
+                    initialEditMode={detailInitialEditMode}
+                    onEditModeConsumed={() => setDetailInitialEditMode(false)}
                     shareSync={shareSync}
                     postSync={postSync}
                     topics={discoverTopics}
@@ -1741,6 +1755,11 @@ export function CommunityPage() {
                         prev.map((p) => (p.id === updated.id ? updated : p)),
                       );
                       emitPostSync(updated.id, {
+                        content: updated.content,
+                        imageUrl: updated.imageUrl,
+                        tags: updated.tags,
+                        mentions: updated.mentions,
+                        updatedAt: updated.updatedAt,
                         viewsCount: updated.viewsCount,
                         likesCount: updated.likesCount,
                         likedByMe: updated.likedByMe,
@@ -1750,6 +1769,7 @@ export function CommunityPage() {
                         sharesCount: updated.sharesCount,
                         feedbackTicket: updated.feedbackTicket,
                       });
+                      setDiscoverRefreshKey((k) => k + 1);
                     }}
                     onPostDeleted={(deletedId) => {
                       removePost(deletedId, true);

@@ -16,6 +16,11 @@ export interface ShareSyncState {
 export type PostSyncPatch = Partial<
   Pick<
     PostItem,
+    | 'content'
+    | 'imageUrl'
+    | 'tags'
+    | 'mentions'
+    | 'updatedAt'
     | 'viewsCount'
     | 'likesCount'
     | 'likedByMe'

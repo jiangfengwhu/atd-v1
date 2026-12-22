@@ -1,4 +1,11 @@
-import { Bookmark, Eye, Hash, Heart, MessageCircle } from 'lucide-react';
+import {
+  Bookmark,
+  Eye,
+  Hash,
+  Heart,
+  MessageCircle,
+  Pencil,
+} from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { HashtagText } from '@/components/HashtagText';
@@ -17,11 +24,13 @@ import {
   isModifiedClick,
 } from '@/lib/routes';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
-import { cn, formatRelativeTime } from '@/lib/utils';
+import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 interface PostCardProps {
   post: PostItem;
+  currentUserId?: string | null;
   onOpen: (postId: string) => void;
+  onEdit?: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
   onShareViaDm?: (post: PostItem) => void;
@@ -37,7 +46,9 @@ interface PostCardProps {
 
 export const PostCard = React.memo(function PostCard({
   post,
+  currentUserId,
   onOpen,
+  onEdit,
   onToggleLike,
   onToggleBookmark,
   onShareViaDm,
@@ -69,6 +80,10 @@ export const PostCard = React.memo(function PostCard({
 
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
+  const edited = isPostEdited(post);
+  const canEdit = Boolean(
+    currentUserId && currentUserId === post.author.id && onEdit,
+  );
 
   return (
     <article
@@ -154,10 +169,40 @@ export const PostCard = React.memo(function PostCard({
                   {formatRelativeTime(post.createdAt)}
                 </time>
               </a>
+              {edited && (
+                <span
+                  data-testid="post-edited-badge"
+                  title={
+                    post.updatedAt
+                      ? `最后编辑于 ${formatRelativeTime(post.updatedAt)}`
+                      : '已编辑'
+                  }
+                  className="shrink-0 inline-flex items-center rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  已编辑
+                </span>
+              )}
             </div>
-            {post.feedbackTicket && (
-              <div className="shrink-0">
-                <TicketStatusBadge status={post.feedbackTicket.status} />
+            {(post.feedbackTicket || canEdit) && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {post.feedbackTicket && (
+                  <TicketStatusBadge status={post.feedbackTicket.status} />
+                )}
+                {canEdit && onEdit && (
+                  <button
+                    type="button"
+                    data-testid="post-card-edit-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onEdit(post.id);
+                    }}
+                    aria-label="编辑动态"
+                    className="relative z-[1] inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-accent-soft hover:text-accent-text"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>编辑</span>
+                  </button>
+                )}
               </div>
             )}
           </div>

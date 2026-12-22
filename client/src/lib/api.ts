@@ -78,6 +78,7 @@ export interface PostItem {
   bookmarkedByMe: boolean;
   author: PostAuthor;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface TrendingTopicItem {
@@ -548,6 +549,22 @@ export const api = {
       method: 'DELETE',
     }),
 
+  updatePost: (
+    id: string,
+    payload: {
+      content: string;
+      imageUrl?: string;
+      tags?: string[];
+    },
+  ) =>
+    requestJson<{ ok: true; post: PostItem }>(
+      `/api/posts/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
   toggleLike: (id: string) =>
     requestJson<{ ok: true; liked: boolean; likesCount: number }>(
       `/api/posts/${encodeURIComponent(id)}/like`,
@@ -629,6 +646,18 @@ export const api = {
           ...(replyToUserId ? { replyToUserId } : {}),
         }),
       },
+    ),
+
+  deleteComment: (postId: string, commentId: string) =>
+    requestJson<{ ok: true; deletedCount: number; commentsCount: number }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: 'DELETE' },
+    ),
+
+  deleteReply: (postId: string, commentId: string, replyId: string) =>
+    requestJson<{ ok: true; deletedCount: number; commentsCount: number }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies/${encodeURIComponent(replyId)}`,
+      { method: 'DELETE' },
     ),
 
   uploadImage: (file: File) => {
