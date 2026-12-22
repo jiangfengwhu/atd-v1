@@ -9,26 +9,16 @@ import {
   verifyPasswordPBKDF2,
 } from '../lib/crypto';
 import {
-  getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
+  replyAndTransitionFeedbackTicket,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import {
-  createOrUpdateNotification,
   getUnreadNotificationRecipientsForPost,
   pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
-import {
-  OFFICIAL_FEEDBACK_BADGE,
-  OFFICIAL_FEEDBACK_HANDLE,
-  OFFICIAL_FEEDBACK_NICKNAME,
-  OFFICIAL_FEEDBACK_USER_ID,
-} from '../lib/official';
-import {
-  buildDeletePostTagsStatements,
-  buildTopicHeatDeltaStatement,
-  TOPIC_HEAT_WEIGHTS,
-} from '../lib/post-tags';
+import { getOfficialFeedbackAuthor } from '../lib/official';
+import { buildDeletePostTagsStatements } from '../lib/post-tags';
 import {
   getTrendsAdminStatus,
   isValidTrendFilterMode,
@@ -553,96 +543,27 @@ adminRoutes.post('/feedback-tickets/:id/reply', async (c) => {
     return c.json({ error: '反馈工单或关联帖子不存在' }, 404);
   }
 
-  const nextStatus = body.status;
-  const fromStatus = isValidFeedbackTicketStatus(ticket.status)
-    ? ticket.status
-    : 'pending';
-  const commentId = crypto.randomUUID();
-  const eventId = crypto.randomUUID();
-  const nowIso = new Date().toISOString();
-
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
-    ).bind(
-      commentId,
-      ticket.post_id,
-      OFFICIAL_FEEDBACK_USER_ID,
-      content,
-      nowIso,
-    ),
-    c.env.DB.prepare(
-      `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'admin', ?)`,
-    ).bind(
-      eventId,
-      commentId,
-      ticket.id,
-      ticket.post_id,
-      fromStatus,
-      nextStatus,
-      nowIso,
-    ),
-    c.env.DB.prepare(
-      `UPDATE feedback_tickets
-       SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
-       WHERE id = ?`,
-    ).bind(nextStatus, content, commentId, nowIso, ticket.id),
-    c.env.DB.prepare(
-      'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
-    ).bind(ticket.post_id),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      ticket.post_id,
-      TOPIC_HEAT_WEIGHTS.comment,
-      nowIso,
-    ),
-  ]);
-
-  const statusLabel = getFeedbackTicketStatusLabel(nextStatus);
-  await createOrUpdateNotification(c.env, {
-    recipientId: ticket.author_id,
-    actorId: OFFICIAL_FEEDBACK_USER_ID,
-    type: 'comment',
-    postId: ticket.post_id,
-    commentId,
-    contentPreview: `[工单${statusLabel}] ${content}`,
+  const transition = await replyAndTransitionFeedbackTicket(c.env, {
+    ticket,
+    postAuthorId: ticket.author_id,
+    content,
+    toStatus: body.status,
+    actorType: 'admin',
+    author: getOfficialFeedbackAuthor(),
   });
 
   return c.json(
     {
       ok: true,
-      ticket: serializeFeedbackTicket({
-        id: ticket.id,
-        post_id: ticket.post_id,
-        feedback_queue_id: ticket.feedback_queue_id,
-        status: nextStatus,
-        status_note: content,
-        updated_by_admin: 1,
-        created_at: ticket.created_at,
-        updated_at: nowIso,
-      }),
+      ticket: transition.ticket,
       comment: {
-        id: commentId,
+        id: transition.commentId,
         postId: ticket.post_id,
         content,
-        author: {
-          id: OFFICIAL_FEEDBACK_USER_ID,
-          nickname: OFFICIAL_FEEDBACK_NICKNAME,
-          avatarSeed: OFFICIAL_FEEDBACK_HANDLE,
-          avatarUrl: '',
-          isOfficial: true,
-          officialBadge: OFFICIAL_FEEDBACK_BADGE,
-        },
-        ticketEvent: {
-          ticketId: ticket.id,
-          fromStatus,
-          toStatus: nextStatus,
-          fromStatusLabel: getFeedbackTicketStatusLabel(fromStatus),
-          toStatusLabel: statusLabel,
-        },
+        author: transition.author,
+        ticketEvent: transition.ticketEvent,
         replies: [],
-        createdAt: nowIso,
+        createdAt: transition.nowIso,
       },
     },
     201,
