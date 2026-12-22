@@ -225,6 +225,15 @@ export function MessagesView({
   }, [activePeerId, currentUser.id, loadConversations, onUnreadUpdated]);
 
   React.useEffect(() => {
+    return realtimeClient.onReconnect(() => {
+      loadConversations(true);
+      if (activePeerId) {
+        loadThread(activePeerId, true);
+      }
+    });
+  }, [activePeerId, loadConversations, loadThread]);
+
+  React.useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length]);
 
@@ -238,7 +247,9 @@ export function MessagesView({
     setThreadError(null);
     try {
       const res = await api.sendMessage(activePeerId, text);
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) =>
+        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message]
+      );
       setDraft('');
       loadConversations(true);
     } catch (err) {

@@ -21,6 +21,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { useGuardedMutation } from '@/hooks/useGuardedMutation';
 import { cn } from '@/lib/utils';
 
 interface DiscoverSidebarProps {
@@ -57,7 +58,7 @@ export function DiscoverSidebar({
   const [users, setUsers] = React.useState<RecommendedUserItem[]>([]);
   const [usersLoading, setUsersLoading] = React.useState(true);
   const [usersError, setUsersError] = React.useState<string | null>(null);
-  const [followPendingId, setFollowPendingId] = React.useState<string | null>(null);
+  const { run: runMutation, isPending } = useGuardedMutation();
 
   const loadTopics = React.useCallback(async () => {
     setTopicsLoading(true);
@@ -93,32 +94,57 @@ export function DiscoverSidebar({
     loadUsers();
   }, [loadUsers, currentUser?.id, refreshKey]);
 
-  const handleToggleFollow = async (targetId: string) => {
+  const handleToggleFollow = (targetId: string) => {
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    setFollowPendingId(targetId);
-    try {
-      const res = await api.toggleFollow(targetId);
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === targetId
-            ? {
-                ...u,
-                isFollowing: res.following,
-                followersCount: res.followersCount,
-              }
-            : u
-        )
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    } finally {
-      setFollowPendingId(null);
-    }
+    const target = users.find((u) => u.id === targetId);
+    if (!target) return;
+
+    const prevFollowing = target.isFollowing;
+    const prevFollowersCount = target.followersCount;
+    const nextFollowing = !prevFollowing;
+    const nextFollowersCount = Math.max(0, prevFollowersCount + (nextFollowing ? 1 : -1));
+
+    void runMutation({
+      key: `follow:${targetId}`,
+      mutationFn: () => api.toggleFollow(targetId),
+      onOptimistic: () => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? { ...u, isFollowing: nextFollowing, followersCount: nextFollowersCount }
+              : u
+          )
+        );
+        return { isFollowing: prevFollowing, followersCount: prevFollowersCount };
+      },
+      onSuccess: (res) => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? { ...u, isFollowing: res.following, followersCount: res.followersCount }
+              : u
+          )
+        );
+      },
+      onRollback: (snapshot) => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? {
+                  ...u,
+                  isFollowing: snapshot.isFollowing,
+                  followersCount: snapshot.followersCount,
+                }
+              : u
+          )
+        );
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '关注操作失败，请稍后重试',
+    });
   };
 
   return (
@@ -262,7 +288,7 @@ export function DiscoverSidebar({
         ) : (
           <ul className="space-y-3">
             {users.map((u) => {
-              const pending = followPendingId === u.id;
+              const pending = isPending(`follow:${u.id}`);
               return (
                 <li key={u.id} className="flex items-center justify-between gap-2.5">
                   <button

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { CommunityPage } from '@/pages/CommunityPage';
 import { AdminPage } from '@/pages/AdminPage';
+import { ToastProvider } from '@/components/ui/toast';
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname === '/admin/';
@@ -15,11 +16,11 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  if (isAdminPath(pathname)) {
-    return <AdminPage />;
-  }
-
-  return <CommunityPage />;
+  return (
+    <ToastProvider>
+      {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
+    </ToastProvider>
+  );
 }
 
 export default App;

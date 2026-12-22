@@ -3,11 +3,13 @@ import { Bookmark, Loader2, RefreshCw } from 'lucide-react';
 import { api, ApiError, type PostItem, type ShareChannel, type UserProfile } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { PostCard } from '@/components/PostCard';
+import { useGuardedMutation } from '@/hooks/useGuardedMutation';
 
 interface BookmarksViewProps {
   currentUser: UserProfile;
   refreshKey?: number;
   shareSync?: { postId: string; sharesCount: number; seq: number } | null;
+  onRequireAuth?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string) => void;
@@ -23,6 +25,7 @@ export function BookmarksView({
   currentUser,
   refreshKey = 0,
   shareSync,
+  onRequireAuth,
   onOpenPost,
   onOpenAuthor,
   onSelectTag,
@@ -37,6 +40,7 @@ export function BookmarksView({
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const { run: runMutation, isPending } = useGuardedMutation();
 
   const loadBookmarks = React.useCallback(async () => {
     setLoading(true);
@@ -65,41 +69,107 @@ export function BookmarksView({
     );
   }, [shareSync]);
 
-  const handleToggleLike = async (postId: string, e: React.MouseEvent) => {
+  const handleToggleLike = (postId: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    try {
-      const res = await api.toggleLike(postId);
-      setItems((prev) =>
-        prev.map((p) =>
-          p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
-        )
-      );
-      onLikeChanged?.(postId, res.liked, res.likesCount);
-    } catch {
-      // Ignore transient errors
-    }
-  };
+    const target = items.find((p) => p.id === postId);
+    if (!target) return;
 
-  const handleToggleBookmark = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    try {
-      const res = await api.toggleBookmark(postId);
-      if (!res.bookmarked) {
-        setItems((prev) => prev.filter((p) => p.id !== postId));
-        setTotal((t) => Math.max(0, t - 1));
-      } else {
+    const prevLiked = target.likedByMe;
+    const prevLikesCount = target.likesCount;
+    const nextLiked = !prevLiked;
+    const nextLikesCount = Math.max(0, prevLikesCount + (nextLiked ? 1 : -1));
+
+    void runMutation({
+      key: `like:${postId}`,
+      mutationFn: () => api.toggleLike(postId),
+      onOptimistic: () => {
+        setItems((prev) =>
+          prev.map((p) =>
+            p.id === postId ? { ...p, likedByMe: nextLiked, likesCount: nextLikesCount } : p
+          )
+        );
+        return { likedByMe: prevLiked, likesCount: prevLikesCount };
+      },
+      onSuccess: (res) => {
+        setItems((prev) =>
+          prev.map((p) =>
+            p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
+          )
+        );
+        onLikeChanged?.(postId, res.liked, res.likesCount);
+      },
+      onRollback: (snapshot) => {
         setItems((prev) =>
           prev.map((p) =>
             p.id === postId
-              ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
+              ? { ...p, likedByMe: snapshot.likedByMe, likesCount: snapshot.likesCount }
               : p
           )
         );
-      }
-      onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
-    } catch {
-      // Ignore transient errors
-    }
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '点赞失败，请稍后重试',
+    });
+  };
+
+  const handleToggleBookmark = (postId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const index = items.findIndex((p) => p.id === postId);
+    if (index === -1) return;
+    const target = items[index];
+    const prevTotal = total;
+    const nextBookmarked = !target.bookmarkedByMe;
+    const nextBookmarksCount = Math.max(
+      0,
+      (target.bookmarksCount ?? 0) + (nextBookmarked ? 1 : -1)
+    );
+
+    void runMutation({
+      key: `bookmark:${postId}`,
+      mutationFn: () => api.toggleBookmark(postId),
+      onOptimistic: () => {
+        if (!nextBookmarked) {
+          setItems((prev) => prev.filter((p) => p.id !== postId));
+          setTotal((t) => Math.max(0, t - 1));
+        } else {
+          setItems((prev) =>
+            prev.map((p) =>
+              p.id === postId
+                ? { ...p, bookmarkedByMe: nextBookmarked, bookmarksCount: nextBookmarksCount }
+                : p
+            )
+          );
+        }
+        return { target, index, prevTotal };
+      },
+      onSuccess: (res) => {
+        if (!res.bookmarked) {
+          setItems((prev) => prev.filter((p) => p.id !== postId));
+        } else {
+          setItems((prev) =>
+            prev.map((p) =>
+              p.id === postId
+                ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
+                : p
+            )
+          );
+        }
+        onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
+      },
+      onRollback: (snapshot) => {
+        setItems((prev) => {
+          if (prev.some((p) => p.id === postId)) {
+            return prev.map((p) => (p.id === postId ? snapshot.target : p));
+          }
+          const restored = [...prev];
+          restored.splice(Math.min(snapshot.index, restored.length), 0, snapshot.target);
+          return restored;
+        });
+        setTotal(snapshot.prevTotal);
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '收藏操作失败，请稍后重试',
+    });
   };
 
   return (
@@ -162,6 +232,8 @@ export function BookmarksView({
               onOpen={onOpenPost}
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
+              likePending={isPending(`like:${post.id}`)}
+              bookmarkPending={isPending(`bookmark:${post.id}`)}
               onShareViaDm={onShareViaDm}
               onPostShared={(postId, sharesCount, channel) => {
                 setItems((prev) =>

@@ -33,9 +33,11 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { useTheme } from '@/hooks/useTheme';
-import { realtimeClient } from '@/lib/realtime';
+import { useGuardedMutation } from '@/hooks/useGuardedMutation';
+import { realtimeClient, type RealtimeConnectionState } from '@/lib/realtime';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { PostCard } from '@/components/PostCard';
 import { PostComposer } from '@/components/PostComposer';
@@ -127,7 +129,13 @@ export function CommunityPage() {
   );
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<string | null>(null);
-  const [toastMessage, setToastMessage] = React.useState<string | null>(null);
+  const { showToast } = useToast();
+  const { run: runMutation, isPending } = useGuardedMutation();
+  const [realtimeState, setRealtimeState] = React.useState<RealtimeConnectionState>(() =>
+    realtimeClient.getState()
+  );
+  const userRef = React.useRef<UserProfile | null>(user);
+  userRef.current = user;
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
   const [shareSync, setShareSync] = React.useState<{
     postId: string;
@@ -135,13 +143,6 @@ export function CommunityPage() {
     seq: number;
   } | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
-
-  const showToast = React.useCallback((msg: string) => {
-    setToastMessage(msg);
-    window.setTimeout(() => {
-      setToastMessage((curr) => (curr === msg ? null : curr));
-    }, 2400);
-  }, []);
 
   const syncUrl = React.useCallback((path: string) => {
     if (window.location.pathname !== path) {
@@ -276,9 +277,16 @@ export function CommunityPage() {
   React.useEffect(() => {
     if (!user?.id) {
       realtimeClient.disconnect();
+      setRealtimeState('disconnected');
       return;
     }
     realtimeClient.disconnect();
+    const unsubscribeState = realtimeClient.subscribeState((nextState) => {
+      setRealtimeState(nextState);
+    });
+    const unsubscribeReconnect = realtimeClient.onReconnect(() => {
+      void loadUnreadSummary(userRef.current);
+    });
     realtimeClient.connect();
     const unsubscribe = realtimeClient.subscribe((event) => {
       if (event.type === 'notification:new' || event.type === 'notification:read') {
@@ -289,9 +297,11 @@ export function CommunityPage() {
     });
     return () => {
       unsubscribe();
+      unsubscribeState();
+      unsubscribeReconnect();
       realtimeClient.disconnect();
     };
-  }, [user?.id]);
+  }, [user?.id, loadUnreadSummary]);
 
   React.useEffect(() => {
     return () => {
@@ -425,51 +435,117 @@ export function CommunityPage() {
     setDiscoverRefreshKey((k) => k + 1);
   };
 
-  const handleToggleLike = async (postId: string, e: React.MouseEvent) => {
+  const handleToggleLike = (postId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!user) {
       requireAuthThen();
       return;
     }
-    try {
-      const res = await api.toggleLike(postId);
-      setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
-        )
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+
+    const prevLiked = target.likedByMe;
+    const prevLikesCount = target.likesCount;
+    const nextLiked = !prevLiked;
+    const nextLikesCount = Math.max(0, prevLikesCount + (nextLiked ? 1 : -1));
+
+    void runMutation({
+      key: `like:${postId}`,
+      mutationFn: () => api.toggleLike(postId),
+      onOptimistic: () => {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId ? { ...p, likedByMe: nextLiked, likesCount: nextLikesCount } : p
+          )
+        );
+        return { likedByMe: prevLiked, likesCount: prevLikesCount };
+      },
+      onSuccess: (res) => {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
+          )
+        );
+      },
+      onRollback: (snapshot) => {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId
+              ? { ...p, likedByMe: snapshot.likedByMe, likesCount: snapshot.likesCount }
+              : p
+          )
+        );
+      },
+      onUnauthorized: () => {
         setUser(null);
         requireAuthThen();
-      }
-    }
+      },
+      errorMessage: '点赞失败，请稍后重试',
+    });
   };
 
-  const handleToggleBookmark = async (postId: string, e: React.MouseEvent) => {
+  const handleToggleBookmark = (postId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!user) {
       requireAuthThen();
       return;
     }
-    try {
-      const res = await api.toggleBookmark(postId);
-      setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
-            : p
-        )
-      );
-      setBookmarksRefreshKey((k) => k + 1);
-      setProfileRefreshKey((k) => k + 1);
-      setDiscoverRefreshKey((k) => k + 1);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
+    const target = posts.find((p) => p.id === postId);
+    if (!target) return;
+
+    const prevBookmarked = target.bookmarkedByMe;
+    const prevBookmarksCount = target.bookmarksCount ?? 0;
+    const nextBookmarked = !prevBookmarked;
+    const nextBookmarksCount = Math.max(0, prevBookmarksCount + (nextBookmarked ? 1 : -1));
+
+    void runMutation({
+      key: `bookmark:${postId}`,
+      mutationFn: () => api.toggleBookmark(postId),
+      onOptimistic: () => {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId
+              ? {
+                  ...p,
+                  bookmarkedByMe: nextBookmarked,
+                  bookmarksCount: nextBookmarksCount,
+                }
+              : p
+          )
+        );
+        return { bookmarkedByMe: prevBookmarked, bookmarksCount: prevBookmarksCount };
+      },
+      onSuccess: (res) => {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId
+              ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
+              : p
+          )
+        );
+        setBookmarksRefreshKey((k) => k + 1);
+        setProfileRefreshKey((k) => k + 1);
+        setDiscoverRefreshKey((k) => k + 1);
+      },
+      onRollback: (snapshot) => {
+        setPosts((prev) =>
+          prev.map((p) =>
+            p.id === postId
+              ? {
+                  ...p,
+                  bookmarkedByMe: snapshot.bookmarkedByMe,
+                  bookmarksCount: snapshot.bookmarksCount,
+                }
+              : p
+          )
+        );
+      },
+      onUnauthorized: () => {
         setUser(null);
         requireAuthThen();
-      }
-    }
+      },
+      errorMessage: '收藏失败，请稍后重试',
+    });
   };
 
   const handlePostSharedCount = React.useCallback(
@@ -1179,6 +1255,8 @@ export function CommunityPage() {
                           onOpen={openPostDetail}
                           onToggleLike={handleToggleLike}
                           onToggleBookmark={handleToggleBookmark}
+                          likePending={isPending(`like:${post.id}`)}
+                          bookmarkPending={isPending(`bookmark:${post.id}`)}
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
@@ -1198,6 +1276,10 @@ export function CommunityPage() {
                       currentUser={user}
                       refreshKey={bookmarksRefreshKey}
                       shareSync={shareSync}
+                      onRequireAuth={() => {
+                        setUser(null);
+                        requireAuthThen();
+                      }}
                       onOpenPost={openPostDetail}
                       onOpenAuthor={goUserProfile}
                       onSelectTag={handleSelectTagFromAnyView}
@@ -1509,13 +1591,15 @@ export function CommunityPage() {
         }}
       />
 
-      {toastMessage && (
+      {user && realtimeState === 'reconnecting' && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-semibold text-white shadow-lg dark:bg-slate-800 dark:text-slate-100 dark:ring-1 dark:ring-slate-700 md:bottom-6"
+          data-testid="realtime-reconnecting-indicator"
+          className="pointer-events-none fixed right-4 bottom-20 z-40 inline-flex items-center gap-1.5 rounded-full border border-amber-200/90 bg-amber-50/95 px-3 py-1.5 text-xs font-semibold text-amber-800 shadow-sm backdrop-blur-md md:right-6 md:bottom-5 dark:border-amber-800/80 dark:bg-amber-950/90 dark:text-amber-200"
         >
-          {toastMessage}
+          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+          <span>实时连接已断开，正在重连...</span>
         </div>
       )}
     </div>

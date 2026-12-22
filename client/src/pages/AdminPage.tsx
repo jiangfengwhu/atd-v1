@@ -28,6 +28,7 @@ import {
 } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
+import { toPlainErrorMessage, useToast } from '@/components/ui/toast';
 import { TICKET_STATUS_META, TicketStatusBadge } from '@/components/TicketStatusBadge';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -40,6 +41,7 @@ const TICKET_REPLY_TEMPLATES: Partial<Record<FeedbackTicketStatus, string>> = {
 
 export function AdminPage() {
   const { resolvedTheme, toggleTheme } = useTheme();
+  const { showToast } = useToast();
   const [checking, setChecking] = React.useState(true);
   const [authenticated, setAuthenticated] = React.useState(false);
   const [mustChangeDefault, setMustChangeDefault] = React.useState(false);
@@ -211,6 +213,7 @@ export function AdminPage() {
   };
 
   const handleDeletePost = async (id: string) => {
+    if (deletingId === id) return;
     setDeletingId(id);
     try {
       await api.adminDeletePost(id);
@@ -220,6 +223,17 @@ export function AdminPage() {
           ? { ...prev, stats: { ...prev.stats, postsCount: Math.max(0, prev.stats.postsCount - 1) } }
           : prev
       );
+    } catch (err) {
+      showToast({
+        message: toPlainErrorMessage(err, '删除动态失败，请稍后重试'),
+        variant: 'error',
+        action: {
+          label: '重试',
+          onClick: () => {
+            void handleDeletePost(id);
+          },
+        },
+      });
     } finally {
       setDeletingId(null);
     }

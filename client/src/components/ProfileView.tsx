@@ -39,6 +39,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { toPlainErrorMessage } from '@/components/ui/toast';
+import { useGuardedMutation } from '@/hooks/useGuardedMutation';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 type ActivityTab = 'posts' | 'likes' | 'bookmarks' | 'comments' | 'replies';
@@ -87,12 +89,13 @@ export function ProfileView({
   const [commentsItems, setCommentsItems] = React.useState<CommentActivityItem[]>([]);
   const [repliesItems, setRepliesItems] = React.useState<ReplyActivityItem[]>([]);
 
-  const [followPending, setFollowPending] = React.useState(false);
+  const { run: runMutation, isPending } = useGuardedMutation();
   const [followsModalType, setFollowsModalType] = React.useState<'following' | 'followers' | null>(
     null
   );
   const [followsList, setFollowsList] = React.useState<FollowUserItem[]>([]);
   const [followsLoading, setFollowsLoading] = React.useState(false);
+  const [followsError, setFollowsError] = React.useState<string | null>(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
@@ -146,42 +149,72 @@ export function ProfileView({
     loadActivity(activeTab);
   }, [activeTab, loadActivity, refreshKey]);
 
-  const handleToggleFollow = async () => {
+  const handleToggleFollow = () => {
     if (!profile) return;
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    setFollowPending(true);
-    try {
-      const res = await api.toggleFollow(profile.id);
-      setProfile((prev) =>
-        prev
-          ? {
-              ...prev,
-              isFollowing: res.following,
-              followersCount: res.followersCount,
-            }
-          : prev
-      );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    } finally {
-      setFollowPending(false);
-    }
+    const targetId = profile.id;
+    const prevFollowing = profile.isFollowing;
+    const prevFollowersCount = profile.followersCount;
+    const nextFollowing = !prevFollowing;
+    const nextFollowersCount = Math.max(0, prevFollowersCount + (nextFollowing ? 1 : -1));
+
+    void runMutation({
+      key: `follow:${targetId}`,
+      mutationFn: () => api.toggleFollow(targetId),
+      onOptimistic: () => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? { ...prev, isFollowing: nextFollowing, followersCount: nextFollowersCount }
+            : prev
+        );
+        return { isFollowing: prevFollowing, followersCount: prevFollowersCount };
+      },
+      onSuccess: (res) => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: res.following,
+                followersCount: res.followersCount,
+              }
+            : prev
+        );
+      },
+      onRollback: (snapshot) => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: snapshot.isFollowing,
+                followersCount: snapshot.followersCount,
+              }
+            : prev
+        );
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '关注操作失败，请稍后重试',
+    });
   };
 
   const handleOpenFollows = async (type: 'following' | 'followers') => {
     if (!profile) return;
     setFollowsModalType(type);
     setFollowsLoading(true);
+    setFollowsError(null);
     try {
       const res = await api.getFollows(profile.id, type);
       setFollowsList(res.users);
-    } catch {
+    } catch (err) {
       setFollowsList([]);
+      setFollowsError(
+        toPlainErrorMessage(
+          err,
+          type === 'following' ? '加载关注列表失败，请稍后重试' : '加载粉丝列表失败，请稍后重试'
+        )
+      );
     } finally {
       setFollowsLoading(false);
     }
@@ -211,65 +244,149 @@ export function ProfileView({
     }
   };
 
-  const handleTogglePostLike = async (postId: string, e: React.MouseEvent) => {
+  const handleTogglePostLike = (postId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    try {
-      const res = await api.toggleLike(postId);
+    const target =
+      postsItems.find((p) => p.id === postId) ??
+      likesItems.find((p) => p.id === postId) ??
+      bookmarksItems.find((p) => p.id === postId);
+    if (!target) return;
+
+    const prevLiked = target.likedByMe;
+    const prevLikesCount = target.likesCount;
+    const nextLiked = !prevLiked;
+    const nextLikesCount = Math.max(0, prevLikesCount + (nextLiked ? 1 : -1));
+
+    const applyLike = (liked: boolean, likesCount: number) => {
       const updateList = (list: PostItem[]) =>
-        list.map((p) =>
-          p.id === postId ? { ...p, likedByMe: res.liked, likesCount: res.likesCount } : p
-        );
+        list.map((p) => (p.id === postId ? { ...p, likedByMe: liked, likesCount } : p));
       setPostsItems(updateList);
       setLikesItems(updateList);
       setBookmarksItems(updateList);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    }
+    };
+
+    void runMutation({
+      key: `like:${postId}`,
+      mutationFn: () => api.toggleLike(postId),
+      onOptimistic: () => {
+        applyLike(nextLiked, nextLikesCount);
+        return { likedByMe: prevLiked, likesCount: prevLikesCount };
+      },
+      onSuccess: (res) => {
+        applyLike(res.liked, res.likesCount);
+      },
+      onRollback: (snapshot) => {
+        applyLike(snapshot.likedByMe, snapshot.likesCount);
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '点赞失败，请稍后重试',
+    });
   };
 
-  const handleTogglePostBookmark = async (postId: string, e: React.MouseEvent) => {
+  const handleTogglePostBookmark = (postId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    try {
-      const res = await api.toggleBookmark(postId);
-      const updateList = (list: PostItem[]) =>
-        list.map((p) =>
-          p.id === postId
-            ? { ...p, bookmarkedByMe: res.bookmarked, bookmarksCount: res.bookmarksCount }
-            : p
-        );
-      setPostsItems(updateList);
-      setLikesItems(updateList);
-      if (!res.bookmarked && profile?.isSelf) {
-        setBookmarksItems((prev) => prev.filter((p) => p.id !== postId));
-      } else {
-        setBookmarksItems(updateList);
-      }
-      setProfile((prev) =>
-        prev && prev.isSelf
-          ? {
-              ...prev,
-              bookmarksCount: Math.max(
-                0,
-                (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1)
-              ),
-            }
-          : prev
+    const target =
+      postsItems.find((p) => p.id === postId) ??
+      likesItems.find((p) => p.id === postId) ??
+      bookmarksItems.find((p) => p.id === postId);
+    if (!target) return;
+
+    const prevBookmarked = target.bookmarkedByMe;
+    const prevBookmarksCount = target.bookmarksCount ?? 0;
+    const nextBookmarked = !prevBookmarked;
+    const nextBookmarksCount = Math.max(0, prevBookmarksCount + (nextBookmarked ? 1 : -1));
+    const bookmarkIndex = bookmarksItems.findIndex((p) => p.id === postId);
+    const prevBookmarkItem = bookmarkIndex >= 0 ? bookmarksItems[bookmarkIndex] : null;
+    const prevProfileBookmarksCount = profile?.bookmarksCount;
+
+    const updateListBookmark = (
+      list: PostItem[],
+      bookmarked: boolean,
+      bookmarksCount: number
+    ) =>
+      list.map((p) =>
+        p.id === postId ? { ...p, bookmarkedByMe: bookmarked, bookmarksCount } : p
       );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    }
+
+    void runMutation({
+      key: `bookmark:${postId}`,
+      mutationFn: () => api.toggleBookmark(postId),
+      onOptimistic: () => {
+        setPostsItems((prev) => updateListBookmark(prev, nextBookmarked, nextBookmarksCount));
+        setLikesItems((prev) => updateListBookmark(prev, nextBookmarked, nextBookmarksCount));
+        if (!nextBookmarked && profile?.isSelf) {
+          setBookmarksItems((prev) => prev.filter((p) => p.id !== postId));
+        } else {
+          setBookmarksItems((prev) =>
+            updateListBookmark(prev, nextBookmarked, nextBookmarksCount)
+          );
+        }
+        setProfile((prev) =>
+          prev && prev.isSelf
+            ? {
+                ...prev,
+                bookmarksCount: Math.max(
+                  0,
+                  (prev.bookmarksCount ?? 0) + (nextBookmarked ? 1 : -1)
+                ),
+              }
+            : prev
+        );
+        return {
+          bookmarkedByMe: prevBookmarked,
+          bookmarksCount: prevBookmarksCount,
+          bookmarkIndex,
+          prevBookmarkItem,
+          prevProfileBookmarksCount,
+        };
+      },
+      onSuccess: (res) => {
+        setPostsItems((prev) => updateListBookmark(prev, res.bookmarked, res.bookmarksCount));
+        setLikesItems((prev) => updateListBookmark(prev, res.bookmarked, res.bookmarksCount));
+        if (!res.bookmarked && profile?.isSelf) {
+          setBookmarksItems((prev) => prev.filter((p) => p.id !== postId));
+        } else {
+          setBookmarksItems((prev) =>
+            updateListBookmark(prev, res.bookmarked, res.bookmarksCount)
+          );
+        }
+      },
+      onRollback: (snapshot) => {
+        setPostsItems((prev) =>
+          updateListBookmark(prev, snapshot.bookmarkedByMe, snapshot.bookmarksCount)
+        );
+        setLikesItems((prev) =>
+          updateListBookmark(prev, snapshot.bookmarkedByMe, snapshot.bookmarksCount)
+        );
+        setBookmarksItems((prev) => {
+          if (snapshot.prevBookmarkItem && !prev.some((p) => p.id === postId)) {
+            const restored = [...prev];
+            restored.splice(
+              Math.min(snapshot.bookmarkIndex, restored.length),
+              0,
+              snapshot.prevBookmarkItem
+            );
+            return restored;
+          }
+          return updateListBookmark(prev, snapshot.bookmarkedByMe, snapshot.bookmarksCount);
+        });
+        setProfile((prev) =>
+          prev && prev.isSelf
+            ? { ...prev, bookmarksCount: snapshot.prevProfileBookmarksCount }
+            : prev
+        );
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '收藏操作失败，请稍后重试',
+    });
   };
 
   React.useEffect(() => {
@@ -391,7 +508,8 @@ export function ProfileView({
                     variant={profile.isFollowing ? 'outline' : 'gradient'}
                     size="sm"
                     onClick={handleToggleFollow}
-                    disabled={followPending}
+                    disabled={isPending(`follow:${profile.id}`)}
+                    aria-busy={isPending(`follow:${profile.id}`) || undefined}
                     className="h-9 px-4"
                   >
                     {profile.isFollowing ? (
@@ -544,6 +662,8 @@ export function ProfileView({
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
+                      likePending={isPending(`like:${post.id}`)}
+                      bookmarkPending={isPending(`bookmark:${post.id}`)}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
                       onToast={onToast}
@@ -568,6 +688,8 @@ export function ProfileView({
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
+                      likePending={isPending(`like:${post.id}`)}
+                      bookmarkPending={isPending(`bookmark:${post.id}`)}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
                       onToast={onToast}
@@ -593,6 +715,8 @@ export function ProfileView({
                         onOpen={onOpenPost}
                         onToggleLike={handleTogglePostLike}
                         onToggleBookmark={handleTogglePostBookmark}
+                        likePending={isPending(`like:${post.id}`)}
+                        bookmarkPending={isPending(`bookmark:${post.id}`)}
                         onShareViaDm={onShareViaDm}
                         onPostShared={handlePostSharedLocal}
                         onToast={onToast}
@@ -702,6 +826,23 @@ export function ProfileView({
           {followsLoading ? (
             <div className="flex h-40 items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-rose-500" />
+            </div>
+          ) : followsError ? (
+            <div
+              data-testid="follows-error-state"
+              className="flex flex-col items-center justify-center py-10 text-center"
+            >
+              <p className="text-sm font-medium text-red-600 dark:text-red-400">{followsError}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => followsModalType && handleOpenFollows(followsModalType)}
+                className="mt-3"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                重试
+              </Button>
             </div>
           ) : followsList.length === 0 ? (
             <p className="py-10 text-center text-sm text-zinc-400 dark:text-slate-500">

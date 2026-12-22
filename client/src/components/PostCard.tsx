@@ -22,6 +22,8 @@ interface PostCardProps {
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
+  likePending?: boolean;
+  bookmarkPending?: boolean;
   onShareViaDm?: (post: PostItem) => void;
   onPostShared?: (postId: string, sharesCount: number, channel: ShareChannel) => void;
   onToast?: (message: string) => void;
@@ -34,6 +36,8 @@ export function PostCard({
   onOpen,
   onToggleLike,
   onToggleBookmark,
+  likePending = false,
+  bookmarkPending = false,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -172,10 +176,18 @@ export function PostCard({
 
             <button
               type="button"
-              onClick={(e) => onToggleLike(post.id, e)}
+              aria-disabled={likePending || undefined}
+              aria-busy={likePending || undefined}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!likePending) {
+                  onToggleLike(post.id, e);
+                }
+              }}
               aria-label="点赞"
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+                likePending && 'cursor-not-allowed opacity-60',
                 post.likedByMe
                   ? 'bg-rose-50 text-rose-500 font-semibold dark:bg-rose-950/60 dark:text-rose-400'
                   : 'hover:bg-rose-50 hover:text-rose-500 dark:hover:bg-rose-950/60 dark:hover:text-rose-400'
@@ -187,14 +199,18 @@ export function PostCard({
 
             <button
               type="button"
+              aria-disabled={bookmarkPending || undefined}
+              aria-busy={bookmarkPending || undefined}
               onClick={(e) => {
-                if (onToggleBookmark) {
+                e.stopPropagation();
+                if (!bookmarkPending && onToggleBookmark) {
                   onToggleBookmark(post.id, e);
                 }
               }}
               aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
               className={cn(
                 'inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+                bookmarkPending && 'cursor-not-allowed opacity-60',
                 post.bookmarkedByMe
                   ? 'bg-amber-50 text-amber-600 font-semibold dark:bg-amber-950/60 dark:text-amber-400'
                   : 'hover:bg-amber-50 hover:text-amber-600 dark:hover:bg-amber-950/60 dark:hover:text-amber-400'

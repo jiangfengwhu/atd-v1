@@ -75,10 +75,12 @@ export function NotificationsView({
   const requestSeqRef = React.useRef(0);
 
   const loadNotifications = React.useCallback(
-    async (selectedFilter: FilterType) => {
+    async (selectedFilter: FilterType, silent = false) => {
       const seq = ++requestSeqRef.current;
-      setLoading(true);
-      setError(null);
+      if (!silent) {
+        setLoading(true);
+        setError(null);
+      }
       try {
         const res = await api.listNotifications({
           type: selectedFilter,
@@ -92,9 +94,11 @@ export function NotificationsView({
         onUnreadUpdated(res.unreadCount);
       } catch (err) {
         if (seq !== requestSeqRef.current) return;
-        setError(err instanceof ApiError ? err.message : '加载通知失败，请稍后重试');
+        if (!silent) {
+          setError(err instanceof ApiError ? err.message : '加载通知失败，请稍后重试');
+        }
       } finally {
-        if (seq === requestSeqRef.current) {
+        if (!silent && seq === requestSeqRef.current) {
           setLoading(false);
         }
       }
@@ -152,6 +156,12 @@ export function NotificationsView({
       }
     });
   }, [filter, onUnreadUpdated]);
+
+  React.useEffect(() => {
+    return realtimeClient.onReconnect(() => {
+      loadNotifications(filter, true);
+    });
+  }, [filter, loadNotifications]);
 
   const handleSelectFilter = async (nextFilter: FilterType) => {
     const seq = ++requestSeqRef.current;

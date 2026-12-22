@@ -30,6 +30,7 @@ import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TICKET_STATUS_META, TicketStatusBadge } from '@/components/TicketStatusBadge';
+import { useGuardedMutation } from '@/hooks/useGuardedMutation';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 interface PostDetailDialogProps {
@@ -79,6 +80,7 @@ export function PostDetailDialog({
     '' | FeedbackTicketStatus
   >('');
   const [error, setError] = React.useState<string | null>(null);
+  const { run: runMutation, isPending } = useGuardedMutation();
   const onPostUpdatedRef = React.useRef(onPostUpdated);
   onPostUpdatedRef.current = onPostUpdated;
 
@@ -166,44 +168,112 @@ export function PostDetailDialog({
     }
   };
 
-  const handleToggleLike = async () => {
+  const handleToggleLike = () => {
     if (!post) return;
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    try {
-      const res = await api.toggleLike(post.id);
-      const updated = { ...post, likedByMe: res.liked, likesCount: res.likesCount };
-      setPost(updated);
-      onPostUpdated(updated);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    }
+    const targetId = post.id;
+    const prevLiked = post.likedByMe;
+    const prevLikesCount = post.likesCount;
+    const nextLiked = !prevLiked;
+    const nextLikesCount = Math.max(0, prevLikesCount + (nextLiked ? 1 : -1));
+
+    void runMutation({
+      key: `like:${targetId}`,
+      mutationFn: () => api.toggleLike(targetId),
+      onOptimistic: () => {
+        const optimistic = { ...post, likedByMe: nextLiked, likesCount: nextLikesCount };
+        setPost((prev) =>
+          prev && prev.id === targetId
+            ? { ...prev, likedByMe: nextLiked, likesCount: nextLikesCount }
+            : prev
+        );
+        onPostUpdated(optimistic);
+        return { likedByMe: prevLiked, likesCount: prevLikesCount };
+      },
+      onSuccess: (res) => {
+        setPost((prev) => {
+          if (!prev || prev.id !== targetId) return prev;
+          const updated = { ...prev, likedByMe: res.liked, likesCount: res.likesCount };
+          onPostUpdated(updated);
+          return updated;
+        });
+      },
+      onRollback: (snapshot) => {
+        setPost((prev) => {
+          if (!prev || prev.id !== targetId) return prev;
+          const reverted = {
+            ...prev,
+            likedByMe: snapshot.likedByMe,
+            likesCount: snapshot.likesCount,
+          };
+          onPostUpdated(reverted);
+          return reverted;
+        });
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '点赞失败，请稍后重试',
+    });
   };
 
-  const handleToggleBookmark = async () => {
+  const handleToggleBookmark = () => {
     if (!post) return;
     if (!currentUser) {
       onRequireAuth();
       return;
     }
-    try {
-      const res = await api.toggleBookmark(post.id);
-      const updated = {
-        ...post,
-        bookmarkedByMe: res.bookmarked,
-        bookmarksCount: res.bookmarksCount,
-      };
-      setPost(updated);
-      onPostUpdated(updated);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    }
+    const targetId = post.id;
+    const prevBookmarked = post.bookmarkedByMe;
+    const prevBookmarksCount = post.bookmarksCount ?? 0;
+    const nextBookmarked = !prevBookmarked;
+    const nextBookmarksCount = Math.max(0, prevBookmarksCount + (nextBookmarked ? 1 : -1));
+
+    void runMutation({
+      key: `bookmark:${targetId}`,
+      mutationFn: () => api.toggleBookmark(targetId),
+      onOptimistic: () => {
+        const optimistic = {
+          ...post,
+          bookmarkedByMe: nextBookmarked,
+          bookmarksCount: nextBookmarksCount,
+        };
+        setPost((prev) =>
+          prev && prev.id === targetId
+            ? { ...prev, bookmarkedByMe: nextBookmarked, bookmarksCount: nextBookmarksCount }
+            : prev
+        );
+        onPostUpdated(optimistic);
+        return { bookmarkedByMe: prevBookmarked, bookmarksCount: prevBookmarksCount };
+      },
+      onSuccess: (res) => {
+        setPost((prev) => {
+          if (!prev || prev.id !== targetId) return prev;
+          const updated = {
+            ...prev,
+            bookmarkedByMe: res.bookmarked,
+            bookmarksCount: res.bookmarksCount,
+          };
+          onPostUpdated(updated);
+          return updated;
+        });
+      },
+      onRollback: (snapshot) => {
+        setPost((prev) => {
+          if (!prev || prev.id !== targetId) return prev;
+          const reverted = {
+            ...prev,
+            bookmarkedByMe: snapshot.bookmarkedByMe,
+            bookmarksCount: snapshot.bookmarksCount,
+          };
+          onPostUpdated(reverted);
+          return reverted;
+        });
+      },
+      onUnauthorized: onRequireAuth,
+      errorMessage: '收藏失败，请稍后重试',
+    });
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
@@ -655,6 +725,8 @@ export function PostDetailDialog({
                       type="button"
                       size="sm"
                       variant="outline"
+                      disabled={isPending(`like:${post.id}`)}
+                      aria-busy={isPending(`like:${post.id}`) || undefined}
                       onClick={handleToggleLike}
                       aria-label="点赞"
                       className={cn(
@@ -669,6 +741,8 @@ export function PostDetailDialog({
                       type="button"
                       size="sm"
                       variant={post.bookmarkedByMe ? 'default' : 'outline'}
+                      disabled={isPending(`bookmark:${post.id}`)}
+                      aria-busy={isPending(`bookmark:${post.id}`) || undefined}
                       onClick={handleToggleBookmark}
                       aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
                       className={cn(
