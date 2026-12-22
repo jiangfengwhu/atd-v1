@@ -1,0 +1,160 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+const distClientDir = path.join(rootDir, 'dist', 'client');
+const assetsDir = path.join(distClientDir, 'assets');
+const indexHtmlPath = path.join(distClientDir, 'index.html');
+
+const ENTRY_MAX_RAW_BYTES = 50 * 1024;
+const ENTRY_MAX_GZIP_BYTES = 20 * 1024;
+
+const FORBIDDEN_IN_ENTRY = [
+  'react-easy-crop',
+  'reactEasyCrop',
+  'croppedAreaPixels',
+  '已确认收到你的反馈',
+  '管理后台',
+  'getAdminSettings',
+];
+
+const REQUIRED_CHUNK_PREFIXES = [
+  'vendor-react-',
+  'vendor-radix-',
+  'AdminPage-',
+  'CommunityPage-',
+  'ImageCropDialog-',
+  'PostComposer-',
+  'BookmarksView-',
+  'NotificationsView-',
+  'MessagesView-',
+  'ProfileView-',
+  'PostDetailView-',
+  'AuthDialog-',
+  'ComposeDialog-',
+  'ShareViaDmDialog-',
+  'ProfileDialog-',
+  'MobileAccountDialog-',
+];
+
+function formatKb(bytes) {
+  return `${(bytes / 1024).toFixed(2)} kB`;
+}
+
+function getChunkStats(filePath) {
+  const buf = fs.readFileSync(filePath);
+  const gzipBytes = zlib.gzipSync(buf, { level: 9 }).length;
+  return {
+    content: buf.toString('utf8'),
+    rawBytes: buf.length,
+    gzipBytes,
+  };
+}
+
+function fail(message) {
+  console.error(`[verify-bundle] FAILED: ${message}`);
+  process.exit(1);
+}
+
+if (!fs.existsSync(indexHtmlPath) || !fs.existsSync(assetsDir)) {
+  fail('dist/client build output not found. Run `npm run build:client` first.');
+}
+
+const indexHtml = fs.readFileSync(indexHtmlPath, 'utf8');
+const entryMatch = indexHtml.match(
+  /<script\b[^>]*type="module"[^>]*src="\/assets\/([^"]+\.js)"/i,
+);
+if (!entryMatch) {
+  fail('Could not locate entry module script in dist/client/index.html.');
+}
+
+const entryFileName = entryMatch[1];
+const entryPath = path.join(assetsDir, entryFileName);
+if (!fs.existsSync(entryPath)) {
+  fail(`Entry chunk ${entryFileName} does not exist in dist/client/assets.`);
+}
+
+const assetFiles = fs
+  .readdirSync(assetsDir)
+  .filter((name) => name.endsWith('.js'));
+
+const entryStats = getChunkStats(entryPath);
+if (entryStats.rawBytes > ENTRY_MAX_RAW_BYTES) {
+  fail(
+    `Entry chunk ${entryFileName} raw size ${formatKb(entryStats.rawBytes)} exceeds budget ${formatKb(ENTRY_MAX_RAW_BYTES)}.`,
+  );
+}
+if (entryStats.gzipBytes > ENTRY_MAX_GZIP_BYTES) {
+  fail(
+    `Entry chunk ${entryFileName} gzip size ${formatKb(entryStats.gzipBytes)} exceeds budget ${formatKb(ENTRY_MAX_GZIP_BYTES)}.`,
+  );
+}
+
+for (const token of FORBIDDEN_IN_ENTRY) {
+  if (entryStats.content.includes(token)) {
+    fail(
+      `Entry chunk ${entryFileName} must not contain "${token}". Code splitting regression detected.`,
+    );
+  }
+}
+
+const missingPrefixes = REQUIRED_CHUNK_PREFIXES.filter(
+  (prefix) => !assetFiles.some((file) => file.startsWith(prefix)),
+);
+if (missingPrefixes.length > 0) {
+  fail(`Missing expected split chunks: ${missingPrefixes.join(', ')}`);
+}
+
+const communityFile = assetFiles.find((f) => f.startsWith('CommunityPage-'));
+const communityStats = getChunkStats(path.join(assetsDir, communityFile));
+for (const token of FORBIDDEN_IN_ENTRY) {
+  if (communityStats.content.includes(token)) {
+    fail(
+      `CommunityPage chunk ${communityFile} must not contain "${token}". Code splitting regression detected.`,
+    );
+  }
+}
+
+const vendorReactFile = assetFiles.find((f) => f.startsWith('vendor-react-'));
+const vendorReactStats = getChunkStats(path.join(assetsDir, vendorReactFile));
+if (
+  vendorReactStats.content.includes('react-easy-crop') ||
+  vendorReactStats.content.includes('reactEasyCrop')
+) {
+  fail(
+    `Vendor chunk ${vendorReactFile} must not contain react-easy-crop. Check manualChunks matcher in vite.config.ts.`,
+  );
+}
+
+const vendorRadixFile = assetFiles.find((f) => f.startsWith('vendor-radix-'));
+const vendorRadixStats = getChunkStats(path.join(assetsDir, vendorRadixFile));
+
+const adminFile = assetFiles.find((f) => f.startsWith('AdminPage-'));
+const adminStats = getChunkStats(path.join(assetsDir, adminFile));
+
+const cropFile = assetFiles.find((f) => f.startsWith('ImageCropDialog-'));
+const cropStats = getChunkStats(path.join(assetsDir, cropFile));
+
+console.log('[verify-bundle] PASSED');
+console.log(
+  `  entry (${entryFileName}): ${formatKb(entryStats.rawBytes)} raw | ${formatKb(entryStats.gzipBytes)} gzip (budget <= ${formatKb(ENTRY_MAX_RAW_BYTES)} raw / ${formatKb(ENTRY_MAX_GZIP_BYTES)} gzip)`,
+);
+console.log(
+  `  vendor-react (${vendorReactFile}): ${formatKb(vendorReactStats.rawBytes)} raw | ${formatKb(vendorReactStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  vendor-radix (${vendorRadixFile}): ${formatKb(vendorRadixStats.rawBytes)} raw | ${formatKb(vendorRadixStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  CommunityPage (${communityFile}): ${formatKb(communityStats.rawBytes)} raw | ${formatKb(communityStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  AdminPage (${adminFile}): ${formatKb(adminStats.rawBytes)} raw | ${formatKb(adminStats.gzipBytes)} gzip`,
+);
+console.log(
+  `  ImageCropDialog (${cropFile}): ${formatKb(cropStats.rawBytes)} raw | ${formatKb(cropStats.gzipBytes)} gzip`,
+);
+console.log(`  total JS chunks: ${assetFiles.length}`);

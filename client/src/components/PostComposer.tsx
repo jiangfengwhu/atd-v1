@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { UserHoverCard } from '@/components/UserHoverCard';
 import { Button } from '@/components/ui/button';
@@ -42,6 +41,12 @@ import {
   parseUrlMeta,
 } from '@/lib/urlParser';
 import { cn } from '@/lib/utils';
+
+const ImageCropDialog = React.lazy(() =>
+  import('@/components/ImageCropDialog').then((m) => ({
+    default: m.ImageCropDialog,
+  })),
+);
 
 const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
   id: 'official_feedback',
@@ -1164,23 +1169,27 @@ export function PostComposer({
         </div>
       </form>
 
-      <ImageCropDialog
-        open={cropOpen}
-        imageSrc={previewUrl}
-        mode="post"
-        fileName={selectedFile?.name || 'post-image.png'}
-        onClose={() => setCropOpen(false)}
-        onConfirm={(croppedFile) => {
-          compressionSeqRef.current += 1;
-          setCompressingImage(false);
-          setAutoCompressedSize(null);
-          setOversizedGif(false);
-          setError(null);
-          if (previewUrl) URL.revokeObjectURL(previewUrl);
-          setSelectedFile(croppedFile);
-          setPreviewUrl(URL.createObjectURL(croppedFile));
-        }}
-      />
+      {cropOpen && (
+        <React.Suspense fallback={null}>
+          <ImageCropDialog
+            open={cropOpen}
+            imageSrc={previewUrl}
+            mode="post"
+            fileName={selectedFile?.name || 'post-image.png'}
+            onClose={() => setCropOpen(false)}
+            onConfirm={(croppedFile) => {
+              compressionSeqRef.current += 1;
+              setCompressingImage(false);
+              setAutoCompressedSize(null);
+              setOversizedGif(false);
+              setError(null);
+              if (previewUrl) URL.revokeObjectURL(previewUrl);
+              setSelectedFile(croppedFile);
+              setPreviewUrl(URL.createObjectURL(croppedFile));
+            }}
+          />
+        </React.Suspense>
+      )}
     </>
   );
 }

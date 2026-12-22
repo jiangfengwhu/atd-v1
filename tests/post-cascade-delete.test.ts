@@ -82,6 +82,9 @@ describe('Shared deletePostCascade helper and post deletion routes', () => {
         )
         .bind(postId, authorId, JSON.stringify([tag]), now, now),
       db
+        .prepare('UPDATE users SET posts_count = posts_count + 1 WHERE id = ?')
+        .bind(authorId),
+      db
         .prepare(
           `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
            VALUES (?, 5, 1, 1, ?)`,
@@ -239,6 +242,16 @@ describe('Shared deletePostCascade helper and post deletion routes', () => {
       topicRow?.cnt ?? 0,
       0,
       'expected zero-post topic_stats row to be pruned',
+    );
+
+    const authorRow = await db
+      .prepare('SELECT posts_count FROM users WHERE id = ?')
+      .bind(authorId)
+      .first<{ posts_count: number }>();
+    assert.equal(
+      authorRow?.posts_count,
+      0,
+      'expected author posts_count to decrement back to 0',
     );
   }
 

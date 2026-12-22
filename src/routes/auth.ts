@@ -415,10 +415,18 @@ authRoutes.post('/verify-code', async (c) => {
     const avatarSeed = (await sha256Hex(rawEmail)).slice(0, 12);
 
     await c.env.DB.prepare(
-      `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     )
-      .bind(userId, rawEmail, defaultNick, avatarSeed, nowIso, nowIso)
+      .bind(
+        userId,
+        rawEmail,
+        defaultNick,
+        defaultNick.toLowerCase(),
+        avatarSeed,
+        nowIso,
+        nowIso,
+      )
       .run();
 
     user = {
@@ -818,8 +826,8 @@ authRoutes.patch('/profile', async (c) => {
   if (hasNickname) {
     statements.push(
       c.env.DB.prepare(
-        'UPDATE users SET nickname = ?, updated_at = ? WHERE id = ?',
-      ).bind(nextNickname, nowIso, user.id),
+        'UPDATE users SET nickname = ?, nickname_lower = ?, updated_at = ? WHERE id = ?',
+      ).bind(nextNickname, nextNickname.toLowerCase(), nowIso, user.id),
     );
   }
   if (hasBio || hasAvatarUrl) {

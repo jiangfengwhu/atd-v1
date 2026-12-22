@@ -8,10 +8,10 @@ import {
   type CommentTicketEventRow,
   type FeedbackTicketRow,
   type FeedbackTicketSummary,
-  getFeedbackTicketStatusLabel,
   isValidFeedbackTicketStatus,
   mapFeedbackTicketRows,
   mapTicketEventRows,
+  replyAndTransitionFeedbackTicket,
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import {
@@ -30,13 +30,7 @@ import {
   clearUnreadLikeNotification,
   createOrUpdateNotification,
 } from '../lib/notifications';
-import {
-  isOfficialUserId,
-  OFFICIAL_FEEDBACK_BADGE,
-  OFFICIAL_FEEDBACK_HANDLE,
-  OFFICIAL_FEEDBACK_NICKNAME,
-  OFFICIAL_FEEDBACK_USER_ID,
-} from '../lib/official';
+import { getOfficialFeedbackAuthor, isOfficialUserId } from '../lib/official';
 import {
   buildInsertPostTagsStatements,
   buildTopicHeatDeltaStatement,
@@ -264,6 +258,9 @@ postRoutes.post('/', async (c) => {
       nowIso,
       nowIso,
     ),
+    c.env.DB.prepare(
+      'UPDATE users SET posts_count = posts_count + 1 WHERE id = ?',
+    ).bind(user.id),
     ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso),
     ...mentions.map((m) =>
       c.env.DB.prepare(
@@ -1243,14 +1240,7 @@ postRoutes.post('/:id/comments', async (c) => {
   );
 
   const commentAuthor = actAsOfficial
-    ? {
-        id: OFFICIAL_FEEDBACK_USER_ID,
-        nickname: OFFICIAL_FEEDBACK_NICKNAME,
-        avatarSeed: OFFICIAL_FEEDBACK_HANDLE,
-        avatarUrl: '',
-        isOfficial: true,
-        officialBadge: OFFICIAL_FEEDBACK_BADGE,
-      }
+    ? getOfficialFeedbackAuthor()
     : {
         id: user!.id,
         nickname: user!.nickname,
@@ -1259,12 +1249,77 @@ postRoutes.post('/:id/comments', async (c) => {
         isOfficial: await isOfficialUserId(c.env.DB, user!.id),
       };
 
-  const commentId = crypto.randomUUID();
-  const nowIso = new Date().toISOString();
   const mentionTokens = extractMentionTokens(content);
   const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
+  const commentMentionRecipients = mentions.filter(
+    (m) =>
+      m.userId !== commentAuthor.id &&
+      m.userId !== post.author_id &&
+      !m.isOfficial &&
+      !m.isFeedbackAccount,
+  );
 
-  const statements = [
+  if (
+    hasTicketStatusUpdate &&
+    ticketRow &&
+    isValidFeedbackTicketStatus(rawTicketStatus)
+  ) {
+    const transition = await replyAndTransitionFeedbackTicket(c.env, {
+      ticket: ticketRow,
+      postAuthorId: post.author_id,
+      content,
+      toStatus: rawTicketStatus,
+      actorType: 'admin',
+      author: commentAuthor,
+      extraStatements: ({ commentId, nowIso }) =>
+        buildInsertCommentMentionsStatements(
+          c.env.DB,
+          'comment',
+          commentId,
+          postId,
+          mentions,
+          nowIso,
+        ),
+    });
+
+    if (commentMentionRecipients.length > 0) {
+      await Promise.all(
+        commentMentionRecipients.map((m) =>
+          createOrUpdateNotification(c.env, {
+            recipientId: m.userId,
+            actorId: commentAuthor.id,
+            type: 'mention',
+            postId,
+            commentId: transition.commentId,
+            contentPreview: transition.notificationPreview,
+          }),
+        ),
+      );
+    }
+
+    return c.json(
+      {
+        ok: true,
+        comment: {
+          id: transition.commentId,
+          postId,
+          content,
+          mentions,
+          author: transition.author,
+          ticketEvent: transition.ticketEvent,
+          replies: [],
+          createdAt: transition.nowIso,
+        },
+        feedbackTicket: transition.ticket,
+      },
+      201,
+    );
+  }
+
+  const commentId = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+
+  await c.env.DB.batch([
     c.env.DB.prepare(
       'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
     ).bind(commentId, postId, commentAuthor.id, content, nowIso),
@@ -1285,81 +1340,7 @@ postRoutes.post('/:id/comments', async (c) => {
       mentions,
       nowIso,
     ),
-  ];
-
-  let ticketEventPayload: {
-    ticketId: string;
-    fromStatus: string;
-    toStatus: string;
-    fromStatusLabel: string;
-    toStatusLabel: string;
-  } | null = null;
-  let updatedTicketPayload: FeedbackTicketSummary | null = null;
-
-  if (
-    hasTicketStatusUpdate &&
-    ticketRow &&
-    isValidFeedbackTicketStatus(rawTicketStatus)
-  ) {
-    const fromStatus = isValidFeedbackTicketStatus(ticketRow.status)
-      ? ticketRow.status
-      : 'pending';
-    const toStatus = rawTicketStatus;
-    const eventId = crypto.randomUUID();
-
-    statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'admin', ?)`,
-      ).bind(
-        eventId,
-        commentId,
-        ticketRow.id,
-        postId,
-        fromStatus,
-        toStatus,
-        nowIso,
-      ),
-      c.env.DB.prepare(
-        `UPDATE feedback_tickets
-         SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
-         WHERE id = ?`,
-      ).bind(toStatus, content, commentId, nowIso, ticketRow.id),
-    );
-
-    ticketEventPayload = {
-      ticketId: ticketRow.id,
-      fromStatus,
-      toStatus,
-      fromStatusLabel: getFeedbackTicketStatusLabel(fromStatus),
-      toStatusLabel: getFeedbackTicketStatusLabel(toStatus),
-    };
-
-    updatedTicketPayload = serializeFeedbackTicket({
-      id: ticketRow.id,
-      post_id: ticketRow.post_id,
-      feedback_queue_id: ticketRow.feedback_queue_id,
-      status: toStatus,
-      status_note: content,
-      updated_by_admin: 1,
-      created_at: ticketRow.created_at,
-      updated_at: nowIso,
-    });
-  }
-
-  await c.env.DB.batch(statements);
-
-  const notifPreview = ticketEventPayload
-    ? `[工单${ticketEventPayload.toStatusLabel}] ${content}`
-    : content;
-
-  const commentMentionRecipients = mentions.filter(
-    (m) =>
-      m.userId !== commentAuthor.id &&
-      m.userId !== post.author_id &&
-      !m.isOfficial &&
-      !m.isFeedbackAccount,
-  );
+  ]);
 
   const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
   if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
@@ -1375,7 +1356,7 @@ postRoutes.post('/:id/comments', async (c) => {
               type: 'comment',
               postId,
               commentId,
-              contentPreview: notifPreview,
+              contentPreview: content,
             }),
           );
         }
@@ -1387,7 +1368,7 @@ postRoutes.post('/:id/comments', async (c) => {
               type: 'mention',
               postId,
               commentId,
-              contentPreview: notifPreview,
+              contentPreview: content,
             }),
           );
         }
@@ -1406,11 +1387,10 @@ postRoutes.post('/:id/comments', async (c) => {
         content,
         mentions,
         author: commentAuthor,
-        ticketEvent: ticketEventPayload,
+        ticketEvent: null,
         replies: [],
         createdAt: nowIso,
       },
-      ...(updatedTicketPayload ? { feedbackTicket: updatedTicketPayload } : {}),
     },
     201,
   );

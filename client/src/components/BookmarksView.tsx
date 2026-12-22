@@ -5,6 +5,7 @@ import { PostCard } from '@/components/PostCard';
 import { Button } from '@/components/ui/button';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  type PostSyncState,
   patchPostInList,
   type ShareSyncState,
   usePostActions,
@@ -20,6 +21,7 @@ interface BookmarksViewProps {
   currentUser: UserProfile;
   refreshKey?: number;
   shareSync?: ShareSyncState | null;
+  postSync?: PostSyncState | null;
   onRequireAuth?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenAuthor: (userId: string) => void;
@@ -44,6 +46,7 @@ export function BookmarksView({
   currentUser,
   refreshKey = 0,
   shareSync,
+  postSync,
   onRequireAuth,
   onOpenPost,
   onOpenAuthor,
@@ -96,6 +99,7 @@ export function BookmarksView({
     usePostActions({
       currentUser,
       shareSync,
+      postSync,
       onRequireAuth,
       onLikeToggled: (postId, res) => {
         setItems((prev) =>
@@ -121,6 +125,13 @@ export function BookmarksView({
       },
       onShareSynced: (postId, sharesCount) => {
         setItems((prev) => patchPostInList(prev, postId, { sharesCount }));
+      },
+      onPostSynced: (postId, patch) => {
+        if (patch.bookmarkedByMe === false) {
+          removeItem(postId, true);
+          return;
+        }
+        setItems((prev) => patchPostInList(prev, postId, patch));
       },
       onPostShared,
     });

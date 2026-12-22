@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
@@ -31,6 +30,7 @@ import {
 } from '@/components/ui/dialog';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  type PostSyncState,
   patchPostInList,
   type ShareSyncState,
   usePostActions,
@@ -48,6 +48,12 @@ import {
 } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
+const ImageCropDialog = React.lazy(() =>
+  import('@/components/ImageCropDialog').then((m) => ({
+    default: m.ImageCropDialog,
+  })),
+);
+
 type ActivityTab = 'posts' | 'likes' | 'bookmarks' | 'comments' | 'replies';
 
 interface ProfileViewProps {
@@ -55,6 +61,7 @@ interface ProfileViewProps {
   currentUser: UserProfile | null;
   refreshKey?: number;
   shareSync?: ShareSyncState | null;
+  postSync?: PostSyncState | null;
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
   onOpenPost: (postId: string) => void;
@@ -79,6 +86,7 @@ export function ProfileView({
   currentUser,
   refreshKey = 0,
   shareSync,
+  postSync,
   onRequireAuth,
   onOpenEditProfile,
   onOpenPost,
@@ -189,8 +197,12 @@ export function ProfileView({
   );
 
   React.useEffect(() => {
-    void refreshKey;
+    void userId;
     setActiveTab('posts');
+  }, [userId]);
+
+  React.useEffect(() => {
+    void refreshKey;
     loadProfile();
   }, [loadProfile, refreshKey]);
 
@@ -274,6 +286,7 @@ export function ProfileView({
   } = usePostActions({
     currentUser,
     shareSync,
+    postSync,
     onRequireAuth,
     onLikeToggled: (postId, res) => {
       if (isPostTab) {
@@ -312,6 +325,59 @@ export function ProfileView({
       if (isPostTab) {
         activity.setItems((prev) =>
           patchPostInList(prev as PostItem[], postId, { sharesCount }),
+        );
+      }
+    },
+    onPostSynced: (postId, patch) => {
+      if (!isPostTab) return;
+      const existing = (activity.items as PostItem[]).find(
+        (item) => item.id === postId,
+      );
+      if (
+        loadedTab === 'bookmarks' &&
+        patch.bookmarkedByMe === false &&
+        profile?.isSelf
+      ) {
+        activity.removeItem(postId, true);
+      } else {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, patch),
+        );
+      }
+      if (
+        existing &&
+        profile?.isSelf &&
+        patch.bookmarkedByMe !== undefined &&
+        existing.bookmarkedByMe !== patch.bookmarkedByMe
+      ) {
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                bookmarksCount: Math.max(
+                  0,
+                  (prev.bookmarksCount ?? 0) + (patch.bookmarkedByMe ? 1 : -1),
+                ),
+              }
+            : prev,
+        );
+      }
+      if (
+        existing &&
+        profile?.isSelf &&
+        patch.likedByMe !== undefined &&
+        existing.likedByMe !== patch.likedByMe
+      ) {
+        setProfile((prev) =>
+          prev?.isSelf
+            ? {
+                ...prev,
+                likesCount: Math.max(
+                  0,
+                  (prev.likesCount ?? 0) + (patch.likedByMe ? 1 : -1),
+                ),
+              }
+            : prev,
         );
       }
     },
@@ -909,17 +975,21 @@ export function ProfileView({
         </DialogContent>
       </Dialog>
 
-      <ImageCropDialog
-        open={Boolean(cropSrc)}
-        imageSrc={cropSrc}
-        mode="avatar"
-        fileName={cropFileName}
-        onClose={() => {
-          if (cropSrc) URL.revokeObjectURL(cropSrc);
-          setCropSrc(null);
-        }}
-        onConfirm={handleAvatarCropped}
-      />
+      {Boolean(cropSrc) && (
+        <React.Suspense fallback={null}>
+          <ImageCropDialog
+            open={Boolean(cropSrc)}
+            imageSrc={cropSrc}
+            mode="avatar"
+            fileName={cropFileName}
+            onClose={() => {
+              if (cropSrc) URL.revokeObjectURL(cropSrc);
+              setCropSrc(null);
+            }}
+            onConfirm={handleAvatarCropped}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 }

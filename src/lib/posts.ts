@@ -42,6 +42,11 @@ export async function deletePostCascade(
        SET status = 'removed', post_id = NULL, updated_at = ?
        WHERE post_id = ?`,
     ).bind(nowIso, postId),
+    env.DB.prepare(
+      `UPDATE users
+       SET posts_count = MAX(0, posts_count - 1)
+       WHERE id = (SELECT author_id FROM posts WHERE id = ?)`,
+    ).bind(postId),
     env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
   ]);
 
