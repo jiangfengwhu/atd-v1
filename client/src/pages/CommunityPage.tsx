@@ -42,13 +42,17 @@ import { ShareViaDmDialog } from '@/components/ShareViaDmDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
+import {
+  patchPostInList,
+  type ShareSyncState,
+  usePostActions,
+} from '@/hooks/usePostActions';
 import { useTheme } from '@/hooks/useTheme';
 import {
   type AccountSummary,
   ApiError,
   api,
   type PostItem,
-  type ShareChannel,
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
@@ -157,11 +161,7 @@ export function CommunityPage() {
   >(null);
   const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
-  const [shareSync, setShareSync] = React.useState<{
-    postId: string;
-    sharesCount: number;
-    seq: number;
-  } | null>(null);
+  const [shareSync, setShareSync] = React.useState<ShareSyncState | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
 
   const showToast = React.useCallback((msg: string) => {
@@ -711,64 +711,38 @@ export function CommunityPage() {
     setDiscoverRefreshKey((k) => k + 1);
   };
 
-  const handleToggleLike = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!user) {
+  const {
+    handleToggleLike,
+    handleToggleBookmark,
+    handlePostShared: handlePostSharedCount,
+  } = usePostActions({
+    currentUser: user,
+    onRequireAuth: () => requireAuthThen(),
+    onUnauthorized: () => {
+      setUser(null);
       requireAuthThen();
-      return;
-    }
-    try {
-      const res = await api.toggleLike(postId);
+    },
+    onLikeToggled: (postId, res) => {
       setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
-            : p,
-        ),
+        patchPostInList(prev, postId, {
+          likedByMe: res.liked,
+          likesCount: res.likesCount,
+        }),
       );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setUser(null);
-        requireAuthThen();
-      }
-    }
-  };
-
-  const handleToggleBookmark = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!user) {
-      requireAuthThen();
-      return;
-    }
-    try {
-      const res = await api.toggleBookmark(postId);
+    },
+    onBookmarkToggled: (postId, res) => {
       setPosts((prev) =>
-        prev.map((p) =>
-          p.id === postId
-            ? {
-                ...p,
-                bookmarkedByMe: res.bookmarked,
-                bookmarksCount: res.bookmarksCount,
-              }
-            : p,
-        ),
+        patchPostInList(prev, postId, {
+          bookmarkedByMe: res.bookmarked,
+          bookmarksCount: res.bookmarksCount,
+        }),
       );
       setBookmarksRefreshKey((k) => k + 1);
       setProfileRefreshKey((k) => k + 1);
       setDiscoverRefreshKey((k) => k + 1);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        setUser(null);
-        requireAuthThen();
-      }
-    }
-  };
-
-  const handlePostSharedCount = React.useCallback(
-    (postId: string, sharesCount: number, _channel?: ShareChannel) => {
-      setPosts((prev) =>
-        prev.map((p) => (p.id === postId ? { ...p, sharesCount } : p)),
-      );
+    },
+    onPostShared: (postId, sharesCount) => {
+      setPosts((prev) => patchPostInList(prev, postId, { sharesCount }));
       setShareSync((prev) => ({
         postId,
         sharesCount,
@@ -776,8 +750,7 @@ export function CommunityPage() {
       }));
       setDiscoverRefreshKey((k) => k + 1);
     },
-    [setPosts],
-  );
+  });
 
   const handleRequestShareViaDm = (post: PostItem) => {
     if (!user) {
@@ -1647,6 +1620,7 @@ export function CommunityPage() {
                       currentUser={user}
                       refreshKey={bookmarksRefreshKey}
                       shareSync={shareSync}
+                      onRequireAuth={() => requireAuthThen()}
                       onOpenPost={openPostDetail}
                       onOpenAuthor={goUserProfile}
                       onSelectTag={handleSelectTagFromAnyView}
@@ -1660,26 +1634,20 @@ export function CommunityPage() {
                         bookmarksCount,
                       ) => {
                         setPosts((prev) =>
-                          prev.map((p) =>
-                            p.id === postId
-                              ? {
-                                  ...p,
-                                  bookmarkedByMe: bookmarked,
-                                  bookmarksCount,
-                                }
-                              : p,
-                          ),
+                          patchPostInList(prev, postId, {
+                            bookmarkedByMe: bookmarked,
+                            bookmarksCount,
+                          }),
                         );
                         setProfileRefreshKey((k) => k + 1);
                         setDiscoverRefreshKey((k) => k + 1);
                       }}
                       onLikeChanged={(postId, liked, likesCount) => {
                         setPosts((prev) =>
-                          prev.map((p) =>
-                            p.id === postId
-                              ? { ...p, likedByMe: liked, likesCount }
-                              : p,
-                          ),
+                          patchPostInList(prev, postId, {
+                            likedByMe: liked,
+                            likesCount,
+                          }),
                         );
                       }}
                     />

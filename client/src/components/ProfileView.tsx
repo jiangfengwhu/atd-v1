@@ -31,6 +31,11 @@ import {
 } from '@/components/ui/dialog';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  patchPostInList,
+  type ShareSyncState,
+  usePostActions,
+} from '@/hooks/usePostActions';
+import {
   ApiError,
   api,
   type CommentActivityItem,
@@ -49,7 +54,7 @@ interface ProfileViewProps {
   userId: string;
   currentUser: UserProfile | null;
   refreshKey?: number;
-  shareSync?: { postId: string; sharesCount: number; seq: number } | null;
+  shareSync?: ShareSyncState | null;
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
   onOpenPost: (postId: string) => void;
@@ -262,54 +267,33 @@ export function ProfileView({
   const isPostTab =
     loadedTab === 'posts' || loadedTab === 'likes' || loadedTab === 'bookmarks';
 
-  const handleTogglePostLike = async (postId: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    try {
-      const res = await api.toggleLike(postId);
+  const {
+    handleToggleLike: handleTogglePostLike,
+    handleToggleBookmark: handleTogglePostBookmark,
+    handlePostShared: handlePostSharedLocal,
+  } = usePostActions({
+    currentUser,
+    shareSync,
+    onRequireAuth,
+    onLikeToggled: (postId, res) => {
       if (isPostTab) {
         activity.setItems((prev) =>
-          (prev as PostItem[]).map((p) =>
-            p.id === postId
-              ? { ...p, likedByMe: res.liked, likesCount: res.likesCount }
-              : p,
-          ),
+          patchPostInList(prev as PostItem[], postId, {
+            likedByMe: res.liked,
+            likesCount: res.likesCount,
+          }),
         );
       }
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      }
-    }
-  };
-
-  const handleTogglePostBookmark = async (
-    postId: string,
-    e: React.MouseEvent,
-  ) => {
-    e.stopPropagation();
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    try {
-      const res = await api.toggleBookmark(postId);
+    },
+    onBookmarkToggled: (postId, res) => {
       if (loadedTab === 'bookmarks' && !res.bookmarked && profile?.isSelf) {
         activity.removeItem(postId, true);
       } else if (isPostTab) {
         activity.setItems((prev) =>
-          (prev as PostItem[]).map((p) =>
-            p.id === postId
-              ? {
-                  ...p,
-                  bookmarkedByMe: res.bookmarked,
-                  bookmarksCount: res.bookmarksCount,
-                }
-              : p,
-          ),
+          patchPostInList(prev as PostItem[], postId, {
+            bookmarkedByMe: res.bookmarked,
+            bookmarksCount: res.bookmarksCount,
+          }),
         );
       }
       setProfile((prev) =>
@@ -323,38 +307,16 @@ export function ProfileView({
             }
           : prev,
       );
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
+    },
+    onShareSynced: (postId, sharesCount) => {
+      if (isPostTab) {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, { sharesCount }),
+        );
       }
-    }
-  };
-
-  React.useEffect(() => {
-    if (!shareSync || !isPostTab) return;
-    activity.setItems((prev) =>
-      (prev as PostItem[]).map((p) =>
-        p.id === shareSync.postId
-          ? { ...p, sharesCount: shareSync.sharesCount }
-          : p,
-      ),
-    );
-  }, [shareSync, isPostTab, activity.setItems]);
-
-  const handlePostSharedLocal = (
-    postId: string,
-    sharesCount: number,
-    channel?: ShareChannel,
-  ) => {
-    if (isPostTab) {
-      activity.setItems((prev) =>
-        (prev as PostItem[]).map((p) =>
-          p.id === postId ? { ...p, sharesCount } : p,
-        ),
-      );
-    }
-    onPostShared?.(postId, sharesCount, channel);
-  };
+    },
+    onPostShared,
+  });
 
   if (loadingProfile) {
     return (
