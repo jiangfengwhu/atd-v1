@@ -3,12 +3,13 @@ import type { Bindings } from '../types';
 import { pushUserEvent } from './realtime';
 import { makeContentPreview } from './validation';
 
-export type NotificationType = 'comment' | 'like' | 'follow';
+export type NotificationType = 'comment' | 'like' | 'follow' | 'mention';
 
 export interface UnreadByType {
   comment: number;
   like: number;
   follow: number;
+  mention: number;
 }
 
 export interface NotificationRow {
@@ -69,12 +70,13 @@ export async function getNotificationsUnreadByType(
     .bind(userId)
     .all<{ type: NotificationType; cnt: number }>();
 
-  const summary: UnreadByType = { comment: 0, like: 0, follow: 0 };
+  const summary: UnreadByType = { comment: 0, like: 0, follow: 0, mention: 0 };
   for (const row of rows.results ?? []) {
     if (
       row.type === 'comment' ||
       row.type === 'like' ||
-      row.type === 'follow'
+      row.type === 'follow' ||
+      row.type === 'mention'
     ) {
       summary[row.type] = Number(row.cnt ?? 0);
     }
@@ -83,7 +85,12 @@ export async function getNotificationsUnreadByType(
 }
 
 export function sumUnreadByType(unreadByType: UnreadByType): number {
-  return unreadByType.comment + unreadByType.like + unreadByType.follow;
+  return (
+    unreadByType.comment +
+    unreadByType.like +
+    unreadByType.follow +
+    unreadByType.mention
+  );
 }
 
 export async function getNotificationsUnreadCount(

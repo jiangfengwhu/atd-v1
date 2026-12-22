@@ -238,3 +238,86 @@ export async function fetchMentionsForPostIds(
   }
   return mapMentionRows(allRows);
 }
+
+export type CommentMentionTargetType = 'comment' | 'reply';
+
+export interface CommentMentionRow {
+  target_type: CommentMentionTargetType;
+  target_id: string;
+  mentioned_user_id: string;
+  matched_text: string;
+  nickname: string;
+  is_official: number;
+  is_feedback_account: number;
+  official_badge: string;
+}
+
+export function buildInsertCommentMentionsStatements(
+  db: D1Database,
+  targetType: CommentMentionTargetType,
+  targetId: string,
+  postId: string,
+  mentions: ResolvedMention[],
+  createdAt: string,
+): D1PreparedStatement[] {
+  return mentions.map((m) =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO comment_mentions
+           (target_type, target_id, post_id, mentioned_user_id, matched_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(targetType, targetId, postId, m.userId, m.matchedText, createdAt),
+  );
+}
+
+export function buildCommentMentionsStatementForPostId(
+  db: D1Database,
+  postId: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT cm.target_type, cm.target_id, cm.mentioned_user_id, cm.matched_text,
+              u.nickname,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+              COALESCE(oa.badge_label, '') AS official_badge
+       FROM comment_mentions cm
+       JOIN users u ON u.id = cm.mentioned_user_id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE cm.post_id = ?
+       ORDER BY is_official DESC, cm.created_at ASC`,
+    )
+    .bind(postId);
+}
+
+export function mapCommentMentionRows(rows: CommentMentionRow[]): {
+  commentMentions: Map<string, ResolvedMention[]>;
+  replyMentions: Map<string, ResolvedMention[]>;
+} {
+  const commentMentions = new Map<string, ResolvedMention[]>();
+  const replyMentions = new Map<string, ResolvedMention[]>();
+
+  for (const row of rows) {
+    const isOfficial = Boolean(row.is_official);
+    const mention: ResolvedMention = {
+      userId: row.mentioned_user_id,
+      nickname: row.nickname,
+      matchedText: row.matched_text || row.nickname,
+      isOfficial,
+      ...(isOfficial
+        ? {
+            isFeedbackAccount: Boolean(row.is_feedback_account),
+            officialBadge: row.official_badge || '官方',
+          }
+        : {}),
+    };
+    const targetMap =
+      row.target_type === 'reply' ? replyMentions : commentMentions;
+    const list = targetMap.get(row.target_id) ?? [];
+    list.push(mention);
+    targetMap.set(row.target_id, list);
+  }
+
+  return { commentMentions, replyMentions };
+}

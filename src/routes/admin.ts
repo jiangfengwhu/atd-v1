@@ -411,6 +411,9 @@ adminRoutes.delete('/posts/:id', async (c) => {
     c.env.DB.prepare('DELETE FROM feedback_tickets WHERE post_id = ?').bind(
       postId,
     ),
+    c.env.DB.prepare('DELETE FROM comment_mentions WHERE post_id = ?').bind(
+      postId,
+    ),
     c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
       postId,
     ),

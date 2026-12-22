@@ -1,4 +1,5 @@
 import {
+  AtSign,
   Bell,
   CheckCheck,
   Heart,
@@ -32,15 +33,28 @@ interface NotificationsViewProps {
 
 const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'all', label: '全部' },
+  { value: 'mention', label: '@提及' },
   { value: 'comment', label: '评论' },
   { value: 'like', label: '点赞' },
   { value: 'follow', label: '关注' },
 ];
 
-const EMPTY_UNREAD_BY_TYPE: UnreadByType = { comment: 0, like: 0, follow: 0 };
+const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
+  comment: 0,
+  like: 0,
+  follow: 0,
+  mention: 0,
+};
 
-function getTypeMeta(type: NotificationType) {
+function getTypeMeta(type: NotificationType, commentId?: string | null) {
   switch (type) {
+    case 'mention':
+      return {
+        label: commentId ? '在评论中提及了你' : '在动态中提及了你',
+        icon: AtSign,
+        badgeClass:
+          'bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-300',
+      };
     case 'comment':
       return {
         label: '评论了你的动态',
@@ -367,14 +381,14 @@ export function NotificationsView({
             暂无相关通知
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            当有朋友点赞、评论你的动态或关注你时，这里会第一时间收到提醒
+            当有朋友点赞、评论、@提及你或关注你时，这里会第一时间收到提醒
           </p>
         </div>
       ) : (
         <div>
           <ul className="space-y-2.5">
             {notifications.map((item) => {
-              const meta = getTypeMeta(item.type);
+              const meta = getTypeMeta(item.type, item.commentId);
               const Icon = meta.icon;
               return (
                 <li key={item.id}>
@@ -453,6 +467,23 @@ export function NotificationsView({
                             {formatRelativeTime(item.createdAt)}
                           </span>
                         </div>
+
+                        {item.type === 'mention' && (
+                          <>
+                            {(item.contentPreview ||
+                              item.post?.contentPreview) && (
+                              <p className="line-clamp-2 rounded-xl border border-slate-100 bg-white/90 px-3 py-1.5 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-800/80 dark:text-slate-200">
+                                {item.contentPreview ||
+                                  item.post?.contentPreview}
+                              </p>
+                            )}
+                            {item.commentId && item.post?.contentPreview && (
+                              <p className="truncate text-xs text-slate-400 dark:text-slate-500">
+                                原动态：{item.post.contentPreview}
+                              </p>
+                            )}
+                          </>
+                        )}
 
                         {item.type === 'comment' && (
                           <>

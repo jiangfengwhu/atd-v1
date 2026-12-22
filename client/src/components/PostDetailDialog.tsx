@@ -568,7 +568,14 @@ export function PostDetailDialog({
                                   </div>
                                 )}
                                 <p className="mt-1 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                                  {cm.content}
+                                  <HashtagText
+                                    content={cm.content}
+                                    mentions={cm.mentions}
+                                    onSelectTag={(tag) => handleTagClick(tag)}
+                                    onSelectMention={(mention) =>
+                                      navigateToUser(mention.userId)
+                                    }
+                                  />
                                 </p>
                               </div>
                             </div>
@@ -632,7 +639,16 @@ export function PostDetailDialog({
                                         </div>
                                       </div>
                                       <p className="mt-0.5 whitespace-pre-wrap text-slate-600 dark:text-slate-300">
-                                        {rp.content}
+                                        <HashtagText
+                                          content={rp.content}
+                                          mentions={rp.mentions}
+                                          onSelectTag={(tag) =>
+                                            handleTagClick(tag)
+                                          }
+                                          onSelectMention={(mention) =>
+                                            navigateToUser(mention.userId)
+                                          }
+                                        />
                                       </p>
                                     </div>
                                   </li>

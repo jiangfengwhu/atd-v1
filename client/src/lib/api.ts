@@ -108,6 +108,7 @@ export interface CommentReplyItem {
   commentId: string;
   postId: string;
   content: string;
+  mentions?: PostMentionItem[];
   author: PostAuthor;
   replyToUser: { id: string; nickname: string } | null;
   createdAt: string;
@@ -116,6 +117,7 @@ export interface CommentReplyItem {
 export interface CommentItem {
   id: string;
   content: string;
+  mentions?: PostMentionItem[];
   author: PostAuthor;
   ticketEvent?: CommentTicketEvent | null;
   replies?: CommentReplyItem[];
@@ -231,12 +233,13 @@ export interface DirectMessageItem {
   createdAt: string;
 }
 
-export type NotificationType = 'comment' | 'like' | 'follow';
+export type NotificationType = 'comment' | 'like' | 'follow' | 'mention';
 
 export interface UnreadByType {
   comment: number;
   like: number;
   follow: number;
+  mention: number;
 }
 
 export interface NotificationItem {
