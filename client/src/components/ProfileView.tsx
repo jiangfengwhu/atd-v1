@@ -12,14 +12,24 @@ import {
   MessageCircle,
   MessageSquare,
   RefreshCw,
+  Shield,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import {
+  MuteOptionsDialog,
+  type MuteTarget,
+} from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
+import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import { SafetyActionMenu } from '@/components/SafetyActionMenu';
+import { SafetyListsDialog } from '@/components/SafetyListsDialog';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -113,6 +123,15 @@ export function ProfileView({
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+
+  const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
+    null,
+  );
+  const [muteTarget, setMuteTarget] = React.useState<MuteTarget | null>(null);
+  const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
+  const [safetyBusy, setSafetyBusy] = React.useState(false);
+  const [safetyError, setSafetyError] = React.useState<string | null>(null);
 
   const activity = usePaginatedList<
     PostItem | CommentActivityItem | ReplyActivityItem
@@ -473,16 +492,29 @@ export function ProfileView({
 
             <div className="flex flex-wrap items-center gap-2">
               {profile.isSelf ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={onOpenEditProfile}
-                  className="h-9 px-4"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  编辑资料
-                </Button>
+                <>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={onOpenEditProfile}
+                    className="h-9 px-4"
+                  >
+                    <Edit3 className="h-3.5 w-3.5" />
+                    编辑资料
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="profile-safety-lists-btn"
+                    onClick={() => setSafetyListsOpen(true)}
+                    className="h-9 px-3.5"
+                  >
+                    <Shield className="h-3.5 w-3.5" />
+                    隐私与安全
+                  </Button>
+                </>
               ) : (
                 <>
                   <Button
@@ -490,7 +522,11 @@ export function ProfileView({
                     variant={profile.isFollowing ? 'outline' : 'gradient'}
                     size="sm"
                     onClick={handleToggleFollow}
-                    disabled={followPending}
+                    disabled={
+                      followPending ||
+                      Boolean(profile.isBlockedByMe) ||
+                      Boolean(profile.hasBlockedMe)
+                    }
                     className="h-9 px-4"
                   >
                     {profile.isFollowing ? (
@@ -509,6 +545,10 @@ export function ProfileView({
                     type="button"
                     variant="outline"
                     size="sm"
+                    disabled={
+                      Boolean(profile.isBlockedByMe) ||
+                      Boolean(profile.hasBlockedMe)
+                    }
                     onClick={() => {
                       if (!currentUser) {
                         onRequireAuth();
@@ -521,10 +561,183 @@ export function ProfileView({
                     <MessageSquare className="h-3.5 w-3.5" />
                     发私信
                   </Button>
+                  <SafetyActionMenu
+                    ariaLabel="用户安全操作"
+                    triggerTestId="profile-safety-menu"
+                    triggerClassName="h-9 w-9 border border-line-strong bg-surface"
+                    isMuted={Boolean(profile.isMutedByMe)}
+                    isBlocked={Boolean(profile.isBlockedByMe)}
+                    hideBlock={Boolean(profile.isOfficial)}
+                    reportLabel="举报用户"
+                    onMute={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setMuteTarget({
+                        userId: profile.id,
+                        nickname: profile.nickname,
+                      });
+                    }}
+                    onUnmute={async () => {
+                      if (!currentUser || safetyBusy) return;
+                      setSafetyBusy(true);
+                      try {
+                        await api.unmuteUser(profile.id);
+                        setProfile((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                isMutedByMe: false,
+                                muteNotifications: false,
+                                muteExpiresAt: null,
+                              }
+                            : prev,
+                        );
+                        onToast?.(`已取消屏蔽 ${profile.nickname}`);
+                      } catch (err) {
+                        onToast?.(
+                          err instanceof ApiError
+                            ? err.message
+                            : '取消屏蔽失败',
+                        );
+                      } finally {
+                        setSafetyBusy(false);
+                      }
+                    }}
+                    onBlock={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setSafetyError(null);
+                      setConfirmBlockOpen(true);
+                    }}
+                    onUnblock={async () => {
+                      if (!currentUser || safetyBusy) return;
+                      setSafetyBusy(true);
+                      try {
+                        await api.unblockUser(profile.id);
+                        setProfile((prev) =>
+                          prev ? { ...prev, isBlockedByMe: false } : prev,
+                        );
+                        onToast?.(`已解除对 ${profile.nickname} 的拉黑`);
+                      } catch (err) {
+                        onToast?.(
+                          err instanceof ApiError
+                            ? err.message
+                            : '解除拉黑失败',
+                        );
+                      } finally {
+                        setSafetyBusy(false);
+                      }
+                    }}
+                    onReport={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setReportTarget({
+                        targetType: 'user',
+                        targetId: profile.id,
+                        targetAuthorId: profile.id,
+                        targetAuthorNickname: profile.nickname,
+                        targetAuthorIsOfficial: profile.isOfficial,
+                        previewText: profile.bio || profile.nickname,
+                      });
+                    }}
+                  />
                 </>
               )}
             </div>
           </div>
+
+          {!profile.isSelf && profile.isBlockedByMe && (
+            <Banner
+              variant="danger"
+              className="mt-4 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>你已拉黑该用户，已解除关注并阻断私信与评论互动。</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={safetyBusy}
+                onClick={async () => {
+                  setSafetyBusy(true);
+                  try {
+                    await api.unblockUser(profile.id);
+                    setProfile((prev) =>
+                      prev ? { ...prev, isBlockedByMe: false } : prev,
+                    );
+                    onToast?.(`已解除对 ${profile.nickname} 的拉黑`);
+                  } catch (err) {
+                    onToast?.(
+                      err instanceof ApiError ? err.message : '解除拉黑失败',
+                    );
+                  } finally {
+                    setSafetyBusy(false);
+                  }
+                }}
+                className="h-7 px-2.5 text-xs"
+              >
+                解除拉黑
+              </Button>
+            </Banner>
+          )}
+
+          {!profile.isSelf &&
+            !profile.isBlockedByMe &&
+            profile.hasBlockedMe && (
+              <Banner variant="warning" className="mt-4">
+                由于对方的隐私设置，暂时无法关注或向其发送私信。
+              </Banner>
+            )}
+
+          {!profile.isSelf && profile.isMutedByMe && (
+            <Banner
+              variant="warning"
+              className="mt-4 flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>
+                你已屏蔽该用户
+                {profile.muteNotifications ? '（已静音通知）' : ''}
+                ，首页动态流将隐藏其内容。
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={safetyBusy}
+                onClick={async () => {
+                  setSafetyBusy(true);
+                  try {
+                    await api.unmuteUser(profile.id);
+                    setProfile((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            isMutedByMe: false,
+                            muteNotifications: false,
+                            muteExpiresAt: null,
+                          }
+                        : prev,
+                    );
+                    onToast?.(`已取消屏蔽 ${profile.nickname}`);
+                  } catch (err) {
+                    onToast?.(
+                      err instanceof ApiError ? err.message : '取消屏蔽失败',
+                    );
+                  } finally {
+                    setSafetyBusy(false);
+                  }
+                }}
+                className="h-7 px-2.5 text-xs"
+              >
+                取消屏蔽
+              </Button>
+            </Banner>
+          )}
 
           <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
             {profile.bio || '这个人很低调，还没有填写个人简介 ✨'}
@@ -980,6 +1193,94 @@ export function ProfileView({
           />
         </React.Suspense>
       )}
+
+      <SafetyListsDialog
+        open={safetyListsOpen}
+        onOpenChange={setSafetyListsOpen}
+        onOpenUser={onOpenUserProfile}
+        onChanged={(msg) => onToast?.(msg)}
+      />
+
+      <ConfirmDialog
+        open={confirmBlockOpen}
+        onOpenChange={(open) => {
+          setConfirmBlockOpen(open);
+          if (!open) setSafetyError(null);
+        }}
+        title={`确认拉黑 ${profile.nickname}？`}
+        description="拉黑后将自动解除双方关注关系，阻断后续私信、评论与通知，并在动态流和私信列表中隐藏对方内容。"
+        confirmLabel="确认拉黑"
+        loading={safetyBusy}
+        error={safetyError}
+        testId="profile-block-confirm-dialog"
+        onConfirm={async () => {
+          if (safetyBusy) return;
+          setSafetyBusy(true);
+          setSafetyError(null);
+          try {
+            const res = await api.blockUser(profile.id);
+            setProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    isBlockedByMe: true,
+                    isFollowing: false,
+                    followersCount: res.followersCount,
+                    followingCount: res.followingCount,
+                  }
+                : prev,
+            );
+            setConfirmBlockOpen(false);
+            onToast?.(`已拉黑 ${profile.nickname}`);
+          } catch (err) {
+            setSafetyError(err instanceof ApiError ? err.message : '拉黑失败');
+          } finally {
+            setSafetyBusy(false);
+          }
+        }}
+      />
+
+      <MuteOptionsDialog
+        open={Boolean(muteTarget)}
+        target={muteTarget}
+        onOpenChange={(open) => {
+          if (!open) setMuteTarget(null);
+        }}
+        onMuted={({ muteNotifications, expiresAt, nickname }) => {
+          setProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  isMutedByMe: true,
+                  muteNotifications,
+                  muteExpiresAt: expiresAt,
+                }
+              : prev,
+          );
+          onToast?.(`已屏蔽 ${nickname}`);
+        }}
+      />
+
+      <ReportDialog
+        open={Boolean(reportTarget)}
+        target={reportTarget}
+        onOpenChange={(open) => {
+          if (!open) setReportTarget(null);
+        }}
+        onSubmitted={(msg) => onToast?.(msg)}
+        onQuickMuted={() => {
+          setProfile((prev) =>
+            prev
+              ? { ...prev, isMutedByMe: true, muteNotifications: true }
+              : prev,
+          );
+        }}
+        onQuickBlocked={() => {
+          setProfile((prev) =>
+            prev ? { ...prev, isBlockedByMe: true, isFollowing: false } : prev,
+          );
+        }}
+      />
     </div>
   );
 }

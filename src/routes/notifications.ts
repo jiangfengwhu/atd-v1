@@ -7,8 +7,10 @@ import {
   sumUnreadByType,
 } from '../lib/notifications';
 import { pushUserEvent } from '../lib/realtime';
+import { buildNotificationVisibilityFilter } from '../lib/safety';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
+import { getMessagesUnreadCount } from './messages';
 
 const VALID_TYPES = new Set(['all', 'comment', 'like', 'follow', 'mention']);
 
@@ -41,9 +43,14 @@ notificationRoutes.get('/', async (c) => {
     return c.json({ error: '通知查询参数无效' }, 400);
   }
 
-  const whereSql =
+  const safety = buildNotificationVisibilityFilter('n.actor_id', user.id);
+  const baseWhere =
     type === 'all' ? 'n.recipient_id = ?' : 'n.recipient_id = ? AND n.type = ?';
-  const filterBindings = type === 'all' ? [user.id] : [user.id, type];
+  const whereSql = `${baseWhere} AND ${safety.clauses.join(' AND ')}`;
+  const filterBindings =
+    type === 'all'
+      ? [user.id, ...safety.params]
+      : [user.id, type, ...safety.params];
 
   const [countRow, unreadByType, rows] = await Promise.all([
     c.env.DB.prepare(
@@ -84,17 +91,12 @@ notificationRoutes.get('/unread-count', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const [unreadByType, dmRow] = await Promise.all([
+  const [unreadByType, messagesUnread] = await Promise.all([
     getNotificationsUnreadByType(c.env.DB, user.id),
-    c.env.DB.prepare(
-      'SELECT COUNT(*) AS cnt FROM direct_messages WHERE receiver_id = ? AND is_read = 0',
-    )
-      .bind(user.id)
-      .first<{ cnt: number }>(),
+    getMessagesUnreadCount(c.env.DB, user.id),
   ]);
 
   const notificationsUnread = sumUnreadByType(unreadByType);
-  const messagesUnread = Number(dmRow?.cnt ?? 0);
   return c.json({
     notificationsUnread,
     unreadByType,

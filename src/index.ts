@@ -13,6 +13,7 @@ import { linkPreviewRoutes } from './routes/link-preview';
 import { messageRoutes } from './routes/messages';
 import { notificationRoutes } from './routes/notifications';
 import { postRoutes } from './routes/posts';
+import { reportRoutes } from './routes/reports';
 import {
   isNoIndexPath,
   noIndexApiMiddleware,
@@ -89,6 +90,7 @@ app.route('/api/uploads', uploadRoutes);
 app.route('/api/users', userRoutes);
 app.route('/api/messages', messageRoutes);
 app.route('/api/notifications', notificationRoutes);
+app.route('/api/reports', reportRoutes);
 app.route('/api/discover', discoverRoutes);
 app.route('/api/link-preview', linkPreviewRoutes);
 app.route('/api', signalsRoutes);

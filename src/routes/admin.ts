@@ -16,6 +16,16 @@ import {
 import { getOfficialFeedbackAuthor } from '../lib/official';
 import { deletePostCascade } from '../lib/posts';
 import {
+  deleteCommentOrReplyCascade,
+  isValidReportStatus,
+  isValidReportTargetType,
+  REPORT_REASON_LABELS,
+  REPORT_STATUS_LABELS,
+  type ReportReasonCategory,
+  type ReportStatus,
+  type ReportTargetType,
+} from '../lib/safety';
+import {
   getTrendsAdminStatus,
   isValidTrendFilterMode,
   isValidTrendGeo,
@@ -693,5 +703,273 @@ adminRoutes.post('/trends/sync', async (c) => {
     ok: true,
     run: result.run,
     publishedPostIds: result.publishedPostIds,
+  });
+});
+
+interface AdminReportRow {
+  id: string;
+  reporter_id: string;
+  reporter_nickname: string;
+  reporter_email: string;
+  target_type: ReportTargetType;
+  target_id: string;
+  target_author_id: string;
+  target_author_nickname: string;
+  target_author_email: string;
+  reason_category: ReportReasonCategory;
+  details: string;
+  content_snapshot: string;
+  status: ReportStatus;
+  resolution_note: string;
+  handled_at: string | null;
+  created_at: string;
+  updated_at: string;
+  post_exists: number;
+  comment_exists: number;
+}
+
+function parseSnapshot(raw: string): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+adminRoutes.get('/reports', async (c) => {
+  const authed = await isValidAdminSession(c);
+  if (!authed) {
+    return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+
+  const rawStatus = (c.req.query('status') || '').trim();
+  const rawTargetType = (c.req.query('targetType') || '').trim();
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '分页参数无效' }, 400);
+  }
+
+  const hasStatusFilter = rawStatus && rawStatus !== 'all';
+  if (hasStatusFilter && !isValidReportStatus(rawStatus)) {
+    return c.json({ error: '举报状态筛选参数无效' }, 400);
+  }
+
+  const hasTypeFilter = rawTargetType && rawTargetType !== 'all';
+  if (hasTypeFilter && !isValidReportTargetType(rawTargetType)) {
+    return c.json({ error: '举报类型筛选参数无效' }, 400);
+  }
+
+  const conditions: string[] = [];
+  const bindings: (string | number)[] = [];
+  if (hasStatusFilter) {
+    conditions.push('cr.status = ?');
+    bindings.push(rawStatus);
+  }
+  if (hasTypeFilter) {
+    conditions.push('cr.target_type = ?');
+    bindings.push(rawTargetType);
+  }
+
+  const whereSql =
+    conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const [countRes, statusCountsRes, rowsRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total FROM content_reports cr ${whereSql}`,
+    ).bind(...bindings),
+    c.env.DB.prepare(
+      'SELECT status, COUNT(*) AS cnt FROM content_reports GROUP BY status',
+    ),
+    c.env.DB.prepare(
+      `SELECT cr.id, cr.reporter_id, cr.target_type, cr.target_id, cr.target_author_id,
+              cr.reason_category, cr.details, cr.content_snapshot, cr.status,
+              cr.resolution_note, cr.handled_at, cr.created_at, cr.updated_at,
+              COALESCE(rep.nickname, '已注销用户') AS reporter_nickname,
+              COALESCE(rep.email, '') AS reporter_email,
+              COALESCE(ta.nickname, '已注销用户') AS target_author_nickname,
+              COALESCE(ta.email, '') AS target_author_email,
+              CASE WHEN cr.target_type = 'post' AND p.id IS NOT NULL THEN 1 ELSE 0 END AS post_exists,
+              CASE WHEN cr.target_type = 'comment' AND (cm.id IS NOT NULL OR rp.id IS NOT NULL) THEN 1 ELSE 0 END AS comment_exists
+       FROM content_reports cr
+       LEFT JOIN users rep ON rep.id = cr.reporter_id
+       LEFT JOIN users ta ON ta.id = cr.target_author_id
+       LEFT JOIN posts p ON cr.target_type = 'post' AND p.id = cr.target_id
+       LEFT JOIN comments cm ON cr.target_type = 'comment' AND cm.id = cr.target_id
+       LEFT JOIN comment_replies rp ON cr.target_type = 'comment' AND rp.id = cr.target_id
+       ${whereSql}
+       ORDER BY cr.created_at DESC
+       LIMIT ? OFFSET ?`,
+    ).bind(...bindings, limit, offset),
+  ]);
+
+  const total = Number(
+    (countRes.results?.[0] as { total: number } | undefined)?.total ?? 0,
+  );
+  const counts = { pending: 0, resolved: 0, dismissed: 0 };
+  for (const row of (statusCountsRes.results ?? []) as Array<{
+    status: string;
+    cnt: number;
+  }>) {
+    if (
+      row.status === 'pending' ||
+      row.status === 'resolved' ||
+      row.status === 'dismissed'
+    ) {
+      counts[row.status] = Number(row.cnt ?? 0);
+    }
+  }
+
+  const reports = ((rowsRes.results ?? []) as AdminReportRow[]).map((r) => ({
+    id: r.id,
+    targetType: r.target_type,
+    targetId: r.target_id,
+    reasonCategory: r.reason_category,
+    reasonLabel:
+      REPORT_REASON_LABELS[r.reason_category] ?? String(r.reason_category),
+    details: r.details,
+    contentSnapshot: r.content_snapshot,
+    snapshot: parseSnapshot(r.content_snapshot),
+    status: r.status,
+    statusLabel: REPORT_STATUS_LABELS[r.status] ?? String(r.status),
+    resolutionNote: r.resolution_note,
+    handledAt: r.handled_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    targetExists:
+      r.target_type === 'post'
+        ? Boolean(r.post_exists)
+        : r.target_type === 'comment'
+          ? Boolean(r.comment_exists)
+          : true,
+    reporter: {
+      id: r.reporter_id,
+      nickname: r.reporter_nickname,
+      email: r.reporter_email,
+    },
+    targetAuthor: {
+      id: r.target_author_id,
+      nickname: r.target_author_nickname,
+      email: r.target_author_email,
+    },
+  }));
+
+  return c.json({
+    reports,
+    total,
+    counts,
+  });
+});
+
+adminRoutes.patch('/reports/:id', async (c) => {
+  const authed = await isValidAdminSession(c);
+  if (!authed) {
+    return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+
+  const reportId = c.req.param('id');
+  const existing = await c.env.DB.prepare(
+    `SELECT id, target_type, target_id, status, resolution_note
+     FROM content_reports
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(reportId)
+    .first<{
+      id: string;
+      target_type: ReportTargetType;
+      target_id: string;
+      status: ReportStatus;
+      resolution_note: string;
+    }>();
+
+  if (!existing) {
+    return c.json({ error: '举报记录不存在' }, 404);
+  }
+
+  const body = await c.req
+    .json<{
+      status?: unknown;
+      resolutionNote?: unknown;
+      deleteTarget?: unknown;
+    }>()
+    .catch(() => null);
+
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const nextStatus =
+    typeof body.status === 'string' ? body.status.trim() : existing.status;
+  if (!isValidReportStatus(nextStatus)) {
+    return c.json({ error: '处置状态参数无效' }, 400);
+  }
+
+  const resolutionNote =
+    typeof body.resolutionNote === 'string'
+      ? body.resolutionNote.trim()
+      : existing.resolution_note;
+  if (resolutionNote.length > 500) {
+    return c.json({ error: '处置备注不能超过 500 个字符' }, 400);
+  }
+
+  const deleteTarget = body.deleteTarget === true;
+  let deletedTarget = false;
+
+  if (deleteTarget) {
+    if (existing.target_type === 'post') {
+      const post = await c.env.DB.prepare(
+        'SELECT id FROM posts WHERE id = ? LIMIT 1',
+      )
+        .bind(existing.target_id)
+        .first<{ id: string }>();
+      if (post) {
+        await deletePostCascade(c.env, existing.target_id);
+        deletedTarget = true;
+      }
+    } else if (existing.target_type === 'comment') {
+      deletedTarget = await deleteCommentOrReplyCascade(
+        c.env,
+        existing.target_id,
+      );
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const handledAt = nextStatus === 'pending' ? null : nowIso;
+
+  await c.env.DB.prepare(
+    `UPDATE content_reports
+     SET status = ?, resolution_note = ?, handled_at = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(nextStatus, resolutionNote, handledAt, nowIso, reportId)
+    .run();
+
+  return c.json({
+    ok: true,
+    deletedTarget,
+    report: {
+      id: reportId,
+      targetType: existing.target_type,
+      targetId: existing.target_id,
+      status: nextStatus,
+      statusLabel: REPORT_STATUS_LABELS[nextStatus],
+      resolutionNote,
+      handledAt,
+      updatedAt: nowIso,
+    },
   });
 });
