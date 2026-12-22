@@ -252,6 +252,63 @@ export function buildInsertCommentMentionsStatements(
   );
 }
 
+const D1_COMMENT_MENTIONS_CHUNK_SIZE = 20;
+
+/**
+ * Build chunked queries for comment & reply mentions scoped strictly to the given top-level comment IDs.
+ * Uses chunk size 20 so bound parameters per statement stay <= 41 (well under D1's 100-param limit).
+ */
+export function buildCommentMentionsStatementsForCommentIds(
+  db: D1Database,
+  postId: string,
+  commentIds: string[],
+): D1PreparedStatement[] {
+  const uniqueIds = Array.from(new Set(commentIds));
+  if (uniqueIds.length === 0) return [];
+
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < uniqueIds.length; i += D1_COMMENT_MENTIONS_CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + D1_COMMENT_MENTIONS_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const commentClause =
+      chunk.length === 1
+        ? `cm.target_id = ?`
+        : `cm.target_id IN (${placeholders})`;
+    const replySubqueryClause =
+      chunk.length === 1
+        ? `r.comment_id = ?`
+        : `r.comment_id IN (${placeholders})`;
+
+    statements.push(
+      db
+        .prepare(
+          `SELECT cm.target_type, cm.target_id, cm.mentioned_user_id, cm.matched_text,
+                  u.nickname,
+                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                  COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+                  COALESCE(oa.badge_label, '') AS official_badge
+           FROM comment_mentions cm
+           JOIN users u ON u.id = cm.mentioned_user_id
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           WHERE cm.post_id = ?
+             AND (
+               (cm.target_type = 'comment' AND ${commentClause})
+               OR (
+                 cm.target_type = 'reply'
+                 AND cm.target_id IN (
+                   SELECT r.id FROM comment_replies r WHERE ${replySubqueryClause}
+                 )
+               )
+             )
+           ORDER BY is_official DESC, cm.created_at ASC`,
+        )
+        .bind(postId, ...chunk, ...chunk),
+    );
+  }
+
+  return statements;
+}
+
 export function buildCommentMentionsStatementForPostId(
   db: D1Database,
   postId: string,

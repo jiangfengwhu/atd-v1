@@ -375,25 +375,24 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     assert.equal(invalidLimit.status, 400);
   });
 
-  it('GET /api/posts/:id succeeds on 150 comments with intact ticket events in 1 anon / 2 auth round-trips', async () => {
-    // Regression test: strictly enforce D1's 100-parameter limit per statement
-    const anonStats = createStats();
-    const anonRes = await app.fetch(
+  it('GET /api/posts/:id defaults to 30 comments with commentPagination, supports commentLimit=150 within D1 param limits, and GET /api/posts/:id/comments paginates via cursor', async () => {
+    // 1) Default GET /api/posts/:id returns first 30 top-level comments + commentPagination
+    const defaultStats = createStats();
+    const defaultRes = await app.fetch(
       new Request(`http://127.0.0.1/api/posts/${postWith150Comments}`),
-      { DB: createInstrumentedD1(rawDb, anonStats, 100) } as never,
+      { DB: createInstrumentedD1(rawDb, defaultStats, 100) } as never,
     );
-    assert.equal(anonRes.status, 200);
-    assert.equal(
-      anonStats.roundTrips,
-      1,
-      `Expected 1 anon round-trip, got ${anonStats.roundTrips}`,
+    assert.equal(defaultRes.status, 200);
+    assert.ok(
+      defaultStats.roundTrips <= 2,
+      `Expected <= 2 anon round-trips, got ${defaultStats.roundTrips}`,
     );
     assert.ok(
-      anonStats.maxParamsPerStatement <= 50,
-      `Expected <= 50 params per statement, got ${anonStats.maxParamsPerStatement}`,
+      defaultStats.maxParamsPerStatement <= 50,
+      `Expected <= 50 params per statement, got ${defaultStats.maxParamsPerStatement}`,
     );
 
-    const body = (await anonRes.json()) as {
+    const defaultBody = (await defaultRes.json()) as {
       post: {
         id: string;
         feedbackTicket: { id: string; status: string } | null;
@@ -410,14 +409,88 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
         } | null;
         replies: unknown[];
       }>;
+      commentPagination: {
+        totalTopLevel: number;
+        hasMore: boolean;
+        nextCursor: string | null;
+      };
     };
 
-    assert.equal(body.post.id, postWith150Comments);
-    assert.equal(body.post.feedbackTicket?.id, ticketFor150);
-    assert.equal(body.post.feedbackTicket?.status, 'in_progress');
-    assert.equal(body.post.mentions.length, 1);
+    assert.equal(defaultBody.post.id, postWith150Comments);
+    assert.equal(defaultBody.post.feedbackTicket?.id, ticketFor150);
+    assert.equal(defaultBody.post.feedbackTicket?.status, 'in_progress');
+    assert.equal(defaultBody.post.mentions.length, 1);
+    assert.equal(defaultBody.comments.length, 30);
+    assert.equal(defaultBody.comments[0].replies.length, 1);
+    assert.equal(defaultBody.commentPagination.totalTopLevel, 150);
+    assert.equal(defaultBody.commentPagination.hasMore, true);
+    assert.ok(defaultBody.commentPagination.nextCursor);
+
+    // 2) Cursor traversal via GET /api/posts/:id/comments loads all remaining 120 comments without duplicates or gaps
+    const collectedIds = defaultBody.comments.map((cm) => cm.id);
+    let cursor: string | null = defaultBody.commentPagination.nextCursor;
+    let pages = 0;
+    while (cursor) {
+      pages += 1;
+      assert.ok(pages <= 10, 'Cursor pagination should terminate');
+      const pageStats = createStats();
+      const pageRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/posts/${postWith150Comments}/comments?limit=40&cursor=${encodeURIComponent(cursor)}`,
+        ),
+        { DB: createInstrumentedD1(rawDb, pageStats, 100) } as never,
+      );
+      assert.equal(pageRes.status, 200);
+      assert.ok(
+        pageStats.roundTrips <= 2,
+        `Expected <= 2 round-trips per comment page, got ${pageStats.roundTrips}`,
+      );
+      assert.ok(
+        pageStats.maxParamsPerStatement <= 50,
+        `Expected <= 50 params per statement, got ${pageStats.maxParamsPerStatement}`,
+      );
+      const pageBody = (await pageRes.json()) as {
+        comments: Array<{
+          id: string;
+          ticketEvent: { ticketId: string } | null;
+        }>;
+        commentPagination: {
+          totalTopLevel: number;
+          hasMore: boolean;
+          nextCursor: string | null;
+        };
+      };
+      assert.equal(pageBody.commentPagination.totalTopLevel, 150);
+      for (const cm of pageBody.comments) {
+        assert.ok(cm.ticketEvent, `Expected ticketEvent on comment ${cm.id}`);
+        assert.equal(cm.ticketEvent.ticketId, ticketFor150);
+        collectedIds.push(cm.id);
+      }
+      cursor = pageBody.commentPagination.hasMore
+        ? pageBody.commentPagination.nextCursor
+        : null;
+    }
+
+    assert.equal(collectedIds.length, 150);
+    assert.deepEqual(collectedIds, commentIds150);
+
+    // 3) Regression test: commentLimit=150 strictly stays within D1's 100-parameter limit
+    const fullStats = createStats();
+    const fullRes = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/posts/${postWith150Comments}?commentLimit=150`,
+      ),
+      { DB: createInstrumentedD1(rawDb, fullStats, 100) } as never,
+    );
+    assert.equal(fullRes.status, 200);
+    assert.ok(
+      fullStats.maxParamsPerStatement <= 50,
+      `Expected <= 50 params per statement, got ${fullStats.maxParamsPerStatement}`,
+    );
+    const body = (await fullRes.json()) as typeof defaultBody;
     assert.equal(body.comments.length, 150);
-    assert.equal(body.comments[0].replies.length, 1);
+    assert.equal(body.commentPagination.hasMore, false);
+    assert.equal(body.commentPagination.nextCursor, null);
 
     for (const cm of body.comments) {
       assert.ok(cm.ticketEvent, `Expected ticketEvent on comment ${cm.id}`);
@@ -428,7 +501,7 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
       assert.equal(cm.ticketEvent.toStatusLabel, '已确认');
     }
 
-    // Signed-in check: <= 2 round-trips and likedByMe/bookmarkedByMe accurate
+    // Signed-in check: <= 3 round-trips and likedByMe/bookmarkedByMe accurate
     const authStats = createStats();
     const authRes = await app.fetch(
       new Request(`http://127.0.0.1/api/posts/${postWith150Comments}`, {
@@ -437,10 +510,9 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
       { DB: createInstrumentedD1(rawDb, authStats, 100) } as never,
     );
     assert.equal(authRes.status, 200);
-    assert.equal(
-      authStats.roundTrips,
-      2,
-      `Expected 2 auth round-trips, got ${authStats.roundTrips}`,
+    assert.ok(
+      authStats.roundTrips <= 3,
+      `Expected <= 3 auth round-trips, got ${authStats.roundTrips}`,
     );
     const authBody = (await authRes.json()) as {
       post: { likedByMe: boolean; bookmarkedByMe: boolean };
@@ -448,7 +520,7 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     assert.equal(authBody.post.likedByMe, true);
     assert.equal(authBody.post.bookmarkedByMe, true);
 
-    // Comment pagination bounds
+    // Comment pagination bounds (legacy offset compatibility)
     const pagedRes = await app.fetch(
       new Request(
         `http://127.0.0.1/api/posts/${postWith150Comments}?commentLimit=20&commentOffset=10`,
@@ -458,9 +530,12 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     assert.equal(pagedRes.status, 200);
     const pagedBody = (await pagedRes.json()) as {
       comments: Array<{ id: string }>;
+      commentPagination: { hasMore: boolean; nextCursor: string | null };
     };
     assert.equal(pagedBody.comments.length, 20);
     assert.equal(pagedBody.comments[0].id, commentIds150[10]);
+    assert.equal(pagedBody.commentPagination.hasMore, true);
+    assert.ok(pagedBody.commentPagination.nextCursor);
 
     // Invalid comment pagination -> 400
     const badLimit = await app.fetch(
@@ -471,12 +546,34 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     );
     assert.equal(badLimit.status, 400);
 
+    const badCursor = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/posts/${postWith150Comments}/comments?cursor=not-a-valid-cursor`,
+      ),
+      { DB: rawDb } as never,
+    );
+    assert.equal(badCursor.status, 400);
+
+    const badCommentsLimit = await app.fetch(
+      new Request(
+        `http://127.0.0.1/api/posts/${postWith150Comments}/comments?limit=101`,
+      ),
+      { DB: rawDb } as never,
+    );
+    assert.equal(badCommentsLimit.status, 400);
+
     // Missing post -> 404
     const missingRes = await app.fetch(
       new Request('http://127.0.0.1/api/posts/nonexistent_post_id'),
       { DB: rawDb } as never,
     );
     assert.equal(missingRes.status, 404);
+
+    const missingCommentsRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts/nonexistent_post_id/comments'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(missingCommentsRes.status, 404);
   });
 
   it('Chunked IN-clause helpers bind at most 50 parameters per statement for 120-150 IDs', async () => {

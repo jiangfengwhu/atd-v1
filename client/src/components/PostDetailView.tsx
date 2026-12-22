@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  AtSign,
   Bookmark,
   ChevronRight,
   CornerDownRight,
@@ -12,12 +13,15 @@ import {
   Send,
   Sparkles,
   Trash2,
+  ZoomIn,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { HashtagText } from '@/components/HashtagText';
+import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
 import { LinkPreview } from '@/components/LinkPreview';
+import { MentionTextarea } from '@/components/MentionTextarea';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import {
@@ -25,7 +29,6 @@ import {
   TicketStatusBadge,
 } from '@/components/TicketStatusBadge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import {
   type PostSyncState,
   type ShareSyncState,
@@ -35,6 +38,7 @@ import {
   ApiError,
   api,
   type CommentItem,
+  type CommentPagination,
   type FeedbackTicketStatus,
   type PostItem,
   type ShareChannel,
@@ -50,6 +54,31 @@ import {
 } from '@/lib/routes';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime } from '@/lib/utils';
+
+const COMMENT_PAGE_SIZE = 30;
+
+const INITIAL_COMMENT_PAGINATION: CommentPagination = {
+  totalTopLevel: 0,
+  hasMore: false,
+  nextCursor: null,
+};
+
+function mergeCommentsChronologically(
+  existing: CommentItem[],
+  incoming: CommentItem[],
+): CommentItem[] {
+  const byId = new Map<string, CommentItem>();
+  for (const item of existing) {
+    byId.set(item.id, item);
+  }
+  for (const item of incoming) {
+    byId.set(item.id, { ...item, replies: item.replies ?? [] });
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) =>
+      a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
+}
 
 export function getPostSummaryTitle(post: PostItem): string {
   const firstNonEmptyLine = post.content
@@ -117,6 +146,12 @@ export function PostDetailView({
 }: PostDetailViewProps) {
   const [post, setPost] = React.useState<PostItem | null>(null);
   const [comments, setComments] = React.useState<CommentItem[]>([]);
+  const [commentPagination, setCommentPagination] =
+    React.useState<CommentPagination>(INITIAL_COMMENT_PAGINATION);
+  const [loadingMoreComments, setLoadingMoreComments] = React.useState(false);
+  const [loadMoreCommentsError, setLoadMoreCommentsError] = React.useState<
+    string | null
+  >(null);
   const [loading, setLoading] = React.useState(true);
   const [commentText, setCommentText] = React.useState('');
   const [submittingComment, setSubmittingComment] = React.useState(false);
@@ -127,6 +162,7 @@ export function PostDetailView({
   } | null>(null);
   const [replyText, setReplyText] = React.useState('');
   const [submittingReply, setSubmittingReply] = React.useState(false);
+  const [lightboxOpen, setLightboxOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
@@ -143,6 +179,10 @@ export function PostDetailView({
     [],
   );
 
+  const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const imageTriggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const activePostIdRef = React.useRef(postId);
+  activePostIdRef.current = postId;
   const onPostUpdatedRef = React.useRef(onPostUpdated);
   onPostUpdatedRef.current = onPostUpdated;
   const onPostLoadedRef = React.useRef(onPostLoaded);
@@ -157,6 +197,10 @@ export function PostDetailView({
     setLoading(true);
     setError(null);
     setActionError(null);
+    setLoadMoreCommentsError(null);
+    setLoadingMoreComments(false);
+    setCommentPagination(INITIAL_COMMENT_PAGINATION);
+    setLightboxOpen(false);
     setConfirmDeleteOpen(false);
     setDeleteError(null);
     setReplyTarget(null);
@@ -174,11 +218,18 @@ export function PostDetailView({
       });
 
     api
-      .getPost(postId)
+      .getPost(postId, { commentLimit: COMMENT_PAGE_SIZE })
       .then((res) => {
         if (cancelled) return;
         setPost(res.post);
         setComments(res.comments);
+        setCommentPagination(
+          res.commentPagination ?? {
+            totalTopLevel: res.comments.length,
+            hasMore: false,
+            nextCursor: null,
+          },
+        );
         onPostLoadedRef.current?.(res.post, null);
 
         if (viewedPostIdRef.current !== postId) {
@@ -202,6 +253,7 @@ export function PostDetailView({
         if (cancelled) return;
         setPost(null);
         setComments([]);
+        setCommentPagination(INITIAL_COMMENT_PAGINATION);
         const message =
           err instanceof ApiError ? err.message : '动态不存在或无法加载';
         setError(message);
@@ -412,9 +464,8 @@ export function PostDetailView({
     handleClientNavigation(e, () => onOpenPost(targetPostId));
   };
 
-  const handleAddComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!post) return;
+  const submitComment = async () => {
+    if (!post || submittingComment) return;
     const canAdminUpdate = Boolean(
       isAdmin && post.feedbackTicket && selectedTicketStatus,
     );
@@ -435,10 +486,15 @@ export function PostDetailView({
           ? { ticketStatus: selectedTicketStatus }
           : undefined,
       );
-      setComments((prev) => [
+      setComments((prev) =>
+        mergeCommentsChronologically(prev, [
+          { ...res.comment, replies: res.comment.replies ?? [] },
+        ]),
+      );
+      setCommentPagination((prev) => ({
         ...prev,
-        { ...res.comment, replies: res.comment.replies ?? [] },
-      ]);
+        totalTopLevel: prev.totalTopLevel + 1,
+      }));
       const updated = {
         ...post,
         commentsCount: post.commentsCount + 1,
@@ -455,6 +511,65 @@ export function PostDetailView({
     }
   };
 
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitComment();
+  };
+
+  const handleInsertAtSymbol = () => {
+    const el = commentTextareaRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? commentText.length;
+    const end = el.selectionEnd ?? commentText.length;
+    const needsLeadingSpace = start > 0 && !/\s/.test(commentText[start - 1]);
+    const insertText = needsLeadingSpace ? ' @' : '@';
+    const nextValue =
+      `${commentText.slice(0, start)}${insertText}${commentText.slice(end)}`.slice(
+        0,
+        1000,
+      );
+    const nextCaret = Math.min(start + insertText.length, 1000);
+    setCommentText(nextValue);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextCaret, nextCaret);
+      el.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+  };
+
+  const handleLoadMoreComments = async () => {
+    if (
+      !post ||
+      loadingMoreComments ||
+      !commentPagination.hasMore ||
+      !commentPagination.nextCursor
+    ) {
+      return;
+    }
+
+    const requestPostId = post.id;
+    setLoadingMoreComments(true);
+    setLoadMoreCommentsError(null);
+    try {
+      const res = await api.getPostComments(requestPostId, {
+        cursor: commentPagination.nextCursor,
+        limit: COMMENT_PAGE_SIZE,
+      });
+      if (activePostIdRef.current !== requestPostId) return;
+      setComments((prev) => mergeCommentsChronologically(prev, res.comments));
+      setCommentPagination(res.commentPagination);
+    } catch (err) {
+      if (activePostIdRef.current !== requestPostId) return;
+      setLoadMoreCommentsError(
+        err instanceof ApiError ? err.message : '加载更多评论失败，请重试',
+      );
+    } finally {
+      if (activePostIdRef.current === requestPostId) {
+        setLoadingMoreComments(false);
+      }
+    }
+  };
+
   const handleOpenReply = (
     commentId: string,
     replyToNickname: string,
@@ -468,9 +583,8 @@ export function PostDetailView({
     setReplyText('');
   };
 
-  const handleSubmitReply = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!post || !replyTarget) return;
+  const submitReply = async () => {
+    if (!post || !replyTarget || submittingReply) return;
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -504,6 +618,11 @@ export function PostDetailView({
     } finally {
       setSubmittingReply(false);
     }
+  };
+
+  const handleSubmitReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitReply();
   };
 
   const handleDelete = async () => {
@@ -674,12 +793,10 @@ export function PostDetailView({
                 </div>
               )}
 
-              <h1 className="text-lg sm:text-xl font-extrabold leading-snug tracking-tight text-ink-primary break-words">
-                {headingTitle}
-              </h1>
+              <h1 className="sr-only">{headingTitle}</h1>
 
               {post.content.trim().length > 0 && (
-                <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-ink-primary break-words">
+                <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
                   <HashtagText
                     content={post.content}
                     mentions={post.mentions}
@@ -692,13 +809,24 @@ export function PostDetailView({
               )}
 
               {post.imageUrl ? (
-                <div className="overflow-hidden rounded-2xl border border-line-subtle bg-black/95">
+                <button
+                  ref={imageTriggerRef}
+                  type="button"
+                  data-testid="post-image-lightbox-trigger"
+                  aria-label="放大查看配图"
+                  onClick={() => setLightboxOpen(true)}
+                  className="group relative block w-full cursor-zoom-in overflow-hidden rounded-2xl border border-line-subtle bg-black/95 text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
+                >
                   <img
                     src={post.imageUrl}
                     alt={headingTitle || '动态配图'}
-                    className="mx-auto max-h-[560px] w-full object-contain"
+                    className="mx-auto max-h-[560px] w-full object-contain transition-transform duration-200 group-hover:scale-[1.01]"
                   />
-                </div>
+                  <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover:bg-black/90">
+                    <ZoomIn className="h-3.5 w-3.5" />
+                    <span>点击放大查看</span>
+                  </span>
+                </button>
               ) : primaryPreviewUrl ? (
                 <LinkPreview url={primaryPreviewUrl} />
               ) : null}
@@ -827,31 +955,64 @@ export function PostDetailView({
               </div>
             )}
 
-            <form onSubmit={handleAddComment} className="flex gap-2">
-              <Input
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                placeholder={
-                  currentUser ||
-                  (isAdmin && post.feedbackTicket && selectedTicketStatus)
-                    ? '写下你的评论或补充建议...'
-                    : '登录后即可发表评论'
-                }
-                maxLength={1000}
-                className="h-10 rounded-full"
-              />
-              <Button
-                type="submit"
-                disabled={submittingComment || !commentText.trim()}
-                className="h-10 shrink-0 rounded-full px-4"
-              >
-                {submittingComment ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-                发送
-              </Button>
+            <form onSubmit={handleAddComment}>
+              <div className="rounded-2xl border border-line-strong bg-surface-subtle p-3 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
+                <MentionTextarea
+                  textareaRef={commentTextareaRef}
+                  testId="comment-mention-textarea"
+                  ariaLabel="发表评论"
+                  value={commentText}
+                  onChange={setCommentText}
+                  onSubmitShortcut={() => {
+                    void submitComment();
+                  }}
+                  placeholder={
+                    currentUser ||
+                    (isAdmin && post.feedbackTicket && selectedTicketStatus)
+                      ? '写下你的评论或补充建议，支持换行与 @提及...'
+                      : '登录后即可发表评论'
+                  }
+                  maxLength={1000}
+                  rows={2}
+                  minHeight={56}
+                  maxHeight={200}
+                  disabled={submittingComment}
+                  popoverClassName="mt-14"
+                />
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <button
+                      type="button"
+                      onClick={handleInsertAtSymbol}
+                      aria-label="插入 @提及"
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
+                    >
+                      <AtSign className="h-3.5 w-3.5" />
+                      <span>提及</span>
+                    </button>
+                    <span className="hidden sm:inline text-[11px] text-ink-muted">
+                      Cmd+Enter 发送
+                    </span>
+                    {commentText.length > 0 && (
+                      <span className="text-[11px] tabular-nums text-ink-muted">
+                        {commentText.length}/1000
+                      </span>
+                    )}
+                  </div>
+                  <Button
+                    type="submit"
+                    disabled={submittingComment || !commentText.trim()}
+                    className="h-8 shrink-0 rounded-full px-4 text-xs"
+                  >
+                    {submittingComment ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    发送
+                  </Button>
+                </div>
+              </div>
             </form>
 
             {comments.length === 0 ? (
@@ -1030,44 +1191,110 @@ export function PostDetailView({
                       {isReplyingHere && (
                         <form
                           onSubmit={handleSubmitReply}
-                          className="ml-6 sm:ml-8 flex items-center gap-2 pt-1"
+                          className="ml-6 sm:ml-8 flex items-start gap-2 pt-1.5"
                         >
-                          <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                          <Input
-                            value={replyText}
-                            onChange={(e) => setReplyText(e.target.value)}
-                            placeholder={`回复 @${replyTarget.replyToNickname}...`}
-                            maxLength={1000}
-                            className="h-8 text-xs"
-                            autoFocus
-                          />
-                          <Button
-                            type="submit"
-                            size="sm"
-                            disabled={submittingReply || !replyText.trim()}
-                            className="h-8 rounded-xl px-3 text-xs"
-                          >
-                            {submittingReply ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              '发送'
-                            )}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => setReplyTarget(null)}
-                            className="h-8 px-2 text-xs"
-                          >
-                            取消
-                          </Button>
+                          <CornerDownRight className="mt-2.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                          <div className="min-w-0 flex-1 rounded-xl border border-line-strong bg-surface p-2.5 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+                            <MentionTextarea
+                              testId="reply-mention-textarea"
+                              ariaLabel={`回复 @${replyTarget.replyToNickname}`}
+                              value={replyText}
+                              onChange={setReplyText}
+                              onSubmitShortcut={() => {
+                                void submitReply();
+                              }}
+                              placeholder={`回复 @${replyTarget.replyToNickname}...`}
+                              maxLength={1000}
+                              rows={2}
+                              minHeight={44}
+                              maxHeight={160}
+                              disabled={submittingReply}
+                              autoFocus
+                              textareaClassName="text-xs leading-relaxed"
+                              popoverClassName="mt-12"
+                            />
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
+                              <span className="text-[11px] text-ink-muted">
+                                支持 @提及 · Cmd+Enter 发送
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="ghost"
+                                  onClick={() => setReplyTarget(null)}
+                                  className="h-7 rounded-full px-2.5 text-xs"
+                                >
+                                  取消
+                                </Button>
+                                <Button
+                                  type="submit"
+                                  size="sm"
+                                  disabled={
+                                    submittingReply || !replyText.trim()
+                                  }
+                                  className="h-7 rounded-full px-3 text-xs"
+                                >
+                                  {submittingReply ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    '发送'
+                                  )}
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
                         </form>
                       )}
                     </li>
                   );
                 })}
               </ul>
+            )}
+
+            {(commentPagination.hasMore ||
+              loadMoreCommentsError ||
+              comments.length > 0) && (
+              <div
+                data-testid="comments-pagination-footer"
+                className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3.5"
+              >
+                <span className="text-xs text-ink-muted tabular-nums">
+                  已加载 {comments.length} /{' '}
+                  {Math.max(commentPagination.totalTopLevel, comments.length)}{' '}
+                  条评论
+                </span>
+
+                <div className="flex items-center gap-2">
+                  {loadMoreCommentsError && (
+                    <span className="text-xs text-danger-fg">
+                      {loadMoreCommentsError}
+                    </span>
+                  )}
+                  {commentPagination.hasMore && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="load-more-comments-button"
+                      disabled={loadingMoreComments}
+                      onClick={() => {
+                        void handleLoadMoreComments();
+                      }}
+                      className="h-8 rounded-full px-4 text-xs font-medium"
+                    >
+                      {loadingMoreComments ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>加载中...</span>
+                        </>
+                      ) : (
+                        <span>加载更多评论</span>
+                      )}
+                    </Button>
+                  )}
+                </div>
+              </div>
             )}
           </section>
 
@@ -1161,6 +1388,16 @@ export function PostDetailView({
             返回社区首页
           </a>
         </div>
+      )}
+
+      {post?.imageUrl && (
+        <ImageLightboxDialog
+          open={lightboxOpen}
+          onOpenChange={setLightboxOpen}
+          src={post.imageUrl}
+          alt={headingTitle || '动态配图'}
+          returnFocusRef={imageTriggerRef}
+        />
       )}
 
       <ConfirmDialog

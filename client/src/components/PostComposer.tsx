@@ -14,6 +14,7 @@ import { OfficialBadge } from '@/components/OfficialBadge';
 import { UserHoverCard } from '@/components/UserHoverCard';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
+import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import {
   ApiError,
   api,
@@ -29,8 +30,6 @@ import {
 } from '@/lib/image-crop';
 import {
   extractMentionTokens,
-  extractMentionTriggerBeforeCaret,
-  type MentionTrigger,
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
@@ -142,13 +141,6 @@ export function PostComposer({
   const [isDragging, setIsDragging] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [mentionTrigger, setMentionTrigger] =
-    React.useState<MentionTrigger | null>(null);
-  const [mentionCandidates, setMentionCandidates] = React.useState<
-    MentionCandidateItem[]
-  >([]);
-  const [mentionLoading, setMentionLoading] = React.useState(false);
-  const [activeMentionIndex, setActiveMentionIndex] = React.useState(0);
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
     Map<string, MentionCandidateItem>
   >(() => createInitialMentionLookup());
@@ -158,12 +150,12 @@ export function PostComposer({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const dragDepthRef = React.useRef(0);
   const isHandlingPasteRef = React.useRef(false);
-  const mentionSeqRef = React.useRef(0);
   const compressionSeqRef = React.useRef(0);
   const checkedMentionTokensRef = React.useRef<Set<string>>(
     new Set(OFFICIAL_MENTION_ALIASES),
   );
   const pendingCaretRef = React.useRef<number | null>(null);
+  const submitPostRef = React.useRef<() => void>(() => {});
 
   React.useLayoutEffect(() => {
     void content;
@@ -175,45 +167,53 @@ export function PostComposer({
     }
   }, [content]);
 
+  const handleMentionInserted = React.useCallback(
+    (candidate: MentionCandidateItem) => {
+      setResolvedMentionLookup((prev) => {
+        const next = new Map(prev);
+        next.set(candidate.nickname.toLowerCase(), candidate);
+        if (candidate.handle) {
+          next.set(candidate.handle.toLowerCase(), candidate);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleSubmitShortcut = React.useCallback(() => {
+    if (!submitting && !compressingImage) {
+      submitPostRef.current();
+    }
+  }, [submitting, compressingImage]);
+
+  const {
+    mentionTrigger,
+    mentionCandidates,
+    mentionLoading,
+    activeMentionIndex,
+    setActiveMentionIndex,
+    syncMentionTrigger,
+    resetMentionState,
+    insertMention,
+    handleKeyDown: handleMentionKeyDown,
+    handleKeyUp: handleMentionKeyUp,
+    handleClick: handleMentionClick,
+    handleBlur: handleMentionBlur,
+  } = useMentionAutocomplete({
+    value: content,
+    onChange: setContent,
+    textareaRef,
+    maxLength: 5000,
+    onMentionInserted: handleMentionInserted,
+    onSubmitShortcut: handleSubmitShortcut,
+  });
+
   React.useEffect(() => {
     return () => {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
     };
   }, [previewUrl]);
-
-  const mentionTriggerQuery = mentionTrigger?.query ?? null;
-  React.useEffect(() => {
-    if (mentionTriggerQuery === null) {
-      setMentionCandidates([]);
-      setMentionLoading(false);
-      setActiveMentionIndex(0);
-      return;
-    }
-
-    const seq = ++mentionSeqRef.current;
-    setMentionLoading(true);
-    const delay = mentionTriggerQuery === '' ? 0 : 80;
-    const timer = window.setTimeout(() => {
-      api
-        .searchMentionCandidates(mentionTriggerQuery, 8)
-        .then((res) => {
-          if (seq !== mentionSeqRef.current) return;
-          setMentionCandidates(res.users);
-          setActiveMentionIndex(0);
-        })
-        .catch(() => {
-          if (seq !== mentionSeqRef.current) return;
-          setMentionCandidates([]);
-        })
-        .finally(() => {
-          if (seq === mentionSeqRef.current) {
-            setMentionLoading(false);
-          }
-        });
-    }, delay);
-
-    return () => window.clearTimeout(timer);
-  }, [mentionTriggerQuery]);
 
   const syncBackdropScroll = React.useCallback(() => {
     if (backdropRef.current && textareaRef.current) {
@@ -306,42 +306,6 @@ export function PostComposer({
     [resolvedMentionsInEditor],
   );
 
-  const syncMentionTrigger = React.useCallback(
-    (nextValue: string, caretPos: number | null) => {
-      const pos = caretPos ?? nextValue.length;
-      setMentionTrigger(extractMentionTriggerBeforeCaret(nextValue, pos));
-    },
-    [],
-  );
-
-  const insertMention = React.useCallback(
-    (candidate: MentionCandidateItem) => {
-      if (!mentionTrigger) return;
-      const before = content.slice(0, mentionTrigger.start);
-      const after = content.slice(mentionTrigger.end);
-      const mentionText = `@${candidate.nickname}`;
-      const needsTrailingSpace = after === '' || !/^\s/.test(after);
-      const inserted = `${mentionText}${needsTrailingSpace ? ' ' : ''}`;
-      const nextContent = `${before}${inserted}${after}`.slice(0, 5000);
-      const nextCaret = Math.min(before.length + inserted.length, 5000);
-
-      setResolvedMentionLookup((prev) => {
-        const next = new Map(prev);
-        next.set(candidate.nickname.toLowerCase(), candidate);
-        if (candidate.handle)
-          next.set(candidate.handle.toLowerCase(), candidate);
-        return next;
-      });
-
-      pendingCaretRef.current = nextCaret;
-      setContent(nextContent);
-      setMentionTrigger(null);
-      setMentionCandidates([]);
-      setActiveMentionIndex(0);
-    },
-    [content, mentionTrigger],
-  );
-
   const extractedTags = React.useMemo(
     () => extractHashtagsFromContent(content),
     [content],
@@ -383,9 +347,7 @@ export function PostComposer({
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
-    setMentionTrigger(null);
-    setMentionCandidates([]);
-    setActiveMentionIndex(0);
+    resetMentionState();
   };
 
   const acceptImageFile = async (file: File) => {
@@ -656,6 +618,10 @@ export function PostComposer({
     await submitPost();
   };
 
+  submitPostRef.current = () => {
+    void submitPost();
+  };
+
   const activePreview = previewUrl || autoImageUrl;
 
   return (
@@ -755,78 +721,10 @@ export function PostComposer({
                   syncMentionTrigger(nextVal, e.target.selectionStart);
                   syncBackdropScroll();
                 }}
-                onClick={(e) => {
-                  syncMentionTrigger(
-                    e.currentTarget.value,
-                    e.currentTarget.selectionStart,
-                  );
-                }}
-                onKeyUp={(e) => {
-                  if (
-                    e.key === 'ArrowLeft' ||
-                    e.key === 'ArrowRight' ||
-                    e.key === 'Home' ||
-                    e.key === 'End'
-                  ) {
-                    syncMentionTrigger(
-                      e.currentTarget.value,
-                      e.currentTarget.selectionStart,
-                    );
-                  }
-                }}
-                onBlur={() => {
-                  setMentionTrigger(null);
-                }}
-                onKeyDown={(e) => {
-                  if (mentionTrigger !== null) {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setMentionTrigger(null);
-                      return;
-                    }
-                    if (mentionCandidates.length > 0) {
-                      if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        setActiveMentionIndex(
-                          (i) => (i + 1) % mentionCandidates.length,
-                        );
-                        return;
-                      }
-                      if (e.key === 'ArrowUp') {
-                        e.preventDefault();
-                        setActiveMentionIndex(
-                          (i) =>
-                            (i - 1 + mentionCandidates.length) %
-                            mentionCandidates.length,
-                        );
-                        return;
-                      }
-                      if (
-                        (e.key === 'Enter' &&
-                          !e.metaKey &&
-                          !e.ctrlKey &&
-                          !e.shiftKey) ||
-                        e.key === 'Tab'
-                      ) {
-                        e.preventDefault();
-                        const target =
-                          mentionCandidates[activeMentionIndex] ??
-                          mentionCandidates[0];
-                        if (target) insertMention(target);
-                        return;
-                      }
-                    }
-                  }
-                  if (
-                    (e.metaKey || e.ctrlKey) &&
-                    e.key === 'Enter' &&
-                    !submitting &&
-                    !compressingImage
-                  ) {
-                    e.preventDefault();
-                    submitPost();
-                  }
-                }}
+                onClick={handleMentionClick}
+                onKeyUp={handleMentionKeyUp}
+                onBlur={handleMentionBlur}
+                onKeyDown={handleMentionKeyDown}
                 maxLength={5000}
                 autoFocus={autoFocus}
                 placeholder={placeholder}
