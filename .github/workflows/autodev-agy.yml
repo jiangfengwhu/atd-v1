@@ -78,18 +78,29 @@ jobs:
     steps:
       - name: Resolve Target Branch & Model Settings
         id: target
+        env:
+          INPUT_PR_BRANCH: ${{ inputs.pr_branch || github.head_ref }}
+          INPUT_AGY_MODEL: ${{ inputs.agy_model || 'gemini-4-hydrogen-high' }}
+          INPUT_AGY_MODE: ${{ inputs.agy_mode || 'auto' }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || '' }}
+          INPUT_E2E_PATH: ${{ inputs.e2e_test_path || '' }}
         shell: bash
         run: |
-          BRANCH="${{ inputs.pr_branch || github.head_ref }}"
-          MODEL="${{ inputs.agy_model || 'gemini-4-hydrogen-high' }}"
-          MODE="${{ inputs.agy_mode || 'auto' }}"
-          PR_NUM="${{ inputs.pr_number || github.event.pull_request.number || '' }}"
-          E2E_PATH="${{ inputs.e2e_test_path || '' }}"
-          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "model=${MODEL}" >> "$GITHUB_OUTPUT"
-          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
-          echo "pr_number=${PR_NUM}" >> "$GITHUB_OUTPUT"
-          echo "e2e_test_path=${E2E_PATH}" >> "$GITHUB_OUTPUT"
+          write_output() {
+            local key="$1"
+            local val="$2"
+            local delim="AUTODEV_OUT_$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            {
+              printf '%s<<%s\n' "$key" "$delim"
+              printf '%s\n' "$val"
+              printf '%s\n' "$delim"
+            } >> "$GITHUB_OUTPUT"
+          }
+          write_output "branch" "${INPUT_PR_BRANCH}"
+          write_output "model" "${INPUT_AGY_MODEL}"
+          write_output "mode" "${INPUT_AGY_MODE}"
+          write_output "pr_number" "${INPUT_PR_NUMBER}"
+          write_output "e2e_test_path" "${INPUT_E2E_PATH}"
 
       - name: Checkout PR Branch
         uses: actions/checkout@v7
@@ -101,6 +112,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ github.repository }}
         run: |
           export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
           echo "Workspace CWD: $(pwd)"
@@ -118,7 +130,7 @@ jobs:
           git config user.name "AutoDev AGY Runner"
           git config user.email "autodev-runner@users.noreply.github.com"
           if [ -n "${GH_TOKEN}" ]; then
-            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git"
           fi
 
           if [ -f "package.json" ] && [ ! -d "node_modules" ]; then
@@ -1144,24 +1156,43 @@ jobs:
         if: always() && steps.target.outputs.pr_number != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERIFIED_COMPLETE: ${{ steps.agy.outputs.verified_complete }}
+          RESOLVED_MODEL: ${{ steps.agy.outputs.resolved_model || steps.target.outputs.model }}
+          TARGET_MODE: ${{ steps.target.outputs.mode }}
+          COMMIT_SHA: ${{ steps.agy.outputs.commit_sha }}
+          REPAIR_ROUNDS: ${{ steps.agy.outputs.repair_rounds || 0 }}
+          PASSED_COUNT: ${{ steps.agy.outputs.passed_count }}
+          FAILED_COUNT: ${{ steps.agy.outputs.failed_count }}
+          AGY_EXIT: ${{ steps.agy.outputs.agy_exit }}
+          TARGET_PR_NUM: ${{ steps.target.outputs.pr_number }}
         shell: bash
         run: |
-          if [ "${{ steps.agy.outputs.verified_complete }}" = "true" ]; then
-            cat > /tmp/autodev-pr-summary.md <<'COMMENT_EOF'
-          ### AutoDev VPS AGY 编码完成 · 自动化 E2E 验收通过
-          - Model: `${{ steps.agy.outputs.resolved_model || steps.target.outputs.model }}` · Mode: `${{ steps.target.outputs.mode }}`
-          - Commit: `${{ steps.agy.outputs.commit_sha }}` · 自动修复返工轮次：${{ steps.agy.outputs.repair_rounds || 0 }}
-          - E2E 验收校验：${{ steps.agy.outputs.passed_count }} 项通过 / ${{ steps.agy.outputs.failed_count }} 项失败
-          - 请前往 AutoDev Studio「验收签批部」进行人工验收与一键发布。
+          node <<'COMMENT_EOF'
+          const fs = require('fs');
+          const verifiedComplete = process.env.VERIFIED_COMPLETE === 'true';
+          const resolvedModel = process.env.RESOLVED_MODEL || '';
+          const targetMode = process.env.TARGET_MODE || '';
+          const commitSha = process.env.COMMIT_SHA || '';
+          const repairRounds = process.env.REPAIR_ROUNDS || '0';
+          const passedCount = process.env.PASSED_COUNT || '';
+          const failedCount = process.env.FAILED_COUNT || '';
+          const agyExit = process.env.AGY_EXIT || '';
+          const lines = verifiedComplete
+            ? [
+                '### AutoDev VPS AGY 编码完成 · 自动化 E2E 验收通过',
+                '- Model: `' + resolvedModel + '` · Mode: `' + targetMode + '`',
+                '- Commit: `' + commitSha + '` · 自动修复返工轮次：' + repairRounds,
+                '- E2E 验收校验：' + passedCount + ' 项通过 / ' + failedCount + ' 项失败',
+                '- 请前往 AutoDev Studio「验收签批部」进行人工验收与一键发布。',
+              ]
+            : [
+                '### AutoDev VPS AGY 执行结束 · E2E 校验仍有待修复项',
+                '- Model: `' + resolvedModel + '` · Mode: `' + targetMode + '`',
+                '- Commit: `' + commitSha + '` · AGY Exit: `' + agyExit + '` · 已自动返工修复：' + repairRounds + ' 轮',
+                '- E2E 验收校验：' + passedCount + ' 项通过 / ' + failedCount + ' 项失败',
+                '- 完整结构化测试报告已同步至 AutoDev Studio「质检进化圣殿 (RSI)」。',
+              ];
+          fs.writeFileSync('/tmp/autodev-pr-summary.md', lines.join('\n') + '\n', 'utf8');
           COMMENT_EOF
-          else
-            cat > /tmp/autodev-pr-summary.md <<'COMMENT_EOF'
-          ### AutoDev VPS AGY 执行结束 · E2E 校验仍有待修复项
-          - Model: `${{ steps.agy.outputs.resolved_model || steps.target.outputs.model }}` · Mode: `${{ steps.target.outputs.mode }}`
-          - Commit: `${{ steps.agy.outputs.commit_sha }}` · AGY Exit: `${{ steps.agy.outputs.agy_exit }}` · 已自动返工修复：${{ steps.agy.outputs.repair_rounds || 0 }} 轮
-          - E2E 验收校验：${{ steps.agy.outputs.passed_count }} 项通过 / ${{ steps.agy.outputs.failed_count }} 项失败
-          - 完整结构化测试报告已同步至 AutoDev Studio「质检进化圣殿 (RSI)」。
-          COMMENT_EOF
-          fi
-          gh pr comment "${{ steps.target.outputs.pr_number }}" --body-file /tmp/autodev-pr-summary.md || true
+          gh pr comment "${TARGET_PR_NUM}" --body-file /tmp/autodev-pr-summary.md || true
           rm -f /tmp/autodev-pr-summary.md

@@ -44,15 +44,17 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TARGET_BRANCH: ${{ inputs.target_branch || github.ref_name }}
+          TARGET_REPO: ${{ github.repository }}
         shell: bash
         run: |
           if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
             echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID in GitHub Repository Secrets."
-            echo "Please configure both secrets at: https://github.com/${{ github.repository }}/settings/secrets/actions"
+            echo "Please configure both secrets at: https://github.com/${TARGET_REPO}/settings/secrets/actions"
             exit 1
           fi
           if [ ! -f "wrangler.toml" ] && [ ! -f "wrangler.jsonc" ] && [ ! -f "wrangler.json" ]; then
-            echo "::error::No wrangler.toml / wrangler.jsonc found on branch ${{ inputs.target_branch || github.ref_name }}."
+            echo "::error::No wrangler.toml / wrangler.jsonc found on branch ${TARGET_BRANCH}."
             exit 1
           fi
 
@@ -131,10 +133,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ inputs.worker_name }}
         shell: bash
         run: |
-          if [ -n "${{ inputs.worker_name }}" ]; then
-            npx --yes wrangler deploy --name "${{ inputs.worker_name }}"
+          if [ -n "${WORKER_NAME}" ]; then
+            npx --yes wrangler deploy --name "${WORKER_NAME}"
           else
             npx --yes wrangler deploy
           fi
