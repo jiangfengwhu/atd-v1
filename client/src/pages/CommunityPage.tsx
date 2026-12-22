@@ -25,7 +25,6 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   DiscoverSidebar,
   MobileDiscoverDrawer,
@@ -80,6 +79,21 @@ const BookmarksView = React.lazy(() =>
 const ComposeDialog = React.lazy(() =>
   import('@/components/ComposeDialog').then((m) => ({
     default: m.ComposeDialog,
+  })),
+);
+const ConfirmDialog = React.lazy(() =>
+  import('@/components/ConfirmDialog').then((m) => ({
+    default: m.ConfirmDialog,
+  })),
+);
+const EditPostDialog = React.lazy(() =>
+  import('@/components/EditPostDialog').then((m) => ({
+    default: m.EditPostDialog,
+  })),
+);
+const PostEditHistoryDialog = React.lazy(() =>
+  import('@/components/PostEditHistoryDialog').then((m) => ({
+    default: m.PostEditHistoryDialog,
   })),
 );
 const MessagesView = React.lazy(() =>
@@ -164,6 +178,13 @@ export function CommunityPage() {
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [authRevision, setAuthRevision] = React.useState(0);
+  const [editingPost, setEditingPost] = React.useState<PostItem | null>(null);
+  const [deletingPost, setDeletingPost] = React.useState<PostItem | null>(null);
+  const [deletingPostBusy, setDeletingPostBusy] = React.useState(false);
+  const [deletePostError, setDeletePostError] = React.useState<string | null>(
+    null,
+  );
+  const [historyPostId, setHistoryPostId] = React.useState<string | null>(null);
   const [siteName, setSiteName] = React.useState('dev社区');
 
   const [activeNav, setActiveNav] = React.useState<ActiveNav>(
@@ -204,6 +225,8 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
+  const [detailInitialEditMode, setDetailInitialEditMode] =
+    React.useState(false);
   const [detailPostMeta, setDetailPostMeta] = React.useState<{
     postId: string;
     title: string | null;
@@ -632,7 +655,7 @@ export function CommunityPage() {
   }, []);
 
   const openPostDetail = React.useCallback(
-    (postId: string) => {
+    (postId: string, options?: { editMode?: boolean }) => {
       if (activeNavRef.current !== 'post') {
         const nextReturn = {
           view: activeNavRef.current,
@@ -641,6 +664,7 @@ export function CommunityPage() {
         returnRouteRef.current = nextReturn;
         setReturnRoute(nextReturn);
       }
+      setDetailInitialEditMode(Boolean(options?.editMode));
       setDetailPostId(postId);
       setActiveNav('post');
       setAccountMenuOpen(false);
@@ -651,6 +675,13 @@ export function CommunityPage() {
       window.scrollTo({ top: 0 });
     },
     [syncUrl],
+  );
+
+  const openPostForEdit = React.useCallback(
+    (postId: string) => {
+      openPostDetail(postId, { editMode: true });
+    },
+    [openPostDetail],
   );
 
   const closePostDetail = () => {
@@ -1720,6 +1751,7 @@ export function CommunityPage() {
                           post={post}
                           currentUserId={user?.id ?? null}
                           onOpen={openPostDetail}
+                          onEdit={openPostForEdit}
                           onToggleLike={handleToggleLike}
                           onToggleBookmark={handleToggleBookmark}
                           onShareViaDm={handleRequestShareViaDm}
@@ -1771,6 +1803,16 @@ export function CommunityPage() {
                             }
                             openReport();
                           }}
+                          onEditPost={(targetPost) =>
+                            setEditingPost(targetPost)
+                          }
+                          onDeletePost={(targetPost) => {
+                            setDeletePostError(null);
+                            setDeletingPost(targetPost);
+                          }}
+                          onViewHistory={(targetPost) =>
+                            setHistoryPostId(targetPost.id)
+                          }
                         />
                       ))}
                       <LoadMoreFooter
@@ -1793,6 +1835,8 @@ export function CommunityPage() {
                   <PostDetailView
                     postId={detailPostId}
                     currentUser={user}
+                    initialEditMode={detailInitialEditMode}
+                    onEditModeConsumed={() => setDetailInitialEditMode(false)}
                     shareSync={shareSync}
                     postSync={postSync}
                     topics={discoverTopics}
@@ -1805,6 +1849,12 @@ export function CommunityPage() {
                         prev.map((p) => (p.id === updated.id ? updated : p)),
                       );
                       emitPostSync(updated.id, {
+                        content: updated.content,
+                        imageUrl: updated.imageUrl,
+                        tags: updated.tags,
+                        mentions: updated.mentions,
+                        updatedAt: updated.updatedAt,
+                        editedAt: updated.editedAt,
                         viewsCount: updated.viewsCount,
                         likesCount: updated.likesCount,
                         likedByMe: updated.likedByMe,
@@ -1814,6 +1864,7 @@ export function CommunityPage() {
                         sharesCount: updated.sharesCount,
                         feedbackTicket: updated.feedbackTicket,
                       });
+                      setDiscoverRefreshKey((k) => k + 1);
                     }}
                     onPostDeleted={(deletedId) => {
                       removePost(deletedId, true);
@@ -2265,48 +2316,56 @@ export function CommunityPage() {
         }}
       />
 
-      <ConfirmDialog
-        open={Boolean(feedBlockTarget)}
-        onOpenChange={(open) => {
-          if (!feedBlocking && !open) {
-            setFeedBlockTarget(null);
-            setFeedBlockError(null);
-          }
-        }}
-        title={
-          feedBlockTarget
-            ? `确认拉黑 ${feedBlockTarget.nickname}？`
-            : '确认拉黑该用户？'
-        }
-        description="拉黑后将自动解除双方关注，隐藏其所有动态与评论，并禁止互相私信和互动。对方不会收到拉黑通知。"
-        confirmLabel="确认拉黑"
-        cancelLabel="取消"
-        variant="destructive"
-        loading={feedBlocking}
-        error={feedBlockError}
-        onConfirm={async () => {
-          if (!feedBlockTarget || feedBlocking) return;
-          setFeedBlocking(true);
-          setFeedBlockError(null);
-          try {
-            await api.blockUser(feedBlockTarget.userId);
-            const blockedId = feedBlockTarget.userId;
-            const blockedName = feedBlockTarget.nickname;
-            setPosts((prev) => prev.filter((p) => p.author.id !== blockedId));
-            setBookmarksRefreshKey((k) => k + 1);
-            setDiscoverRefreshKey((k) => k + 1);
-            setFeedBlockTarget(null);
-            showToast(`已拉黑 ${blockedName}`);
-          } catch (err) {
-            setFeedBlockError(
-              err instanceof ApiError ? err.message : '拉黑失败，请稍后重试',
-            );
-          } finally {
-            setFeedBlocking(false);
-          }
-        }}
-        testId="feed-block-confirm-dialog"
-      />
+      {feedBlockTarget && (
+        <React.Suspense fallback={null}>
+          <ConfirmDialog
+            open={Boolean(feedBlockTarget)}
+            onOpenChange={(open) => {
+              if (!feedBlocking && !open) {
+                setFeedBlockTarget(null);
+                setFeedBlockError(null);
+              }
+            }}
+            title={
+              feedBlockTarget
+                ? `确认拉黑 ${feedBlockTarget.nickname}？`
+                : '确认拉黑该用户？'
+            }
+            description="拉黑后将自动解除双方关注，隐藏其所有动态与评论，并禁止互相私信和互动。对方不会收到拉黑通知。"
+            confirmLabel="确认拉黑"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={feedBlocking}
+            error={feedBlockError}
+            onConfirm={async () => {
+              if (!feedBlockTarget || feedBlocking) return;
+              setFeedBlocking(true);
+              setFeedBlockError(null);
+              try {
+                await api.blockUser(feedBlockTarget.userId);
+                const blockedId = feedBlockTarget.userId;
+                const blockedName = feedBlockTarget.nickname;
+                setPosts((prev) =>
+                  prev.filter((p) => p.author.id !== blockedId),
+                );
+                setBookmarksRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+                setFeedBlockTarget(null);
+                showToast(`已拉黑 ${blockedName}`);
+              } catch (err) {
+                setFeedBlockError(
+                  err instanceof ApiError
+                    ? err.message
+                    : '拉黑失败，请稍后重试',
+                );
+              } finally {
+                setFeedBlocking(false);
+              }
+            }}
+            testId="feed-block-confirm-dialog"
+          />
+        </React.Suspense>
+      )}
 
       <ReportDialog
         open={Boolean(feedReportTarget)}
@@ -2326,6 +2385,89 @@ export function CommunityPage() {
           showToast(`已拉黑 ${nickname || '该用户'}`);
         }}
       />
+
+      {editingPost && (
+        <React.Suspense fallback={null}>
+          <EditPostDialog
+            open={Boolean(editingPost)}
+            post={editingPost}
+            onOpenChange={(open) => {
+              if (!open) setEditingPost(null);
+            }}
+            onSaved={(updated) => {
+              setPosts((prev) =>
+                prev.map((p) => (p.id === updated.id ? updated : p)),
+              );
+              emitPostSync(updated.id, {
+                content: updated.content,
+                imageUrl: updated.imageUrl,
+                tags: updated.tags,
+                mentions: updated.mentions,
+                updatedAt: updated.updatedAt,
+                editedAt: updated.editedAt,
+              });
+              setDiscoverRefreshKey((k) => k + 1);
+              showToast('动态已更新');
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {historyPostId && (
+        <React.Suspense fallback={null}>
+          <PostEditHistoryDialog
+            open={Boolean(historyPostId)}
+            postId={historyPostId}
+            onOpenChange={(open) => {
+              if (!open) setHistoryPostId(null);
+            }}
+          />
+        </React.Suspense>
+      )}
+
+      {deletingPost && (
+        <React.Suspense fallback={null}>
+          <ConfirmDialog
+            open={Boolean(deletingPost)}
+            onOpenChange={(open) => {
+              if (!deletingPostBusy && !open) {
+                setDeletingPost(null);
+                setDeletePostError(null);
+              }
+            }}
+            title="确认删除这条动态？"
+            description="删除后将永久移除该动态及其全部评论与互动记录，此操作无法撤销。"
+            confirmLabel="确认删除"
+            cancelLabel="取消"
+            variant="destructive"
+            loading={deletingPostBusy}
+            error={deletePostError}
+            testId="delete-post-confirm-dialog"
+            onConfirm={async () => {
+              if (!deletingPost || deletingPostBusy) return;
+              setDeletingPostBusy(true);
+              setDeletePostError(null);
+              try {
+                await api.deletePost(deletingPost.id);
+                removePost(deletingPost.id, true);
+                setBookmarksRefreshKey((k) => k + 1);
+                setProfileRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+                setDeletingPost(null);
+                showToast('动态已删除');
+              } catch (err) {
+                setDeletePostError(
+                  err instanceof ApiError
+                    ? err.message
+                    : '删除动态失败，请稍后重试',
+                );
+              } finally {
+                setDeletingPostBusy(false);
+              }
+            }}
+          />
+        </React.Suspense>
+      )}
 
       {toastMessage && (
         <div

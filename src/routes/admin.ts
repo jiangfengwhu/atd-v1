@@ -14,7 +14,11 @@ import {
   serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import { getOfficialFeedbackAuthor } from '../lib/official';
-import { deletePostCascade } from '../lib/posts';
+import {
+  deleteCommentCascade,
+  deleteCommentReplyCascade,
+  deletePostCascade,
+} from '../lib/posts';
 import {
   deleteCommentOrReplyCascade,
   isValidReportStatus,
@@ -396,6 +400,74 @@ adminRoutes.delete('/posts/:id', async (c) => {
 
   return c.json({ ok: true });
 });
+
+adminRoutes.delete('/posts/:id/comments/:commentId', async (c) => {
+  const authed = await isValidAdminSession(c);
+  if (!authed) {
+    return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const commentId = c.req.param('commentId');
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
+  )
+    .bind(commentId, postId)
+    .first<{ id: string }>();
+
+  if (!existing) {
+    return c.json({ error: '评论不存在' }, 404);
+  }
+
+  const { deletedCount, commentsCount } = await deleteCommentCascade(
+    c.env,
+    postId,
+    commentId,
+  );
+
+  return c.json({ ok: true, deletedCount, commentsCount });
+});
+
+adminRoutes.delete(
+  '/posts/:id/comments/:commentId/replies/:replyId',
+  async (c) => {
+    const authed = await isValidAdminSession(c);
+    if (!authed) {
+      return c.json({ error: '未授权访问管理后台' }, 401);
+    }
+
+    const postId = c.req.param('id');
+    const commentId = c.req.param('commentId');
+    const replyId = c.req.param('replyId');
+
+    const existing = await c.env.DB.prepare(
+      `SELECT id, author_id, content
+       FROM comment_replies
+       WHERE id = ? AND comment_id = ? AND post_id = ?
+       LIMIT 1`,
+    )
+      .bind(replyId, commentId, postId)
+      .first<{ id: string; author_id: string; content: string }>();
+
+    if (!existing) {
+      return c.json({ error: '回复不存在' }, 404);
+    }
+
+    const { deletedCount, commentsCount } = await deleteCommentReplyCascade(
+      c.env,
+      {
+        postId,
+        commentId,
+        replyId,
+        replyAuthorId: existing.author_id,
+        replyContent: existing.content,
+      },
+    );
+
+    return c.json({ ok: true, deletedCount, commentsCount });
+  },
+);
 
 adminRoutes.get('/feedback-tickets', async (c) => {
   const authed = await isValidAdminSession(c);

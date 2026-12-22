@@ -33,3 +33,16 @@ export function formatRelativeTime(iso: string): string {
   const d = new Date(ts);
   return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
+
+export function isPostEdited(post: {
+  createdAt?: string | null;
+  updatedAt?: string | null;
+}): boolean {
+  if (!post.createdAt || !post.updatedAt) return false;
+  const createdMs = Date.parse(post.createdAt);
+  const updatedMs = Date.parse(post.updatedAt);
+  if (Number.isFinite(createdMs) && Number.isFinite(updatedMs)) {
+    return updatedMs > createdMs;
+  }
+  return post.updatedAt > post.createdAt;
+}
