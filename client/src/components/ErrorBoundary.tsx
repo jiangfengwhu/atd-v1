@@ -22,7 +22,9 @@ export class ErrorBoundary extends React.Component<
     reportClientError({
       errorName: error.name || 'ReactRenderError',
       message: error.message || 'Component render crash',
-      stack: [error.stack || '', errorInfo.componentStack || ''].filter(Boolean).join('\n'),
+      stack: [error.stack || '', errorInfo.componentStack || '']
+        .filter(Boolean)
+        .join('\n'),
     });
   }
 
@@ -31,7 +33,9 @@ export class ErrorBoundary extends React.Component<
       return (
         <div className="flex min-h-screen items-center justify-center bg-[#F8FAFC] px-4">
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-sm">
-            <h1 className="text-base font-bold text-slate-900">页面渲染出现异常</h1>
+            <h1 className="text-base font-bold text-slate-900">
+              页面渲染出现异常
+            </h1>
             <p className="mt-2 text-xs text-slate-500 leading-relaxed">
               该问题已自动上报给开发团队进行排查修复，你可以先刷新页面继续使用。
             </p>

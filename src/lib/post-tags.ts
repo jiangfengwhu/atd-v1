@@ -1,4 +1,7 @@
-import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 
 export const TOPIC_BASE_HEAT = 10;
 
@@ -14,7 +17,7 @@ export function buildInsertPostTagsStatements(
   db: D1Database,
   postId: string,
   tags: readonly string[],
-  createdAt: string
+  createdAt: string,
 ): D1PreparedStatement[] {
   const uniqueTags: string[] = [];
   const seen = new Set<string>();
@@ -31,7 +34,7 @@ export function buildInsertPostTagsStatements(
       db
         .prepare(
           `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
-           VALUES (?, ?, ?)`
+           VALUES (?, ?, ?)`,
         )
         .bind(postId, tag, createdAt),
       db
@@ -41,9 +44,9 @@ export function buildInsertPostTagsStatements(
            ON CONFLICT(tag) DO UPDATE SET
              posts_count = topic_stats.posts_count + 1,
              heat_score = topic_stats.heat_score + excluded.heat_score,
-             updated_at = excluded.updated_at`
+             updated_at = excluded.updated_at`,
         )
-        .bind(tag, TOPIC_BASE_HEAT, createdAt)
+        .bind(tag, TOPIC_BASE_HEAT, createdAt),
     );
   }
   return statements;
@@ -53,14 +56,14 @@ export function buildTopicHeatDeltaStatement(
   db: D1Database,
   postId: string,
   heatDelta: number,
-  updatedAt: string
+  updatedAt: string,
 ): D1PreparedStatement {
   return db
     .prepare(
       `UPDATE topic_stats
        SET heat_score = MAX(0, heat_score + ?),
            updated_at = ?
-       WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`
+       WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`,
     )
     .bind(heatDelta, updatedAt, postId);
 }
@@ -73,7 +76,7 @@ export function buildTopicHeatDeltaStatement(
 export function buildDeletePostTagsStatements(
   db: D1Database,
   postId: string,
-  updatedAt: string
+  updatedAt: string,
 ): D1PreparedStatement[] {
   return [
     db
@@ -102,14 +105,14 @@ export function buildDeletePostTagsStatements(
                )
              END,
              updated_at = ?
-         WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`
+         WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`,
       )
       .bind(postId, updatedAt, postId),
     db
       .prepare(
         `DELETE FROM topic_stats
          WHERE posts_count <= 0
-           AND tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`
+           AND tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`,
       )
       .bind(postId),
     db.prepare('DELETE FROM post_tags WHERE post_id = ?').bind(postId),

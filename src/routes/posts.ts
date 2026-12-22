@@ -1,14 +1,20 @@
 import { Hono } from 'hono';
-import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
 import { ensureAdminConfig } from '../lib/admin-config';
+import { sha256Hex } from '../lib/crypto';
 import {
-  escapeSqlLike,
-  isValidImageUrl,
-  makeContentPreview,
-  mergePostTags,
-  sanitizeTags,
-} from '../lib/validation';
+  type FeedbackTicketSummary,
+  fetchFeedbackTicketsForPostIds,
+  fetchTicketEventsForCommentIds,
+  getFeedbackTicketStatusLabel,
+  isValidFeedbackTicketStatus,
+  serializeFeedbackTicket,
+} from '../lib/feedback-tickets';
+import {
+  extractMentionTokens,
+  fetchMentionsForPostIds,
+  type ResolvedMention,
+  resolveMentionedUsers,
+} from '../lib/mentions';
 import {
   clearUnreadLikeNotification,
   createOrUpdateNotification,
@@ -16,38 +22,32 @@ import {
   pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
 import {
-  extractMentionTokens,
-  fetchMentionsForPostIds,
-  resolveMentionedUsers,
-  type ResolvedMention,
-} from '../lib/mentions';
-import {
+  ensureOfficialFeedbackAccount,
+  isOfficialUserId,
   OFFICIAL_FEEDBACK_BADGE,
   OFFICIAL_FEEDBACK_HANDLE,
   OFFICIAL_FEEDBACK_NICKNAME,
   OFFICIAL_FEEDBACK_USER_ID,
-  ensureOfficialFeedbackAccount,
-  isOfficialUserId,
 } from '../lib/official';
 import {
-  fetchFeedbackTicketsForPostIds,
-  fetchTicketEventsForCommentIds,
-  getFeedbackTicketStatusLabel,
-  isValidFeedbackTicketStatus,
-  serializeFeedbackTicket,
-  type FeedbackTicketSummary,
-} from '../lib/feedback-tickets';
-import { sha256Hex } from '../lib/crypto';
-import { tryPushToAutoDevStudio } from './signals';
-import { isValidAdminSession } from './admin';
-import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
-import { buildConversationKey, getMessagesUnreadCount } from './messages';
-import {
-  TOPIC_HEAT_WEIGHTS,
   buildDeletePostTagsStatements,
   buildInsertPostTagsStatements,
   buildTopicHeatDeltaStatement,
+  TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
+import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
+import {
+  escapeSqlLike,
+  isValidImageUrl,
+  makeContentPreview,
+  mergePostTags,
+  sanitizeTags,
+} from '../lib/validation';
+import type { AppEnv } from '../types';
+import { isValidAdminSession } from './admin';
+import { getSessionUser } from './auth';
+import { buildConversationKey, getMessagesUnreadCount } from './messages';
+import { tryPushToAutoDevStudio } from './signals';
 
 export interface PostRow {
   id: string;
@@ -102,7 +102,9 @@ interface CommentReplyRow {
 function parseTagsJson(raw: string): string[] {
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is string => typeof x === 'string')
+      : [];
   } catch {
     return [];
   }
@@ -111,7 +113,7 @@ function parseTagsJson(raw: string): string[] {
 export function serializePost(
   row: PostRow,
   mentions: ResolvedMention[] = [],
-  feedbackTicket: FeedbackTicketSummary | null = null
+  feedbackTicket: FeedbackTicketSummary | null = null,
 ) {
   const isOfficial = Boolean(row.author_is_official);
   return {
@@ -134,7 +136,9 @@ export function serializePost(
       avatarSeed: row.author_avatar_seed,
       avatarUrl: row.author_avatar_url ?? '',
       isOfficial,
-      ...(isOfficial ? { officialBadge: row.author_official_badge || '官方' } : {}),
+      ...(isOfficial
+        ? { officialBadge: row.author_official_badge || '官方' }
+        : {}),
     },
     createdAt: row.created_at,
   };
@@ -175,14 +179,16 @@ postRoutes.get('/', async (c) => {
 
   if (sort === 'following' && user) {
     conditions.push(
-      'EXISTS (SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = p.author_id)'
+      'EXISTS (SELECT 1 FROM user_follows uf WHERE uf.follower_id = ? AND uf.following_id = p.author_id)',
     );
     filterParams.push(user.id);
   }
 
   if (q) {
     const pattern = `%${escapeSqlLike(q)}%`;
-    conditions.push("(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')");
+    conditions.push(
+      "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
+    );
     filterParams.push(pattern, pattern);
   }
 
@@ -191,8 +197,11 @@ postRoutes.get('/', async (c) => {
     filterParams.push(tag);
   }
 
-  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const fromPostsSql = tag ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id' : 'FROM posts p';
+  const whereSql =
+    conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const fromPostsSql = tag
+    ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
+    : 'FROM posts p';
   const orderSql =
     sort === 'hot'
       ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
@@ -268,7 +277,11 @@ postRoutes.get('/', async (c) => {
 
   return c.json({
     posts: postResults.map((row) =>
-      serializePost(row, mentionsMap.get(row.id) ?? [], ticketsMap.get(row.id) ?? null)
+      serializePost(
+        row,
+        mentionsMap.get(row.id) ?? [],
+        ticketsMap.get(row.id) ?? null,
+      ),
     ),
     total: Number(countRow?.total ?? 0),
     siteName: config.site_name,
@@ -289,14 +302,18 @@ postRoutes.post('/', async (c) => {
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
-  const imageUrl = typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
+  const imageUrl =
+    typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
   const extraTags = sanitizeTags(body.tags);
 
   if (content.length < 1 || content.length > 5000) {
     return c.json({ error: '正文长度需在 1 到 5000 个字符之间' }, 400);
   }
   if (!isValidImageUrl(imageUrl)) {
-    return c.json({ error: '图片链接仅支持站内上传路径或 http/https 地址' }, 400);
+    return c.json(
+      { error: '图片链接仅支持站内上传路径或 http/https 地址' },
+      400,
+    );
   }
   if (extraTags === null) {
     return c.json({ error: '话题标签格式无效' }, 400);
@@ -310,7 +327,8 @@ postRoutes.post('/', async (c) => {
   const nowIso = new Date().toISOString();
 
   const officialFeedbackMention = mentions.find(
-    (m) => m.isOfficial && m.isFeedbackAccount !== false && m.userId !== user.id
+    (m) =>
+      m.isOfficial && m.isFeedbackAccount !== false && m.userId !== user.id,
   );
 
   let createdTicket: FeedbackTicketSummary | null = null;
@@ -322,14 +340,22 @@ postRoutes.post('/', async (c) => {
   const statements = [
     c.env.DB.prepare(
       `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`
-    ).bind(postId, user.id, content, imageUrl, JSON.stringify(tags), nowIso, nowIso),
+       VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+    ).bind(
+      postId,
+      user.id,
+      content,
+      imageUrl,
+      JSON.stringify(tags),
+      nowIso,
+      nowIso,
+    ),
     ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso),
     ...mentions.map((m) =>
       c.env.DB.prepare(
         `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
-         VALUES (?, ?, ?, ?)`
-      ).bind(postId, m.userId, m.matchedText, nowIso)
+         VALUES (?, ?, ?, ?)`,
+      ).bind(postId, m.userId, m.matchedText, nowIso),
     ),
   ];
 
@@ -353,19 +379,19 @@ postRoutes.post('/', async (c) => {
       c.env.DB.prepare(
         `INSERT INTO autodev_feedback_queue
           (id, content, category, page_route, user_hash, app_version, metadata_json, synced, created_at)
-         VALUES (?, ?, 'feature', ?, ?, '1.0.0', ?, 0, ?)`
+         VALUES (?, ?, 'feature', ?, ?, '1.0.0', ?, 0, ?)`,
       ).bind(
         feedbackQueueId,
         feedbackContent,
         pageRoute,
         userHash,
         JSON.stringify(metadata),
-        nowIso
+        nowIso,
       ),
       c.env.DB.prepare(
         `INSERT INTO feedback_tickets
           (id, post_id, author_id, official_user_id, feedback_queue_id, content, status, status_note, last_reply_comment_id, updated_by_admin, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', '', NULL, 0, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', '', NULL, 0, ?, ?)`,
       ).bind(
         ticketId,
         postId,
@@ -374,8 +400,8 @@ postRoutes.post('/', async (c) => {
         feedbackQueueId,
         feedbackContent,
         nowIso,
-        nowIso
-      )
+        nowIso,
+      ),
     );
 
     createdTicket = serializeFeedbackTicket({
@@ -413,7 +439,7 @@ postRoutes.post('/', async (c) => {
           table: 'autodev_feedback_queue',
           rowId: feedbackQueuePush.rowId,
           payload: feedbackQueuePush.payload,
-        })
+        }),
       );
     } catch {
       // executionCtx unavailable in test environments
@@ -447,7 +473,7 @@ postRoutes.post('/', async (c) => {
         createdAt: nowIso,
       },
     },
-    201
+    201,
   );
 });
 
@@ -496,7 +522,9 @@ postRoutes.get('/:id', async (c) => {
        LIMIT 1`;
 
   const row = user
-    ? await c.env.DB.prepare(postQuery).bind(user.id, user.id, postId).first<PostRow>()
+    ? await c.env.DB.prepare(postQuery)
+        .bind(user.id, user.id, postId)
+        .first<PostRow>()
     : await c.env.DB.prepare(postQuery).bind(postId).first<PostRow>();
 
   if (!row) {
@@ -515,7 +543,7 @@ postRoutes.get('/:id', async (c) => {
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE c.post_id = ?
-       ORDER BY c.created_at ASC`
+       ORDER BY c.created_at ASC`,
     )
       .bind(postId)
       .all<CommentRow>(),
@@ -533,7 +561,7 @@ postRoutes.get('/:id', async (c) => {
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        LEFT JOIN users ru ON ru.id = r.reply_to_user_id
        WHERE r.post_id = ?
-       ORDER BY r.created_at ASC`
+       ORDER BY r.created_at ASC`,
     )
       .bind(postId)
       .all<CommentReplyRow>(),
@@ -573,7 +601,9 @@ postRoutes.get('/:id', async (c) => {
         avatarSeed: r.author_avatar_seed,
         avatarUrl: r.author_avatar_url ?? '',
         isOfficial,
-        ...(isOfficial ? { officialBadge: r.author_official_badge || '官方' } : {}),
+        ...(isOfficial
+          ? { officialBadge: r.author_official_badge || '官方' }
+          : {}),
       },
       replyToUser:
         r.reply_to_user_id && r.reply_to_nickname
@@ -590,12 +620,16 @@ postRoutes.get('/:id', async (c) => {
     fetchFeedbackTicketsForPostIds(c.env.DB, [postId]),
     fetchTicketEventsForCommentIds(
       c.env.DB,
-      commentList.map((cm) => cm.id)
+      commentList.map((cm) => cm.id),
     ),
   ]);
 
   return c.json({
-    post: serializePost(row, mentionsMap.get(postId) ?? [], ticketsMap.get(postId) ?? null),
+    post: serializePost(
+      row,
+      mentionsMap.get(postId) ?? [],
+      ticketsMap.get(postId) ?? null,
+    ),
     comments: commentList.map((cm) => {
       const isOfficial = Boolean(cm.author_is_official);
       return {
@@ -607,7 +641,9 @@ postRoutes.get('/:id', async (c) => {
           avatarSeed: cm.author_avatar_seed,
           avatarUrl: cm.author_avatar_url ?? '',
           isOfficial,
-          ...(isOfficial ? { officialBadge: cm.author_official_badge || '官方' } : {}),
+          ...(isOfficial
+            ? { officialBadge: cm.author_official_badge || '官方' }
+            : {}),
         },
         ticketEvent: ticketEventsMap.get(cm.id) ?? null,
         replies: repliesByComment.get(cm.id) ?? [],
@@ -624,7 +660,9 @@ postRoutes.delete('/:id', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const existing = await c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+  const existing = await c.env.DB.prepare(
+    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(postId)
     .first<{ id: string; author_id: string }>();
 
@@ -635,19 +673,34 @@ postRoutes.delete('/:id', async (c) => {
     return c.json({ error: '无权删除他人发布的帖子' }, 403);
   }
 
-  const affectedRecipients = await getUnreadNotificationRecipientsForPost(c.env.DB, postId);
+  const affectedRecipients = await getUnreadNotificationRecipientsForPost(
+    c.env.DB,
+    postId,
+  );
   const nowIso = new Date().toISOString();
 
   await c.env.DB.batch([
     ...buildDeletePostTagsStatements(c.env.DB, postId, nowIso),
-    c.env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM comment_ticket_events WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM feedback_tickets WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM post_bookmarks WHERE post_id = ?').bind(postId),
+    c.env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(
+      postId,
+    ),
+    c.env.DB.prepare(
+      'DELETE FROM comment_ticket_events WHERE post_id = ?',
+    ).bind(postId),
+    c.env.DB.prepare('DELETE FROM feedback_tickets WHERE post_id = ?').bind(
+      postId,
+    ),
+    c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
+      postId,
+    ),
+    c.env.DB.prepare('DELETE FROM post_bookmarks WHERE post_id = ?').bind(
+      postId,
+    ),
     c.env.DB.prepare('DELETE FROM post_metrics WHERE post_id = ?').bind(postId),
     c.env.DB.prepare('DELETE FROM post_likes WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM comment_replies WHERE post_id = ?').bind(postId),
+    c.env.DB.prepare('DELETE FROM comment_replies WHERE post_id = ?').bind(
+      postId,
+    ),
     c.env.DB.prepare('DELETE FROM comments WHERE post_id = ?').bind(postId),
     c.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
   ]);
@@ -666,7 +719,9 @@ postRoutes.post('/:id/like', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare('SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1')
+  const post = await c.env.DB.prepare(
+    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(postId)
     .first<{ id: string; author_id: string; content: string }>();
 
@@ -675,7 +730,7 @@ postRoutes.post('/:id/like', async (c) => {
   }
 
   const existingLike = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM post_likes WHERE post_id = ? AND user_id = ? LIMIT 1'
+    'SELECT 1 AS ok FROM post_likes WHERE post_id = ? AND user_id = ? LIMIT 1',
   )
     .bind(postId, user.id)
     .first<{ ok: number }>();
@@ -684,16 +739,21 @@ postRoutes.post('/:id/like', async (c) => {
   const nowIso = new Date().toISOString();
   if (existingLike) {
     const delRes = await c.env.DB.prepare(
-      'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?'
+      'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
     )
       .bind(postId, user.id)
       .run();
     if (delRes.meta.changes && delRes.meta.changes > 0) {
       await c.env.DB.batch([
-        c.env.DB.prepare('UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?').bind(
-          postId
+        c.env.DB.prepare(
+          'UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?',
+        ).bind(postId),
+        buildTopicHeatDeltaStatement(
+          c.env.DB,
+          postId,
+          -TOPIC_HEAT_WEIGHTS.like,
+          nowIso,
         ),
-        buildTopicHeatDeltaStatement(c.env.DB, postId, -TOPIC_HEAT_WEIGHTS.like, nowIso),
       ]);
       await clearUnreadLikeNotification(c.env, {
         recipientId: post.author_id,
@@ -704,16 +764,21 @@ postRoutes.post('/:id/like', async (c) => {
     liked = false;
   } else {
     const insRes = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)'
+      'INSERT OR IGNORE INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)',
     )
       .bind(postId, user.id, nowIso)
       .run();
     if (insRes.meta.changes && insRes.meta.changes > 0) {
       await c.env.DB.batch([
-        c.env.DB.prepare('UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?').bind(
-          postId
+        c.env.DB.prepare(
+          'UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?',
+        ).bind(postId),
+        buildTopicHeatDeltaStatement(
+          c.env.DB,
+          postId,
+          TOPIC_HEAT_WEIGHTS.like,
+          nowIso,
         ),
-        buildTopicHeatDeltaStatement(c.env.DB, postId, TOPIC_HEAT_WEIGHTS.like, nowIso),
       ]);
       await createOrUpdateNotification(c.env, {
         recipientId: post.author_id,
@@ -726,7 +791,9 @@ postRoutes.post('/:id/like', async (c) => {
     liked = true;
   }
 
-  const updated = await c.env.DB.prepare('SELECT likes_count FROM posts WHERE id = ? LIMIT 1')
+  const updated = await c.env.DB.prepare(
+    'SELECT likes_count FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(postId)
     .first<{ likes_count: number }>();
 
@@ -739,7 +806,9 @@ postRoutes.post('/:id/like', async (c) => {
 
 postRoutes.post('/:id/view', async (c) => {
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare('SELECT id FROM posts WHERE id = ? LIMIT 1')
+  const post = await c.env.DB.prepare(
+    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(postId)
     .first<{ id: string }>();
 
@@ -754,13 +823,18 @@ postRoutes.post('/:id/view', async (c) => {
        VALUES (?, 1, 0, 0, ?)
        ON CONFLICT(post_id) DO UPDATE SET
          views_count = post_metrics.views_count + 1,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at`,
     ).bind(postId, nowIso),
-    buildTopicHeatDeltaStatement(c.env.DB, postId, TOPIC_HEAT_WEIGHTS.view, nowIso),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.view,
+      nowIso,
+    ),
   ]);
 
   const metrics = await c.env.DB.prepare(
-    'SELECT views_count FROM post_metrics WHERE post_id = ? LIMIT 1'
+    'SELECT views_count FROM post_metrics WHERE post_id = ? LIMIT 1',
   )
     .bind(postId)
     .first<{ views_count: number }>();
@@ -778,7 +852,9 @@ postRoutes.post('/:id/bookmark', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare('SELECT id FROM posts WHERE id = ? LIMIT 1')
+  const post = await c.env.DB.prepare(
+    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(postId)
     .first<{ id: string }>();
 
@@ -787,7 +863,7 @@ postRoutes.post('/:id/bookmark', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1'
+    'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
   )
     .bind(postId, user.id)
     .first<{ ok: number }>();
@@ -796,7 +872,7 @@ postRoutes.post('/:id/bookmark', async (c) => {
   let bookmarkDelta = 0;
   if (existing) {
     const delRes = await c.env.DB.prepare(
-      'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?'
+      'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
     )
       .bind(postId, user.id)
       .run();
@@ -805,7 +881,7 @@ postRoutes.post('/:id/bookmark', async (c) => {
     }
   } else {
     const insRes = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)'
+      'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
     )
       .bind(postId, user.id, nowIso)
       .run();
@@ -815,11 +891,13 @@ postRoutes.post('/:id/bookmark', async (c) => {
   }
 
   const [countRow, mineRow] = await Promise.all([
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM post_bookmarks WHERE post_id = ?')
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM post_bookmarks WHERE post_id = ?',
+    )
       .bind(postId)
       .first<{ cnt: number }>(),
     c.env.DB.prepare(
-      'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1'
+      'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
     )
       .bind(postId, user.id)
       .first<{ ok: number }>(),
@@ -831,7 +909,7 @@ postRoutes.post('/:id/bookmark', async (c) => {
      VALUES (?, 0, ?, 0, ?)
      ON CONFLICT(post_id) DO UPDATE SET
        bookmarks_count = excluded.bookmarks_count,
-       updated_at = excluded.updated_at`
+       updated_at = excluded.updated_at`,
   ).bind(postId, bookmarksCount, nowIso);
 
   if (bookmarkDelta !== 0) {
@@ -841,7 +919,7 @@ postRoutes.post('/:id/bookmark', async (c) => {
         c.env.DB,
         postId,
         bookmarkDelta * TOPIC_HEAT_WEIGHTS.bookmark,
-        nowIso
+        nowIso,
       ),
     ]);
   } else {
@@ -855,7 +933,11 @@ postRoutes.post('/:id/bookmark', async (c) => {
   });
 });
 
-const VALID_SHARE_CHANNELS = new Set(['copy_link', 'copy_text', 'external'] as const);
+const VALID_SHARE_CHANNELS = new Set([
+  'copy_link',
+  'copy_text',
+  'external',
+] as const);
 type ShareChannel = 'copy_link' | 'copy_text' | 'external';
 
 postRoutes.post('/:id/share', async (c) => {
@@ -883,7 +965,9 @@ postRoutes.post('/:id/share', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare('SELECT id FROM posts WHERE id = ? LIMIT 1')
+  const post = await c.env.DB.prepare(
+    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(postId)
     .first<{ id: string }>();
 
@@ -898,13 +982,18 @@ postRoutes.post('/:id/share', async (c) => {
        VALUES (?, 0, 0, 1, ?)
        ON CONFLICT(post_id) DO UPDATE SET
          shares_count = post_metrics.shares_count + 1,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at`,
     ).bind(postId, nowIso),
-    buildTopicHeatDeltaStatement(c.env.DB, postId, TOPIC_HEAT_WEIGHTS.share, nowIso),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.share,
+      nowIso,
+    ),
   ]);
 
   const metrics = await c.env.DB.prepare(
-    'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1'
+    'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1',
   )
     .bind(postId)
     .first<{ shares_count: number }>();
@@ -955,7 +1044,11 @@ postRoutes.post('/:id/share-dm', async (c) => {
     return c.json({ error: '不能将动态私信分享给自己' }, 400);
   }
 
-  if (body.note !== undefined && body.note !== null && typeof body.note !== 'string') {
+  if (
+    body.note !== undefined &&
+    body.note !== null &&
+    typeof body.note !== 'string'
+  ) {
     return c.json({ error: '附言格式无效' }, 400);
   }
   const note = typeof body.note === 'string' ? body.note.trim() : '';
@@ -978,7 +1071,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE p.id = ?
-       LIMIT 1`
+       LIMIT 1`,
     )
       .bind(postId)
       .first<{
@@ -993,7 +1086,9 @@ postRoutes.post('/:id/share-dm', async (c) => {
         author_is_official: number;
         author_official_badge: string;
       }>(),
-    c.env.DB.prepare(`SELECT id FROM users WHERE id IN (${recipientPlaceholders})`)
+    c.env.DB.prepare(
+      `SELECT id FROM users WHERE id IN (${recipientPlaceholders})`,
+    )
       .bind(...uniqueRecipients)
       .all<{ id: string }>(),
   ]);
@@ -1045,12 +1140,12 @@ postRoutes.post('/:id/share-dm', async (c) => {
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, is_read, created_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?)`
+         VALUES (?, ?, ?, ?, ?, 0, ?)`,
       ).bind(msgId, convKey, user.id, recipientId, note, nowIso),
       c.env.DB.prepare(
         `INSERT INTO direct_message_post_shares (message_id, post_id, created_at)
-         VALUES (?, ?, ?)`
-      ).bind(msgId, postId, nowIso)
+         VALUES (?, ?, ?)`,
+      ).bind(msgId, postId, nowIso),
     );
     createdMessages.push({
       id: msgId,
@@ -1070,20 +1165,20 @@ postRoutes.post('/:id/share-dm', async (c) => {
        VALUES (?, 0, 0, ?, ?)
        ON CONFLICT(post_id) DO UPDATE SET
          shares_count = post_metrics.shares_count + excluded.shares_count,
-         updated_at = excluded.updated_at`
+         updated_at = excluded.updated_at`,
     ).bind(postId, uniqueRecipients.length, nowIso),
     buildTopicHeatDeltaStatement(
       c.env.DB,
       postId,
       uniqueRecipients.length * TOPIC_HEAT_WEIGHTS.share,
-      nowIso
-    )
+      nowIso,
+    ),
   );
 
   await c.env.DB.batch(statements);
 
   const metrics = await c.env.DB.prepare(
-    'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1'
+    'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1',
   )
     .bind(postId)
     .first<{ shares_count: number }>();
@@ -1098,7 +1193,9 @@ postRoutes.post('/:id/share-dm', async (c) => {
 
   const [senderUnread, ...receiverUnreads] = await Promise.all([
     getMessagesUnreadCount(c.env.DB, user.id),
-    ...createdMessages.map((m) => getMessagesUnreadCount(c.env.DB, m.receiverId)),
+    ...createdMessages.map((m) =>
+      getMessagesUnreadCount(c.env.DB, m.receiverId),
+    ),
   ]);
 
   await Promise.all(
@@ -1117,7 +1214,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
         receiverId: msg.receiverId,
         totalUnread: senderUnread,
       }),
-    ])
+    ]),
   );
 
   return c.json(
@@ -1128,7 +1225,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
       sentCount: createdMessages.length,
       messages: createdMessages,
     },
-    201
+    201,
   );
 });
 
@@ -1163,7 +1260,9 @@ postRoutes.post('/:id/comments', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare('SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1')
+  const post = await c.env.DB.prepare(
+    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
+  )
     .bind(postId)
     .first<{ id: string; author_id: string; content: string }>();
 
@@ -1190,7 +1289,7 @@ postRoutes.post('/:id/comments', async (c) => {
       `SELECT id, post_id, author_id, feedback_queue_id, status, created_at
        FROM feedback_tickets
        WHERE post_id = ?
-       LIMIT 1`
+       LIMIT 1`,
     )
       .bind(postId)
       .first();
@@ -1200,7 +1299,9 @@ postRoutes.post('/:id/comments', async (c) => {
     }
   }
 
-  const actAsOfficial = Boolean(hasTicketStatusUpdate && (!user || body.asOfficial === true));
+  const actAsOfficial = Boolean(
+    hasTicketStatusUpdate && (!user || body.asOfficial === true),
+  );
   if (actAsOfficial) {
     await ensureOfficialFeedbackAccount(c.env.DB);
   }
@@ -1227,12 +1328,17 @@ postRoutes.post('/:id/comments', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)'
+      'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
     ).bind(commentId, postId, commentAuthor.id, content, nowIso),
-    c.env.DB.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').bind(
-      postId
+    c.env.DB.prepare(
+      'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
+    ).bind(postId),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
     ),
-    buildTopicHeatDeltaStatement(c.env.DB, postId, TOPIC_HEAT_WEIGHTS.comment, nowIso),
   ];
 
   let ticketEventPayload: {
@@ -1244,7 +1350,11 @@ postRoutes.post('/:id/comments', async (c) => {
   } | null = null;
   let updatedTicketPayload: FeedbackTicketSummary | null = null;
 
-  if (hasTicketStatusUpdate && ticketRow && isValidFeedbackTicketStatus(rawTicketStatus)) {
+  if (
+    hasTicketStatusUpdate &&
+    ticketRow &&
+    isValidFeedbackTicketStatus(rawTicketStatus)
+  ) {
     const fromStatus = isValidFeedbackTicketStatus(ticketRow.status)
       ? ticketRow.status
       : 'pending';
@@ -1254,13 +1364,21 @@ postRoutes.post('/:id/comments', async (c) => {
     statements.push(
       c.env.DB.prepare(
         `INSERT INTO comment_ticket_events (id, comment_id, ticket_id, post_id, from_status, to_status, actor_type, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'admin', ?)`
-      ).bind(eventId, commentId, ticketRow.id, postId, fromStatus, toStatus, nowIso),
+         VALUES (?, ?, ?, ?, ?, ?, 'admin', ?)`,
+      ).bind(
+        eventId,
+        commentId,
+        ticketRow.id,
+        postId,
+        fromStatus,
+        toStatus,
+        nowIso,
+      ),
       c.env.DB.prepare(
         `UPDATE feedback_tickets
          SET status = ?, status_note = ?, last_reply_comment_id = ?, updated_by_admin = 1, updated_at = ?
-         WHERE id = ?`
-      ).bind(toStatus, content, commentId, nowIso, ticketRow.id)
+         WHERE id = ?`,
+      ).bind(toStatus, content, commentId, nowIso, ticketRow.id),
     );
 
     ticketEventPayload = {
@@ -1312,7 +1430,7 @@ postRoutes.post('/:id/comments', async (c) => {
       },
       ...(updatedTicketPayload ? { feedbackTicket: updatedTicketPayload } : {}),
     },
-    201
+    201,
   );
 });
 
@@ -1330,7 +1448,9 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
       .bind(postId)
       .first<{ id: string; author_id: string }>(),
-    c.env.DB.prepare('SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1')
+    c.env.DB.prepare(
+      'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
+    )
       .bind(commentId, postId)
       .first<{ id: string; author_id: string }>(),
   ]);
@@ -1354,7 +1474,9 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   let replyToUser: { id: string; nickname: string } | null = null;
   if (typeof body.replyToUserId === 'string' && body.replyToUserId.trim()) {
     const targetId = body.replyToUserId.trim();
-    const targetRow = await c.env.DB.prepare('SELECT id, nickname FROM users WHERE id = ? LIMIT 1')
+    const targetRow = await c.env.DB.prepare(
+      'SELECT id, nickname FROM users WHERE id = ? LIMIT 1',
+    )
       .bind(targetId)
       .first<{ id: string; nickname: string }>();
     if (!targetRow) {
@@ -1369,12 +1491,25 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare(
       `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(replyId, commentId, postId, user.id, replyToUser ? replyToUser.id : null, content, nowIso),
-    c.env.DB.prepare('UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?').bind(
-      postId
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(
+      replyId,
+      commentId,
+      postId,
+      user.id,
+      replyToUser ? replyToUser.id : null,
+      content,
+      nowIso,
     ),
-    buildTopicHeatDeltaStatement(c.env.DB, postId, TOPIC_HEAT_WEIGHTS.comment, nowIso),
+    c.env.DB.prepare(
+      'UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?',
+    ).bind(postId),
+    buildTopicHeatDeltaStatement(
+      c.env.DB,
+      postId,
+      TOPIC_HEAT_WEIGHTS.comment,
+      nowIso,
+    ),
   ]);
 
   const recipientIds = new Set<string>();
@@ -1392,8 +1527,8 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         postId,
         commentId,
         contentPreview: content,
-      })
-    )
+      }),
+    ),
   );
 
   return c.json(
@@ -1414,6 +1549,6 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
         createdAt: nowIso,
       },
     },
-    201
+    201,
   );
 });

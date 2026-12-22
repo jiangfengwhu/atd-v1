@@ -1,15 +1,15 @@
 import { Hono } from 'hono';
-import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
-import { serializePost, type PostRow } from './posts';
+import { fetchFeedbackTicketsForPostIds } from '../lib/feedback-tickets';
+import { fetchMentionsForPostIds } from '../lib/mentions';
 import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
 } from '../lib/notifications';
-import { makeContentPreview, escapeSqlLike } from '../lib/validation';
-import { fetchMentionsForPostIds } from '../lib/mentions';
-import { fetchFeedbackTicketsForPostIds } from '../lib/feedback-tickets';
 import { ensureOfficialFeedbackAccount } from '../lib/official';
+import { escapeSqlLike, makeContentPreview } from '../lib/validation';
+import type { AppEnv } from '../types';
+import { getSessionUser } from './auth';
+import { type PostRow, serializePost } from './posts';
 
 interface UserProfileRow {
   id: string;
@@ -96,12 +96,13 @@ userRoutes.get('/mention-candidates', async (c) => {
   if (q) {
     const likePattern = `%${escapeSqlLike(q)}%`;
     whereConditions.push(
-      "(u.nickname LIKE ? ESCAPE '\\' OR COALESCE(oa.handle, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.badge_label, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.description, '') LIKE ? ESCAPE '\\')"
+      "(u.nickname LIKE ? ESCAPE '\\' OR COALESCE(oa.handle, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.badge_label, '') LIKE ? ESCAPE '\\' OR COALESCE(oa.description, '') LIKE ? ESCAPE '\\')",
     );
     filterParams.push(likePattern, likePattern, likePattern, likePattern);
   }
 
-  const whereSql = whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
+  const whereSql =
+    whereConditions.length > 0 ? `WHERE ${whereConditions.join(' AND ')}` : '';
   const prefixPattern = q ? `${escapeSqlLike(q.toLowerCase())}%` : '';
 
   const orderSql = q
@@ -115,7 +116,9 @@ userRoutes.get('/mention-candidates', async (c) => {
                 (SELECT COUNT(*) FROM user_follows uf WHERE uf.following_id = u.id) DESC,
                 u.created_at DESC`;
 
-  const orderParams = q ? [prefixPattern, prefixPattern, viewerId, viewerId] : [viewerId, viewerId];
+  const orderParams = q
+    ? [prefixPattern, prefixPattern, viewerId, viewerId]
+    : [viewerId, viewerId];
 
   const rows = await c.env.DB.prepare(
     `SELECT u.id, u.nickname, u.avatar_seed,
@@ -129,7 +132,7 @@ userRoutes.get('/mention-candidates', async (c) => {
      LEFT JOIN official_accounts oa ON oa.user_id = u.id
      ${whereSql}
      ${orderSql}
-     LIMIT ?`
+     LIMIT ?`,
   )
     .bind(...filterParams, ...orderParams, limit)
     .all<MentionCandidateRow>();
@@ -171,7 +174,7 @@ userRoutes.get('/:id', async (c) => {
      LEFT JOIN user_profiles up ON up.user_id = u.id
      LEFT JOIN official_accounts oa ON oa.user_id = u.id
      WHERE u.id = ?
-     LIMIT 1`
+     LIMIT 1`,
   )
     .bind(targetId)
     .first<UserProfileRow>();
@@ -195,10 +198,14 @@ userRoutes.get('/:id', async (c) => {
     c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?')
       .bind(targetId)
       .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?')
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+    )
       .bind(targetId)
       .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?')
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    )
       .bind(targetId)
       .first<{ cnt: number }>(),
     c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM post_likes WHERE user_id = ?')
@@ -211,7 +218,7 @@ userRoutes.get('/:id', async (c) => {
       `SELECT COUNT(*) AS cnt
        FROM comment_replies cr
        JOIN comments cm ON cm.id = cr.comment_id
-       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`
+       WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`,
     )
       .bind(targetId, targetId, targetId)
       .first<{ cnt: number }>(),
@@ -220,14 +227,14 @@ userRoutes.get('/:id', async (c) => {
           `SELECT COUNT(*) AS cnt
            FROM post_bookmarks pb
            JOIN posts p ON p.id = pb.post_id
-           WHERE pb.user_id = ?`
+           WHERE pb.user_id = ?`,
         )
           .bind(targetId)
           .first<{ cnt: number }>()
       : Promise.resolve(null),
     sessionUser && !isSelf
       ? c.env.DB.prepare(
-          'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1'
+          'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
         )
           .bind(sessionUser.id, targetId)
           .first<{ ok: number }>()
@@ -278,7 +285,9 @@ userRoutes.post('/:id/follow', async (c) => {
     return c.json({ error: '不能关注自己' }, 400);
   }
 
-  const targetUser = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+  const targetUser = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
     .bind(targetId)
     .first<{ id: string }>();
   if (!targetUser) {
@@ -286,7 +295,7 @@ userRoutes.post('/:id/follow', async (c) => {
   }
 
   const existing = await c.env.DB.prepare(
-    'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1'
+    'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
   )
     .bind(sessionUser.id, targetId)
     .first<{ ok: number }>();
@@ -294,7 +303,7 @@ userRoutes.post('/:id/follow', async (c) => {
   let following = false;
   if (existing) {
     const delRes = await c.env.DB.prepare(
-      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?'
+      'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
     )
       .bind(sessionUser.id, targetId)
       .run();
@@ -307,7 +316,7 @@ userRoutes.post('/:id/follow', async (c) => {
     following = false;
   } else {
     const insRes = await c.env.DB.prepare(
-      'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)'
+      'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
     )
       .bind(sessionUser.id, targetId, new Date().toISOString())
       .run();
@@ -323,10 +332,14 @@ userRoutes.post('/:id/follow', async (c) => {
   }
 
   const [followersRow, myFollowingRow] = await Promise.all([
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?')
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    )
       .bind(targetId)
       .first<{ cnt: number }>(),
-    c.env.DB.prepare('SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?')
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+    )
       .bind(sessionUser.id)
       .first<{ cnt: number }>(),
   ]);
@@ -364,7 +377,9 @@ userRoutes.get('/:id/follows', async (c) => {
     return c.json({ error: '查询参数无效' }, 400);
   }
 
-  const targetUser = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+  const targetUser = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
     .bind(targetId)
     .first<{ id: string }>();
   if (!targetUser) {
@@ -372,10 +387,11 @@ userRoutes.get('/:id/follows', async (c) => {
   }
 
   const joinField = type === 'following' ? 'uf.following_id' : 'uf.follower_id';
-  const whereField = type === 'following' ? 'uf.follower_id' : 'uf.following_id';
+  const whereField =
+    type === 'following' ? 'uf.follower_id' : 'uf.following_id';
 
   const countRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM user_follows uf WHERE ${whereField} = ?`
+    `SELECT COUNT(*) AS total FROM user_follows uf WHERE ${whereField} = ?`,
   )
     .bind(targetId)
     .first<{ total: number }>();
@@ -397,7 +413,7 @@ userRoutes.get('/:id/follows', async (c) => {
      LEFT JOIN official_accounts oa ON oa.user_id = u.id
      WHERE ${whereField} = ?
      ORDER BY uf.created_at DESC
-     LIMIT ? OFFSET ?`
+     LIMIT ? OFFSET ?`,
   )
     .bind(viewerId, viewerId, targetId, limit, offset)
     .all<FollowUserRow>();
@@ -460,7 +476,9 @@ userRoutes.get('/:id/activity', async (c) => {
     }
   }
 
-  const targetUser = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+  const targetUser = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
     .bind(targetId)
     .first<{ id: string }>();
   if (!targetUser) {
@@ -472,7 +490,7 @@ userRoutes.get('/:id/activity', async (c) => {
       `SELECT COUNT(*) AS total
        FROM post_bookmarks pb
        JOIN posts p ON p.id = pb.post_id
-       WHERE pb.user_id = ?`
+       WHERE pb.user_id = ?`,
     )
       .bind(targetId)
       .first<{ total: number }>();
@@ -498,7 +516,7 @@ userRoutes.get('/:id/activity', async (c) => {
        LEFT JOIN post_likes pl ON pl.post_id = p.id AND pl.user_id = ?
        WHERE pb.user_id = ?
        ORDER BY pb.created_at DESC
-       LIMIT ? OFFSET ?`
+       LIMIT ? OFFSET ?`,
     )
       .bind(sessionUser!.id, targetId, limit, offset)
       .all<PostRow>();
@@ -513,7 +531,11 @@ userRoutes.get('/:id/activity', async (c) => {
     return c.json({
       tab,
       items: postResults.map((r) =>
-        serializePost(r, mentionsMap.get(r.id) ?? [], ticketsMap.get(r.id) ?? null)
+        serializePost(
+          r,
+          mentionsMap.get(r.id) ?? [],
+          ticketsMap.get(r.id) ?? null,
+        ),
       ),
       total: Number(countRow?.total ?? 0),
     });
@@ -521,7 +543,7 @@ userRoutes.get('/:id/activity', async (c) => {
 
   if (tab === 'posts') {
     const countRow = await c.env.DB.prepare(
-      'SELECT COUNT(*) AS total FROM posts WHERE author_id = ?'
+      'SELECT COUNT(*) AS total FROM posts WHERE author_id = ?',
     )
       .bind(targetId)
       .first<{ total: number }>();
@@ -548,7 +570,7 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_bookmarks pb ON pb.post_id = p.id AND pb.user_id = ?
            WHERE p.author_id = ?
            ORDER BY p.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         )
           .bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
           .all<PostRow>()
@@ -571,7 +593,7 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_metrics pm ON pm.post_id = p.id
            WHERE p.author_id = ?
            ORDER BY p.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         )
           .bind(targetId, limit, offset)
           .all<PostRow>();
@@ -586,7 +608,11 @@ userRoutes.get('/:id/activity', async (c) => {
     return c.json({
       tab,
       items: postResults.map((r) =>
-        serializePost(r, mentionsMap.get(r.id) ?? [], ticketsMap.get(r.id) ?? null)
+        serializePost(
+          r,
+          mentionsMap.get(r.id) ?? [],
+          ticketsMap.get(r.id) ?? null,
+        ),
       ),
       total: Number(countRow?.total ?? 0),
     });
@@ -597,7 +623,7 @@ userRoutes.get('/:id/activity', async (c) => {
       `SELECT COUNT(*) AS total
        FROM post_likes pl
        JOIN posts p ON p.id = pl.post_id
-       WHERE pl.user_id = ?`
+       WHERE pl.user_id = ?`,
     )
       .bind(targetId)
       .first<{ total: number }>();
@@ -625,7 +651,7 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_bookmarks pb_me ON pb_me.post_id = p.id AND pb_me.user_id = ?
            WHERE pl.user_id = ?
            ORDER BY pl.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         )
           .bind(sessionUser.id, sessionUser.id, targetId, limit, offset)
           .all<PostRow>()
@@ -649,7 +675,7 @@ userRoutes.get('/:id/activity', async (c) => {
            LEFT JOIN post_metrics pm ON pm.post_id = p.id
            WHERE pl.user_id = ?
            ORDER BY pl.created_at DESC
-           LIMIT ? OFFSET ?`
+           LIMIT ? OFFSET ?`,
         )
           .bind(targetId, limit, offset)
           .all<PostRow>();
@@ -664,7 +690,11 @@ userRoutes.get('/:id/activity', async (c) => {
     return c.json({
       tab,
       items: postResults.map((r) =>
-        serializePost(r, mentionsMap.get(r.id) ?? [], ticketsMap.get(r.id) ?? null)
+        serializePost(
+          r,
+          mentionsMap.get(r.id) ?? [],
+          ticketsMap.get(r.id) ?? null,
+        ),
       ),
       total: Number(countRow?.total ?? 0),
     });
@@ -675,7 +705,7 @@ userRoutes.get('/:id/activity', async (c) => {
       `SELECT COUNT(*) AS total
        FROM comments cm
        JOIN posts p ON p.id = cm.post_id
-       WHERE cm.author_id = ?`
+       WHERE cm.author_id = ?`,
     )
       .bind(targetId)
       .first<{ total: number }>();
@@ -690,7 +720,7 @@ userRoutes.get('/:id/activity', async (c) => {
        LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE cm.author_id = ?
        ORDER BY cm.created_at DESC
-       LIMIT ? OFFSET ?`
+       LIMIT ? OFFSET ?`,
     )
       .bind(targetId, limit, offset)
       .all<CommentActivityRow>();
@@ -720,7 +750,7 @@ userRoutes.get('/:id/activity', async (c) => {
      FROM comment_replies cr
      JOIN comments cm ON cm.id = cr.comment_id
      JOIN posts p ON p.id = cr.post_id
-     WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`
+     WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?`,
   )
     .bind(targetId, targetId, targetId)
     .first<{ total: number }>();
@@ -740,7 +770,7 @@ userRoutes.get('/:id/activity', async (c) => {
      LEFT JOIN users ru ON ru.id = cr.reply_to_user_id
      WHERE cr.author_id = ? OR cm.author_id = ? OR cr.reply_to_user_id = ?
      ORDER BY cr.created_at DESC
-     LIMIT ? OFFSET ?`
+     LIMIT ? OFFSET ?`,
   )
     .bind(targetId, targetId, targetId, limit, offset)
     .all<ReplyActivityRow>();
@@ -754,7 +784,8 @@ userRoutes.get('/:id/activity', async (c) => {
       postContentPreview: makeContentPreview(r.post_content, 80),
       parentCommentContent: r.parent_comment_content,
       content: r.content,
-      direction: r.author_id === targetId ? ('sent' as const) : ('received' as const),
+      direction:
+        r.author_id === targetId ? ('sent' as const) : ('received' as const),
       author: {
         id: r.author_id,
         nickname: r.author_nickname,

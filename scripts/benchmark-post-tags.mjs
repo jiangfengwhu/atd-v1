@@ -46,7 +46,10 @@ const TAG_POOL = [
 
 function percentile(sortedValues, p) {
   if (sortedValues.length === 0) return 0;
-  const idx = Math.min(sortedValues.length - 1, Math.ceil((p / 100) * sortedValues.length) - 1);
+  const idx = Math.min(
+    sortedValues.length - 1,
+    Math.ceil((p / 100) * sortedValues.length) - 1,
+  );
   return sortedValues[idx];
 }
 
@@ -97,20 +100,27 @@ function main() {
   db.exec('BEGIN');
   const insertUser = db.prepare(
     `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?)`,
   );
   for (let u = 0; u < userCount; u++) {
     const ts = new Date(baseTs + u * 60_000).toISOString();
-    insertUser.run(`user_${u}`, `user_${u}@example.com`, `User ${u}`, `seed_${u}`, ts, ts);
+    insertUser.run(
+      `user_${u}`,
+      `user_${u}@example.com`,
+      `User ${u}`,
+      `seed_${u}`,
+      ts,
+      ts,
+    );
   }
 
   const insertPost = db.prepare(
     `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)`,
   );
   const insertMetrics = db.prepare(
     `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-     VALUES (?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?)`,
   );
 
   for (let i = 0; i < POST_COUNT; i++) {
@@ -137,7 +147,7 @@ function main() {
       likes,
       comments,
       createdAt,
-      createdAt
+      createdAt,
     );
     insertMetrics.run(postId, views, bookmarks, shares, createdAt);
   }
@@ -239,20 +249,24 @@ function main() {
   const optTopics = db.prepare(optimizedTopicsSql).all(6);
   if (JSON.stringify(baseTopics) !== JSON.stringify(optTopics)) {
     throw new Error(
-      `Topics mismatch!\nBaseline: ${JSON.stringify(baseTopics)}\nOptimized: ${JSON.stringify(optTopics)}`
+      `Topics mismatch!\nBaseline: ${JSON.stringify(baseTopics)}\nOptimized: ${JSON.stringify(optTopics)}`,
     );
   }
 
   const baseCount = db.prepare(baselinePostsCountSql).get(targetTag);
   const optCount = db.prepare(optimizedPostsCountSql).get(targetTag);
   if (baseCount.total !== optCount.total) {
-    throw new Error(`Posts count mismatch: baseline=${baseCount.total}, optimized=${optCount.total}`);
+    throw new Error(
+      `Posts count mismatch: baseline=${baseCount.total}, optimized=${optCount.total}`,
+    );
   }
 
   const baseList = db.prepare(baselinePostsListSql).all(targetTag, 24, 0);
   const optList = db.prepare(optimizedPostsListSql).all(targetTag, 24, 0);
   if (JSON.stringify(baseList) !== JSON.stringify(optList)) {
-    throw new Error('Posts list mismatch between baseline and optimized queries');
+    throw new Error(
+      'Posts list mismatch between baseline and optimized queries',
+    );
   }
 
   // Capture query plans
@@ -261,8 +275,16 @@ function main() {
     topicsOptimized: getQueryPlan(db, optimizedTopicsSql, [6]),
     postsCountBaseline: getQueryPlan(db, baselinePostsCountSql, [targetTag]),
     postsCountOptimized: getQueryPlan(db, optimizedPostsCountSql, [targetTag]),
-    postsListBaseline: getQueryPlan(db, baselinePostsListSql, [targetTag, 24, 0]),
-    postsListOptimized: getQueryPlan(db, optimizedPostsListSql, [targetTag, 24, 0]),
+    postsListBaseline: getQueryPlan(db, baselinePostsListSql, [
+      targetTag,
+      24,
+      0,
+    ]),
+    postsListOptimized: getQueryPlan(db, optimizedPostsListSql, [
+      targetTag,
+      24,
+      0,
+    ]),
   };
 
   // Measure latencies
@@ -285,10 +307,18 @@ function main() {
     stmtOptList.all(targetTag, 24, 0);
   });
 
-  const topicsReductionPct = ((1 - topicsOptTiming.p95 / topicsBaseTiming.p95) * 100).toFixed(2);
-  const postsReductionPct = ((1 - postsOptTiming.p95 / postsBaseTiming.p95) * 100).toFixed(2);
+  const topicsReductionPct = (
+    (1 - topicsOptTiming.p95 / topicsBaseTiming.p95) *
+    100
+  ).toFixed(2);
+  const postsReductionPct = (
+    (1 - postsOptTiming.p95 / postsBaseTiming.p95) *
+    100
+  ).toFixed(2);
 
-  console.log(`=== Benchmark (${POST_COUNT} posts, ${ITERATIONS} iterations) ===`);
+  console.log(
+    `=== Benchmark (${POST_COUNT} posts, ${ITERATIONS} iterations) ===`,
+  );
   console.log(`Migration 0010 backfill time: ${migrationMs.toFixed(2)} ms\n`);
 
   console.log('--- EXPLAIN QUERY PLAN: GET /api/discover/topics ---');
@@ -303,7 +333,9 @@ function main() {
   console.log('Optimized:');
   for (const line of plans.postsCountOptimized) console.log(`  ${line}`);
 
-  console.log('\n--- EXPLAIN QUERY PLAN: GET /api/posts?tag=... (LIST latest) ---');
+  console.log(
+    '\n--- EXPLAIN QUERY PLAN: GET /api/posts?tag=... (LIST latest) ---',
+  );
   console.log('Baseline:');
   for (const line of plans.postsListBaseline) console.log(`  ${line}`);
   console.log('Optimized:');
@@ -311,23 +343,32 @@ function main() {
 
   console.log('\n--- Latency (ms) ---');
   console.log(
-    `GET /api/discover/topics: baseline p50=${topicsBaseTiming.p50.toFixed(3)}ms p95=${topicsBaseTiming.p95.toFixed(3)}ms | optimized p50=${topicsOptTiming.p50.toFixed(3)}ms p95=${topicsOptTiming.p95.toFixed(3)}ms | p95 reduction=${topicsReductionPct}%`
+    `GET /api/discover/topics: baseline p50=${topicsBaseTiming.p50.toFixed(3)}ms p95=${topicsBaseTiming.p95.toFixed(3)}ms | optimized p50=${topicsOptTiming.p50.toFixed(3)}ms p95=${topicsOptTiming.p95.toFixed(3)}ms | p95 reduction=${topicsReductionPct}%`,
   );
   console.log(
-    `GET /api/posts?tag=...  : baseline p50=${postsBaseTiming.p50.toFixed(3)}ms p95=${postsBaseTiming.p95.toFixed(3)}ms | optimized p50=${postsOptTiming.p50.toFixed(3)}ms p95=${postsOptTiming.p95.toFixed(3)}ms | p95 reduction=${postsReductionPct}%`
+    `GET /api/posts?tag=...  : baseline p50=${postsBaseTiming.p50.toFixed(3)}ms p95=${postsBaseTiming.p95.toFixed(3)}ms | optimized p50=${postsOptTiming.p50.toFixed(3)}ms p95=${postsOptTiming.p95.toFixed(3)}ms | p95 reduction=${postsReductionPct}%`,
   );
 
   // Enforce acceptance criteria assertions
   const topicsPlanText = plans.topicsOptimized.join('\n');
-  if (!topicsPlanText.includes('SCAN topic_stats USING COVERING INDEX idx_topic_stats_rank')) {
+  if (
+    !topicsPlanText.includes(
+      'SCAN topic_stats USING COVERING INDEX idx_topic_stats_rank',
+    )
+  ) {
     throw new Error(`Unexpected topics query plan:\n${topicsPlanText}`);
   }
   if (/TEMP B-TREE|json_each/i.test(topicsPlanText)) {
-    throw new Error(`Topics query plan contains temp B-tree or json_each:\n${topicsPlanText}`);
+    throw new Error(
+      `Topics query plan contains temp B-tree or json_each:\n${topicsPlanText}`,
+    );
   }
 
   const countPlanText = plans.postsCountOptimized.join('\n');
-  if (!countPlanText.includes('SEARCH pt USING COVERING INDEX') || /json_each/i.test(countPlanText)) {
+  if (
+    !countPlanText.includes('SEARCH pt USING COVERING INDEX') ||
+    /json_each/i.test(countPlanText)
+  ) {
     throw new Error(`Unexpected posts count query plan:\n${countPlanText}`);
   }
 
@@ -341,11 +382,13 @@ function main() {
 
   if (Number(topicsReductionPct) < 80 || Number(postsReductionPct) < 80) {
     throw new Error(
-      `Expected >= 80% p95 reduction, got topics=${topicsReductionPct}%, posts=${postsReductionPct}%`
+      `Expected >= 80% p95 reduction, got topics=${topicsReductionPct}%, posts=${postsReductionPct}%`,
     );
   }
 
-  console.log('\nAll query plan, equivalence, and >=80% p95 latency reduction checks PASSED.');
+  console.log(
+    '\nAll query plan, equivalence, and >=80% p95 latency reduction checks PASSED.',
+  );
 }
 
 main();

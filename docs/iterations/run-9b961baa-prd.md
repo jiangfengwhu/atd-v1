@@ -11,6 +11,7 @@
 ## 架构分析摘要
 
 在现有 Cloudflare Workers + Hono + D1 + Durable Objects + React/Vite 轻图文社区架构上进行严格增量演进，完全保留既有 0001~0003 迁移、通知中心、私信实时推送、图片裁剪及隐藏 /admin 管理后台。
+
 1. 数据层：新增幂等迁移 migrations/0004_feed_revamp_bookmarks_accounts.sql，通过独立 post_metrics 表（存储 views_count、bookmarks_count、shares_count）与 post_bookmarks 表实现零侵入扩展，避免对既有 posts 表执行非幂等 ALTER TABLE；并在用户删帖与后台删帖事务中级联清理关联统计与收藏记录。
 2. 业务接口层：扩展 src/routes/posts.ts 序列化输出及新增点击（POST /api/posts/:id/view）、收藏切换（POST /api/posts/:id/bookmark）、分享记录（POST /api/posts/:id/share）接口；扩展 src/routes/users.ts 支持本人专属收藏列表（tab=bookmarks）；新增 src/routes/discover.ts 提供基于 D1 json_each 实时聚合的热门话题（GET /api/discover/topics）与推荐关注（GET /api/discover/recommended-users）；扩展 src/routes/auth.ts 与 src/lib/cookies.ts，采用纯 HttpOnly 多账号会话托管 Cookie（session_vault，上限 5 个已验证会话令牌，绝不向前端脚本暴露凭证）实现账号列表查询（GET /api/auth/accounts）、安全无感切换（POST /api/auth/switch）与分级退出（POST /api/auth/logout）。
 3. 前端与路由层：将 CommunityPage.tsx 升级为 X.com 风格三栏布局（左侧主导航 <aside> + 居中单列动态信息流 <main> + 右侧发现导航 <aside>），严格保持左侧导航与主内容区紧凑间距以兼容既往布局契约；重构 PostCard.tsx 为单列时间线形态并内置评论/点赞/收藏/点击数/分享互动栏；新增 /posts/:id 前端直达路由与 PostDetailDialog 联动，支持分享链接直接打开目标动态并记录点击；左下角账号菜单集成多账号列表、即时切换、添加其他账号（复用 AuthDialog OTP 流程）与账号切换时自动断开重连 WebSocket（UserRealtimeHub）及全视图状态刷新。

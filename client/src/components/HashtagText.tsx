@@ -1,10 +1,10 @@
 import * as React from 'react';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserHoverCard } from '@/components/UserHoverCard';
 import type { PostMentionItem } from '@/lib/api';
 import { splitContentByHashtags } from '@/lib/hashtags';
 import { splitContentByMentions } from '@/lib/mentions';
 import { splitTextByUrls } from '@/lib/urlParser';
-import { OfficialBadge } from '@/components/OfficialBadge';
-import { UserHoverCard } from '@/components/UserHoverCard';
 
 interface HashtagTextProps {
   content: string;
@@ -19,15 +19,22 @@ export function HashtagText({
   onSelectTag,
   onSelectMention,
 }: HashtagTextProps) {
-  const parts = React.useMemo(() => splitTextByUrls(content), [content]);
+  const keyedParts = React.useMemo(() => {
+    let offset = 0;
+    return splitTextByUrls(content).map((part) => {
+      const start = offset;
+      offset += part.value.length;
+      return { part, key: `${part.type}-${start}-${part.value}` };
+    });
+  }, [content]);
 
   return (
     <>
-      {parts.map((part, partIdx) => {
+      {keyedParts.map(({ part, key: partKey }) => {
         if (part.type === 'url') {
           return (
             <a
-              key={`url-${partIdx}-${part.value}`}
+              key={partKey}
               href={part.value}
               target="_blank"
               rel="noopener noreferrer"
@@ -39,14 +46,20 @@ export function HashtagText({
           );
         }
 
-        const segments = splitContentByHashtags(part.value);
+        let segOffset = 0;
+        const segments = splitContentByHashtags(part.value).map((seg) => {
+          const start = segOffset;
+          segOffset += seg.raw.length;
+          return { seg, key: `${partKey}-${seg.type}-${start}-${seg.raw}` };
+        });
+
         return (
-          <React.Fragment key={`text-${partIdx}`}>
-            {segments.map((seg, idx) => {
+          <React.Fragment key={partKey}>
+            {segments.map(({ seg, key: segKey }) => {
               if (seg.type === 'tag') {
                 return (
                   <button
-                    key={`${seg.value}-${idx}`}
+                    key={segKey}
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -59,13 +72,27 @@ export function HashtagText({
                 );
               }
 
-              const mentionSegments = splitContentByMentions(seg.value, mentions);
+              let mOffset = 0;
+              const mentionSegments = splitContentByMentions(
+                seg.value,
+                mentions,
+              ).map((mSeg) => {
+                const start = mOffset;
+                const text = mSeg.type === 'mention' ? mSeg.raw : mSeg.value;
+                mOffset += text.length;
+                const key =
+                  mSeg.type === 'mention'
+                    ? `${segKey}-mention-${mSeg.mention.userId}-${start}`
+                    : `${segKey}-plain-${start}-${mSeg.value}`;
+                return { mSeg, key };
+              });
+
               return (
-                <React.Fragment key={`m-${idx}`}>
-                  {mentionSegments.map((mSeg, mIdx) =>
+                <React.Fragment key={segKey}>
+                  {mentionSegments.map(({ mSeg, key: mKey }) =>
                     mSeg.type === 'mention' ? (
                       <UserHoverCard
-                        key={`mention-${mSeg.mention.userId}-${mIdx}`}
+                        key={mKey}
                         userId={mSeg.mention.userId}
                         initialUser={{
                           nickname: mSeg.mention.nickname,
@@ -78,14 +105,20 @@ export function HashtagText({
                               stopPropagation: () => {},
                             } as React.MouseEvent);
                           } else if (uid) {
-                            window.history.pushState(null, '', `/users/${encodeURIComponent(uid)}`);
+                            window.history.pushState(
+                              null,
+                              '',
+                              `/users/${encodeURIComponent(uid)}`,
+                            );
                           }
                         }}
                       >
                         <button
                           type="button"
                           data-testid={
-                            mSeg.mention.isOfficial ? 'mention-tag-official' : 'mention-tag'
+                            mSeg.mention.isOfficial
+                              ? 'mention-tag-official'
+                              : 'mention-tag'
                           }
                           data-mention-user-id={mSeg.mention.userId}
                           onClick={(e) => {
@@ -108,8 +141,8 @@ export function HashtagText({
                         </button>
                       </UserHoverCard>
                     ) : (
-                      <React.Fragment key={`plain-${mIdx}`}>{mSeg.value}</React.Fragment>
-                    )
+                      <React.Fragment key={mKey}>{mSeg.value}</React.Fragment>
+                    ),
                   )}
                 </React.Fragment>
               );
