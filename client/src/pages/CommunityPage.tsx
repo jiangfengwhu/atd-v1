@@ -29,6 +29,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { BookmarksView } from '@/components/BookmarksView';
 import { ComposeDialog } from '@/components/ComposeDialog';
 import { DiscoverSidebar } from '@/components/DiscoverSidebar';
+import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MessagesView } from '@/components/MessagesView';
 import { NotificationsView } from '@/components/NotificationsView';
 import { PostCard } from '@/components/PostCard';
@@ -39,6 +40,7 @@ import { ProfileView } from '@/components/ProfileView';
 import { ShareViaDmDialog } from '@/components/ShareViaDmDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { usePaginatedList } from '@/hooks/usePaginatedList';
 import { useTheme } from '@/hooks/useTheme';
 import {
   type AccountSummary,
@@ -102,10 +104,6 @@ export function CommunityPage() {
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [siteName, setSiteName] = React.useState('dev社区');
-  const [posts, setPosts] = React.useState<PostItem[]>([]);
-  const [total, setTotal] = React.useState(0);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
 
   const [activeNav, setActiveNav] = React.useState<ActiveNav>(
     initialRoute.view,
@@ -251,50 +249,64 @@ export function CommunityPage() {
     }
   }, [loadUnreadSummary]);
 
-  const loadPosts = React.useCallback(async () => {
-    if (sort === 'following') {
-      if (!authLoaded) return;
-      if (!user?.id) {
-        setPosts([]);
-        setTotal(0);
-        setLoading(false);
-        setError(null);
-        return;
-      }
-    }
-
-    setLoading(true);
-    setError(null);
-    try {
+  const {
+    items: posts,
+    total,
+    hasMore,
+    loading,
+    loadingMore,
+    error,
+    loadMoreError,
+    loadInitial: loadInitialPosts,
+    loadMore: loadMorePosts,
+    reset: resetPosts,
+    setItems: setPosts,
+    prependItem: prependPost,
+    removeItem: removePost,
+  } = usePaginatedList<PostItem>({
+    pageSize: 36,
+    initialLoading: true,
+    getId: (post) => post.id,
+    defaultErrorMessage: '加载社区内容失败，请稍后重试',
+    fetchPage: async (offset, limit) => {
       const res = await api.listPosts({
         q: activeQuery || undefined,
         tag: activeTag || undefined,
         sort,
-        limit: 36,
-        offset: 0,
+        limit,
+        offset,
       });
-      setPosts(res.posts);
-      setTotal(res.total);
       if (res.siteName) {
         setSiteName(res.siteName);
         document.title = res.siteName;
       }
-    } catch (err) {
-      setError(
-        err instanceof ApiError ? err.message : '加载社区内容失败，请稍后重试',
-      );
-    } finally {
-      setLoading(false);
+      return {
+        items: res.posts,
+        total: res.total,
+      };
+    },
+  });
+
+  const loadPosts = React.useCallback(async () => {
+    if (sort === 'following') {
+      if (!authLoaded) return;
+      if (!user?.id) {
+        resetPosts();
+        return;
+      }
     }
-  }, [activeQuery, activeTag, sort, authLoaded, user?.id]);
+    await loadInitialPosts();
+  }, [sort, authLoaded, user?.id, resetPosts, loadInitialPosts]);
 
   React.useEffect(() => {
     loadUser();
   }, [loadUser]);
 
   React.useEffect(() => {
+    void activeQuery;
+    void activeTag;
     loadPosts();
-  }, [loadPosts]);
+  }, [loadPosts, activeQuery, activeTag]);
 
   React.useEffect(() => {
     if (!user?.id) {
@@ -449,8 +461,7 @@ export function CommunityPage() {
   };
 
   const handlePostCreated = (newPost: PostItem) => {
-    setPosts((prev) => [newPost, ...prev]);
-    setTotal((t) => t + 1);
+    prependPost(newPost, true);
     setProfileRefreshKey((k) => k + 1);
     setDiscoverRefreshKey((k) => k + 1);
   };
@@ -520,7 +531,7 @@ export function CommunityPage() {
       }));
       setDiscoverRefreshKey((k) => k + 1);
     },
-    [],
+    [setPosts],
   );
 
   const handleRequestShareViaDm = (post: PostItem) => {
@@ -1197,7 +1208,7 @@ export function CommunityPage() {
                     <div className="space-y-2.5">
                       {[140, 180, 120, 160].map((h) => (
                         <div
-                          key={`skeleton-${h}`}
+                          key={h}
                           className="overflow-hidden rounded-2xl border border-slate-200/70 bg-white p-4 shadow-card dark:border-slate-800 dark:bg-slate-900/90"
                         >
                           <div className="flex items-center gap-3">
@@ -1295,6 +1306,14 @@ export function CommunityPage() {
                           }
                         />
                       ))}
+                      <LoadMoreFooter
+                        loadedCount={posts.length}
+                        total={total}
+                        hasMore={hasMore}
+                        loadingMore={loadingMore}
+                        error={loadMoreError}
+                        onLoadMore={loadMorePosts}
+                      />
                     </div>
                   )}
                 </>
@@ -1618,8 +1637,7 @@ export function CommunityPage() {
           setDiscoverRefreshKey((k) => k + 1);
         }}
         onPostDeleted={(deletedId) => {
-          setPosts((prev) => prev.filter((p) => p.id !== deletedId));
-          setTotal((t) => Math.max(0, t - 1));
+          removePost(deletedId, true);
           setBookmarksRefreshKey((k) => k + 1);
           setProfileRefreshKey((k) => k + 1);
           setDiscoverRefreshKey((k) => k + 1);

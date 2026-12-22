@@ -369,6 +369,13 @@ messageRoutes.get('/with/:peerId', async (c) => {
     });
   }
 
+  const countRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS total FROM direct_messages WHERE conversation_key = ?',
+  )
+    .bind(convKey)
+    .first<{ total: number }>();
+  const total = Number(countRow?.total ?? 0);
+
   const rows = await c.env.DB.prepare(
     `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content, dm.is_read, dm.created_at,
             dmps.post_id AS shared_post_id,
@@ -389,11 +396,15 @@ messageRoutes.get('/with/:peerId', async (c) => {
      LEFT JOIN user_profiles pup ON pup.user_id = pu.id
      LEFT JOIN official_accounts poa ON poa.user_id = pu.id
      WHERE dm.conversation_key = ?
-     ORDER BY dm.created_at ASC
+     ORDER BY dm.created_at DESC, dm.id DESC
      LIMIT ? OFFSET ?`,
   )
     .bind(convKey, limit, offset)
     .all<DmThreadRow>();
+
+  const fetchedRows = rows.results ?? [];
+  const chronologicalRows = [...fetchedRows].reverse();
+  const hasMore = offset + fetchedRows.length < total;
 
   return c.json({
     peer: {
@@ -403,7 +414,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
       avatarUrl: peer.avatar_url ?? '',
       bio: peer.bio ?? '',
     },
-    messages: (rows.results ?? []).map((m) => ({
+    messages: chronologicalRows.map((m) => ({
       id: m.id,
       senderId: m.sender_id,
       receiverId: m.receiver_id,
@@ -412,6 +423,8 @@ messageRoutes.get('/with/:peerId', async (c) => {
       isRead: Boolean(m.is_read),
       createdAt: m.created_at,
     })),
+    total,
+    hasMore,
   });
 });
 
