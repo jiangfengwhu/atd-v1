@@ -29,8 +29,6 @@ import {
 import {
   clearUnreadLikeNotification,
   createOrUpdateNotification,
-  getUnreadNotificationRecipientsForPost,
-  pushNotificationReadSyncForUsers,
 } from '../lib/notifications';
 import {
   isOfficialUserId,
@@ -40,11 +38,11 @@ import {
   OFFICIAL_FEEDBACK_USER_ID,
 } from '../lib/official';
 import {
-  buildDeletePostTagsStatements,
   buildInsertPostTagsStatements,
   buildTopicHeatDeltaStatement,
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
+import { deletePostCascade } from '../lib/posts';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import {
   escapeSqlLike,
@@ -797,44 +795,7 @@ postRoutes.delete('/:id', async (c) => {
     return c.json({ error: '无权删除他人发布的帖子' }, 403);
   }
 
-  const affectedRecipients = await getUnreadNotificationRecipientsForPost(
-    c.env.DB,
-    postId,
-  );
-  const nowIso = new Date().toISOString();
-
-  await c.env.DB.batch([
-    ...buildDeletePostTagsStatements(c.env.DB, postId, nowIso),
-    c.env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(
-      postId,
-    ),
-    c.env.DB.prepare(
-      'DELETE FROM comment_ticket_events WHERE post_id = ?',
-    ).bind(postId),
-    c.env.DB.prepare('DELETE FROM feedback_tickets WHERE post_id = ?').bind(
-      postId,
-    ),
-    c.env.DB.prepare('DELETE FROM comment_mentions WHERE post_id = ?').bind(
-      postId,
-    ),
-    c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
-      postId,
-    ),
-    c.env.DB.prepare('DELETE FROM post_bookmarks WHERE post_id = ?').bind(
-      postId,
-    ),
-    c.env.DB.prepare('DELETE FROM post_metrics WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM post_likes WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM comment_replies WHERE post_id = ?').bind(
-      postId,
-    ),
-    c.env.DB.prepare('DELETE FROM comments WHERE post_id = ?').bind(postId),
-    c.env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
-  ]);
-
-  if (affectedRecipients.length > 0) {
-    await pushNotificationReadSyncForUsers(c.env, affectedRecipients);
-  }
+  await deletePostCascade(c.env, postId);
 
   return c.json({ ok: true });
 });
