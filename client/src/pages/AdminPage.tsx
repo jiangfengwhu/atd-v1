@@ -1,34 +1,37 @@
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ExternalLink,
+  FileText,
+  Key,
+  Loader2,
+  Lock,
+  LogOut,
+  MessageSquare,
+  Moon,
+  Send,
+  ShieldAlert,
+  Sun,
+  Ticket,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import * as React from 'react';
 import {
-  ShieldAlert,
-  Key,
-  Lock,
-  Trash2,
-  Loader2,
-  LogOut,
-  CheckCircle2,
-  Users,
-  FileText,
-  MessageSquare,
-  ArrowLeft,
-  Ticket,
-  Send,
-  ExternalLink,
-  Moon,
-  Sun,
-} from 'lucide-react';
+  TICKET_STATUS_META,
+  TicketStatusBadge,
+} from '@/components/TicketStatusBadge';
+import { Button } from '@/components/ui/button';
+import { Input, Textarea } from '@/components/ui/input';
 import { useTheme } from '@/hooks/useTheme';
 import {
-  api,
-  ApiError,
   type AdminFeedbackTicketItem,
   type AdminPostItem,
   type AdminSettings,
+  ApiError,
+  api,
   type FeedbackTicketStatus,
 } from '@/lib/api';
-import { Button } from '@/components/ui/button';
-import { Input, Textarea } from '@/components/ui/input';
-import { TICKET_STATUS_META, TicketStatusBadge } from '@/components/TicketStatusBadge';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const TICKET_REPLY_TEMPLATES: Partial<Record<FeedbackTicketStatus, string>> = {
@@ -72,12 +75,18 @@ export function AdminPage() {
 
   // Feedback tickets
   const [tickets, setTickets] = React.useState<AdminFeedbackTicketItem[]>([]);
-  const [ticketFilter, setTicketFilter] = React.useState<'all' | FeedbackTicketStatus>('all');
+  const [ticketFilter, setTicketFilter] = React.useState<
+    'all' | FeedbackTicketStatus
+  >('all');
   const [ticketStatusDrafts, setTicketStatusDrafts] = React.useState<
     Record<string, FeedbackTicketStatus>
   >({});
-  const [ticketReplyDrafts, setTicketReplyDrafts] = React.useState<Record<string, string>>({});
-  const [replyingTicketId, setReplyingTicketId] = React.useState<string | null>(null);
+  const [ticketReplyDrafts, setTicketReplyDrafts] = React.useState<
+    Record<string, string>
+  >({});
+  const [replyingTicketId, setReplyingTicketId] = React.useState<string | null>(
+    null,
+  );
   const [ticketMsg, setTicketMsg] = React.useState<string | null>(null);
   const [ticketErr, setTicketErr] = React.useState<string | null>(null);
 
@@ -132,7 +141,11 @@ export function AdminPage() {
     setSettingsErr(null);
     setSavingSettings(true);
     try {
-      const payload: { resendApiKey?: string; resendFromEmail?: string; siteName?: string } = {
+      const payload: {
+        resendApiKey?: string;
+        resendFromEmail?: string;
+        siteName?: string;
+      } = {
         resendFromEmail: resendFromEmail.trim(),
         siteName: siteName.trim(),
       };
@@ -150,7 +163,7 @@ export function AdminPage() {
               resendFromEmail: res.resendFromEmail,
               siteName: res.siteName,
             }
-          : prev
+          : prev,
       );
       setSettingsMsg('配置已保存并即时生效');
     } catch (err) {
@@ -173,7 +186,7 @@ export function AdminPage() {
               hasResendApiKey: res.hasResendApiKey,
               resendApiKeyMasked: res.resendApiKeyMasked,
             }
-          : prev
+          : prev,
       );
       setSettingsMsg('已清空 Resend API Key');
     } catch (err) {
@@ -217,8 +230,14 @@ export function AdminPage() {
       setPosts((prev) => prev.filter((p) => p.id !== id));
       setSettings((prev) =>
         prev
-          ? { ...prev, stats: { ...prev.stats, postsCount: Math.max(0, prev.stats.postsCount - 1) } }
-          : prev
+          ? {
+              ...prev,
+              stats: {
+                ...prev.stats,
+                postsCount: Math.max(0, prev.stats.postsCount - 1),
+              },
+            }
+          : prev,
       );
     } finally {
       setDeletingId(null);
@@ -233,19 +252,29 @@ export function AdminPage() {
     setTickets([]);
   };
 
-  const getTicketTargetStatus = (ticket: AdminFeedbackTicketItem): FeedbackTicketStatus => {
+  const getTicketTargetStatus = (
+    ticket: AdminFeedbackTicketItem,
+  ): FeedbackTicketStatus => {
     const existing = ticketStatusDrafts[ticket.id];
     if (existing) return existing;
     return ticket.status === 'pending' ? 'confirmed' : 'launched';
   };
 
-  const handleSelectTicketStatus = (ticketId: string, nextStatus: FeedbackTicketStatus) => {
+  const handleSelectTicketStatus = (
+    ticketId: string,
+    nextStatus: FeedbackTicketStatus,
+  ) => {
     setTicketStatusDrafts((prev) => ({ ...prev, [ticketId]: nextStatus }));
     setTicketReplyDrafts((prev) => {
       const current = (prev[ticketId] || '').trim();
-      const isTemplate = Object.values(TICKET_REPLY_TEMPLATES).includes(current);
+      const isTemplate = Object.values(TICKET_REPLY_TEMPLATES).includes(
+        current,
+      );
       if (!current || isTemplate) {
-        return { ...prev, [ticketId]: TICKET_REPLY_TEMPLATES[nextStatus] ?? '' };
+        return {
+          ...prev,
+          [ticketId]: TICKET_REPLY_TEMPLATES[nextStatus] ?? '',
+        };
       }
       return prev;
     });
@@ -283,11 +312,13 @@ export function AdminPage() {
                   commentsCount: item.post.commentsCount + 1,
                 },
               }
-            : item
-        )
+            : item,
+        ),
       );
       setTicketReplyDrafts((prev) => ({ ...prev, [ticket.id]: '' }));
-      setTicketMsg(`工单已更新为「${res.ticket.statusLabel}」并在原帖下发表官方回复`);
+      setTicketMsg(
+        `工单已更新为「${res.ticket.statusLabel}」并在原帖下发表官方回复`,
+      );
     } catch (err) {
       setTicketErr(err instanceof ApiError ? err.message : '回复工单失败');
     } finally {
@@ -296,7 +327,9 @@ export function AdminPage() {
   };
 
   const filteredTickets =
-    ticketFilter === 'all' ? tickets : tickets.filter((t) => t.status === ticketFilter);
+    ticketFilter === 'all'
+      ? tickets
+      : tickets.filter((t) => t.status === ticketFilter);
 
   if (checking) {
     return (
@@ -320,7 +353,10 @@ export function AdminPage() {
 
           <form onSubmit={handleLogin} className="mt-6 space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="admin-password" className="text-xs font-medium text-zinc-300">
+              <label
+                htmlFor="admin-password"
+                className="text-xs font-medium text-zinc-300"
+              >
                 管理员密码
               </label>
               <Input
@@ -362,8 +398,12 @@ export function AdminPage() {
               <Lock className="h-4 w-4" />
             </span>
             <div>
-              <h1 className="text-base font-bold text-zinc-900 dark:text-slate-100">社区管理后台</h1>
-              <p className="text-xs text-zinc-500 dark:text-slate-400">Resend 邮件配置 · 安全改密 · 内容治理</p>
+              <h1 className="text-base font-bold text-zinc-900 dark:text-slate-100">
+                社区管理后台
+              </h1>
+              <p className="text-xs text-zinc-500 dark:text-slate-400">
+                Resend 邮件配置 · 安全改密 · 内容治理
+              </p>
             </div>
           </div>
 
@@ -372,7 +412,9 @@ export function AdminPage() {
               type="button"
               data-testid="admin-theme-toggle"
               onClick={toggleTheme}
-              aria-label={resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'}
+              aria-label={
+                resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
+              }
               className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
             >
               {resolvedTheme === 'dark' ? (
@@ -392,7 +434,12 @@ export function AdminPage() {
               <ArrowLeft className="h-3.5 w-3.5" />
               返回社区
             </Button>
-            <Button type="button" variant="ghost" size="sm" onClick={handleLogout}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleLogout}
+            >
               <LogOut className="h-3.5 w-3.5" />
               退出
             </Button>
@@ -405,7 +452,9 @@ export function AdminPage() {
           <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-amber-900">
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div className="text-xs leading-relaxed">
-              <p className="font-bold text-sm">安全提醒：当前仍在使用默认初始密码 admin</p>
+              <p className="font-bold text-sm">
+                安全提醒：当前仍在使用默认初始密码 admin
+              </p>
               <p className="mt-0.5 text-amber-800">
                 为防止后台被未授权访问，请尽快在下方「修改管理员密码」卡片中设置高强度密码。
               </p>
@@ -421,21 +470,27 @@ export function AdminPage() {
                 <span>注册用户</span>
                 <Users className="h-4 w-4 text-zinc-400" />
               </div>
-              <p className="mt-2 text-2xl font-extrabold">{settings.stats.usersCount}</p>
+              <p className="mt-2 text-2xl font-extrabold">
+                {settings.stats.usersCount}
+              </p>
             </div>
             <div className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-slate-400">
                 <span>图文帖子</span>
                 <FileText className="h-4 w-4 text-zinc-400" />
               </div>
-              <p className="mt-2 text-2xl font-extrabold">{settings.stats.postsCount}</p>
+              <p className="mt-2 text-2xl font-extrabold">
+                {settings.stats.postsCount}
+              </p>
             </div>
             <div className="rounded-2xl border border-zinc-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
               <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-slate-400">
                 <span>互动评论</span>
                 <MessageSquare className="h-4 w-4 text-zinc-400" />
               </div>
-              <p className="mt-2 text-2xl font-extrabold">{settings.stats.commentsCount}</p>
+              <p className="mt-2 text-2xl font-extrabold">
+                {settings.stats.commentsCount}
+              </p>
             </div>
           </div>
         )}
@@ -458,7 +513,10 @@ export function AdminPage() {
 
             <form onSubmit={handleSaveSettings} className="space-y-4">
               <div className="space-y-1.5">
-                <label htmlFor="resend-api-key" className="text-xs font-semibold text-zinc-700">
+                <label
+                  htmlFor="resend-api-key"
+                  className="text-xs font-semibold text-zinc-700"
+                >
                   Resend API Key
                 </label>
                 <Input
@@ -483,7 +541,10 @@ export function AdminPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="resend-from-email" className="text-xs font-semibold text-zinc-700">
+                <label
+                  htmlFor="resend-from-email"
+                  className="text-xs font-semibold text-zinc-700"
+                >
                   发件人邮箱（From Email）
                 </label>
                 <Input
@@ -495,7 +556,10 @@ export function AdminPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="site-name" className="text-xs font-semibold text-zinc-700">
+                <label
+                  htmlFor="site-name"
+                  className="text-xs font-semibold text-zinc-700"
+                >
                   社区名称
                 </label>
                 <Input
@@ -517,7 +581,11 @@ export function AdminPage() {
                 </p>
               )}
 
-              <Button type="submit" disabled={savingSettings} className="w-full rounded-xl">
+              <Button
+                type="submit"
+                disabled={savingSettings}
+                className="w-full rounded-xl"
+              >
                 {savingSettings && <Loader2 className="h-4 w-4 animate-spin" />}
                 保存配置
               </Button>
@@ -533,7 +601,10 @@ export function AdminPage() {
 
             <form onSubmit={handleChangePassword} className="space-y-4">
               <div className="space-y-1.5">
-                <label htmlFor="cur-pwd" className="text-xs font-semibold text-zinc-700">
+                <label
+                  htmlFor="cur-pwd"
+                  className="text-xs font-semibold text-zinc-700"
+                >
                   当前密码
                 </label>
                 <Input
@@ -546,7 +617,10 @@ export function AdminPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="new-pwd" className="text-xs font-semibold text-zinc-700">
+                <label
+                  htmlFor="new-pwd"
+                  className="text-xs font-semibold text-zinc-700"
+                >
                   新密码（至少 6 位）
                 </label>
                 <Input
@@ -559,7 +633,10 @@ export function AdminPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label htmlFor="confirm-pwd" className="text-xs font-semibold text-zinc-700">
+                <label
+                  htmlFor="confirm-pwd"
+                  className="text-xs font-semibold text-zinc-700"
+                >
                   确认新密码
                 </label>
                 <Input
@@ -611,7 +688,14 @@ export function AdminPage() {
 
             <div className="flex flex-wrap items-center gap-1.5">
               {(
-                ['all', 'pending', 'confirmed', 'in_progress', 'launched', 'closed'] as const
+                [
+                  'all',
+                  'pending',
+                  'confirmed',
+                  'in_progress',
+                  'launched',
+                  'closed',
+                ] as const
               ).map((st) => (
                 <button
                   key={st}
@@ -621,7 +705,7 @@ export function AdminPage() {
                     'rounded-full px-3 py-1 text-xs font-semibold transition',
                     ticketFilter === st
                       ? 'bg-zinc-900 text-white'
-                      : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200'
+                      : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200',
                   )}
                 >
                   {st === 'all' ? '全部' : TICKET_STATUS_META[st].label}
@@ -642,13 +726,17 @@ export function AdminPage() {
           )}
 
           {filteredTickets.length === 0 ? (
-            <p className="py-8 text-center text-xs text-zinc-400">暂无匹配的反馈工单</p>
+            <p className="py-8 text-center text-xs text-zinc-400">
+              暂无匹配的反馈工单
+            </p>
           ) : (
             <div className="space-y-4">
               {filteredTickets.map((ticket) => {
                 const targetStatus = getTicketTargetStatus(ticket);
                 const draftText =
-                  ticketReplyDrafts[ticket.id] ?? TICKET_REPLY_TEMPLATES[targetStatus] ?? '';
+                  ticketReplyDrafts[ticket.id] ??
+                  TICKET_REPLY_TEMPLATES[targetStatus] ??
+                  '';
                 const isSubmitting = replyingTicketId === ticket.id;
 
                 return (
@@ -663,7 +751,9 @@ export function AdminPage() {
                         <span className="text-xs font-semibold text-zinc-800 dark:text-slate-100">
                           {ticket.author.nickname}
                         </span>
-                        <span className="text-[11px] text-zinc-400">({ticket.author.email})</span>
+                        <span className="text-[11px] text-zinc-400">
+                          ({ticket.author.email})
+                        </span>
                         <span className="text-[11px] text-zinc-400">
                           · {formatRelativeTime(ticket.createdAt)}
                         </span>
@@ -686,7 +776,10 @@ export function AdminPage() {
 
                     {ticket.statusNote && (
                       <p className="text-xs text-slate-500">
-                        最新官方答复：<span className="text-slate-700">{ticket.statusNote}</span>
+                        最新官方答复：
+                        <span className="text-slate-700">
+                          {ticket.statusNote}
+                        </span>
                       </p>
                     )}
 
@@ -695,24 +788,31 @@ export function AdminPage() {
                         <span className="text-xs font-semibold text-zinc-600 mr-1">
                           流转至状态：
                         </span>
-                        {(['confirmed', 'in_progress', 'launched', 'closed'] as const).map(
-                          (st) => (
-                            <button
-                              key={st}
-                              type="button"
-                              data-testid={`ticket-status-btn-${ticket.id}-${st}`}
-                              onClick={() => handleSelectTicketStatus(ticket.id, st)}
-                              className={cn(
-                                'rounded-full border px-3 py-1 text-xs font-semibold transition',
-                                targetStatus === st
-                                  ? 'border-blue-600 bg-blue-600 text-white'
-                                  : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100'
-                              )}
-                            >
-                              {TICKET_STATUS_META[st].label}
-                            </button>
-                          )
-                        )}
+                        {(
+                          [
+                            'confirmed',
+                            'in_progress',
+                            'launched',
+                            'closed',
+                          ] as const
+                        ).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            data-testid={`ticket-status-btn-${ticket.id}-${st}`}
+                            onClick={() =>
+                              handleSelectTicketStatus(ticket.id, st)
+                            }
+                            className={cn(
+                              'rounded-full border px-3 py-1 text-xs font-semibold transition',
+                              targetStatus === st
+                                ? 'border-blue-600 bg-blue-600 text-white'
+                                : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100',
+                            )}
+                          >
+                            {TICKET_STATUS_META[st].label}
+                          </button>
+                        ))}
                       </div>
 
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
@@ -754,9 +854,13 @@ export function AdminPage() {
 
         {/* Posts Moderation */}
         <section className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
-          <h2 className="mb-4 text-base font-bold">内容管理（最新 50 条图文）</h2>
+          <h2 className="mb-4 text-base font-bold">
+            内容管理（最新 50 条图文）
+          </h2>
           {posts.length === 0 ? (
-            <p className="py-8 text-center text-xs text-zinc-400">暂无社区图文</p>
+            <p className="py-8 text-center text-xs text-zinc-400">
+              暂无社区图文
+            </p>
           ) : (
             <div className="divide-y divide-zinc-100 dark:divide-slate-800">
               {posts.map((post) => (
@@ -770,8 +874,8 @@ export function AdminPage() {
                     </p>
                     <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
                       {post.author.nickname} ({post.author.email}) ·{' '}
-                      {formatRelativeTime(post.createdAt)} · 点赞 {post.likesCount} · 评论{' '}
-                      {post.commentsCount}
+                      {formatRelativeTime(post.createdAt)} · 点赞{' '}
+                      {post.likesCount} · 评论 {post.commentsCount}
                     </p>
                   </div>
                   <Button

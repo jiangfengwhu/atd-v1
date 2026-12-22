@@ -1,5 +1,6 @@
-import * as React from 'react';
 import { CheckCircle2, Loader2, Send } from 'lucide-react';
+import * as React from 'react';
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -7,7 +8,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 
 type FeedbackCategory = 'feature' | 'ux' | 'bug';
@@ -93,13 +93,19 @@ export function FeedbackDialog({
         {submitted ? (
           <div className="flex flex-col items-center justify-center py-8 text-center">
             <CheckCircle2 className="h-10 w-10 text-emerald-500" />
-            <p className="mt-3 text-sm font-semibold text-slate-900">反馈已提交成功</p>
-            <p className="mt-1 text-xs text-slate-500">感谢帮助 dev社区 变得更好！</p>
+            <p className="mt-3 text-sm font-semibold text-slate-900">
+              反馈已提交成功
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              感谢帮助 dev社区 变得更好！
+            </p>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-3 space-y-4">
             <div className="space-y-1.5">
-              <span className="block text-xs font-semibold text-slate-700">反馈类型</span>
+              <span className="block text-xs font-semibold text-slate-700">
+                反馈类型
+              </span>
               <div className="flex items-center gap-2">
                 {CATEGORIES.map((item) => (
                   <button
@@ -110,7 +116,7 @@ export function FeedbackDialog({
                       'rounded-full px-3.5 py-1.5 text-xs font-semibold transition border',
                       category === item.id
                         ? 'border-blue-600 bg-blue-50 text-blue-700'
-                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50',
                     )}
                   >
                     {item.label}

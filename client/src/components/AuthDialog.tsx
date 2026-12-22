@@ -1,6 +1,6 @@
+import { KeyRound, Loader2, Mail, Sparkles } from 'lucide-react';
 import * as React from 'react';
-import { Loader2, Mail, Sparkles, KeyRound } from 'lucide-react';
-import { api, ApiError, type UserProfile } from '@/lib/api';
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -8,8 +8,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { ApiError, api, type UserProfile } from '@/lib/api';
 
 interface AuthDialogProps {
   open: boolean;
@@ -18,7 +18,12 @@ interface AuthDialogProps {
   onSuccess: (user: UserProfile) => void;
 }
 
-export function AuthDialog({ open, mode = 'login', onOpenChange, onSuccess }: AuthDialogProps) {
+export function AuthDialog({
+  open,
+  mode = 'login',
+  onOpenChange,
+  onSuccess,
+}: AuthDialogProps) {
   const [email, setEmail] = React.useState('');
   const [code, setCode] = React.useState('');
   const [nickname, setNickname] = React.useState('');
@@ -72,7 +77,9 @@ export function AuthDialog({ open, mode = 'login', onOpenChange, onSuccess }: Au
         setDeliveryHint('验证码已通过 Resend 发送至你的邮箱，10 分钟内有效。');
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '发送验证码失败，请重试');
+      setError(
+        err instanceof ApiError ? err.message : '发送验证码失败，请重试',
+      );
     } finally {
       setSending(false);
     }
@@ -101,7 +108,9 @@ export function AuthDialog({ open, mode = 'login', onOpenChange, onSuccess }: Au
       onSuccess(res.user);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '登录失败，请检查验证码');
+      setError(
+        err instanceof ApiError ? err.message : '登录失败，请检查验证码',
+      );
     } finally {
       setVerifying(false);
     }
@@ -126,7 +135,10 @@ export function AuthDialog({ open, mode = 'login', onOpenChange, onSuccess }: Au
 
         <form onSubmit={handleVerify} className="mt-4 space-y-4">
           <div className="space-y-1.5">
-            <label htmlFor="auth-email" className="text-xs font-semibold text-zinc-700 dark:text-slate-300">
+            <label
+              htmlFor="auth-email"
+              className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+            >
               邮箱地址
             </label>
             <div className="flex gap-2">
@@ -185,7 +197,10 @@ export function AuthDialog({ open, mode = 'login', onOpenChange, onSuccess }: Au
           )}
 
           <div className="space-y-1.5">
-            <label htmlFor="auth-code" className="text-xs font-semibold text-zinc-700 dark:text-slate-300">
+            <label
+              htmlFor="auth-code"
+              className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+            >
               6 位验证码
             </label>
             <div className="relative">
@@ -196,7 +211,9 @@ export function AuthDialog({ open, mode = 'login', onOpenChange, onSuccess }: Au
                 inputMode="numeric"
                 maxLength={6}
                 value={code}
-                onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                onChange={(e) =>
+                  setCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                }
                 placeholder="输入 6 位验证码"
                 className="pl-9 font-mono tracking-[0.25em]"
               />
@@ -204,8 +221,14 @@ export function AuthDialog({ open, mode = 'login', onOpenChange, onSuccess }: Au
           </div>
 
           <div className="space-y-1.5">
-            <label htmlFor="auth-nickname" className="text-xs font-semibold text-zinc-700 dark:text-slate-300">
-              社区昵称 <span className="font-normal text-zinc-400 dark:text-slate-500">（首次注册可选）</span>
+            <label
+              htmlFor="auth-nickname"
+              className="text-xs font-semibold text-zinc-700 dark:text-slate-300"
+            >
+              社区昵称{' '}
+              <span className="font-normal text-zinc-400 dark:text-slate-500">
+                （首次注册可选）
+              </span>
             </label>
             <Input
               id="auth-nickname"

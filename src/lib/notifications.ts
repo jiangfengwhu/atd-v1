@@ -57,21 +57,25 @@ export function serializeNotification(row: NotificationRow) {
 
 export async function getNotificationsUnreadByType(
   db: D1Database,
-  userId: string
+  userId: string,
 ): Promise<UnreadByType> {
   const rows = await db
     .prepare(
       `SELECT type, COUNT(*) AS cnt
        FROM notifications
        WHERE recipient_id = ? AND is_read = 0
-       GROUP BY type`
+       GROUP BY type`,
     )
     .bind(userId)
     .all<{ type: NotificationType; cnt: number }>();
 
   const summary: UnreadByType = { comment: 0, like: 0, follow: 0 };
   for (const row of rows.results ?? []) {
-    if (row.type === 'comment' || row.type === 'like' || row.type === 'follow') {
+    if (
+      row.type === 'comment' ||
+      row.type === 'like' ||
+      row.type === 'follow'
+    ) {
       summary[row.type] = Number(row.cnt ?? 0);
     }
   }
@@ -84,13 +88,16 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
 
 export async function getNotificationsUnreadCount(
   db: D1Database,
-  userId: string
+  userId: string,
 ): Promise<number> {
   const unreadByType = await getNotificationsUnreadByType(db, userId);
   return sumUnreadByType(unreadByType);
 }
 
-export async function fetchSerializedNotification(db: D1Database, notificationId: string) {
+export async function fetchSerializedNotification(
+  db: D1Database,
+  notificationId: string,
+) {
   const row = await db
     .prepare(
       `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
@@ -103,7 +110,7 @@ export async function fetchSerializedNotification(db: D1Database, notificationId
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN posts p ON p.id = n.post_id
        WHERE n.id = ?
-       LIMIT 1`
+       LIMIT 1`,
     )
     .bind(notificationId)
     .first<NotificationRow>();
@@ -122,7 +129,7 @@ export async function createOrUpdateNotification(
     postId?: string | null;
     commentId?: string | null;
     contentPreview?: string;
-  }
+  },
 ): Promise<void> {
   const { recipientId, actorId, type } = params;
   if (!recipientId || !actorId || recipientId === actorId) {
@@ -140,14 +147,14 @@ export async function createOrUpdateNotification(
     const existing = await env.DB.prepare(
       `SELECT id FROM notifications
        WHERE recipient_id = ? AND actor_id = ? AND type = 'like' AND post_id = ? AND is_read = 0
-       LIMIT 1`
+       LIMIT 1`,
     )
       .bind(recipientId, actorId, postId)
       .first<{ id: string }>();
     if (existing) {
       notificationId = existing.id;
       await env.DB.prepare(
-        'UPDATE notifications SET content_preview = ?, created_at = ? WHERE id = ?'
+        'UPDATE notifications SET content_preview = ?, created_at = ? WHERE id = ?',
       )
         .bind(contentPreview, nowIso, notificationId)
         .run();
@@ -156,13 +163,15 @@ export async function createOrUpdateNotification(
     const existing = await env.DB.prepare(
       `SELECT id FROM notifications
        WHERE recipient_id = ? AND actor_id = ? AND type = 'follow' AND is_read = 0
-       LIMIT 1`
+       LIMIT 1`,
     )
       .bind(recipientId, actorId)
       .first<{ id: string }>();
     if (existing) {
       notificationId = existing.id;
-      await env.DB.prepare('UPDATE notifications SET created_at = ? WHERE id = ?')
+      await env.DB.prepare(
+        'UPDATE notifications SET created_at = ? WHERE id = ?',
+      )
         .bind(nowIso, notificationId)
         .run();
     }
@@ -172,9 +181,18 @@ export async function createOrUpdateNotification(
     notificationId = crypto.randomUUID();
     await env.DB.prepare(
       `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
     )
-      .bind(notificationId, recipientId, actorId, type, postId, commentId, contentPreview, nowIso)
+      .bind(
+        notificationId,
+        recipientId,
+        actorId,
+        type,
+        postId,
+        commentId,
+        contentPreview,
+        nowIso,
+      )
       .run();
   }
 
@@ -195,18 +213,21 @@ export async function createOrUpdateNotification(
 
 export async function clearUnreadLikeNotification(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
-  params: { recipientId: string; actorId: string; postId: string }
+  params: { recipientId: string; actorId: string; postId: string },
 ): Promise<void> {
   if (params.recipientId === params.actorId) return;
   const res = await env.DB.prepare(
     `DELETE FROM notifications
-     WHERE recipient_id = ? AND actor_id = ? AND type = 'like' AND post_id = ? AND is_read = 0`
+     WHERE recipient_id = ? AND actor_id = ? AND type = 'like' AND post_id = ? AND is_read = 0`,
   )
     .bind(params.recipientId, params.actorId, params.postId)
     .run();
 
   if (res.meta.changes && res.meta.changes > 0) {
-    const unreadByType = await getNotificationsUnreadByType(env.DB, params.recipientId);
+    const unreadByType = await getNotificationsUnreadByType(
+      env.DB,
+      params.recipientId,
+    );
     await pushUserEvent(env, params.recipientId, {
       type: 'notification:read',
       unreadCount: sumUnreadByType(unreadByType),
@@ -217,18 +238,21 @@ export async function clearUnreadLikeNotification(
 
 export async function clearUnreadFollowNotification(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
-  params: { recipientId: string; actorId: string }
+  params: { recipientId: string; actorId: string },
 ): Promise<void> {
   if (params.recipientId === params.actorId) return;
   const res = await env.DB.prepare(
     `DELETE FROM notifications
-     WHERE recipient_id = ? AND actor_id = ? AND type = 'follow' AND is_read = 0`
+     WHERE recipient_id = ? AND actor_id = ? AND type = 'follow' AND is_read = 0`,
   )
     .bind(params.recipientId, params.actorId)
     .run();
 
   if (res.meta.changes && res.meta.changes > 0) {
-    const unreadByType = await getNotificationsUnreadByType(env.DB, params.recipientId);
+    const unreadByType = await getNotificationsUnreadByType(
+      env.DB,
+      params.recipientId,
+    );
     await pushUserEvent(env, params.recipientId, {
       type: 'notification:read',
       unreadCount: sumUnreadByType(unreadByType),
@@ -239,10 +263,12 @@ export async function clearUnreadFollowNotification(
 
 export async function getUnreadNotificationRecipientsForPost(
   db: D1Database,
-  postId: string
+  postId: string,
 ): Promise<string[]> {
   const rows = await db
-    .prepare('SELECT DISTINCT recipient_id FROM notifications WHERE post_id = ? AND is_read = 0')
+    .prepare(
+      'SELECT DISTINCT recipient_id FROM notifications WHERE post_id = ? AND is_read = 0',
+    )
     .bind(postId)
     .all<{ recipient_id: string }>();
   return (rows.results ?? []).map((r) => r.recipient_id);
@@ -250,7 +276,7 @@ export async function getUnreadNotificationRecipientsForPost(
 
 export async function pushNotificationReadSyncForUsers(
   env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
-  userIds: string[]
+  userIds: string[],
 ): Promise<void> {
   await Promise.all(
     userIds.map(async (uid) => {
@@ -260,6 +286,6 @@ export async function pushNotificationReadSyncForUsers(
         unreadCount: sumUnreadByType(unreadByType),
         unreadByType,
       });
-    })
+    }),
   );
 }

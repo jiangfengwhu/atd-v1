@@ -7,7 +7,11 @@ function createImage(url: string): Promise<HTMLImageElement> {
     const img = new Image();
     img.addEventListener('load', () => resolve(img));
     img.addEventListener('error', (err) => reject(err));
-    if (!url.startsWith('blob:') && !url.startsWith('data:') && !url.startsWith('/')) {
+    if (
+      !url.startsWith('blob:') &&
+      !url.startsWith('data:') &&
+      !url.startsWith('/')
+    ) {
       img.crossOrigin = 'anonymous';
     }
     img.src = url;
@@ -21,12 +25,18 @@ function getRadianAngle(degreeValue: number): number {
 function rotateSize(width: number, height: number, rotation: number) {
   const rotRad = getRadianAngle(rotation);
   return {
-    width: Math.abs(Math.cos(rotRad) * width) + Math.abs(Math.sin(rotRad) * height),
-    height: Math.abs(Math.sin(rotRad) * width) + Math.abs(Math.cos(rotRad) * height),
+    width:
+      Math.abs(Math.cos(rotRad) * width) + Math.abs(Math.sin(rotRad) * height),
+    height:
+      Math.abs(Math.sin(rotRad) * width) + Math.abs(Math.cos(rotRad) * height),
   };
 }
 
-function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality?: number): Promise<Blob | null> {
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  type: string,
+  quality?: number,
+): Promise<Blob | null> {
   return new Promise((resolve) => {
     canvas.toBlob((blob) => resolve(blob), type, quality);
   });
@@ -36,7 +46,7 @@ export async function getCroppedImageFile(
   imageSrc: string,
   pixelCrop: Area | null,
   rotation = 0,
-  fileName = 'cropped-image.jpg'
+  fileName = 'cropped-image.jpg',
 ): Promise<File> {
   const image = await createImage(imageSrc);
   const rotRad = getRadianAngle(rotation);
@@ -44,7 +54,7 @@ export async function getCroppedImageFile(
   const { width: bBoxWidth, height: bBoxHeight } = rotateSize(
     image.naturalWidth || image.width,
     image.naturalHeight || image.height,
-    rotation
+    rotation,
   );
 
   const stageCanvas = document.createElement('canvas');
@@ -87,7 +97,7 @@ export async function getCroppedImageFile(
     0,
     0,
     targetWidth,
-    targetHeight
+    targetHeight,
   );
 
   // Try PNG first if image is modest, otherwise compress cleanly as JPEG <= 2MB
@@ -123,7 +133,13 @@ export async function getCroppedImageFile(
   smallCanvas.height = Math.max(1, Math.round(targetHeight * scale));
   const smallCtx = smallCanvas.getContext('2d');
   if (smallCtx) {
-    smallCtx.drawImage(sourceForJpeg, 0, 0, smallCanvas.width, smallCanvas.height);
+    smallCtx.drawImage(
+      sourceForJpeg,
+      0,
+      0,
+      smallCanvas.width,
+      smallCanvas.height,
+    );
     const finalBlob = await canvasToBlob(smallCanvas, 'image/jpeg', 0.78);
     if (finalBlob) {
       return new File([finalBlob], `${baseName}.jpg`, { type: 'image/jpeg' });

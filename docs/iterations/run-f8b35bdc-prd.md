@@ -5,6 +5,7 @@
 ## 原始需求描述 (PRD)
 
 做一款文字社区应用
+
 1. 使用resend，邮箱验证码登录
 2. 添加隐藏路由/admin，初始密码admin，支持改密码，用来做后台管理，比如resend密钥配置
 3. 首版仅支持图文即可
@@ -12,7 +13,7 @@
 
 ## 架构分析摘要
 
-当前仓库（main 分支 HEAD 0588d7d）为空白基线，仅包含 README.md 与三份 GitHub Actions 工作流。结合 .github/workflows/autodev-deploy-cf.yml 自动创建 D1 并执行 migrations/*.sql 的部署机制，本方案采用「Cloudflare Workers + Hono (TypeScript) + Cloudflare D1 + React 18 / Vite / Tailwind CSS」一体化架构：后端以 Hono 提供 /api/* REST 接口并通过 Workers Static Assets（SPA fallback）托管 dist/client 前端构建产物；全部状态数据（用户、邮箱验证码哈希、会话令牌哈希、管理员配置与密码哈希、图文帖子、点赞、评论、2MB 内上传图片）统一持久化在幂等 D1 SQL 迁移（migrations/0001_init.sql）中，避免因未预置 KV/R2 ID 导致自动部署失败；前端基于 Tailwind CSS + shadcn/ui 风格无头组件原语（Radix UI）+ Lucide React 图标库打造年轻化高审美卡片/瀑布流图文社区，并提供不暴露在公开导航中的独立隐藏路由 /admin 用于 Resend 密钥配置、管理员改密与内容管理。
+当前仓库（main 分支 HEAD 0588d7d）为空白基线，仅包含 README.md 与三份 GitHub Actions 工作流。结合 .github/workflows/autodev-deploy-cf.yml 自动创建 D1 并执行 migrations/_.sql 的部署机制，本方案采用「Cloudflare Workers + Hono (TypeScript) + Cloudflare D1 + React 18 / Vite / Tailwind CSS」一体化架构：后端以 Hono 提供 /api/_ REST 接口并通过 Workers Static Assets（SPA fallback）托管 dist/client 前端构建产物；全部状态数据（用户、邮箱验证码哈希、会话令牌哈希、管理员配置与密码哈希、图文帖子、点赞、评论、2MB 内上传图片）统一持久化在幂等 D1 SQL 迁移（migrations/0001_init.sql）中，避免因未预置 KV/R2 ID 导致自动部署失败；前端基于 Tailwind CSS + shadcn/ui 风格无头组件原语（Radix UI）+ Lucide React 图标库打造年轻化高审美卡片/瀑布流图文社区，并提供不暴露在公开导航中的独立隐藏路由 /admin 用于 Resend 密钥配置、管理员改密与内容管理。
 
 ## 需求歧义与澄清记录
 

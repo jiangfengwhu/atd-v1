@@ -1,9 +1,9 @@
+import { ExternalLink, Loader2 } from 'lucide-react';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { Loader2, ExternalLink } from 'lucide-react';
-import { api, type PublicUserProfile } from '@/lib/api';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { api, type PublicUserProfile } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 interface HoverInitialUser {
@@ -38,13 +38,17 @@ export function UserHoverCard({
   const triggerRef = React.useRef<HTMLSpanElement | null>(null);
   const closeTimerRef = React.useRef<number | null>(null);
   const [open, setOpen] = React.useState(false);
-  const [coords, setCoords] = React.useState<{ top: number; left: number; placement: 'top' | 'bottom' }>({
+  const [coords, setCoords] = React.useState<{
+    top: number;
+    left: number;
+    placement: 'top' | 'bottom';
+  }>({
     top: 0,
     left: 0,
     placement: 'bottom',
   });
   const [profile, setProfile] = React.useState<PublicUserProfile | null>(
-    () => profileCache.get(userId) ?? null
+    () => profileCache.get(userId) ?? null,
   );
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState(false);
@@ -78,18 +82,22 @@ export function UserHoverCard({
 
     const spaceBelow = window.innerHeight - rect.bottom;
     const placement: 'top' | 'bottom' =
-      spaceBelow >= estimatedHeight + margin || rect.top < estimatedHeight + margin
+      spaceBelow >= estimatedHeight + margin ||
+      rect.top < estimatedHeight + margin
         ? 'bottom'
         : 'top';
 
     const top =
       placement === 'bottom'
-        ? Math.min(window.innerHeight - estimatedHeight - margin, rect.bottom + margin)
+        ? Math.min(
+            window.innerHeight - estimatedHeight - margin,
+            rect.bottom + margin,
+          )
         : Math.max(margin, rect.top - estimatedHeight - margin);
 
     const left = Math.max(
       margin,
-      Math.min(window.innerWidth - cardWidth - margin, rect.left)
+      Math.min(window.innerWidth - cardWidth - margin, rect.left),
     );
 
     setCoords({ top, left, placement });
@@ -139,11 +147,28 @@ export function UserHoverCard({
     }, 160);
   }, [clearCloseTimer]);
 
-  const displayNickname = profile?.nickname ?? initialUser?.nickname ?? '社区用户';
+  React.useEffect(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    el.addEventListener('mouseenter', handleOpen);
+    el.addEventListener('mouseleave', scheduleClose);
+    el.addEventListener('focusin', handleOpen);
+    el.addEventListener('focusout', scheduleClose);
+    return () => {
+      el.removeEventListener('mouseenter', handleOpen);
+      el.removeEventListener('mouseleave', scheduleClose);
+      el.removeEventListener('focusin', handleOpen);
+      el.removeEventListener('focusout', scheduleClose);
+    };
+  }, [handleOpen, scheduleClose]);
+
+  const displayNickname =
+    profile?.nickname ?? initialUser?.nickname ?? '社区用户';
   const displaySeed = profile?.avatarSeed ?? initialUser?.avatarSeed ?? userId;
   const displayAvatarUrl = profile?.avatarUrl ?? initialUser?.avatarUrl ?? '';
   const displayBio = profile?.bio ?? initialUser?.bio ?? '';
-  const displayIsOfficial = profile?.isOfficial ?? initialUser?.isOfficial ?? false;
+  const displayIsOfficial =
+    profile?.isOfficial ?? initialUser?.isOfficial ?? false;
   const displayBadge = profile?.officialBadge ?? initialUser?.officialBadge;
   const displayHandle = profile?.handle ?? initialUser?.handle;
 
@@ -151,10 +176,6 @@ export function UserHoverCard({
     <>
       <span
         ref={triggerRef}
-        onMouseEnter={handleOpen}
-        onMouseLeave={scheduleClose}
-        onFocus={handleOpen}
-        onBlur={scheduleClose}
         className={cn('inline-flex items-center align-middle', className)}
       >
         {children}
@@ -170,6 +191,7 @@ export function UserHoverCard({
             onMouseEnter={clearCloseTimer}
             onMouseLeave={scheduleClose}
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
             style={{
               position: 'fixed',
               top: `${coords.top}px`,
@@ -191,7 +213,9 @@ export function UserHoverCard({
                     <span className="truncate text-sm font-bold text-slate-900 dark:text-slate-100">
                       {displayNickname}
                     </span>
-                    {displayIsOfficial && <OfficialBadge label={displayBadge} />}
+                    {displayIsOfficial && (
+                      <OfficialBadge label={displayBadge} />
+                    )}
                   </div>
                   <p className="truncate text-[11px] text-slate-400 dark:text-slate-500">
                     @{displayHandle || displayNickname}
@@ -226,7 +250,9 @@ export function UserHoverCard({
                   加载资料中...
                 </span>
               ) : error && !profile ? (
-                <span className="text-[11px] text-slate-400">暂无法获取统计数据</span>
+                <span className="text-[11px] text-slate-400">
+                  暂无法获取统计数据
+                </span>
               ) : profile ? (
                 <>
                   <div className="flex items-baseline gap-1">
@@ -251,7 +277,7 @@ export function UserHoverCard({
               ) : null}
             </div>
           </div>,
-          document.body
+          document.body,
         )}
     </>
   );

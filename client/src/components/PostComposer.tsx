@@ -1,8 +1,22 @@
-import * as React from 'react';
-import { ArrowUpRight, AtSign, Crop, Globe, Hash, Loader2, X } from 'lucide-react';
 import {
-  api,
+  ArrowUpRight,
+  AtSign,
+  Crop,
+  Globe,
+  Hash,
+  Loader2,
+  X,
+} from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { ImageCropDialog } from '@/components/ImageCropDialog';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { UserHoverCard } from '@/components/UserHoverCard';
+import { Button } from '@/components/ui/button';
+import { Textarea } from '@/components/ui/input';
+import {
   ApiError,
+  api,
   type MentionCandidateItem,
   type PostItem,
   type UserProfile,
@@ -11,9 +25,9 @@ import { extractHashtagsFromContent } from '@/lib/hashtags';
 import {
   extractMentionTokens,
   extractMentionTriggerBeforeCaret,
+  type MentionTrigger,
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
-  type MentionTrigger,
 } from '@/lib/mentions';
 import {
   extractUrlsFromContent,
@@ -21,12 +35,6 @@ import {
   isLikelyImageUrl,
   parseUrlMeta,
 } from '@/lib/urlParser';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { OfficialBadge } from '@/components/OfficialBadge';
-import { UserHoverCard } from '@/components/UserHoverCard';
-import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/input';
-import { ImageCropDialog } from '@/components/ImageCropDialog';
 import { cn } from '@/lib/utils';
 
 const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
@@ -104,14 +112,19 @@ export function PostComposer({
   const [content, setContent] = React.useState('');
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
-  const [dismissedImageUrls, setDismissedImageUrls] = React.useState<string[]>([]);
+  const [dismissedImageUrls, setDismissedImageUrls] = React.useState<string[]>(
+    [],
+  );
   const [failedImageUrls, setFailedImageUrls] = React.useState<string[]>([]);
   const [cropOpen, setCropOpen] = React.useState(false);
   const [isDragging, setIsDragging] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [mentionTrigger, setMentionTrigger] = React.useState<MentionTrigger | null>(null);
-  const [mentionCandidates, setMentionCandidates] = React.useState<MentionCandidateItem[]>([]);
+  const [mentionTrigger, setMentionTrigger] =
+    React.useState<MentionTrigger | null>(null);
+  const [mentionCandidates, setMentionCandidates] = React.useState<
+    MentionCandidateItem[]
+  >([]);
   const [mentionLoading, setMentionLoading] = React.useState(false);
   const [activeMentionIndex, setActiveMentionIndex] = React.useState(0);
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
@@ -123,10 +136,13 @@ export function PostComposer({
   const dragDepthRef = React.useRef(0);
   const isHandlingPasteRef = React.useRef(false);
   const mentionSeqRef = React.useRef(0);
-  const checkedMentionTokensRef = React.useRef<Set<string>>(new Set(OFFICIAL_MENTION_ALIASES));
+  const checkedMentionTokensRef = React.useRef<Set<string>>(
+    new Set(OFFICIAL_MENTION_ALIASES),
+  );
   const pendingCaretRef = React.useRef<number | null>(null);
 
   React.useLayoutEffect(() => {
+    void content;
     if (pendingCaretRef.current !== null && textareaRef.current) {
       const pos = pendingCaretRef.current;
       pendingCaretRef.current = null;
@@ -182,12 +198,18 @@ export function PostComposer({
     }
   }, []);
 
-  const mentionTokensInContent = React.useMemo(() => extractMentionTokens(content), [content]);
+  const mentionTokensInContent = React.useMemo(
+    () => extractMentionTokens(content),
+    [content],
+  );
 
   React.useEffect(() => {
     const missing = mentionTokensInContent.filter((tok) => {
       const lower = tok.toLowerCase();
-      return !resolvedMentionLookup.has(lower) && !checkedMentionTokensRef.current.has(lower);
+      return (
+        !resolvedMentionLookup.has(lower) &&
+        !checkedMentionTokensRef.current.has(lower)
+      );
     });
     if (missing.length === 0) return;
 
@@ -203,17 +225,18 @@ export function PostComposer({
               res.users.find(
                 (u) =>
                   u.nickname.toLowerCase() === lower ||
-                  (u.handle && u.handle.toLowerCase() === lower)
+                  (u.handle && u.handle.toLowerCase() === lower),
               ) ?? null;
             return { lower, candidate: exact };
           } catch {
             return { lower, candidate: null };
           }
-        })
+        }),
       ).then((results) => {
         if (cancelled) return;
         const found = results.filter(
-          (r): r is { lower: string; candidate: MentionCandidateItem } => Boolean(r.candidate)
+          (r): r is { lower: string; candidate: MentionCandidateItem } =>
+            Boolean(r.candidate),
         );
         if (found.length === 0) return;
         setResolvedMentionLookup((prev) => {
@@ -235,14 +258,18 @@ export function PostComposer({
 
   const editorSegments = React.useMemo(
     () => splitEditorTextByMentions(content, resolvedMentionLookup),
-    [content, resolvedMentionLookup]
+    [content, resolvedMentionLookup],
   );
 
   const resolvedMentionsInEditor = React.useMemo(() => {
     const seenIds = new Set<string>();
     const list: MentionCandidateItem[] = [];
     for (const seg of editorSegments) {
-      if (seg.type === 'mention' && seg.candidate && !seenIds.has(seg.candidate.id)) {
+      if (
+        seg.type === 'mention' &&
+        seg.candidate &&
+        !seenIds.has(seg.candidate.id)
+      ) {
         seenIds.add(seg.candidate.id);
         list.push(seg.candidate);
       }
@@ -252,13 +279,16 @@ export function PostComposer({
 
   const hasOfficialMentionInEditor = React.useMemo(
     () => resolvedMentionsInEditor.some((m) => m.isOfficial),
-    [resolvedMentionsInEditor]
+    [resolvedMentionsInEditor],
   );
 
-  const syncMentionTrigger = React.useCallback((nextValue: string, caretPos: number | null) => {
-    const pos = caretPos ?? nextValue.length;
-    setMentionTrigger(extractMentionTriggerBeforeCaret(nextValue, pos));
-  }, []);
+  const syncMentionTrigger = React.useCallback(
+    (nextValue: string, caretPos: number | null) => {
+      const pos = caretPos ?? nextValue.length;
+      setMentionTrigger(extractMentionTriggerBeforeCaret(nextValue, pos));
+    },
+    [],
+  );
 
   const insertMention = React.useCallback(
     (candidate: MentionCandidateItem) => {
@@ -274,7 +304,8 @@ export function PostComposer({
       setResolvedMentionLookup((prev) => {
         const next = new Map(prev);
         next.set(candidate.nickname.toLowerCase(), candidate);
-        if (candidate.handle) next.set(candidate.handle.toLowerCase(), candidate);
+        if (candidate.handle)
+          next.set(candidate.handle.toLowerCase(), candidate);
         return next;
       });
 
@@ -284,22 +315,22 @@ export function PostComposer({
       setMentionCandidates([]);
       setActiveMentionIndex(0);
     },
-    [content, mentionTrigger]
+    [content, mentionTrigger],
   );
 
   const extractedTags = React.useMemo(
     () => extractHashtagsFromContent(content),
-    [content]
+    [content],
   );
 
   const detectedUrls = React.useMemo(
     () => extractUrlsFromContent(content),
-    [content]
+    [content],
   );
 
   const detectedUrlMetas = React.useMemo(
     () => detectedUrls.map((url) => parseUrlMeta(url)),
-    [detectedUrls]
+    [detectedUrls],
   );
 
   const autoImageUrl = React.useMemo(() => {
@@ -308,7 +339,7 @@ export function PostComposer({
       (url) =>
         isLikelyImageUrl(url) &&
         !dismissedImageUrls.includes(url) &&
-        !failedImageUrls.includes(url)
+        !failedImageUrls.includes(url),
     );
     return candidate ?? '';
   }, [selectedFile, detectedUrls, dismissedImageUrls, failedImageUrls]);
@@ -353,7 +384,8 @@ export function PostComposer({
     try {
       const files = extractFilesFromTransfer(dt);
       if (files.length > 0) {
-        const imageFile = files.find((file) => isSupportedImageFile(file)) ?? null;
+        const imageFile =
+          files.find((file) => isSupportedImageFile(file)) ?? null;
         if (imageFile) {
           e.preventDefault();
           e.stopPropagation();
@@ -385,14 +417,22 @@ export function PostComposer({
 
       const el = textareaRef.current;
       const isFocused = Boolean(el && document.activeElement === el);
-      const start = isFocused && el ? (el.selectionStart ?? content.length) : content.length;
-      const end = isFocused && el ? (el.selectionEnd ?? content.length) : content.length;
+      const start =
+        isFocused && el
+          ? (el.selectionStart ?? content.length)
+          : content.length;
+      const end =
+        isFocused && el ? (el.selectionEnd ?? content.length) : content.length;
       const before = content.slice(0, start);
       const after = content.slice(end);
       const beforeChar = before.slice(-1);
       const afterChar = after.slice(0, 1);
 
-      const formatted = formatPastedTextWithUrls(pastedText, beforeChar, afterChar);
+      const formatted = formatPastedTextWithUrls(
+        pastedText,
+        beforeChar,
+        afterChar,
+      );
       const nextContent = `${before}${formatted}${after}`.slice(0, 5000);
       const nextCaret = Math.min(before.length + formatted.length, 5000);
 
@@ -400,10 +440,10 @@ export function PostComposer({
       const pastedImageUrls = urlsInPaste.filter((u) => isLikelyImageUrl(u));
       if (pastedImageUrls.length > 0) {
         setDismissedImageUrls((prev) =>
-          prev.filter((u) => !pastedImageUrls.includes(u))
+          prev.filter((u) => !pastedImageUrls.includes(u)),
         );
         setFailedImageUrls((prev) =>
-          prev.filter((u) => !pastedImageUrls.includes(u))
+          prev.filter((u) => !pastedImageUrls.includes(u)),
         );
       }
 
@@ -436,7 +476,10 @@ export function PostComposer({
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as Node)) {
+    if (
+      dragDepthRef.current === 0 ||
+      !e.currentTarget.contains(e.relatedTarget as Node)
+    ) {
       dragDepthRef.current = 0;
       setIsDragging(false);
     }
@@ -466,7 +509,7 @@ export function PostComposer({
       setPreviewUrl(null);
     } else if (autoImageUrl) {
       setDismissedImageUrls((prev) =>
-        prev.includes(autoImageUrl) ? prev : [...prev, autoImageUrl]
+        prev.includes(autoImageUrl) ? prev : [...prev, autoImageUrl],
       );
     }
   };
@@ -531,7 +574,8 @@ export function PostComposer({
           compact
             ? 'rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 shadow-card dark:border-slate-800 dark:bg-slate-900/90'
             : 'space-y-3',
-          isDragging && 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/20 dark:bg-blue-950/30'
+          isDragging &&
+            'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/20 dark:bg-blue-950/30',
         )}
       >
         {isDragging && (
@@ -562,30 +606,41 @@ export function PostComposer({
                   data-testid="composer-highlight-layer"
                   className={cn(
                     'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words rounded-xl border border-transparent px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 dark:text-slate-100',
-                    compact ? 'min-h-[84px]' : 'min-h-[136px]'
+                    compact ? 'min-h-[84px]' : 'min-h-[136px]',
                   )}
                 >
-                  {editorSegments.map((seg, idx) =>
-                    seg.type === 'mention' ? (
-                      <mark
-                        key={`hl-${idx}`}
-                        data-testid="composer-mention-highlight"
-                        data-mention-official={seg.candidate?.isOfficial ? 'true' : 'false'}
-                        className={cn(
-                          'rounded-sm px-0 text-inherit',
-                          seg.candidate?.isOfficial
-                            ? 'bg-indigo-100 text-indigo-700 underline decoration-indigo-400 decoration-2 underline-offset-2 dark:bg-indigo-950/80 dark:text-indigo-300'
-                            : seg.candidate
-                              ? 'bg-blue-100 text-blue-700 underline decoration-blue-400 decoration-2 underline-offset-2 dark:bg-blue-950/80 dark:text-blue-300'
-                              : 'bg-sky-100/80 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300'
-                        )}
-                      >
-                        {seg.raw}
-                      </mark>
-                    ) : (
-                      <React.Fragment key={`txt-${idx}`}>{seg.value}</React.Fragment>
-                    )
-                  )}
+                  {(() => {
+                    let segOffset = 0;
+                    return editorSegments.map((seg) => {
+                      const start = segOffset;
+                      const segText =
+                        seg.type === 'mention' ? seg.raw : seg.value;
+                      segOffset += segText.length;
+                      return seg.type === 'mention' ? (
+                        <mark
+                          key={`hl-${start}-${seg.raw}`}
+                          data-testid="composer-mention-highlight"
+                          data-mention-official={
+                            seg.candidate?.isOfficial ? 'true' : 'false'
+                          }
+                          className={cn(
+                            'rounded-sm px-0 text-inherit',
+                            seg.candidate?.isOfficial
+                              ? 'bg-indigo-100 text-indigo-700 underline decoration-indigo-400 decoration-2 underline-offset-2 dark:bg-indigo-950/80 dark:text-indigo-300'
+                              : seg.candidate
+                                ? 'bg-blue-100 text-blue-700 underline decoration-blue-400 decoration-2 underline-offset-2 dark:bg-blue-950/80 dark:text-blue-300'
+                                : 'bg-sky-100/80 text-sky-700 dark:bg-sky-950/70 dark:text-sky-300',
+                          )}
+                        >
+                          {seg.raw}
+                        </mark>
+                      ) : (
+                        <React.Fragment key={`txt-${start}-${seg.value}`}>
+                          {seg.value}
+                        </React.Fragment>
+                      );
+                    });
+                  })()}
                   {content.endsWith('\n') ? '\n' : null}
                 </div>
               )}
@@ -603,7 +658,10 @@ export function PostComposer({
                   syncBackdropScroll();
                 }}
                 onClick={(e) => {
-                  syncMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart);
+                  syncMentionTrigger(
+                    e.currentTarget.value,
+                    e.currentTarget.selectionStart,
+                  );
                 }}
                 onKeyUp={(e) => {
                   if (
@@ -612,7 +670,10 @@ export function PostComposer({
                     e.key === 'Home' ||
                     e.key === 'End'
                   ) {
-                    syncMentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart);
+                    syncMentionTrigger(
+                      e.currentTarget.value,
+                      e.currentTarget.selectionStart,
+                    );
                   }
                 }}
                 onBlur={() => {
@@ -628,29 +689,41 @@ export function PostComposer({
                     if (mentionCandidates.length > 0) {
                       if (e.key === 'ArrowDown') {
                         e.preventDefault();
-                        setActiveMentionIndex((i) => (i + 1) % mentionCandidates.length);
+                        setActiveMentionIndex(
+                          (i) => (i + 1) % mentionCandidates.length,
+                        );
                         return;
                       }
                       if (e.key === 'ArrowUp') {
                         e.preventDefault();
                         setActiveMentionIndex(
-                          (i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length
+                          (i) =>
+                            (i - 1 + mentionCandidates.length) %
+                            mentionCandidates.length,
                         );
                         return;
                       }
                       if (
-                        (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey) ||
+                        (e.key === 'Enter' &&
+                          !e.metaKey &&
+                          !e.ctrlKey &&
+                          !e.shiftKey) ||
                         e.key === 'Tab'
                       ) {
                         e.preventDefault();
                         const target =
-                          mentionCandidates[activeMentionIndex] ?? mentionCandidates[0];
+                          mentionCandidates[activeMentionIndex] ??
+                          mentionCandidates[0];
                         if (target) insertMention(target);
                         return;
                       }
                     }
                   }
-                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitting) {
+                  if (
+                    (e.metaKey || e.ctrlKey) &&
+                    e.key === 'Enter' &&
+                    !submitting
+                  ) {
                     e.preventDefault();
                     submitPost();
                   }
@@ -664,7 +737,7 @@ export function PostComposer({
                   content.length > 0
                     ? 'bg-transparent text-transparent caret-slate-900 selection:bg-blue-500/20 focus:bg-transparent dark:bg-transparent dark:text-transparent dark:caret-slate-100 dark:focus:bg-transparent'
                     : 'bg-transparent text-slate-900 focus:bg-transparent dark:bg-transparent dark:text-slate-100 dark:focus:bg-transparent',
-                  compact ? 'min-h-[84px]' : 'min-h-[136px]'
+                  compact ? 'min-h-[84px]' : 'min-h-[136px]',
                 )}
               />
 
@@ -712,7 +785,7 @@ export function PostComposer({
                                 ? 'bg-blue-50 text-slate-900 dark:bg-blue-950/70 dark:text-slate-100'
                                 : candidate.isOfficial
                                   ? 'bg-blue-50/40 text-slate-800 hover:bg-blue-50 dark:bg-blue-950/30 dark:text-slate-200 dark:hover:bg-blue-950/50'
-                                  : 'text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800'
+                                  : 'text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800',
                             )}
                           >
                             <AvatarBadge
@@ -727,11 +800,14 @@ export function PostComposer({
                                   {candidate.nickname}
                                 </span>
                                 {candidate.isOfficial && (
-                                  <OfficialBadge label={candidate.officialBadge} />
+                                  <OfficialBadge
+                                    label={candidate.officialBadge}
+                                  />
                                 )}
                               </div>
                               <p className="truncate text-[11px] text-slate-400 dark:text-slate-500">
-                                {candidate.bio || `@${candidate.handle || candidate.nickname}`}
+                                {candidate.bio ||
+                                  `@${candidate.handle || candidate.nickname}`}
                               </p>
                             </div>
                           </button>
@@ -748,27 +824,31 @@ export function PostComposer({
                 data-testid="composer-mention-preview"
                 className="flex flex-wrap items-center gap-1.5"
               >
-                <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">提及预览：</span>
+                <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                  提及预览：
+                </span>
                 {resolvedMentionsInEditor.map((item) => (
                   <UserHoverCard
                     key={item.id}
                     userId={item.id}
                     initialUser={item}
                   >
-                    <span
-                      tabIndex={0}
+                    <button
+                      type="button"
                       data-testid="composer-mention-chip"
                       data-mention-user-id={item.id}
                       className={cn(
                         'inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-semibold transition',
                         item.isOfficial
                           ? 'border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950'
-                          : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-950'
+                          : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-950',
                       )}
                     >
                       <span>@{item.nickname}</span>
-                      {item.isOfficial && <OfficialBadge label={item.officialBadge} />}
-                    </span>
+                      {item.isOfficial && (
+                        <OfficialBadge label={item.officialBadge} />
+                      )}
+                    </button>
                   </UserHoverCard>
                 ))}
                 {hasOfficialMentionInEditor && (
@@ -814,7 +894,9 @@ export function PostComposer({
                     <span className="truncate">
                       {meta.host}
                       {meta.pathPreview ? (
-                        <span className="text-blue-500/80 dark:text-blue-400/80">{meta.pathPreview}</span>
+                        <span className="text-blue-500/80 dark:text-blue-400/80">
+                          {meta.pathPreview}
+                        </span>
                       ) : null}
                     </span>
                     <ArrowUpRight className="h-3 w-3 shrink-0 text-blue-400" />
@@ -831,7 +913,9 @@ export function PostComposer({
                   onError={() => {
                     if (!previewUrl && autoImageUrl) {
                       setFailedImageUrls((prev) =>
-                        prev.includes(autoImageUrl) ? prev : [...prev, autoImageUrl]
+                        prev.includes(autoImageUrl)
+                          ? prev
+                          : [...prev, autoImageUrl],
                       );
                     }
                   }}
@@ -899,7 +983,9 @@ export function PostComposer({
                   variant="gradient"
                   size={compact ? 'sm' : 'default'}
                   disabled={submitting || !content.trim()}
-                  className={cn(compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm')}
+                  className={cn(
+                    compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm',
+                  )}
                 >
                   {submitting ? (
                     <>

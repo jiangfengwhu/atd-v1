@@ -31,7 +31,10 @@ export function isReservedOfficialNickname(nickname: string): boolean {
 /**
  * Check whether an email belongs to an official system account that must not log in via OTP.
  */
-export async function isOfficialAccountEmail(db: D1Database, email: string): Promise<boolean> {
+export async function isOfficialAccountEmail(
+  db: D1Database,
+  email: string,
+): Promise<boolean> {
   const normalized = email.trim().toLowerCase();
   if (!normalized) return false;
   if (normalized === OFFICIAL_FEEDBACK_EMAIL) return true;
@@ -42,7 +45,7 @@ export async function isOfficialAccountEmail(db: D1Database, email: string): Pro
        FROM users u
        JOIN official_accounts oa ON oa.user_id = u.id
        WHERE LOWER(u.email) = ?
-       LIMIT 1`
+       LIMIT 1`,
     )
     .bind(normalized)
     .first<{ ok: number }>();
@@ -53,7 +56,10 @@ export async function isOfficialAccountEmail(db: D1Database, email: string): Pro
 /**
  * Check whether a user ID belongs to an official system account.
  */
-export async function isOfficialUserId(db: D1Database, userId: string): Promise<boolean> {
+export async function isOfficialUserId(
+  db: D1Database,
+  userId: string,
+): Promise<boolean> {
   if (!userId) return false;
   if (userId === OFFICIAL_FEEDBACK_USER_ID) return true;
   const row = await db
@@ -66,14 +72,16 @@ export async function isOfficialUserId(db: D1Database, userId: string): Promise<
 /**
  * Ensure the official feedback account exists idempotently in D1.
  */
-export async function ensureOfficialFeedbackAccount(db: D1Database): Promise<void> {
+export async function ensureOfficialFeedbackAccount(
+  db: D1Database,
+): Promise<void> {
   const existing = await db
     .prepare(
       `SELECT u.id
        FROM users u
        JOIN official_accounts oa ON oa.user_id = u.id
        WHERE u.id = ?
-       LIMIT 1`
+       LIMIT 1`,
     )
     .bind(OFFICIAL_FEEDBACK_USER_ID)
     .first<{ id: string }>();
@@ -85,7 +93,7 @@ export async function ensureOfficialFeedbackAccount(db: D1Database): Promise<voi
     db
       .prepare(
         `INSERT OR IGNORE INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         OFFICIAL_FEEDBACK_USER_ID,
@@ -93,25 +101,25 @@ export async function ensureOfficialFeedbackAccount(db: D1Database): Promise<voi
         OFFICIAL_FEEDBACK_NICKNAME,
         OFFICIAL_FEEDBACK_HANDLE,
         seedTimestamp,
-        seedTimestamp
+        seedTimestamp,
       ),
     db
       .prepare(
         `INSERT OR IGNORE INTO user_profiles (user_id, avatar_url, bio, updated_at)
-         VALUES (?, '', ?, ?)`
+         VALUES (?, '', ?, ?)`,
       )
       .bind(OFFICIAL_FEEDBACK_USER_ID, OFFICIAL_FEEDBACK_BIO, seedTimestamp),
     db
       .prepare(
         `INSERT OR IGNORE INTO official_accounts (user_id, handle, badge_label, description, is_feedback_account, created_at)
-         VALUES (?, ?, ?, ?, 1, ?)`
+         VALUES (?, ?, ?, ?, 1, ?)`,
       )
       .bind(
         OFFICIAL_FEEDBACK_USER_ID,
         OFFICIAL_FEEDBACK_HANDLE,
         OFFICIAL_FEEDBACK_BADGE,
         'dev社区官方反馈账号',
-        seedTimestamp
+        seedTimestamp,
       ),
   ]);
 }

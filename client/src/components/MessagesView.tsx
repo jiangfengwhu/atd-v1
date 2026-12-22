@@ -1,4 +1,3 @@
-import * as React from 'react';
 import {
   AlertCircle,
   ExternalLink,
@@ -7,18 +6,19 @@ import {
   RefreshCw,
   Send,
 } from 'lucide-react';
+import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { OfficialBadge } from '@/components/OfficialBadge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
-  api,
   ApiError,
+  api,
   type ConversationItem,
   type DirectMessageItem,
   type UserProfile,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
-import { AvatarBadge } from '@/components/AvatarBadge';
-import { OfficialBadge } from '@/components/OfficialBadge';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 interface PeerSummary {
@@ -37,7 +37,9 @@ interface MessagesViewProps {
   onUnreadUpdated: (totalUnread: number) => void;
 }
 
-function formatConversationPreview(lastMessage: ConversationItem['lastMessage']): string {
+function formatConversationPreview(
+  lastMessage: ConversationItem['lastMessage'],
+): string {
   if (lastMessage.sharedPostId) {
     const trimmed = lastMessage.content.trim();
     return trimmed ? `[分享了动态] ${trimmed}` : '[分享了动态]';
@@ -52,11 +54,15 @@ export function MessagesView({
   onOpenUserProfile,
   onUnreadUpdated,
 }: MessagesViewProps) {
-  const [conversations, setConversations] = React.useState<ConversationItem[]>([]);
+  const [conversations, setConversations] = React.useState<ConversationItem[]>(
+    [],
+  );
   const [loadingList, setLoadingList] = React.useState(true);
   const [listError, setListError] = React.useState<string | null>(null);
 
-  const [activePeerId, setActivePeerId] = React.useState<string | null>(initialPeerId ?? null);
+  const [activePeerId, setActivePeerId] = React.useState<string | null>(
+    initialPeerId ?? null,
+  );
   const [activePeer, setActivePeer] = React.useState<PeerSummary | null>(null);
   const [messages, setMessages] = React.useState<DirectMessageItem[]>([]);
   const [loadingThread, setLoadingThread] = React.useState(false);
@@ -84,13 +90,15 @@ export function MessagesView({
         onUnreadUpdated(res.totalUnread);
       } catch (err) {
         if (!silent) {
-          setListError(err instanceof ApiError ? err.message : '加载私信列表失败');
+          setListError(
+            err instanceof ApiError ? err.message : '加载私信列表失败',
+          );
         }
       } finally {
         if (!silent) setLoadingList(false);
       }
     },
-    [onUnreadUpdated]
+    [onUnreadUpdated],
   );
 
   const loadThread = React.useCallback(
@@ -105,7 +113,9 @@ export function MessagesView({
         setMessages(res.messages);
         // Clear unread badge for this conversation and refresh global unread count
         setConversations((prev) =>
-          prev.map((conv) => (conv.peer.id === peerId ? { ...conv, unreadCount: 0 } : conv))
+          prev.map((conv) =>
+            conv.peer.id === peerId ? { ...conv, unreadCount: 0 } : conv,
+          ),
         );
         const refreshed = await api.listConversations().catch(() => null);
         if (refreshed) {
@@ -114,13 +124,15 @@ export function MessagesView({
         }
       } catch (err) {
         if (!silent) {
-          setThreadError(err instanceof ApiError ? err.message : '加载聊天记录失败');
+          setThreadError(
+            err instanceof ApiError ? err.message : '加载聊天记录失败',
+          );
         }
       } finally {
         if (!silent) setLoadingThread(false);
       }
     },
-    [onUnreadUpdated]
+    [onUnreadUpdated],
   );
 
   React.useEffect(() => {
@@ -147,7 +159,7 @@ export function MessagesView({
 
         if (isViewingThread) {
           setMessages((prev) =>
-            prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
+            prev.some((m) => m.id === msg.id) ? prev : [...prev, msg],
           );
           if (isIncoming) {
             api.markConversationRead(peerId).catch(() => {});
@@ -209,14 +221,14 @@ export function MessagesView({
       } else if (event.type === 'dm:read') {
         setConversations((prev) =>
           prev.map((conv) =>
-            conv.peer.id === event.peerId ? { ...conv, unreadCount: 0 } : conv
-          )
+            conv.peer.id === event.peerId ? { ...conv, unreadCount: 0 } : conv,
+          ),
         );
         if (activePeerId === event.peerId) {
           setMessages((prev) =>
             prev.map((m) =>
-              m.senderId === currentUser.id ? { ...m, isRead: true } : m
-            )
+              m.senderId === currentUser.id ? { ...m, isRead: true } : m,
+            ),
           );
         }
         onUnreadUpdated(event.totalUnread);
@@ -225,7 +237,9 @@ export function MessagesView({
   }, [activePeerId, currentUser.id, loadConversations, onUnreadUpdated]);
 
   React.useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (messages.length >= 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [messages.length]);
 
   const handleSend = async (e: React.FormEvent) => {
@@ -250,10 +264,7 @@ export function MessagesView({
 
   // Ensure a newly initiated peer conversation is shown in the sidebar list even before first message
   const displayConversations = React.useMemo(() => {
-    if (
-      activePeer &&
-      !conversations.some((c) => c.peer.id === activePeer.id)
-    ) {
+    if (activePeer && !conversations.some((c) => c.peer.id === activePeer.id)) {
       const synthetic: ConversationItem = {
         peer: activePeer,
         lastMessage: {
@@ -276,7 +287,9 @@ export function MessagesView({
           <h1 className="text-xl font-extrabold tracking-tight text-zinc-900 sm:text-2xl dark:text-slate-100">
             站内私信
           </h1>
-          <p className="text-xs text-zinc-500 dark:text-slate-400">与社区创作者一对一交流灵感与故事</p>
+          <p className="text-xs text-zinc-500 dark:text-slate-400">
+            与社区创作者一对一交流灵感与故事
+          </p>
         </div>
         <Button
           type="button"
@@ -302,11 +315,15 @@ export function MessagesView({
               <Loader2 className="h-5 w-5 animate-spin text-blue-600" />
             </div>
           ) : listError ? (
-            <div className="p-6 text-center text-xs text-red-600 dark:text-red-400">{listError}</div>
+            <div className="p-6 text-center text-xs text-red-600 dark:text-red-400">
+              {listError}
+            </div>
           ) : displayConversations.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
               <MessageSquare className="h-8 w-8 text-zinc-300 dark:text-slate-600" />
-              <p className="mt-3 text-sm font-medium text-zinc-600 dark:text-slate-300">还没有私信会话</p>
+              <p className="mt-3 text-sm font-medium text-zinc-600 dark:text-slate-300">
+                还没有私信会话
+              </p>
               <p className="mt-1 text-xs text-zinc-400 dark:text-slate-500">
                 去动态流点击感兴趣的用户头像进入主页，即可发起私信
               </p>
@@ -322,7 +339,9 @@ export function MessagesView({
                       onClick={() => setActivePeerId(conv.peer.id)}
                       className={cn(
                         'flex w-full items-center gap-3 px-4 py-3.5 text-left transition',
-                        selected ? 'bg-blue-50/70 dark:bg-blue-950/50' : 'hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                        selected
+                          ? 'bg-blue-50/70 dark:bg-blue-950/50'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/70',
                       )}
                     >
                       <AvatarBadge
@@ -364,7 +383,9 @@ export function MessagesView({
           {!activePeerId ? (
             <div className="flex flex-1 flex-col items-center justify-center p-8 text-center text-zinc-400 dark:text-slate-500">
               <MessageSquare className="h-10 w-10 text-zinc-200 dark:text-slate-700" />
-              <p className="mt-3 text-sm font-medium text-zinc-500 dark:text-slate-400">选择一个会话开始聊天</p>
+              <p className="mt-3 text-sm font-medium text-zinc-500 dark:text-slate-400">
+                选择一个会话开始聊天
+              </p>
             </div>
           ) : loadingThread && !activePeer ? (
             <div className="flex flex-1 items-center justify-center">
@@ -386,7 +407,9 @@ export function MessagesView({
                       size="md"
                     />
                     <div>
-                      <p className="text-sm font-bold text-zinc-900 dark:text-slate-100">{activePeer.nickname}</p>
+                      <p className="text-sm font-bold text-zinc-900 dark:text-slate-100">
+                        {activePeer.nickname}
+                      </p>
                       <p className="text-[11px] text-zinc-400 truncate max-w-[260px] dark:text-slate-500">
                         {activePeer.bio || '点击查看个人主页'}
                       </p>
@@ -403,11 +426,16 @@ export function MessagesView({
                 ) : (
                   messages.map((msg) => {
                     const isMine = msg.senderId === currentUser.id;
-                    const hasText = Boolean(msg.content && msg.content.trim().length > 0);
+                    const hasText = Boolean(
+                      msg.content && msg.content.trim().length > 0,
+                    );
                     return (
                       <div
                         key={msg.id}
-                        className={cn('flex flex-col gap-1.5', isMine ? 'items-end' : 'items-start')}
+                        className={cn(
+                          'flex flex-col gap-1.5',
+                          isMine ? 'items-end' : 'items-start',
+                        )}
                       >
                         {hasText && (
                           <div
@@ -415,15 +443,15 @@ export function MessagesView({
                               'max-w-[78%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm',
                               isMine
                                 ? 'bg-blue-600 text-white'
-                                : 'bg-white text-slate-800 border border-slate-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100'
+                                : 'bg-white text-slate-800 border border-slate-200/70 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100',
                             )}
                           >
                             {msg.content}
                           </div>
                         )}
 
-                        {msg.sharedPost && (
-                          msg.sharedPost.unavailable ? (
+                        {msg.sharedPost &&
+                          (msg.sharedPost.unavailable ? (
                             <div className="flex max-w-[320px] items-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-slate-100/80 px-3.5 py-2.5 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-400">
                               <AlertCircle className="h-4 w-4 shrink-0 text-slate-400 dark:text-slate-500" />
                               <span>该动态已被删除或不可查看</span>
@@ -440,15 +468,22 @@ export function MessagesView({
                                     <AvatarBadge
                                       nickname={msg.sharedPost.author.nickname}
                                       seed={msg.sharedPost.author.avatarSeed}
-                                      avatarUrl={msg.sharedPost.author.avatarUrl}
+                                      avatarUrl={
+                                        msg.sharedPost.author.avatarUrl
+                                      }
                                       size="sm"
                                     />
                                   )}
                                   <span className="truncate text-xs font-bold text-slate-900 dark:text-slate-100">
-                                    {msg.sharedPost.author?.nickname || '社区用户'}
+                                    {msg.sharedPost.author?.nickname ||
+                                      '社区用户'}
                                   </span>
                                   {msg.sharedPost.author?.isOfficial && (
-                                    <OfficialBadge label={msg.sharedPost.author.officialBadge} />
+                                    <OfficialBadge
+                                      label={
+                                        msg.sharedPost.author.officialBadge
+                                      }
+                                    />
                                   )}
                                 </div>
                                 <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-blue-600 opacity-80 group-hover:opacity-100 dark:text-blue-400">
@@ -470,8 +505,7 @@ export function MessagesView({
                                 </div>
                               )}
                             </button>
-                          )
-                        )}
+                          ))}
 
                         <span className="px-1 text-[10px] text-zinc-400 dark:text-slate-500">
                           {formatRelativeTime(msg.createdAt)}

@@ -39,9 +39,7 @@
       "title": "实施全局深色模式",
       "module": "frontend",
       "description": "引入CSS变量体系，适配深色主题配色。（相关文件提示：src/styles/theme.css, src/hooks/useTheme.ts）",
-      "dependsOn": [
-        "T-01"
-      ],
+      "dependsOn": ["T-01"],
       "acceptanceCriteria": [
         "系统支持通过配置切换主题",
         "页面背景与文本颜色在深色模式下具备高可读性对比度"
@@ -53,9 +51,7 @@
       "title": "增强URL链接解析渲染",
       "module": "shared",
       "description": "解析纯文本动态中的URL，将其转换为卡片式UI渲染，并支持点击跳转。（相关文件提示：src/utils/urlParser.ts, src/components/LinkPreview.tsx）",
-      "dependsOn": [
-        "T-02"
-      ],
+      "dependsOn": ["T-02"],
       "acceptanceCriteria": [
         "无图动态包含URL时能显示预览卡片",
         "预览卡片支持点击跳转至原链接",

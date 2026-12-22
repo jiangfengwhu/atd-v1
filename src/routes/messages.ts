@@ -1,13 +1,18 @@
-import { Hono } from 'hono';
 import type { D1Database } from '@cloudflare/workers-types';
-import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
+import { Hono } from 'hono';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import { escapeSqlLike, makeContentPreview } from '../lib/validation';
+import type { AppEnv } from '../types';
+import { getSessionUser } from './auth';
 
-export async function getMessagesUnreadCount(db: D1Database, userId: string): Promise<number> {
+export async function getMessagesUnreadCount(
+  db: D1Database,
+  userId: string,
+): Promise<number> {
   const row = await db
-    .prepare('SELECT COUNT(*) AS cnt FROM direct_messages WHERE receiver_id = ? AND is_read = 0')
+    .prepare(
+      'SELECT COUNT(*) AS cnt FROM direct_messages WHERE receiver_id = ? AND is_read = 0',
+    )
     .bind(userId)
     .first<{ cnt: number }>();
   return Number(row?.cnt ?? 0);
@@ -95,7 +100,9 @@ function serializeSharedPost(row: DmThreadRow): SharedPostSummary | null {
       avatarSeed: row.post_author_avatar_seed ?? '',
       avatarUrl: row.post_author_avatar_url ?? '',
       isOfficial,
-      ...(isOfficial ? { officialBadge: row.post_author_official_badge || '官方' } : {}),
+      ...(isOfficial
+        ? { officialBadge: row.post_author_official_badge || '官方' }
+        : {}),
     },
     createdAt: row.post_created_at ?? null,
   };
@@ -163,9 +170,17 @@ messageRoutes.get('/share-recipients', async (c) => {
        is_follower DESC,
        last_dm_at DESC,
        u.created_at DESC
-     LIMIT ?`
+     LIMIT ?`,
   )
-    .bind(user.id, user.id, user.id, user.id, ...whereBindings, ...orderBindings, limit)
+    .bind(
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      ...whereBindings,
+      ...orderBindings,
+      limit,
+    )
     .all<ShareRecipientRow>();
 
   return c.json({
@@ -203,7 +218,7 @@ messageRoutes.get('/conversations', async (c) => {
      FROM direct_messages dm
      LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
      WHERE dm.sender_id = ? OR dm.receiver_id = ?
-     ORDER BY dm.created_at DESC`
+     ORDER BY dm.created_at DESC`,
   )
     .bind(user.id, user.id)
     .all<DmConversationRow>();
@@ -249,7 +264,9 @@ messageRoutes.get('/conversations', async (c) => {
     }
   }
 
-  const peerIds = Array.from(new Set(Array.from(convMap.values()).map((v) => v.peerId)));
+  const peerIds = Array.from(
+    new Set(Array.from(convMap.values()).map((v) => v.peerId)),
+  );
   const peerMap = new Map<string, PeerRow>();
   if (peerIds.length > 0) {
     const placeholders = peerIds.map(() => '?').join(', ');
@@ -259,7 +276,7 @@ messageRoutes.get('/conversations', async (c) => {
               COALESCE(up.bio, '') AS bio
        FROM users u
        LEFT JOIN user_profiles up ON up.user_id = u.id
-       WHERE u.id IN (${placeholders})`
+       WHERE u.id IN (${placeholders})`,
     )
       .bind(...peerIds)
       .all<PeerRow>();
@@ -325,7 +342,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
      WHERE u.id = ?
-     LIMIT 1`
+     LIMIT 1`,
   )
     .bind(peerId)
     .first<PeerRow>();
@@ -338,7 +355,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
 
   // Mark incoming messages from peer as read
   const readRes = await c.env.DB.prepare(
-    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0'
+    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0',
   )
     .bind(convKey, user.id)
     .run();
@@ -373,7 +390,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
      LEFT JOIN official_accounts poa ON poa.user_id = pu.id
      WHERE dm.conversation_key = ?
      ORDER BY dm.created_at ASC
-     LIMIT ? OFFSET ?`
+     LIMIT ? OFFSET ?`,
   )
     .bind(convKey, limit, offset)
     .all<DmThreadRow>();
@@ -409,7 +426,9 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
     return c.json({ error: '不能与自己建立私信会话' }, 400);
   }
 
-  const peer = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+  const peer = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
     .bind(peerId)
     .first<{ id: string }>();
   if (!peer) {
@@ -418,7 +437,7 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
 
   const convKey = buildConversationKey(user.id, peerId);
   await c.env.DB.prepare(
-    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0'
+    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0',
   )
     .bind(convKey, user.id)
     .run();
@@ -444,7 +463,9 @@ messageRoutes.post('/with/:peerId', async (c) => {
     return c.json({ error: '不能给自己发送私信' }, 400);
   }
 
-  const peer = await c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1')
+  const peer = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
     .bind(peerId)
     .first<{ id: string }>();
   if (!peer) {
@@ -463,7 +484,7 @@ messageRoutes.post('/with/:peerId', async (c) => {
 
   await c.env.DB.prepare(
     `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, is_read, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?)`
+     VALUES (?, ?, ?, ?, ?, 0, ?)`,
   )
     .bind(msgId, convKey, user.id, peerId, content, nowIso)
     .run();
@@ -514,6 +535,6 @@ messageRoutes.post('/with/:peerId', async (c) => {
       ok: true,
       message: messagePayload,
     },
-    201
+    201,
   );
 });

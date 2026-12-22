@@ -1,5 +1,5 @@
-import * as React from 'react';
 import { Check, Copy, Link2, Send, Share, Share2 } from 'lucide-react';
+import * as React from 'react';
 import { api, type PostItem, type ShareChannel } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -9,13 +9,18 @@ interface SharePostMenuProps {
   align?: 'left' | 'right';
   triggerVariant?: 'card' | 'detail';
   onShareViaDm: (post: PostItem) => void;
-  onShareSuccess?: (postId: string, sharesCount: number, channel: ShareChannel) => void;
+  onShareSuccess?: (
+    postId: string,
+    sharesCount: number,
+    channel: ShareChannel,
+  ) => void;
   onToast?: (message: string) => void;
 }
 
 function buildShareCopyText(post: PostItem, shareUrl: string): string {
   const normalized = post.content.replace(/\s+/g, ' ').trim();
-  const preview = normalized.length > 100 ? `${normalized.slice(0, 100)}...` : normalized;
+  const preview =
+    normalized.length > 100 ? `${normalized.slice(0, 100)}...` : normalized;
   return `${post.author.nickname} 在 dev社区 分享了一条动态：\n「${preview}」\n查看详情：${shareUrl}`;
 }
 
@@ -37,7 +42,10 @@ export function SharePostMenu({
     if (!open) return;
 
     const handlePointerDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(e.target as Node)
+      ) {
         setOpen(false);
       }
     };
@@ -63,7 +71,10 @@ export function SharePostMenu({
     window.setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleChannelShare = async (channel: ShareChannel, e: React.MouseEvent) => {
+  const handleChannelShare = async (
+    channel: ShareChannel,
+    e: React.MouseEvent,
+  ) => {
     e.stopPropagation();
     if (pending) return;
     setOpen(false);
@@ -89,7 +100,10 @@ export function SharePostMenu({
         onToast?.('已复制分享文案');
       } else {
         const shareText = buildShareCopyText(post, shareUrl);
-        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        if (
+          typeof navigator !== 'undefined' &&
+          typeof navigator.share === 'function'
+        ) {
           try {
             await navigator.share({
               title: `${post.author.nickname} 的社区动态`,
@@ -124,11 +138,7 @@ export function SharePostMenu({
   };
 
   return (
-    <div
-      ref={containerRef}
-      className="relative inline-flex"
-      onClick={(e) => e.stopPropagation()}
-    >
+    <div ref={containerRef} className="relative inline-flex">
       <button
         type="button"
         aria-label="分享"
@@ -148,15 +158,21 @@ export function SharePostMenu({
               : 'bg-emerald-50 font-semibold text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400'
             : triggerVariant === 'detail'
               ? ''
-              : 'hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/60 dark:hover:text-blue-400'
+              : 'hover:bg-blue-50 hover:text-blue-600 dark:hover:bg-blue-950/60 dark:hover:text-blue-400',
         )}
       >
         {copied ? (
-          <Check className={triggerVariant === 'detail' ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
+          <Check
+            className={triggerVariant === 'detail' ? 'h-3.5 w-3.5' : 'h-4 w-4'}
+          />
         ) : (
-          <Share2 className={triggerVariant === 'detail' ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
+          <Share2
+            className={triggerVariant === 'detail' ? 'h-3.5 w-3.5' : 'h-4 w-4'}
+          />
         )}
-        <span className="tabular-nums">{copied ? '已复制' : post.sharesCount ?? 0}</span>
+        <span className="tabular-nums">
+          {copied ? '已复制' : (post.sharesCount ?? 0)}
+        </span>
       </button>
 
       {open && (
@@ -164,10 +180,11 @@ export function SharePostMenu({
           role="menu"
           aria-label="分享方式"
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
           className={cn(
             'absolute z-40 w-52 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-slate-200/90 bg-white p-1.5 shadow-xl dark:border-slate-700 dark:bg-slate-900',
             placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-1.5',
-            align === 'left' ? 'left-0' : 'right-0'
+            align === 'left' ? 'left-0' : 'right-0',
           )}
         >
           <button
