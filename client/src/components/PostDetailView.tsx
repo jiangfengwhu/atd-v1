@@ -20,13 +20,11 @@ import {
   Sparkles,
   Trash2,
   X,
-  ZoomIn,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { HashtagText } from '@/components/HashtagText';
-import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
 import { LinkPreview } from '@/components/LinkPreview';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import {
@@ -35,6 +33,10 @@ import {
 } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostEditHistoryDialog } from '@/components/PostEditHistoryDialog';
+import {
+  normalizePostImages,
+  PostImagesGrid,
+} from '@/components/PostImagesGrid';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { RepostMenu } from '@/components/RepostMenu';
@@ -191,7 +193,6 @@ export function PostDetailView({
   } | null>(null);
   const [replyText, setReplyText] = React.useState('');
   const [submittingReply, setSubmittingReply] = React.useState(false);
-  const [lightboxOpen, setLightboxOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
@@ -252,7 +253,6 @@ export function PostDetailView({
   >(null);
 
   const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
-  const imageTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const activePostIdRef = React.useRef(postId);
   activePostIdRef.current = postId;
   const onPostUpdatedRef = React.useRef(onPostUpdated);
@@ -279,7 +279,6 @@ export function PostDetailView({
     setLoadMoreCommentsError(null);
     setLoadingMoreComments(false);
     setCommentPagination(INITIAL_COMMENT_PAGINATION);
-    setLightboxOpen(false);
     setConfirmDeleteOpen(false);
     setDeleteError(null);
     setIsEditingPost(false);
@@ -680,10 +679,15 @@ export function PostDetailView({
     return post.tags.filter((t) => !inlineSet.has(t));
   }, [post]);
 
+  const postImages = React.useMemo(
+    () => (post ? normalizePostImages(post) : []),
+    [post],
+  );
+
   const primaryPreviewUrl = React.useMemo(() => {
-    if (!post || post.imageUrl) return null;
+    if (!post || postImages.length > 0) return null;
     return getPrimaryPreviewUrl(post.content);
-  }, [post]);
+  }, [post, postImages.length]);
 
   const headingTitle = React.useMemo(
     () => (post ? getPostSummaryTitle(post) : ''),
@@ -1486,25 +1490,13 @@ export function PostDetailView({
                     </p>
                   )}
 
-                  {post.imageUrl ? (
-                    <button
-                      ref={imageTriggerRef}
-                      type="button"
-                      data-testid="post-image-lightbox-trigger"
-                      aria-label="放大查看配图"
-                      onClick={() => setLightboxOpen(true)}
-                      className="group relative block w-full cursor-zoom-in overflow-hidden rounded-2xl border border-line-subtle bg-black/95 text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
-                    >
-                      <img
-                        src={post.imageUrl}
-                        alt={headingTitle || '动态配图'}
-                        className="mx-auto max-h-[560px] w-full object-contain transition-transform duration-200 group-hover:scale-[1.01]"
-                      />
-                      <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover:bg-black/90">
-                        <ZoomIn className="h-3.5 w-3.5" />
-                        <span>点击放大查看</span>
-                      </span>
-                    </button>
+                  {postImages.length > 0 ? (
+                    <PostImagesGrid
+                      key={post.id}
+                      images={postImages}
+                      fallbackAlt={headingTitle || '动态配图'}
+                      variant="detail"
+                    />
                   ) : primaryPreviewUrl ? (
                     <LinkPreview url={primaryPreviewUrl} />
                   ) : null}
@@ -2221,16 +2213,6 @@ export function PostDetailView({
             </a>
           </div>
         </div>
-      )}
-
-      {post?.imageUrl && (
-        <ImageLightboxDialog
-          open={lightboxOpen}
-          onOpenChange={setLightboxOpen}
-          src={post.imageUrl}
-          alt={headingTitle || '动态配图'}
-          returnFocusRef={imageTriggerRef}
-        />
       )}
 
       <ConfirmDialog

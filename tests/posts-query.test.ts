@@ -5,8 +5,14 @@ import {
   buildPostSelectQuery,
   hydratePosts,
   type PostRow,
+  parsePostImages,
   serializePost,
 } from '../src/lib/posts-query';
+import {
+  MAX_IMAGE_ALT_LENGTH,
+  MAX_POST_IMAGES,
+  sanitizePostImages,
+} from '../src/lib/validation';
 
 describe('posts-query helper', () => {
   it('buildPostSelectQuery generates anonymous query with core 5-table joins and default alias', () => {
@@ -17,6 +23,7 @@ describe('posts-query helper', () => {
     });
 
     assert.match(sql, /SELECT p\.id, p\.author_id, p\.content/);
+    assert.match(sql, /p\.image_url, p\.images_json/);
     assert.match(sql, /0 AS liked_by_me/);
     assert.match(sql, /0 AS bookmarked_by_me/);
     assert.match(sql, /FROM posts p/);
@@ -129,6 +136,7 @@ describe('posts-query helper', () => {
       id: 'post-1',
       content: 'Hello #tag',
       imageUrl: '',
+      images: [],
       tags: ['tag'],
       mentions: [],
       feedbackTicket: null,
@@ -231,5 +239,134 @@ describe('posts-query helper', () => {
     const result = await hydratePosts(mockDb, []);
     assert.deepEqual(result, []);
     assert.equal(called, false);
+  });
+
+  it('parsePostImages parses images_json and falls back to legacy image_url when empty', () => {
+    assert.deepEqual(
+      parsePostImages(
+        JSON.stringify([
+          { url: '/api/uploads/img_0001', alt: '  第一张截图  ' },
+          { url: 'https://example.com/2.png', alt: '' },
+        ]),
+        '/api/uploads/img_0001',
+      ),
+      [
+        { url: '/api/uploads/img_0001', alt: '第一张截图' },
+        { url: 'https://example.com/2.png', alt: '' },
+      ],
+    );
+
+    // Legacy single-image post with default '[]' images_json
+    assert.deepEqual(parsePostImages('[]', '/api/uploads/legacy01'), [
+      { url: '/api/uploads/legacy01', alt: '' },
+    ]);
+
+    // Malformed images_json falls back to image_url
+    assert.deepEqual(
+      parsePostImages('{bad json', 'https://example.com/a.jpg'),
+      [{ url: 'https://example.com/a.jpg', alt: '' }],
+    );
+
+    // Caps at MAX_POST_IMAGES (4)
+    const fiveItems = Array.from({ length: 5 }, (_, i) => ({
+      url: `/api/uploads/img000${i}`,
+      alt: `alt-${i}`,
+    }));
+    assert.equal(
+      parsePostImages(JSON.stringify(fiveItems), '').length,
+      MAX_POST_IMAGES,
+    );
+  });
+
+  it('serializePost returns structured images from images_json and falls back to legacy image_url', () => {
+    const baseRow: PostRow = {
+      id: 'post-img-1',
+      author_id: 'user-1',
+      content: 'Multi image post',
+      image_url: '/api/uploads/legacy01',
+      images_json: '[]',
+      tags_json: '[]',
+      likes_count: 0,
+      comments_count: 0,
+      created_at: '2026-01-01T00:00:00.000Z',
+      author_nickname: 'Tester',
+      author_avatar_seed: 'seed-1',
+    };
+
+    const legacySerialized = serializePost(baseRow);
+    assert.equal(legacySerialized.imageUrl, '/api/uploads/legacy01');
+    assert.deepEqual(legacySerialized.images, [
+      { url: '/api/uploads/legacy01', alt: '' },
+    ]);
+
+    const multiSerialized = serializePost({
+      ...baseRow,
+      image_url: '/api/uploads/pic0001',
+      images_json: JSON.stringify([
+        { url: '/api/uploads/pic0001', alt: '界面重构前' },
+        { url: '/api/uploads/pic0002', alt: '界面重构后' },
+      ]),
+    });
+    assert.equal(multiSerialized.imageUrl, '/api/uploads/pic0001');
+    assert.deepEqual(multiSerialized.images, [
+      { url: '/api/uploads/pic0001', alt: '界面重构前' },
+      { url: '/api/uploads/pic0002', alt: '界面重构后' },
+    ]);
+  });
+
+  it('sanitizePostImages validates counts, URLs, alt trimming/length, and legacy imageUrl fallback', () => {
+    // Valid multi-image payload
+    const valid = sanitizePostImages([
+      { url: ' /api/uploads/abc123 ', alt: '  核心指标面板  ' },
+      { url: 'https://example.com/chart.png', alt: '   ' },
+    ]);
+    assert.equal(valid.ok, true);
+    if (valid.ok) {
+      assert.equal(valid.primaryImageUrl, '/api/uploads/abc123');
+      assert.deepEqual(valid.images, [
+        { url: '/api/uploads/abc123', alt: '核心指标面板' },
+        { url: 'https://example.com/chart.png', alt: '' },
+      ]);
+    }
+
+    // Rejects > 4 images
+    const tooMany = sanitizePostImages(
+      Array.from({ length: 5 }, (_, i) => ({
+        url: `/api/uploads/pic000${i}`,
+        alt: '',
+      })),
+    );
+    assert.equal(tooMany.ok, false);
+
+    // Rejects invalid or empty URL inside images array
+    assert.equal(
+      sanitizePostImages([{ url: 'javascript:alert(1)', alt: '' }]).ok,
+      false,
+    );
+    assert.equal(sanitizePostImages([{ url: '   ', alt: 'empty' }]).ok, false);
+
+    // Rejects alt > 1000 chars
+    const longAlt = 'a'.repeat(MAX_IMAGE_ALT_LENGTH + 1);
+    assert.equal(
+      sanitizePostImages([{ url: '/api/uploads/abc123', alt: longAlt }]).ok,
+      false,
+    );
+
+    // Accepts alt === 1000 chars
+    const exactAlt = 'a'.repeat(MAX_IMAGE_ALT_LENGTH);
+    assert.equal(
+      sanitizePostImages([{ url: '/api/uploads/abc123', alt: exactAlt }]).ok,
+      true,
+    );
+
+    // Legacy imageUrl-only compatibility
+    const legacy = sanitizePostImages(undefined, '/api/uploads/legacy99');
+    assert.equal(legacy.ok, true);
+    if (legacy.ok) {
+      assert.equal(legacy.primaryImageUrl, '/api/uploads/legacy99');
+      assert.deepEqual(legacy.images, [
+        { url: '/api/uploads/legacy99', alt: '' },
+      ]);
+    }
   });
 });

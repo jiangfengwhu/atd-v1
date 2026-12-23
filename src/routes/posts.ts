@@ -68,6 +68,7 @@ import {
   isValidImageUrl,
   makeContentPreview,
   mergePostTags,
+  sanitizePostImages,
   sanitizeTags,
 } from '../lib/validation';
 import type { AppEnv } from '../types';
@@ -573,6 +574,7 @@ postRoutes.post('/', async (c) => {
     .json<{
       content?: unknown;
       imageUrl?: unknown;
+      images?: unknown;
       tags?: unknown;
       quotedPostId?: unknown;
     }>()
@@ -582,8 +584,6 @@ postRoutes.post('/', async (c) => {
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
-  const imageUrl =
-    typeof body.imageUrl === 'string' ? body.imageUrl.trim() : '';
   const extraTags = sanitizeTags(body.tags);
 
   let quotedPostId: string | null = null;
@@ -601,12 +601,11 @@ postRoutes.post('/', async (c) => {
   if (content.length < 1 || content.length > 5000) {
     return c.json({ error: '正文长度需在 1 到 5000 个字符之间' }, 400);
   }
-  if (!isValidImageUrl(imageUrl)) {
-    return c.json(
-      { error: '图片链接仅支持站内上传路径或 http/https 地址' },
-      400,
-    );
+  const imagesResult = sanitizePostImages(body.images, body.imageUrl);
+  if (!imagesResult.ok) {
+    return c.json({ error: imagesResult.error }, 400);
   }
+  const { images, primaryImageUrl: imageUrl } = imagesResult;
   if (extraTags === null) {
     return c.json({ error: '话题标签格式无效' }, 400);
   }
@@ -655,13 +654,14 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, tags_json, quoted_post_id, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
       content,
       imageUrl,
+      JSON.stringify(images),
       JSON.stringify(tags),
       quotedPostId,
       nowIso,
@@ -822,6 +822,7 @@ postRoutes.post('/', async (c) => {
         id: postId,
         content,
         imageUrl,
+        images,
         tags,
         mentions,
         feedbackTicket: createdTicket,
@@ -1206,7 +1207,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, tags_json, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -1217,6 +1218,7 @@ postRoutes.patch('/:id', async (c) => {
       author_id: string;
       content: string;
       image_url: string;
+      images_json?: string | null;
       tags_json: string;
       created_at: string;
       updated_at: string;
@@ -1328,11 +1330,14 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, tags_json = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
         imageUrl,
+        imageUrl !== existing.image_url
+          ? JSON.stringify(imageUrl ? [{ url: imageUrl, alt: '' }] : [])
+          : (existing.images_json ?? '[]'),
         JSON.stringify(nextTags),
         updatedAtIso,
         updatedAtIso,

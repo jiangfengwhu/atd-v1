@@ -14,6 +14,9 @@ import {
   type PostMentionRow,
   type ResolvedMention,
 } from './mentions';
+import { MAX_POST_IMAGES, type PostImageItem } from './validation';
+
+export type { PostImageItem };
 
 const QUERY_CHUNK_SIZE = 50;
 
@@ -61,6 +64,7 @@ export interface PostRow {
   author_id: string;
   content: string;
   image_url: string;
+  images_json?: string | null;
   tags_json: string;
   quoted_post_id?: string | null;
   likes_count: number;
@@ -92,6 +96,7 @@ export interface SerializedPost {
   id: string;
   content: string;
   imageUrl: string;
+  images: PostImageItem[];
   tags: string[];
   mentions: ResolvedMention[];
   feedbackTicket: FeedbackTicketSummary | null;
@@ -141,6 +146,44 @@ function parseTagsJson(raw: string): string[] {
   } catch {
     return [];
   }
+}
+
+export function parsePostImages(
+  imagesJson: string | null | undefined,
+  fallbackImageUrl: string | null | undefined,
+): PostImageItem[] {
+  const out: PostImageItem[] = [];
+  if (typeof imagesJson === 'string' && imagesJson.trim()) {
+    try {
+      const parsed = JSON.parse(imagesJson) as unknown;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (out.length >= MAX_POST_IMAGES) break;
+          if (!item || typeof item !== 'object' || Array.isArray(item)) {
+            continue;
+          }
+          const rec = item as { url?: unknown; alt?: unknown };
+          const url = typeof rec.url === 'string' ? rec.url.trim() : '';
+          if (!url) continue;
+          const alt = typeof rec.alt === 'string' ? rec.alt.trim() : '';
+          out.push({ url, alt });
+        }
+      }
+    } catch {
+      // Ignore malformed JSON and fall back to image_url
+    }
+  }
+
+  if (out.length > 0) {
+    return out;
+  }
+
+  const fallback =
+    typeof fallbackImageUrl === 'string' ? fallbackImageUrl.trim() : '';
+  if (fallback) {
+    return [{ url: fallback, alt: '' }];
+  }
+  return [];
 }
 
 export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
@@ -196,10 +239,14 @@ export function serializePost(
         }
       : undefined;
 
+  const images = parsePostImages(row.images_json, row.image_url);
+  const imageUrl = row.image_url || images[0]?.url || '';
+
   return {
     id: row.id,
     content: row.content,
-    imageUrl: row.image_url,
+    imageUrl,
+    images,
     tags: parseTagsJson(row.tags_json),
     mentions,
     feedbackTicket,
@@ -271,7 +318,7 @@ export function buildPostSelectQuery(
     : bookmarkedByMeExpr;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.tags_json, ${alias}.quoted_post_id,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.quoted_post_id,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',

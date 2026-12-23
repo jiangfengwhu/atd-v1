@@ -25,6 +25,24 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set([
 ]);
 
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2MB
+export const MAX_POST_IMAGES = 4;
+export const MAX_IMAGE_ALT_LENGTH = 1000;
+
+export interface PostImageItem {
+  url: string;
+  alt: string;
+}
+
+export type SanitizePostImagesResult =
+  | {
+      ok: true;
+      images: PostImageItem[];
+      primaryImageUrl: string;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
 
 export function isValidEmail(email: string): boolean {
   const trimmed = email.trim();
@@ -54,6 +72,99 @@ export function isValidImageUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function sanitizePostImages(
+  rawImages: unknown,
+  fallbackImageUrl?: unknown,
+): SanitizePostImagesResult {
+  if (rawImages !== undefined && rawImages !== null) {
+    if (!Array.isArray(rawImages)) {
+      return { ok: false, error: '配图参数格式无效' };
+    }
+    if (rawImages.length > MAX_POST_IMAGES) {
+      return {
+        ok: false,
+        error: `单条动态最多支持 ${MAX_POST_IMAGES} 张配图`,
+      };
+    }
+
+    const sanitized: PostImageItem[] = [];
+    for (const item of rawImages) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return { ok: false, error: '配图项格式无效' };
+      }
+      const record = item as { url?: unknown; alt?: unknown };
+      if (typeof record.url !== 'string') {
+        return {
+          ok: false,
+          error: '图片链接仅支持站内上传路径或 http/https 地址',
+        };
+      }
+      const url = record.url.trim();
+      if (!url || !isValidImageUrl(url)) {
+        return {
+          ok: false,
+          error: '图片链接仅支持站内上传路径或 http/https 地址',
+        };
+      }
+
+      let alt = '';
+      if (record.alt !== undefined && record.alt !== null) {
+        if (typeof record.alt !== 'string') {
+          return { ok: false, error: '图片描述（Alt）格式无效' };
+        }
+        alt = record.alt.trim();
+        if (alt.length > MAX_IMAGE_ALT_LENGTH) {
+          return {
+            ok: false,
+            error: `图片描述（Alt）长度不能超过 ${MAX_IMAGE_ALT_LENGTH} 个字符`,
+          };
+        }
+      }
+
+      sanitized.push({ url, alt });
+    }
+
+    if (sanitized.length > 0) {
+      return {
+        ok: true,
+        images: sanitized,
+        primaryImageUrl: sanitized[0].url,
+      };
+    }
+
+    // Empty `images: []` passed; fall through to fallbackImageUrl if non-empty
+  }
+
+  if (fallbackImageUrl !== undefined && fallbackImageUrl !== null) {
+    if (typeof fallbackImageUrl !== 'string') {
+      return {
+        ok: false,
+        error: '图片链接仅支持站内上传路径或 http/https 地址',
+      };
+    }
+    const trimmed = fallbackImageUrl.trim();
+    if (!isValidImageUrl(trimmed)) {
+      return {
+        ok: false,
+        error: '图片链接仅支持站内上传路径或 http/https 地址',
+      };
+    }
+    if (trimmed) {
+      return {
+        ok: true,
+        images: [{ url: trimmed, alt: '' }],
+        primaryImageUrl: trimmed,
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    images: [],
+    primaryImageUrl: '',
+  };
 }
 
 export function mergePostTags(content: string, extraTags: string[]): string[] {

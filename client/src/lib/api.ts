@@ -83,10 +83,16 @@ export interface RepostedByMeta {
   repostedAt: string;
 }
 
+export interface PostImageItem {
+  url: string;
+  alt: string;
+}
+
 export interface PostItem {
   id: string;
   content: string;
   imageUrl: string;
+  images?: PostImageItem[];
   tags: string[];
   mentions?: PostMentionItem[];
   feedbackTicket?: FeedbackTicketSummary | null;
@@ -736,6 +742,7 @@ export const api = {
   createPost: (payload: {
     content: string;
     imageUrl?: string;
+    images?: Array<{ url: string; alt?: string }>;
     tags?: string[];
     quotedPostId?: string;
   }) =>
