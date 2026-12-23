@@ -26,6 +26,20 @@ interface UserHoverCardProps {
 
 const profileCache = new Map<string, PublicUserProfile>();
 const activeCardClosers = new Map<symbol, () => void>();
+const HOVER_OPEN_DELAY_MS = 180;
+const FOCUS_OPEN_DELAY_MS = 350;
+const CLOSE_DELAY_MS = 160;
+const MAX_SCROLL_DRIFT_PX = 400;
+
+function isFinePointerDevice(): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function'
+  ) {
+    return true;
+  }
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+}
 
 export function UserHoverCard({
   userId,
@@ -37,7 +51,11 @@ export function UserHoverCard({
   const instanceKeyRef = React.useRef<symbol>(Symbol('UserHoverCard'));
   const triggerRef = React.useRef<HTMLSpanElement | null>(null);
   const cardRef = React.useRef<HTMLDivElement | null>(null);
+  const openTimerRef = React.useRef<number | null>(null);
   const closeTimerRef = React.useRef<number | null>(null);
+  const rafIdRef = React.useRef<number | null>(null);
+  const openTriggerTopRef = React.useRef<number | null>(null);
+  const lastPointerDownAtRef = React.useRef<number>(0);
   const [open, setOpen] = React.useState(false);
   const [coords, setCoords] = React.useState<{
     top: number;
@@ -54,6 +72,13 @@ export function UserHoverCard({
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState(false);
 
+  const clearOpenTimer = React.useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+  }, []);
+
   const clearCloseTimer = React.useCallback(() => {
     if (closeTimerRef.current !== null) {
       window.clearTimeout(closeTimerRef.current);
@@ -61,47 +86,71 @@ export function UserHoverCard({
     }
   }, []);
 
+  const cancelPositionRaf = React.useCallback(() => {
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+  }, []);
+
+  const closeImmediately = React.useCallback(() => {
+    clearOpenTimer();
+    clearCloseTimer();
+    cancelPositionRaf();
+    openTriggerTopRef.current = null;
+    setOpen(false);
+  }, [clearOpenTimer, clearCloseTimer, cancelPositionRaf]);
+
   React.useEffect(() => {
     const key = instanceKeyRef.current;
-    activeCardClosers.set(key, () => {
-      clearCloseTimer();
-      setOpen(false);
-    });
+    activeCardClosers.set(key, closeImmediately);
     return () => {
-      clearCloseTimer();
+      closeImmediately();
       activeCardClosers.delete(key);
     };
-  }, [clearCloseTimer]);
+  }, [closeImmediately]);
 
-  const updatePosition = React.useCallback(() => {
+  const updatePosition = React.useCallback((): boolean => {
     const el = triggerRef.current;
-    if (!el) return;
+    if (!el?.isConnected) return false;
     const rect = el.getBoundingClientRect();
-    const cardWidth = 288;
-    const estimatedHeight = 200;
+    const isOffscreen =
+      (rect.width === 0 && rect.height === 0) ||
+      rect.bottom <= 0 ||
+      rect.top >= window.innerHeight ||
+      rect.right <= 0 ||
+      rect.left >= window.innerWidth;
+    if (isOffscreen) return false;
+
+    const cardWidth = cardRef.current?.offsetWidth || 288;
+    const cardHeight = cardRef.current?.offsetHeight || 200;
     const margin = 8;
 
     const spaceBelow = window.innerHeight - rect.bottom;
     const placement: 'top' | 'bottom' =
-      spaceBelow >= estimatedHeight + margin ||
-      rect.top < estimatedHeight + margin
+      spaceBelow >= cardHeight + margin || rect.top < cardHeight + margin
         ? 'bottom'
         : 'top';
 
     const top =
       placement === 'bottom'
         ? Math.min(
-            window.innerHeight - estimatedHeight - margin,
+            window.innerHeight - cardHeight - margin,
             rect.bottom + margin,
           )
-        : Math.max(margin, rect.top - estimatedHeight - margin);
+        : Math.max(margin, rect.top - cardHeight - margin);
 
     const left = Math.max(
       margin,
       Math.min(window.innerWidth - cardWidth - margin, rect.left),
     );
 
-    setCoords({ top, left, placement });
+    setCoords((prev) =>
+      prev.top === top && prev.left === left && prev.placement === placement
+        ? prev
+        : { top, left, placement },
+    );
+    return true;
   }, []);
 
   const ensureProfileLoaded = React.useCallback(() => {
@@ -129,27 +178,49 @@ export function UserHoverCard({
   }, [userId]);
 
   const handleOpen = React.useCallback(() => {
+    clearOpenTimer();
     clearCloseTimer();
+    const el = triggerRef.current;
+    if (!el?.isConnected) return;
+    if (!updatePosition()) return;
+
     const myKey = instanceKeyRef.current;
     for (const [key, closeFn] of activeCardClosers.entries()) {
       if (key !== myKey) {
         closeFn();
       }
     }
-    updatePosition();
+    openTriggerTopRef.current = el.getBoundingClientRect().top;
     setOpen(true);
     ensureProfileLoaded();
-  }, [clearCloseTimer, ensureProfileLoaded, updatePosition]);
+  }, [clearOpenTimer, clearCloseTimer, ensureProfileLoaded, updatePosition]);
+
+  const scheduleOpen = React.useCallback(
+    (delayMs: number) => {
+      clearCloseTimer();
+      if (open) return;
+      clearOpenTimer();
+      openTimerRef.current = window.setTimeout(() => {
+        openTimerRef.current = null;
+        handleOpen();
+      }, delayMs);
+    },
+    [clearCloseTimer, clearOpenTimer, handleOpen, open],
+  );
 
   const scheduleClose = React.useCallback(() => {
+    clearOpenTimer();
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      openTriggerTopRef.current = null;
       setOpen(false);
-    }, 160);
-  }, [clearCloseTimer]);
+    }, CLOSE_DELAY_MS);
+  }, [clearOpenTimer, clearCloseTimer]);
 
   const handleFocusOut = React.useCallback(
     (e: FocusEvent) => {
+      clearOpenTimer();
       const nextTarget = e.relatedTarget as Node | null;
       if (
         nextTarget &&
@@ -160,26 +231,70 @@ export function UserHoverCard({
       }
       scheduleClose();
     },
-    [scheduleClose],
+    [clearOpenTimer, scheduleClose],
   );
 
   React.useEffect(() => {
     const el = triggerRef.current;
     if (!el) return;
-    el.addEventListener('mouseenter', handleOpen);
-    el.addEventListener('mouseleave', scheduleClose);
-    el.addEventListener('focusin', handleOpen);
+
+    const handlePointerEnter = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || !isFinePointerDevice()) return;
+      scheduleOpen(HOVER_OPEN_DELAY_MS);
+    };
+
+    const handlePointerLeave = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      scheduleClose();
+    };
+
+    const handlePointerDown = () => {
+      lastPointerDownAtRef.current = Date.now();
+      clearOpenTimer();
+    };
+
+    const handleFocusIn = () => {
+      if (!isFinePointerDevice()) return;
+      if (Date.now() - lastPointerDownAtRef.current < 300) return;
+      scheduleOpen(FOCUS_OPEN_DELAY_MS);
+    };
+
+    el.addEventListener('pointerenter', handlePointerEnter);
+    el.addEventListener('pointerleave', handlePointerLeave);
+    el.addEventListener('pointerdown', handlePointerDown);
+    el.addEventListener('focusin', handleFocusIn);
     el.addEventListener('focusout', handleFocusOut);
     return () => {
-      el.removeEventListener('mouseenter', handleOpen);
-      el.removeEventListener('mouseleave', scheduleClose);
-      el.removeEventListener('focusin', handleOpen);
+      el.removeEventListener('pointerenter', handlePointerEnter);
+      el.removeEventListener('pointerleave', handlePointerLeave);
+      el.removeEventListener('pointerdown', handlePointerDown);
+      el.removeEventListener('focusin', handleFocusIn);
       el.removeEventListener('focusout', handleFocusOut);
     };
-  }, [handleOpen, scheduleClose, handleFocusOut]);
+  }, [scheduleOpen, scheduleClose, clearOpenTimer, handleFocusOut]);
 
   React.useEffect(() => {
     if (!open) return;
+
+    const handleViewportChange = () => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        const el = triggerRef.current;
+        if (!el?.isConnected) {
+          closeImmediately();
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        const driftedTooFar =
+          openTriggerTopRef.current !== null &&
+          Math.abs(rect.top - openTriggerTopRef.current) > MAX_SCROLL_DRIFT_PX;
+        if (driftedTooFar || !updatePosition()) {
+          closeImmediately();
+        }
+      });
+    };
+
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -189,8 +304,7 @@ export function UserHoverCard({
             document.activeElement &&
             cardRef.current.contains(document.activeElement),
         );
-        clearCloseTimer();
-        setOpen(false);
+        closeImmediately();
         if (wasFocusedInsideCard) {
           const focusable = triggerRef.current?.querySelector<HTMLElement>(
             'a, button, [tabindex]:not([tabindex="-1"])',
@@ -199,11 +313,17 @@ export function UserHoverCard({
         }
       }
     };
+
+    window.addEventListener('scroll', handleViewportChange, true);
+    window.addEventListener('resize', handleViewportChange);
     document.addEventListener('keydown', handleEscape, true);
     return () => {
+      cancelPositionRaf();
+      window.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
       document.removeEventListener('keydown', handleEscape, true);
     };
-  }, [open, clearCloseTimer]);
+  }, [open, closeImmediately, updatePosition, cancelPositionRaf]);
 
   const displayNickname =
     profile?.nickname ?? initialUser?.nickname ?? '社区用户';

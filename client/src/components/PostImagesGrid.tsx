@@ -282,7 +282,12 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
                 }}
                 src={effectiveSrc}
                 alt={altAttr}
-                loading="lazy"
+                loading={variant === 'detail' && index === 0 ? 'eager' : 'lazy'}
+                decoding="async"
+                fetchPriority={
+                  variant === 'detail' && index === 0 ? 'high' : undefined
+                }
+                referrerPolicy="no-referrer"
                 onLoad={() => handleImageLoad(index)}
                 onError={() => handleImageError(index)}
                 className={cn(

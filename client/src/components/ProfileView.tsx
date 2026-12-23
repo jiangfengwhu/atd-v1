@@ -5,9 +5,12 @@ import {
   Bookmark,
   Camera,
   CornerDownRight,
+  Download,
   Edit3,
+  ExternalLink,
   FileText,
   Heart,
+  ImagePlus,
   ListPlus,
   Loader2,
   Lock,
@@ -44,9 +47,13 @@ import type { ShowToastFn } from '@/components/ui/toast';
 import { useFollowToggle } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyOptimisticToggleInList,
+  applyPostSyncToList,
+  type PostSyncPatch,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
+  sortProfilePostsWithPinned,
   usePostActions,
 } from '@/hooks/usePostActions';
 import {
@@ -54,6 +61,7 @@ import {
   api,
   type CommentActivityItem,
   type FollowUserItem,
+  type PollSummary,
   type PostItem,
   type PublicUserProfile,
   type ReplyActivityItem,
@@ -122,6 +130,7 @@ interface ProfilePostListTabProps {
     sharesCount: number,
     channel: ShareChannel,
   ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onRequireAuth: () => void;
   onToast?: ShowToastFn;
   onOpenAuthor: (userId: string) => void;
@@ -141,6 +150,7 @@ function ProfilePostListTab({
   onQuotePost,
   onShareViaDm,
   onPostShared,
+  onPollUpdated,
   onRequireAuth,
   onToast,
   onOpenAuthor,
@@ -167,6 +177,7 @@ function ProfilePostListTab({
               onQuotePost={onQuotePost}
               onShareViaDm={onShareViaDm}
               onPostShared={onPostShared}
+              onPollUpdated={onPollUpdated}
               onRequireAuth={onRequireAuth}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}
@@ -220,6 +231,7 @@ interface ProfileViewProps {
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
   onOpenSafetyLists?: () => void;
+  onOpenDataExport?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onStartMessage: (peerId: string) => void;
@@ -237,6 +249,8 @@ interface ProfileViewProps {
     bookmarked: boolean,
     bookmarksCount: number,
   ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
+  onPinChanged?: (postId: string, pinned: boolean, authorId: string) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
   onUserListsChanged?: () => void;
   onProfileLoaded?: (
@@ -254,6 +268,7 @@ export function ProfileView({
   onRequireAuth,
   onOpenEditProfile,
   onOpenSafetyLists,
+  onOpenDataExport,
   onOpenPost,
   onOpenUserProfile,
   onStartMessage,
@@ -263,6 +278,8 @@ export function ProfileView({
   onToast,
   onLikeChanged,
   onBookmarkChanged,
+  onPollUpdated,
+  onPinChanged,
   onCurrentUserUpdated,
   onUserListsChanged,
   onProfileLoaded,
@@ -279,25 +296,36 @@ export function ProfileView({
     onRequireAuth,
     onToast,
   });
-  const optimisticLikeDeltaRef = React.useRef<Map<string, number>>(new Map());
-  const optimisticBookmarkDeltaRef = React.useRef<Map<string, number>>(
-    new Map(),
-  );
-  const lastLocalLikeSyncRef = React.useRef<{
-    postId: string;
-    liked: boolean;
-  } | null>(null);
-  const lastLocalBookmarkSyncRef = React.useRef<{
-    postId: string;
-    bookmarked: boolean;
-  } | null>(null);
+  const optimisticCounterDeltaRef = React.useRef<{
+    like: Map<string, number>;
+    bookmark: Map<string, number>;
+  }>({
+    like: new Map(),
+    bookmark: new Map(),
+  });
+  const lastLocalCounterSyncRef = React.useRef<{
+    like: { postId: string; active: boolean } | null;
+    bookmark: { postId: string; active: boolean } | null;
+  }>({
+    like: null,
+    bookmark: null,
+  });
   const [followsModalType, setFollowsModalType] = React.useState<
     'following' | 'followers' | null
   >(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
+  const [cropMode, setCropMode] = React.useState<'avatar' | 'banner'>('avatar');
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+  const [uploadingBanner, setUploadingBanner] = React.useState(false);
+  const [bannerLoadFailed, setBannerLoadFailed] = React.useState(false);
+
+  const profileBannerUrl = profile?.bannerUrl ?? '';
+  React.useEffect(() => {
+    void profileBannerUrl;
+    setBannerLoadFailed(false);
+  }, [profileBannerUrl]);
 
   const [addToListOpen, setAddToListOpen] = React.useState(false);
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
@@ -660,31 +688,66 @@ export function ProfileView({
     const file = e.target.files?.[0];
     if (!file) return;
     if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropMode('avatar');
     setCropFileName(file.name || 'avatar.png');
     setCropSrc(URL.createObjectURL(file));
     e.target.value = '';
   };
 
-  const handleAvatarCropped = async (croppedFile: File) => {
+  const handleBannerFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropMode('banner');
+    setCropFileName(file.name || 'banner.png');
+    setCropSrc(URL.createObjectURL(file));
+    e.target.value = '';
+  };
+
+  const handleImageCropped = async (croppedFile: File) => {
     if (!profile) return;
-    setUploadingAvatar(true);
+    const target = cropMode;
+    if (target === 'banner') {
+      setUploadingBanner(true);
+    } else {
+      setUploadingAvatar(true);
+    }
     try {
       const uploaded = await api.uploadImage(croppedFile);
-      const updated = await api.updateProfile({ avatarUrl: uploaded.url });
+      const updated =
+        target === 'banner'
+          ? await api.updateProfile({ bannerUrl: uploaded.url })
+          : await api.updateProfile({ avatarUrl: uploaded.url });
       setProfile((prev) =>
-        prev ? { ...prev, avatarUrl: updated.user.avatarUrl ?? '' } : prev,
+        prev
+          ? target === 'banner'
+            ? { ...prev, bannerUrl: updated.user.bannerUrl ?? '' }
+            : { ...prev, avatarUrl: updated.user.avatarUrl ?? '' }
+          : prev,
       );
+      if (target === 'banner') {
+        setBannerLoadFailed(false);
+        onToast?.('主页封面已更新');
+      }
       onCurrentUserUpdated(updated.user);
     } catch (err) {
       if (err instanceof ApiError && err.kind === 'unauthorized') {
         return;
       }
       onToast?.(
-        err instanceof ApiError ? err.message : '头像更新失败',
+        err instanceof ApiError
+          ? err.message
+          : target === 'banner'
+            ? '封面更新失败'
+            : '头像更新失败',
         'error',
       );
     } finally {
-      setUploadingAvatar(false);
+      if (target === 'banner') {
+        setUploadingBanner(false);
+      } else {
+        setUploadingAvatar(false);
+      }
     }
   };
 
@@ -695,6 +758,118 @@ export function ProfileView({
     (msg: string) => onToast?.(msg, 'error'),
     [onToast],
   );
+
+  const setPostItems = (updater: (prev: PostItem[]) => PostItem[]) => {
+    activity.setItems((prev) => updater(prev as PostItem[]));
+  };
+
+  const adjustSelfProfileCount = (
+    countField: 'likesCount' | 'bookmarksCount',
+    delta: number,
+  ) => {
+    setProfile((prev) =>
+      prev?.isSelf
+        ? {
+            ...prev,
+            [countField]: Math.max(0, (prev[countField] ?? 0) + delta),
+          }
+        : prev,
+    );
+  };
+
+  const getCounterMeta = (kind: 'like' | 'bookmark') =>
+    kind === 'like'
+      ? {
+          countField: 'likesCount' as const,
+          activeField: 'likedByMe' as const,
+          otherActiveField: 'bookmarkedByMe' as const,
+        }
+      : {
+          countField: 'bookmarksCount' as const,
+          activeField: 'bookmarkedByMe' as const,
+          otherActiveField: 'likedByMe' as const,
+        };
+
+  const applyProfileOptimisticToggle = (
+    kind: 'like' | 'bookmark',
+    postId: string,
+  ) => {
+    if (!isPostTab) return undefined;
+    const result = applyOptimisticToggleInList(
+      activity.items as PostItem[],
+      setPostItems,
+      postId,
+      kind,
+    );
+    if (!result) return undefined;
+
+    const { countField } = getCounterMeta(kind);
+    const deltaMap = optimisticCounterDeltaRef.current[kind];
+    const { delta } = result.transition;
+    const isSelfProfile = Boolean(profile?.isSelf);
+
+    if (isSelfProfile) {
+      deltaMap.set(postId, delta);
+      adjustSelfProfileCount(countField, delta);
+    }
+
+    return () => {
+      result.rollback();
+      if (isSelfProfile) {
+        deltaMap.delete(postId);
+        adjustSelfProfileCount(countField, -delta);
+      }
+    };
+  };
+
+  const reconcileSelfProfileCounter = (
+    kind: 'like' | 'bookmark',
+    postId: string,
+    active: boolean,
+  ) => {
+    const { countField } = getCounterMeta(kind);
+    const deltaMap = optimisticCounterDeltaRef.current[kind];
+    const appliedDelta = deltaMap.get(postId) ?? 0;
+    deltaMap.delete(postId);
+    if (profile?.isSelf) {
+      if (appliedDelta === 0) {
+        adjustSelfProfileCount(countField, active ? 1 : -1);
+      } else if (appliedDelta > 0 !== active) {
+        adjustSelfProfileCount(countField, -appliedDelta);
+      }
+    }
+    lastLocalCounterSyncRef.current[kind] = { postId, active };
+  };
+
+  const syncSelfProfileCounter = (
+    kind: 'like' | 'bookmark',
+    postId: string,
+    patch: PostSyncPatch,
+    existing: PostItem | undefined,
+  ) => {
+    const { countField, activeField, otherActiveField } = getCounterMeta(kind);
+    const syncedActive = patch[activeField];
+    if (!profile?.isSelf || syncedActive === undefined) {
+      return;
+    }
+    const lastLocal = lastLocalCounterSyncRef.current[kind];
+    if (lastLocal?.postId === postId && lastLocal.active === syncedActive) {
+      lastLocalCounterSyncRef.current[kind] = null;
+      return;
+    }
+    const isPureSync =
+      patch[otherActiveField] === undefined &&
+      patch.viewsCount === undefined &&
+      patch.commentsCount === undefined &&
+      patch.sharesCount === undefined &&
+      patch.feedbackTicket === undefined;
+    if (
+      (existing && existing[activeField] !== syncedActive) ||
+      (!existing && isPureSync)
+    ) {
+      adjustSelfProfileCount(countField, syncedActive ? 1 : -1);
+    }
+  };
 
   const {
     handleToggleLike: handleTogglePostLike,
@@ -707,221 +882,43 @@ export function ProfileView({
     postSync,
     onRequireAuth,
     onActionError: handleActionError,
-    onLikeOptimistic: (postId) => {
-      if (!isPostTab) return undefined;
-      const target = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (!target) return undefined;
-      const prevLiked = target.likedByMe;
-      const prevCount = target.likesCount;
-      const nextLiked = !prevLiked;
-      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-      const delta = nextLiked ? 1 : -1;
-      const isSelfProfile = Boolean(profile?.isSelf);
-
-      activity.setItems((prev) =>
-        patchPostInList(prev as PostItem[], postId, {
-          likedByMe: nextLiked,
-          likesCount: nextCount,
-        }),
-      );
-      if (isSelfProfile) {
-        optimisticLikeDeltaRef.current.set(postId, delta);
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                likesCount: Math.max(0, (prev.likesCount ?? 0) + delta),
-              }
-            : prev,
-        );
-      }
-
-      return () => {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
-            likedByMe: prevLiked,
-            likesCount: prevCount,
-          }),
-        );
-        if (isSelfProfile) {
-          optimisticLikeDeltaRef.current.delete(postId);
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(0, (prev.likesCount ?? 0) - delta),
-                }
-              : prev,
-          );
-        }
-      };
-    },
-    onBookmarkOptimistic: (postId) => {
-      if (!isPostTab) return undefined;
-      const target = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (!target) return undefined;
-      const prevBookmarked = target.bookmarkedByMe;
-      const prevCount = target.bookmarksCount;
-      const nextBookmarked = !prevBookmarked;
-      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
-      const delta = nextBookmarked ? 1 : -1;
-      const isSelfProfile = Boolean(profile?.isSelf);
-
-      activity.setItems((prev) =>
-        patchPostInList(prev as PostItem[], postId, {
-          bookmarkedByMe: nextBookmarked,
-          bookmarksCount: nextCount,
-        }),
-      );
-      if (isSelfProfile) {
-        optimisticBookmarkDeltaRef.current.set(postId, delta);
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                bookmarksCount: Math.max(0, (prev.bookmarksCount ?? 0) + delta),
-              }
-            : prev,
-        );
-      }
-
-      return () => {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
-            bookmarkedByMe: prevBookmarked,
-            bookmarksCount: prevCount,
-          }),
-        );
-        if (isSelfProfile) {
-          optimisticBookmarkDeltaRef.current.delete(postId);
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) - delta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      };
-    },
+    onLikeOptimistic: (postId) => applyProfileOptimisticToggle('like', postId),
+    onBookmarkOptimistic: (postId) =>
+      applyProfileOptimisticToggle('bookmark', postId),
     onRepostOptimistic: (postId, currentlyReposted) => {
       if (!isPostTab) return undefined;
-      const target = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (!target) return undefined;
-      const prevReposted = Boolean(target.repostedByMe);
-      const prevCount = target.repostsCount ?? 0;
-      const nextReposted = !currentlyReposted;
-      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
-      activity.setItems((prev) =>
-        patchPostInList(prev as PostItem[], postId, {
-          repostedByMe: nextReposted,
-          repostsCount: nextCount,
-        }),
-      );
-      return () => {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
-            repostedByMe: prevReposted,
-            repostsCount: prevCount,
-          }),
-        );
-      };
+      return applyOptimisticToggleInList(
+        activity.items as PostItem[],
+        setPostItems,
+        postId,
+        'repost',
+        currentlyReposted,
+      )?.rollback;
     },
     onLikeToggled: (postId, res) => {
       if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
+        setPostItems((prev) =>
+          patchPostInList(prev, postId, {
             likedByMe: res.liked,
             likesCount: res.likesCount,
           }),
         );
       }
-      const appliedDelta = optimisticLikeDeltaRef.current.get(postId) ?? 0;
-      optimisticLikeDeltaRef.current.delete(postId);
-      if (profile?.isSelf) {
-        if (appliedDelta === 0) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(
-                    0,
-                    (prev.likesCount ?? 0) + (res.liked ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        } else if (appliedDelta > 0 !== res.liked) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(
-                    0,
-                    (prev.likesCount ?? 0) - appliedDelta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
-      lastLocalLikeSyncRef.current = { postId, liked: res.liked };
+      reconcileSelfProfileCounter('like', postId, res.liked);
       onLikeChanged?.(postId, res.liked, res.likesCount);
     },
     onBookmarkToggled: (postId, res) => {
       if (loadedTab === 'bookmarks' && !res.bookmarked && profile?.isSelf) {
         activity.removeItem(postId, true);
       } else if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
+        setPostItems((prev) =>
+          patchPostInList(prev, postId, {
             bookmarkedByMe: res.bookmarked,
             bookmarksCount: res.bookmarksCount,
           }),
         );
       }
-      const appliedDelta = optimisticBookmarkDeltaRef.current.get(postId) ?? 0;
-      optimisticBookmarkDeltaRef.current.delete(postId);
-      if (profile?.isSelf) {
-        if (appliedDelta === 0) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        } else if (appliedDelta > 0 !== res.bookmarked) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) - appliedDelta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
-      lastLocalBookmarkSyncRef.current = {
-        postId,
-        bookmarked: res.bookmarked,
-      };
+      reconcileSelfProfileCounter('bookmark', postId, res.bookmarked);
       onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
     },
     onRepostToggled: (postId, res) => {
@@ -943,8 +940,8 @@ export function ProfileView({
             : prev,
         );
       } else if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
+        setPostItems((prev) =>
+          patchPostInList(prev, postId, {
             repostedByMe: res.reposted,
             repostsCount: res.repostsCount,
             quotesCount: res.quotesCount,
@@ -955,15 +952,22 @@ export function ProfileView({
     },
     onShareSynced: (postId, sharesCount) => {
       if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, { sharesCount }),
-        );
+        setPostItems((prev) => patchPostInList(prev, postId, { sharesCount }));
       }
     },
-    onPostSynced: (postId, patch) => {
+    onPostSynced: (postId, patch, pinContext) => {
       const existing = isPostTab
         ? (activity.items as PostItem[]).find((item) => item.id === postId)
         : undefined;
+      if (pinContext) {
+        setProfile((prev) =>
+          prev &&
+          prev.id === pinContext.authorId &&
+          prev.pinnedPostId !== pinContext.pinnedPostId
+            ? { ...prev, pinnedPostId: pinContext.pinnedPostId }
+            : prev,
+        );
+      }
       if (isPostTab) {
         if (
           loadedTab === 'bookmarks' &&
@@ -972,76 +976,27 @@ export function ProfileView({
         ) {
           activity.removeItem(postId, true);
         } else {
-          activity.setItems((prev) =>
-            patchPostInList(prev as PostItem[], postId, patch),
-          );
+          setPostItems((prev) => {
+            const patched = applyPostSyncToList(
+              prev,
+              postId,
+              patch,
+              pinContext,
+            );
+            if (
+              loadedTab === 'posts' &&
+              pinContext &&
+              profile?.id === pinContext.authorId
+            ) {
+              return sortProfilePostsWithPinned(patched);
+            }
+            return patched;
+          });
         }
       }
 
-      const isPureBookmarkSync =
-        patch.bookmarkedByMe !== undefined &&
-        patch.likedByMe === undefined &&
-        patch.viewsCount === undefined &&
-        patch.commentsCount === undefined &&
-        patch.sharesCount === undefined &&
-        patch.feedbackTicket === undefined;
-
-      const isPureLikeSync =
-        patch.likedByMe !== undefined &&
-        patch.bookmarkedByMe === undefined &&
-        patch.viewsCount === undefined &&
-        patch.commentsCount === undefined &&
-        patch.sharesCount === undefined &&
-        patch.feedbackTicket === undefined;
-
-      if (profile?.isSelf && patch.bookmarkedByMe !== undefined) {
-        if (
-          lastLocalBookmarkSyncRef.current?.postId === postId &&
-          lastLocalBookmarkSyncRef.current.bookmarked === patch.bookmarkedByMe
-        ) {
-          lastLocalBookmarkSyncRef.current = null;
-        } else if (
-          (existing && existing.bookmarkedByMe !== patch.bookmarkedByMe) ||
-          (!existing && isPureBookmarkSync)
-        ) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) +
-                      (patch.bookmarkedByMe ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
-
-      if (profile?.isSelf && patch.likedByMe !== undefined) {
-        if (
-          lastLocalLikeSyncRef.current?.postId === postId &&
-          lastLocalLikeSyncRef.current.liked === patch.likedByMe
-        ) {
-          lastLocalLikeSyncRef.current = null;
-        } else if (
-          (existing && existing.likedByMe !== patch.likedByMe) ||
-          (!existing && isPureLikeSync)
-        ) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(
-                    0,
-                    (prev.likesCount ?? 0) + (patch.likedByMe ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
+      syncSelfProfileCounter('bookmark', postId, patch, existing);
+      syncSelfProfileCounter('like', postId, patch, existing);
     },
     onPostShared,
   });
@@ -1070,18 +1025,10 @@ export function ProfileView({
               ...item,
               isPinned: nextPinned ? item.id === targetPost.id : false,
             }));
-            return updated.sort((a, b) => {
-              const pinDiff =
-                Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
-              if (pinDiff !== 0) return pinDiff;
-              const aEventAt = a.repostedBy?.repostedAt ?? a.createdAt;
-              const bEventAt = b.repostedBy?.repostedAt ?? b.createdAt;
-              const timeDiff = bEventAt.localeCompare(aEventAt);
-              if (timeDiff !== 0) return timeDiff;
-              return b.id.localeCompare(a.id);
-            });
+            return sortProfilePostsWithPinned(updated);
           });
         }
+        onPinChanged?.(targetPost.id, nextPinned, targetPost.author.id);
         onToast?.(nextPinned ? '已置顶到个人主页' : '已取消置顶');
       } catch (err) {
         onToast?.(
@@ -1091,7 +1038,21 @@ export function ProfileView({
         pinningPostRef.current = false;
       }
     },
-    [activity.setItems, loadedTab, onToast, profile?.isSelf],
+    [activity.setItems, loadedTab, onPinChanged, onToast, profile?.isSelf],
+  );
+
+  const handlePollUpdatedLocal = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      if (isPostTab) {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            poll: updatedPoll,
+          }),
+        );
+      }
+      onPollUpdated?.(postId, updatedPoll);
+    },
+    [activity.setItems, isPostTab, onPollUpdated],
   );
 
   if (loadingProfile) {
@@ -1150,6 +1111,7 @@ export function ProfileView({
     onQuotePost,
     onShareViaDm,
     onPostShared: handlePostSharedLocal,
+    onPollUpdated: handlePollUpdatedLocal,
     onRequireAuth,
     onToast,
     onOpenAuthor: onOpenUserProfile,
@@ -1159,55 +1121,82 @@ export function ProfileView({
     <div className="space-y-6">
       {/* Profile Header Card */}
       <section className="overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card">
-        <div className="h-24 bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted" />
+        <div
+          data-testid="profile-banner"
+          className="relative aspect-[3/1] max-h-56 w-full overflow-hidden bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted"
+        >
+          {profile.bannerUrl && !bannerLoadFailed && (
+            <>
+              <img
+                src={profile.bannerUrl}
+                alt={`${profile.nickname}的主页封面`}
+                loading="lazy"
+                onError={() => setBannerLoadFailed(true)}
+                className="h-full w-full object-cover"
+              />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/30 to-transparent" />
+            </>
+          )}
+          {profile.isSelf && !profile.isOfficial && (
+            <label
+              data-testid="profile-banner-upload-trigger"
+              title={profile.bannerUrl ? '更换主页封面' : '上传主页封面'}
+              className="absolute right-3 top-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-black/50 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-sm transition hover:bg-black/65"
+            >
+              {uploadingBanner ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {uploadingBanner
+                  ? '上传中...'
+                  : profile.bannerUrl
+                    ? '更换封面'
+                    : '上传封面'}
+              </span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleBannerFileSelect}
+                disabled={uploadingBanner}
+                className="sr-only"
+              />
+            </label>
+          )}
+        </div>
         <div className="px-6 pb-6">
-          <div className="-mt-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-            <div className="flex items-end gap-4">
-              <div className="relative group">
-                <AvatarBadge
-                  nickname={profile.nickname}
-                  seed={profile.avatarSeed}
-                  avatarUrl={profile.avatarUrl}
-                  size="xl"
-                  className="ring-4 ring-surface"
-                />
-                {profile.isSelf && (
-                  <label
-                    title="更换头像"
-                    className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line-subtle bg-surface-elevated text-ink-secondary shadow-sm transition hover:bg-accent-soft hover:text-accent-text"
-                  >
-                    {uploadingAvatar ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="h-3.5 w-3.5" />
-                    )}
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      onChange={handleAvatarFileSelect}
-                      disabled={uploadingAvatar}
-                      className="sr-only"
-                    />
-                  </label>
-                )}
-              </div>
-
-              <div className="pt-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
-                    {profile.nickname}
-                  </h1>
-                  {profile.isOfficial && (
-                    <OfficialBadge label={profile.officialBadge} size="lg" />
+          <div className="relative z-10 flex flex-wrap items-end justify-between gap-3">
+            <div className="relative group -mt-10 shrink-0">
+              <AvatarBadge
+                nickname={profile.nickname}
+                seed={profile.avatarSeed}
+                avatarUrl={profile.avatarUrl}
+                size="xl"
+                className="ring-4 ring-surface"
+              />
+              {profile.isSelf && (
+                <label
+                  title="更换头像"
+                  className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line-subtle bg-surface-elevated text-ink-secondary shadow-sm transition hover:bg-accent-soft hover:text-accent-text"
+                >
+                  {uploadingAvatar ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" />
                   )}
-                </div>
-                {profile.isSelf && profile.email && (
-                  <p className="text-xs text-ink-muted">{profile.email}</p>
-                )}
-              </div>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleAvatarFileSelect}
+                    disabled={uploadingAvatar}
+                    className="sr-only"
+                  />
+                </label>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 pt-3">
               {profile.isSelf ? (
                 <>
                   <Button
@@ -1230,6 +1219,17 @@ export function ProfileView({
                   >
                     <Shield className="h-3.5 w-3.5" />
                     隐私与安全
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="profile-data-export-btn"
+                    onClick={() => onOpenDataExport?.()}
+                    className="h-9 px-3.5"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    数据导出
                   </Button>
                 </>
               ) : (
@@ -1360,6 +1360,22 @@ export function ProfileView({
             </div>
           </div>
 
+          <div className="mt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
+                {profile.nickname}
+              </h1>
+              {profile.isOfficial && (
+                <OfficialBadge label={profile.officialBadge} size="lg" />
+              )}
+            </div>
+            {profile.isSelf && profile.email && (
+              <p className="mt-0.5 break-all text-xs text-ink-muted">
+                {profile.email}
+              </p>
+            )}
+          </div>
+
           {!profile.isSelf && profile.isBlockedByMe && (
             <Banner
               variant="danger"
@@ -1434,6 +1450,27 @@ export function ProfileView({
           <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
             {profile.bio || '这个人很低调，还没有填写个人简介 ✨'}
           </p>
+
+          {profile.links && profile.links.length > 0 && (
+            <div
+              data-testid="profile-links-list"
+              className="mt-3 flex flex-wrap items-center gap-2"
+            >
+              {profile.links.map((link) => (
+                <a
+                  key={link.url}
+                  href={link.url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  title={`${link.label} (${link.url})`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text"
+                >
+                  <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+                  <span className="max-w-[200px] truncate">{link.label}</span>
+                </a>
+              ))}
+            </div>
+          )}
 
           <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
             <div className="flex items-baseline gap-1.5">
@@ -1820,13 +1857,13 @@ export function ProfileView({
           <ImageCropDialog
             open={Boolean(cropSrc)}
             imageSrc={cropSrc}
-            mode="avatar"
+            mode={cropMode}
             fileName={cropFileName}
             onClose={() => {
               if (cropSrc) URL.revokeObjectURL(cropSrc);
               setCropSrc(null);
             }}
-            onConfirm={handleAvatarCropped}
+            onConfirm={handleImageCropped}
           />
         </React.Suspense>
       )}

@@ -14,7 +14,6 @@ import {
   buildRssItemDescription,
   buildSitemapIndexXml,
   buildSitemapXml,
-  type EdgeCacheLike,
   escapeXml,
   formatRfc2822Date,
   inferImageMimeType,
@@ -1148,6 +1147,32 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       mimeType: 'image/png',
     });
 
+    const legacyCoverWithFallbackAlt = selectPostCoverImage(
+      '[]',
+      'https://cdn.example.com/legacy.png',
+      'https://community.example.com',
+      '热点标题回退描述',
+    );
+    assert.deepEqual(legacyCoverWithFallbackAlt, {
+      url: 'https://cdn.example.com/legacy.png',
+      mimeType: 'image/png',
+      alt: '热点标题回退描述',
+    });
+
+    const customAltOverridesFallback = selectPostCoverImage(
+      JSON.stringify([
+        { url: 'https://cdn.example.com/custom.webp', alt: '自定义图片描述' },
+      ]),
+      'https://cdn.example.com/legacy.png',
+      'https://community.example.com',
+      '热点标题回退描述',
+    );
+    assert.deepEqual(customAltOverridesFallback, {
+      url: 'https://cdn.example.com/custom.webp',
+      mimeType: 'image/webp',
+      alt: '自定义图片描述',
+    });
+
     assert.equal(
       inferImageMimeType('https://cdn.example.com/photo.gif?w=800'),
       'image/gif',
@@ -1307,6 +1332,16 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           '<enclosure url="https://community.example.com/api/uploads/rss_test_img_01" length="0" type="image/jpeg" />',
         ),
       );
+      assert.ok(
+        siteXml.includes(
+          '<media:description>Cloudflare Workers Edge RSS 实践</media:description>',
+        ),
+        '/rss.xml must fall back to post headline for <media:description> when images_json is empty',
+      );
+      assert.ok(
+        siteXml.includes('<media:description>量子首图</media:description>'),
+        '/rss.xml must prefer custom alt in images_json over headline fallback',
+      );
       assert.ok(siteXml.includes('&amp; &lt;突破&gt; 🚀'));
       assert.ok(!siteXml.includes(privateEmail));
 
@@ -1331,6 +1366,9 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           `<atom:link href="https://community.example.com/topics/${encodedZhTag}/rss.xml" rel="self" type="application/rss+xml" />`,
         ),
       );
+      assert.ok(
+        zhTopicXml.includes('<media:description>量子首图</media:description>'),
+      );
       assert.ok(zhTopicXml.includes(postIdZh));
       assert.ok(!zhTopicXml.includes(postIdEn));
       assert.equal((zhTopicXml.match(/<item>/g) ?? []).length, 1);
@@ -1344,6 +1382,12 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
       assert.equal(hashPrefixedRes.status, 200);
       const hashPrefixedXml = await hashPrefixedRes.text();
+      assert.ok(
+        hashPrefixedXml.includes(
+          '<media:description>Cloudflare Workers Edge RSS 实践</media:description>',
+        ),
+        '/topics/:tag/rss.xml must output headline fallback <media:description> when images_json is empty',
+      );
       assert.ok(hashPrefixedXml.includes(postIdEn));
       assert.ok(!hashPrefixedXml.includes(postIdZh));
 
@@ -1636,21 +1680,32 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     let putCount = 0;
     const putKeys: string[] = [];
 
-    const mockCache: EdgeCacheLike = {
-      async match(request: Request): Promise<Response | undefined> {
+    const toCacheKey = (request: RequestInfo | URL): string =>
+      typeof request === 'string'
+        ? request
+        : request instanceof URL
+          ? request.toString()
+          : request.url;
+
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
         matchCount += 1;
-        const found = store.get(request.url);
+        const found = store.get(toCacheKey(request));
         return found ? found.clone() : undefined;
       },
-      async put(request: Request, response: Response): Promise<void> {
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
         putCount += 1;
-        putKeys.push(request.url);
-        store.set(request.url, response.clone());
+        const key = toCacheKey(request);
+        putKeys.push(key);
+        store.set(key, response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
       },
     };
 
     const globalRef = globalThis as unknown as {
-      caches?: { default?: EdgeCacheLike };
+      caches?: { default?: Cache };
     };
     const originalCaches = globalRef.caches;
     globalRef.caches = { default: mockCache };
