@@ -58,6 +58,7 @@ import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   applyOptimisticToggleOnPost,
+  applyPostSyncToList,
   type PostSyncState,
   type ShareSyncState,
   usePostActions,
@@ -807,14 +808,22 @@ export function PostDetailView({
         ),
       );
     },
-    onPostSynced: (syncedPostId, patch) => {
-      setPost((prev) =>
-        prev && prev.id === syncedPostId ? { ...prev, ...patch } : prev,
-      );
+    onPostSynced: (syncedPostId, patch, pinContext) => {
+      setPost((prev) => {
+        if (!prev) return prev;
+        if (prev.id === syncedPostId) {
+          return { ...prev, ...patch };
+        }
+        if (pinContext && prev.author.id === pinContext.authorId) {
+          const shouldBePinned = pinContext.pinnedPostId === prev.id;
+          if (Boolean(prev.isPinned) !== shouldBePinned) {
+            return { ...prev, isPinned: shouldBePinned };
+          }
+        }
+        return prev;
+      });
       setThreadPosts((prev) =>
-        prev.map((item) =>
-          item.id === syncedPostId ? { ...item, ...patch } : item,
-        ),
+        applyPostSyncToList(prev, syncedPostId, patch, pinContext),
       );
     },
     onPostShared: (sharedPostId, sharesCount, channel) => {
@@ -1697,6 +1706,7 @@ export function PostDetailView({
                                   setPost(updatedPost);
                                   onPostUpdated(updatedPost, {
                                     kind: 'engagement',
+                                    pinChanged: true,
                                   });
                                   onToast?.(
                                     nextPinned
