@@ -25,7 +25,7 @@ import {
 import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
-export type { PollSummary, PostImageItem };
+export type { PostImageItem };
 
 const QUERY_CHUNK_SIZE = 50;
 
@@ -87,6 +87,10 @@ export interface PostRow {
   is_sensitive?: number | null;
   quoted_post_id?: string | null;
   reply_policy?: string | null;
+  thread_root_id?: string | null;
+  parent_post_id?: string | null;
+  thread_position?: number | null;
+  thread_count?: number | null;
   likes_count: number;
   comments_count: number;
   views_count?: number | null;
@@ -143,6 +147,10 @@ export interface SerializedPost {
   replyPolicy: ReplyPolicy;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  threadRootId: string | null;
+  parentPostId: string | null;
+  threadPosition: number;
+  threadCount: number;
   author: {
     id: string;
     nickname: string;
@@ -319,6 +327,10 @@ export function serializePost(
           replyDisabledReason: replyPermission.replyDisabledReason,
         }
       : {}),
+    threadRootId: row.thread_root_id ?? null,
+    parentPostId: row.parent_post_id ?? null,
+    threadPosition: Number(row.thread_position ?? 0),
+    threadCount: Number(row.thread_count ?? 1),
     author: {
       id: row.author_id,
       nickname: row.author_nickname,
@@ -382,7 +394,8 @@ export function buildPostSelectQuery(
     : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${enrichmentFlagsExpr}`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',
@@ -466,29 +479,6 @@ export function buildQuotedPostsStatementsForIds(
   return statements;
 }
 
-export function buildViewerRepostedStatementsForPostIds(
-  db: D1Database,
-  postIds: string[],
-  viewerId?: string | null,
-): D1PreparedStatement[] {
-  if (!viewerId || postIds.length === 0) return [];
-  const uniqueIds = Array.from(new Set(postIds));
-  const statements: D1PreparedStatement[] = [];
-  for (let i = 0; i < uniqueIds.length; i += QUERY_CHUNK_SIZE) {
-    const chunk = uniqueIds.slice(i, i + QUERY_CHUNK_SIZE);
-    const placeholders = chunk.map(() => '?').join(', ');
-    statements.push(
-      db
-        .prepare(
-          `SELECT post_id FROM post_reposts
-           WHERE user_id = ? AND post_id IN (${placeholders})`,
-        )
-        .bind(viewerId, ...chunk),
-    );
-  }
-  return statements;
-}
-
 export async function fetchPostEnrichments(
   db: D1Database,
   postIds: string[],
@@ -503,7 +493,6 @@ export async function fetchPostEnrichments(
   mentionsMap: Map<string, ResolvedMention[]>;
   ticketsMap: Map<string, FeedbackTicketSummary>;
   quotedPostsMap: Map<string, QuotedPostSummary>;
-  repostedPostIds: Set<string>;
   pollsMap: Map<string, PollSummary>;
 }> {
   if (postIds.length === 0) {
@@ -511,7 +500,6 @@ export async function fetchPostEnrichments(
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
-      repostedPostIds: new Set(),
       pollsMap: new Map(),
     };
   }
@@ -549,7 +537,6 @@ export async function fetchPostEnrichments(
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
-      repostedPostIds: new Set(),
       pollsMap: new Map(),
     };
   }
@@ -605,7 +592,6 @@ export async function fetchPostEnrichments(
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
     quotedPostsMap,
-    repostedPostIds: new Set(),
     pollsMap: mapPollRows(pollRows, pollOptionRows, pollVoteRows),
   };
 }

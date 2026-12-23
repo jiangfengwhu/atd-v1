@@ -473,7 +473,7 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
       'Warm request should reuse cached site_name without querying admin_config',
     );
     assert.equal(
-      warmTrace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      warmTrace.queries.some((q) => q.sql.includes('SELECT COUNT(*) AS total')),
       false,
       'Warm public first page should reuse cached public post count',
     );
@@ -546,13 +546,13 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
     assert.equal(body.posts[0].likedByMe, true);
     assert.equal(body.posts[0].bookmarkedByMe, true);
 
-    // No COUNT(*) query
+    // No standalone COUNT(*) query
     assert.equal(
-      trace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      trace.queries.some((q) => q.sql.includes('SELECT COUNT(*) AS total')),
       false,
       'sort=following must not execute COUNT(*)',
     );
-    // No buildViewerRepostedStatementsForPostIds query
+    // No separate post_reposts enrichment query
     assert.equal(
       trace.queries.some((q) =>
         q.sql.includes('SELECT post_id FROM post_reposts'),
@@ -623,7 +623,9 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
     );
     assert.equal(authPageRes.status, 200);
     assert.equal(
-      authPageTrace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      authPageTrace.queries.some((q) =>
+        q.sql.includes('SELECT COUNT(*) AS total'),
+      ),
       false,
       'Authenticated feed must never execute full-table COUNT(*) with safety subqueries',
     );
@@ -641,7 +643,9 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
     );
     assert.equal(guestPage2Res.status, 200);
     assert.equal(
-      guestPage2Trace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      guestPage2Trace.queries.some((q) =>
+        q.sql.includes('SELECT COUNT(*) AS total'),
+      ),
       false,
       'Guest paginated request (offset > 0) must not execute COUNT(*)',
     );

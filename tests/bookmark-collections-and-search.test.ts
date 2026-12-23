@@ -1,0 +1,647 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type { D1Database } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
+import { USER_SESSION_COOKIE } from '../src/lib/cookies';
+import { sha256Hex } from '../src/lib/crypto';
+import { deletePostCascade } from '../src/lib/posts';
+import {
+  MAX_SEARCH_KEYWORDS,
+  parsePostSearchQuery,
+} from '../src/lib/search-query';
+import {
+  bookmarkCollectionRoutes,
+  MAX_COLLECTIONS_PER_USER,
+} from '../src/routes/bookmark-collections';
+import { postRoutes } from '../src/routes/posts';
+import { userRoutes } from '../src/routes/users';
+import type { AppEnv } from '../src/types';
+
+function createTestApp() {
+  const app = new Hono<AppEnv>();
+  app.route('/api/bookmark-collections', bookmarkCollectionRoutes);
+  app.route('/api/posts', postRoutes);
+  app.route('/api/users', userRoutes);
+  return app;
+}
+
+async function seedUserWithSession(
+  db: D1Database,
+  id: string,
+  nickname: string,
+): Promise<string> {
+  const now = new Date().toISOString();
+  const email = `${id}@test.local`;
+  const token = `tok_${id}_${crypto.randomUUID()}`;
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = new Date(Date.now() + 86400 * 1000).toISOString();
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, email, nickname, nickname.toLowerCase(), id, now, now),
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO sessions (id, user_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bind(`sess_${id}`, id, tokenHash, expiresAt, now),
+  ]);
+
+  return `${USER_SESSION_COOKIE}=${token}`;
+}
+
+async function seedPost(
+  db: D1Database,
+  opts: {
+    id: string;
+    authorId: string;
+    content: string;
+    tags?: string[];
+    createdAt: string;
+  },
+) {
+  const tags = opts.tags ?? [];
+  await db
+    .prepare(
+      `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+       VALUES (?, ?, ?, '', ?, ?, ?)`,
+    )
+    .bind(
+      opts.id,
+      opts.authorId,
+      opts.content,
+      JSON.stringify(tags),
+      opts.createdAt,
+      opts.createdAt,
+    )
+    .run();
+
+  for (const tag of tags) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+         VALUES (?, ?, ?)`,
+      )
+      .bind(opts.id, tag, opts.createdAt)
+      .run();
+  }
+}
+
+describe('parsePostSearchQuery in:bookmarks / in:library & keyword limit', () => {
+  it('recognizes in:bookmarks and in:library case-insensitively and combines with other operators', () => {
+    const res1 = parsePostSearchQuery({
+      q: 'in:bookmarks from:Alice #AI since:2026-06-01 until:2026-06-30 "vector db" rag',
+    });
+    assert.equal(res1.ok, true);
+    if (!res1.ok) return;
+    assert.equal(res1.inBookmarks, true);
+    assert.equal(res1.hasFilters, true);
+    assert.deepEqual(res1.authors, ['Alice']);
+    assert.deepEqual(res1.inlineTags, ['AI']);
+    assert.deepEqual(res1.keywords, ['vector db', 'rag']);
+    assert.equal(res1.sinceIso, '2026-06-01T00:00:00.000Z');
+    assert.equal(res1.untilIso, '2026-06-30T23:59:59.999Z');
+
+    const res2 = parsePostSearchQuery({ q: 'IN:LIBRARY' });
+    assert.equal(res2.ok, true);
+    if (!res2.ok) return;
+    assert.equal(res2.inBookmarks, true);
+    assert.equal(res2.hasFilters, true);
+    assert.deepEqual(res2.keywords, []);
+
+    const res3 = parsePostSearchQuery({ q: 'in:unknown keyword' });
+    assert.equal(res3.ok, true);
+    if (!res3.ok) return;
+    assert.equal(res3.inBookmarks, false);
+    assert.deepEqual(res3.keywords, ['in:unknown', 'keyword']);
+  });
+
+  it('rejects queries exceeding MAX_SEARCH_KEYWORDS', () => {
+    const tooMany = Array.from(
+      { length: MAX_SEARCH_KEYWORDS + 1 },
+      (_, i) => `kw${i}`,
+    ).join(' ');
+    const res = parsePostSearchQuery({ q: tooMany });
+    assert.equal(res.ok, false);
+  });
+});
+
+describe('bookmark collections, bookmark search, cascade cleanup, and in:bookmarks', () => {
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ DB: D1Database }>>>;
+  let db: D1Database;
+  const app = createTestApp();
+  const runId = crypto.randomUUID().slice(0, 8);
+
+  const ownerId = `bm_owner_${runId}`;
+  const otherId = `bm_other_${runId}`;
+  const authorAId = `bm_authorA_${runId}`;
+  const authorBId = `bm_authorB_${runId}`;
+
+  const postAiId = `bm_post_ai_${runId}`;
+  const postFeId = `bm_post_fe_${runId}`;
+  const postArchId = `bm_post_arch_${runId}`;
+  const postUnbookmarkedId = `bm_post_unbm_${runId}`;
+  const postToDeleteId = `bm_post_del_${runId}`;
+
+  let ownerCookie = '';
+  let otherCookie = '';
+
+  const authorANick = `AliceArch_${runId}`;
+  const authorBNick = `BobFront_${runId}`;
+
+  before(async () => {
+    proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+      persist: { path: path.resolve(process.cwd(), '.wrangler/state/v3') },
+    });
+    db = proxy.env.DB;
+
+    ownerCookie = await seedUserWithSession(db, ownerId, `Owner_${runId}`);
+    otherCookie = await seedUserWithSession(db, otherId, `Other_${runId}`);
+    await seedUserWithSession(db, authorAId, authorANick);
+    await seedUserWithSession(db, authorBId, authorBNick);
+
+    await seedPost(db, {
+      id: postAiId,
+      authorId: authorAId,
+      content: `Deep dive into RAG and vector index ${runId}`,
+      tags: ['AI', 'Backend'],
+      createdAt: '2026-06-10T10:00:00.000Z',
+    });
+    await seedPost(db, {
+      id: postFeId,
+      authorId: authorBId,
+      content: `Modern React performance tuning guide ${runId}`,
+      tags: ['Frontend'],
+      createdAt: '2026-06-15T10:00:00.000Z',
+    });
+    await seedPost(db, {
+      id: postArchId,
+      authorId: ownerId,
+      content: `Edge worker architecture notes ${runId}`,
+      tags: ['Arch'],
+      createdAt: '2026-06-20T10:00:00.000Z',
+    });
+    await seedPost(db, {
+      id: postUnbookmarkedId,
+      authorId: authorAId,
+      content: `Public unbookmarked AI note ${runId}`,
+      tags: ['AI'],
+      createdAt: '2026-06-12T10:00:00.000Z',
+    });
+    await seedPost(db, {
+      id: postToDeleteId,
+      authorId: ownerId,
+      content: `Post that will be deleted ${runId}`,
+      tags: ['AI'],
+      createdAt: '2026-06-21T10:00:00.000Z',
+    });
+  });
+
+  after(async () => {
+    try {
+      const userIds = [ownerId, otherId, authorAId, authorBId];
+      const postIds = [
+        postAiId,
+        postFeId,
+        postArchId,
+        postUnbookmarkedId,
+        postToDeleteId,
+      ];
+      await db.batch([
+        db
+          .prepare(
+            `DELETE FROM bookmark_collection_items WHERE user_id IN (${userIds.map(() => '?').join(',')})`,
+          )
+          .bind(...userIds),
+        db
+          .prepare(
+            `DELETE FROM bookmark_collections WHERE owner_id IN (${userIds.map(() => '?').join(',')})`,
+          )
+          .bind(...userIds),
+        db
+          .prepare(
+            `DELETE FROM post_bookmarks WHERE user_id IN (${userIds.map(() => '?').join(',')})`,
+          )
+          .bind(...userIds),
+        db
+          .prepare(
+            `DELETE FROM post_metrics WHERE post_id IN (${postIds.map(() => '?').join(',')})`,
+          )
+          .bind(...postIds),
+        db
+          .prepare(
+            `DELETE FROM post_tags WHERE post_id IN (${postIds.map(() => '?').join(',')})`,
+          )
+          .bind(...postIds),
+        db
+          .prepare(
+            `DELETE FROM posts WHERE id IN (${postIds.map(() => '?').join(',')})`,
+          )
+          .bind(...postIds),
+        db
+          .prepare(
+            `DELETE FROM sessions WHERE user_id IN (${userIds.map(() => '?').join(',')})`,
+          )
+          .bind(...userIds),
+        db
+          .prepare(
+            `DELETE FROM users WHERE id IN (${userIds.map(() => '?').join(',')})`,
+          )
+          .bind(...userIds),
+      ]);
+    } finally {
+      await proxy.dispose();
+    }
+  });
+
+  it('enforces 401/403 permissions and CRUD + auto-bookmark + multi-collection memberships', async () => {
+    // 1. Unauthenticated -> 401
+    const unauthList = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {},
+      { DB: db },
+    );
+    assert.equal(unauthList.status, 401);
+    assert.match(
+      unauthList.headers.get('cache-control') ?? '',
+      /private.*no-store/i,
+    );
+
+    // 2. Name validation -> 400
+    const badName = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: '   ' }),
+      },
+      { DB: db },
+    );
+    assert.equal(badName.status, 400);
+
+    // 3. Create two collections
+    const createAiRes = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'AI 专题', description: 'LLM 与检索' }),
+      },
+      { DB: db },
+    );
+    assert.equal(createAiRes.status, 201);
+    const colAi = (
+      (await createAiRes.json()) as { collection: { id: string; name: string } }
+    ).collection;
+
+    const createFeRes = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: '前端性能' }),
+      },
+      { DB: db },
+    );
+    assert.equal(createFeRes.status, 201);
+    const colFe = (
+      (await createFeRes.json()) as { collection: { id: string; name: string } }
+    ).collection;
+
+    // 4. Other user cannot edit, delete, or add items to owner's collection -> 403
+    const otherPatch = await app.request(
+      `http://localhost/api/bookmark-collections/${colAi.id}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Hacked' }),
+      },
+      { DB: db },
+    );
+    assert.equal(otherPatch.status, 403);
+
+    const otherAdd = await app.request(
+      `http://localhost/api/bookmark-collections/${colAi.id}/items`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: otherCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ postId: postAiId }),
+      },
+      { DB: db },
+    );
+    assert.equal(otherAdd.status, 403);
+
+    // 5. Rename collection
+    const renameRes = await app.request(
+      `http://localhost/api/bookmark-collections/${colAi.id}`,
+      {
+        method: 'PATCH',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'AI 与 RAG' }),
+      },
+      { DB: db },
+    );
+    assert.equal(renameRes.status, 200);
+    const renamed = (
+      (await renameRes.json()) as { collection: { name: string } }
+    ).collection;
+    assert.equal(renamed.name, 'AI 与 RAG');
+
+    // 6. Add unbookmarked postAiId directly to colAi -> auto-bookmarks!
+    const addAiRes = await app.request(
+      `http://localhost/api/bookmark-collections/${colAi.id}/items`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ postId: postAiId }),
+      },
+      { DB: db },
+    );
+    assert.equal(addAiRes.status, 200);
+    const addAiJson = (await addAiRes.json()) as {
+      added: boolean;
+      autoBookmarked: boolean;
+      itemsCount: number;
+      bookmarksCount: number;
+    };
+    assert.equal(addAiJson.added, true);
+    assert.equal(addAiJson.autoBookmarked, true);
+    assert.equal(addAiJson.itemsCount, 1);
+    assert.equal(addAiJson.bookmarksCount, 1);
+
+    // 7. Also assign postAiId to colFe (many-to-many)
+    const addAiToFe = await app.request(
+      `http://localhost/api/bookmark-collections/${colFe.id}/items`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ postId: postAiId }),
+      },
+      { DB: db },
+    );
+    assert.equal(addAiToFe.status, 200);
+    const addAiToFeJson = (await addAiToFe.json()) as {
+      autoBookmarked: boolean;
+      itemsCount: number;
+    };
+    assert.equal(addAiToFeJson.autoBookmarked, false);
+    assert.equal(addAiToFeJson.itemsCount, 1);
+
+    // 8. Bookmark postFeId (in colFe) and postArchId (uncategorized)
+    await app.request(
+      `http://localhost/api/bookmark-collections/${colFe.id}/items`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ postId: postFeId }),
+      },
+      { DB: db },
+    );
+    await app.request(
+      `http://localhost/api/posts/${postArchId}/bookmark`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+
+    // 9. Verify counts in GET /api/bookmark-collections
+    const listRes = await app.request(
+      'http://localhost/api/bookmark-collections',
+      { headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    assert.equal(listRes.status, 200);
+    const listData = (await listRes.json()) as {
+      collections: Array<{ id: string; itemsCount: number }>;
+      totalBookmarks: number;
+      uncategorizedCount: number;
+    };
+    assert.equal(listData.totalBookmarks, 3);
+    assert.equal(listData.uncategorizedCount, 1);
+    assert.equal(
+      listData.collections.find((c) => c.id === colAi.id)?.itemsCount,
+      1,
+    );
+    assert.equal(
+      listData.collections.find((c) => c.id === colFe.id)?.itemsCount,
+      2,
+    );
+
+    // 10. Test GET /api/users/me/activity?tab=bookmarks with filters
+    // 10a. collectionId=uncategorized -> only postArchId
+    const uncatRes = await app.request(
+      'http://localhost/api/users/me/activity?tab=bookmarks&collectionId=uncategorized',
+      { headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    assert.equal(uncatRes.status, 200);
+    const uncatData = (await uncatRes.json()) as {
+      items: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(uncatData.total, 1);
+    assert.deepEqual(
+      uncatData.items.map((p) => p.id),
+      [postArchId],
+    );
+
+    // 10b. collectionId=colFe + combined search q="#Frontend from:<BobFront> since:2026-06-14"
+    const combinedRes = await app.request(
+      `http://localhost/api/users/me/activity?tab=bookmarks&collectionId=${colFe.id}&q=${encodeURIComponent(`#Frontend from:${authorBNick} since:2026-06-14 performance`)}`,
+      { headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    assert.equal(combinedRes.status, 200);
+    const combinedData = (await combinedRes.json()) as {
+      items: Array<{ id: string }>;
+      total: number;
+      collectionIdsByPost: Record<string, string[]>;
+    };
+    assert.equal(combinedData.total, 1);
+    assert.deepEqual(
+      combinedData.items.map((p) => p.id),
+      [postFeId],
+    );
+    assert.deepEqual(combinedData.collectionIdsByPost[postFeId], [colFe.id]);
+
+    // 10c. Other user trying to filter with owner's collectionId -> 403
+    const otherFilterRes = await app.request(
+      `http://localhost/api/users/me/activity?tab=bookmarks&collectionId=${colFe.id}`,
+      { headers: { Cookie: otherCookie } },
+      { DB: db },
+    );
+    assert.equal(otherFilterRes.status, 403);
+
+    // 11. Global search in:bookmarks / in:library
+    const unauthInBm = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent(`in:bookmarks ${runId}`)}`,
+      {},
+      { DB: db },
+    );
+    assert.equal(unauthInBm.status, 401);
+
+    const ownerInBm = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent(`in:bookmarks #AI ${runId}`)}`,
+      { headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    assert.equal(ownerInBm.status, 200);
+    assert.match(
+      ownerInBm.headers.get('cache-control') ?? '',
+      /private.*no-store/i,
+    );
+    const ownerInBmData = (await ownerInBm.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    // Only postAiId is bookmarked by owner (postUnbookmarkedId also has #AI and runId, but is NOT bookmarked)
+    assert.equal(ownerInBmData.total, 1);
+    assert.deepEqual(
+      ownerInBmData.posts.map((p) => p.id),
+      [postAiId],
+    );
+
+    // in:library alias for other user returns 0 (other user has no bookmarks)
+    const otherInLib = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent(`in:library ${runId}`)}`,
+      { headers: { Cookie: otherCookie } },
+      { DB: db },
+    );
+    assert.equal(otherInLib.status, 200);
+    const otherInLibData = (await otherInLib.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(otherInLibData.total, 0);
+    assert.equal(otherInLibData.posts.length, 0);
+
+    // 12. Deleting a collection preserves post_bookmarks
+    const delColAi = await app.request(
+      `http://localhost/api/bookmark-collections/${colAi.id}`,
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    assert.equal(delColAi.status, 200);
+
+    const afterDelColList = await app.request(
+      'http://localhost/api/bookmark-collections',
+      { headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    const afterDelColData = (await afterDelColList.json()) as {
+      totalBookmarks: number;
+      collections: Array<{ id: string; itemsCount: number }>;
+    };
+    assert.equal(afterDelColData.totalBookmarks, 3);
+    assert.equal(afterDelColData.collections.length, 1);
+
+    // 13. Unbookmarking postAiId cascade-cleans it from colFe
+    const unbmRes = await app.request(
+      `http://localhost/api/posts/${postAiId}/bookmark`,
+      { method: 'POST', headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    assert.equal(unbmRes.status, 200);
+
+    const afterUnbmList = await app.request(
+      'http://localhost/api/bookmark-collections',
+      { headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
+    const afterUnbmData = (await afterUnbmList.json()) as {
+      totalBookmarks: number;
+      collections: Array<{ id: string; itemsCount: number }>;
+    };
+    assert.equal(afterUnbmData.totalBookmarks, 2);
+    assert.equal(
+      afterUnbmData.collections.find((c) => c.id === colFe.id)?.itemsCount,
+      1,
+    );
+
+    // 14. Deleting a post via deletePostCascade cleans bookmark_collection_items
+    await app.request(
+      `http://localhost/api/bookmark-collections/${colFe.id}/items`,
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ postId: postToDeleteId }),
+      },
+      { DB: db },
+    );
+    await deletePostCascade({ DB: db }, postToDeleteId);
+    const orphanCount = await db
+      .prepare(
+        'SELECT COUNT(*) AS cnt FROM bookmark_collection_items WHERE post_id = ?',
+      )
+      .bind(postToDeleteId)
+      .first<{ cnt: number }>();
+    assert.equal(Number(orphanCount?.cnt ?? 0), 0);
+
+    // 15. Enforce MAX_COLLECTIONS_PER_USER (20) limit
+    // Currently owner has 1 collection (colFe); create 19 more -> total 20
+    for (let i = 0; i < MAX_COLLECTIONS_PER_USER - 1; i += 1) {
+      const r = await app.request(
+        'http://localhost/api/bookmark-collections',
+        {
+          method: 'POST',
+          headers: {
+            Cookie: ownerCookie,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ name: `Col_${i}` }),
+        },
+        { DB: db },
+      );
+      assert.equal(r.status, 201);
+    }
+    const overLimit = await app.request(
+      'http://localhost/api/bookmark-collections',
+      {
+        method: 'POST',
+        headers: {
+          Cookie: ownerCookie,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ name: 'Col_Overflow' }),
+      },
+      { DB: db },
+    );
+    assert.equal(overLimit.status, 400);
+  });
+});
