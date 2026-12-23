@@ -9,7 +9,7 @@ export const MAX_DRAFT_POLL_OPTIONS = 4;
 export const MAX_DRAFT_POLL_OPTION_LENGTH = 50;
 export const DEFAULT_DRAFT_POLL_DURATION_SECONDS: CreatePollPayload['durationSeconds'] = 86400;
 export const MAX_SAVED_DRAFTS = 20;
-
+export const MAX_THREAD_POSTS = 10;
 export const POST_DRAFT_STORAGE_PREFIX = 'dev-community:post-draft:v1';
 export const POST_DRAFTS_V2_STORAGE_PREFIX = 'dev-community:post-drafts:v2';
 export const POST_DRAFT_SYNC_EVENT = 'atd:post-draft-updated';
@@ -32,9 +32,16 @@ export interface PostDraftPoll {
   durationSeconds: CreatePollPayload['durationSeconds'];
 }
 
+export interface ThreadPostDraftItem {
+  content: string;
+  dismissedImageUrls: string[];
+}
+
 export interface PostDraft {
   content: string;
   dismissedImageUrls: string[];
+  posts?: ThreadPostDraftItem[];
+  activeIndex?: number;
   poll?: PostDraftPoll;
   cwEnabled?: boolean;
   contentWarning?: string;
@@ -44,8 +51,10 @@ export interface PostDraft {
 }
 
 export interface PostDraftInput {
-  content: string;
+  content?: string;
   dismissedImageUrls?: string[];
+  posts?: Array<{ content: string; dismissedImageUrls?: string[] }>;
+  activeIndex?: number;
   poll?: {
     enabled?: boolean;
     options?: string[];
@@ -229,6 +238,22 @@ function sanitizeDraftPoll(raw: unknown): PostDraftPoll | undefined {
   };
 }
 
+function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
+  if (!Array.isArray(rawPosts)) return [];
+  const out: ThreadPostDraftItem[] = [];
+  for (const item of rawPosts) {
+    if (out.length >= MAX_THREAD_POSTS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.content !== 'string') continue;
+    out.push({
+      content: rec.content.slice(0, MAX_DRAFT_CONTENT_LENGTH),
+      dismissedImageUrls: sanitizeDismissedImageUrls(rec.dismissedImageUrls),
+    });
+  }
+  return out;
+}
+
 /**
  * Determine whether a draft has any meaningful content or non-default composer configuration.
  */
@@ -237,6 +262,14 @@ export function hasPostDraftContent(
 ): boolean {
   if (!draft) return false;
   if (typeof draft.content === 'string' && draft.content.trim().length > 0) {
+    return true;
+  }
+  if (
+    Array.isArray(draft.posts) &&
+    draft.posts.some(
+      (p) => typeof p?.content === 'string' && p.content.trim().length > 0,
+    )
+  ) {
     return true;
   }
   if (draft.poll?.enabled) {
@@ -261,17 +294,37 @@ export function hasPostDraftContent(
 
 /**
  * Normalize and sanitize a raw or partial draft object into a validated PostDraft.
+ * Supports both multi-post thread drafts (`posts[]`) and legacy single-post (`content`) drafts.
  * Returns null if the payload is malformed or contains no meaningful content/config.
  */
 export function sanitizePostDraft(raw: unknown): PostDraft | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
-  if (typeof record.content !== 'string') return null;
 
-  const content = record.content.slice(0, MAX_DRAFT_CONTENT_LENGTH);
-  const dismissedImageUrls = sanitizeDismissedImageUrls(
-    record.dismissedImageUrls,
-  );
+  let posts: ThreadPostDraftItem[];
+  let activeIndex = 0;
+
+  if (Array.isArray(record.posts)) {
+    posts = sanitizeThreadDraftItems(record.posts);
+    if (posts.length === 0) return null;
+    const rawActive =
+      typeof record.activeIndex === 'number' &&
+      Number.isInteger(record.activeIndex)
+        ? record.activeIndex
+        : 0;
+    activeIndex = Math.max(0, Math.min(rawActive, posts.length - 1));
+  } else {
+    if (typeof record.content !== 'string') return null;
+    const content = record.content.slice(0, MAX_DRAFT_CONTENT_LENGTH);
+    const dismissedImageUrls = sanitizeDismissedImageUrls(
+      record.dismissedImageUrls,
+    );
+    posts = [{ content, dismissedImageUrls }];
+    activeIndex = 0;
+  }
+
+  const content = posts[0].content;
+  const dismissedImageUrls = posts[0].dismissedImageUrls;
   const poll = sanitizeDraftPoll(record.poll);
   const rawCw =
     typeof record.contentWarning === 'string'
@@ -289,6 +342,8 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   const normalized: PostDraft = {
     content,
     dismissedImageUrls,
+    posts,
+    activeIndex,
     ...(poll ? { poll } : {}),
     ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
     ...(isSensitive ? { isSensitive: true } : {}),
@@ -304,6 +359,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
 
 /**
  * Safely read and validate a saved post draft from localStorage.
+ * Supports both multi-post thread drafts (`posts[]`) and legacy single-post (`content`) drafts.
  */
 export function readPostDraft(key: string | null): PostDraft | null {
   if (!key) return null;
@@ -321,7 +377,7 @@ export function readPostDraft(key: string | null): PostDraft | null {
 }
 
 /**
- * Safely persist a post draft to localStorage. Removes the key if draft has no content or config.
+ * Safely persist a post or thread draft to localStorage. Removes the key if draft has no content or config.
  * Returns true if persisted/cleared without storage error, false otherwise.
  */
 export function writePostDraft(
@@ -333,6 +389,7 @@ export function writePostDraft(
 
   const normalizedDraft = sanitizePostDraft({
     ...draft,
+    content: draft.content ?? '',
     updatedAt:
       typeof draft.updatedAt === 'number' && Number.isFinite(draft.updatedAt)
         ? draft.updatedAt
