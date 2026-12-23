@@ -1325,7 +1325,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       assert.equal(
         parsedImages.length,
         1,
-        `${row.id} must have backfilled images_json from migration 0034`,
+        `${row.id} must have backfilled images_json from migration 0035`,
       );
       assert.equal(parsedImages[0].url, row.image_url);
       assert.ok(

@@ -35,11 +35,6 @@ interface SitemapLastmodRow {
   latest_lastmod: string | null;
 }
 
-export interface EdgeCacheLike {
-  match(request: Request): Promise<Response | undefined>;
-  put(request: Request, response: Response): Promise<void>;
-}
-
 interface SitemapPostRow {
   id: string;
   content: string | null;
@@ -564,11 +559,11 @@ function sitemapNotFoundResponse(c: Context<AppEnv>): Response {
   });
 }
 
-function getDefaultEdgeCache(): EdgeCacheLike | null {
-  const cacheStorage = (
-    globalThis as unknown as { caches?: { default?: EdgeCacheLike } }
-  ).caches;
-  const defaultCache = cacheStorage?.default;
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === 'undefined') {
+    return null;
+  }
+  const defaultCache = caches?.default;
   if (
     defaultCache &&
     typeof defaultCache.match === 'function' &&
@@ -620,35 +615,32 @@ async function withSitemapEdgeCache(
   return response;
 }
 
-async function handleTopicsShard(
+interface SitemapShardOptions<TRow> {
+  page: number;
+  sql: string;
+  label: string;
+  mapRow: (row: TRow, origin: string) => SitemapUrlEntry | null;
+}
+
+async function handleSitemapShard<TRow>(
   c: Context<AppEnv>,
-  page: number,
+  options: SitemapShardOptions<TRow>,
 ): Promise<Response> {
   const origin = resolveSiteOrigin(c);
-  const offset = (page - 1) * SITEMAP_PAGE_SIZE;
+  const offset = (options.page - 1) * SITEMAP_PAGE_SIZE;
 
   try {
-    const result = await c.env.DB.prepare(
-      `SELECT tag, updated_at
-       FROM topic_stats
-       WHERE posts_count > 0 AND TRIM(tag) != ''
-       ORDER BY heat_score DESC, posts_count DESC, tag ASC
-       LIMIT ? OFFSET ?`,
-    )
+    const result = await c.env.DB.prepare(options.sql)
       .bind(SITEMAP_PAGE_SIZE, offset)
-      .all<SitemapTopicRow>();
+      .all<TRow>();
 
     const rows = result?.results ?? [];
     const entries: SitemapUrlEntry[] = [];
-    for (const topic of rows) {
-      const tag = topic.tag?.trim();
-      if (!tag) {
-        continue;
+    for (const row of rows) {
+      const entry = options.mapRow(row, origin);
+      if (entry) {
+        entries.push(entry);
       }
-      entries.push({
-        loc: `${origin}/topics/${encodeURIComponent(tag)}`,
-        lastmod: normalizeIsoDate(topic.updated_at),
-      });
     }
 
     if (entries.length === 0) {
@@ -659,10 +651,13 @@ async function handleTopicsShard(
       c,
       buildSitemapXml(entries),
       200,
-      getShardCacheControl(page),
+      getShardCacheControl(options.page),
     );
   } catch (err) {
-    console.error(`Failed to generate topics sitemap page ${page}:`, err);
+    console.error(
+      `Failed to generate ${options.label} sitemap page ${options.page}:`,
+      err,
+    );
     return sitemapXmlResponse(
       c,
       buildSitemapXml([{ loc: `${origin}/` }]),
@@ -670,92 +665,82 @@ async function handleTopicsShard(
       SITEMAP_NO_STORE_CACHE_CONTROL,
     );
   }
+}
+
+async function handleTopicsShard(
+  c: Context<AppEnv>,
+  page: number,
+): Promise<Response> {
+  return await handleSitemapShard<SitemapTopicRow>(c, {
+    page,
+    label: 'topics',
+    sql: `SELECT tag, updated_at
+          FROM topic_stats
+          WHERE posts_count > 0 AND TRIM(tag) != ''
+          ORDER BY heat_score DESC, posts_count DESC, tag ASC
+          LIMIT ? OFFSET ?`,
+    mapRow(topic, origin) {
+      const tag = topic.tag?.trim();
+      if (!tag) {
+        return null;
+      }
+      return {
+        loc: `${origin}/topics/${encodeURIComponent(tag)}`,
+        lastmod: normalizeIsoDate(topic.updated_at),
+      };
+    },
+  });
 }
 
 async function handleUsersShard(
   c: Context<AppEnv>,
   page: number,
 ): Promise<Response> {
-  const origin = resolveSiteOrigin(c);
-  const offset = (page - 1) * SITEMAP_PAGE_SIZE;
-
-  try {
-    const result = await c.env.DB.prepare(
-      `SELECT id, updated_at, created_at
-       FROM users
-       ORDER BY created_at DESC, id DESC
-       LIMIT ? OFFSET ?`,
-    )
-      .bind(SITEMAP_PAGE_SIZE, offset)
-      .all<SitemapUserRow>();
-
-    const rows = result?.results ?? [];
-    const entries: SitemapUrlEntry[] = [];
-    for (const user of rows) {
+  return await handleSitemapShard<SitemapUserRow>(c, {
+    page,
+    label: 'users',
+    sql: `SELECT id, updated_at, created_at
+          FROM users
+          ORDER BY created_at DESC, id DESC
+          LIMIT ? OFFSET ?`,
+    mapRow(user, origin) {
       if (!user.id) {
-        continue;
+        return null;
       }
-      entries.push({
+      return {
         loc: `${origin}/users/${encodeURIComponent(user.id)}`,
         lastmod:
           normalizeIsoDate(user.updated_at) ??
           normalizeIsoDate(user.created_at),
-      });
-    }
-
-    if (entries.length === 0) {
-      return sitemapNotFoundResponse(c);
-    }
-
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml(entries),
-      200,
-      getShardCacheControl(page),
-    );
-  } catch (err) {
-    console.error(`Failed to generate users sitemap page ${page}:`, err);
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml([{ loc: `${origin}/` }]),
-      503,
-      SITEMAP_NO_STORE_CACHE_CONTROL,
-    );
-  }
+      };
+    },
+  });
 }
 
 async function handlePostsShard(
   c: Context<AppEnv>,
   page: number,
 ): Promise<Response> {
-  const origin = resolveSiteOrigin(c);
-  const offset = (page - 1) * SITEMAP_PAGE_SIZE;
-
-  try {
-    const result = await c.env.DB.prepare(
-      `SELECT id,
-              CASE
-                WHEN (image_url IS NOT NULL AND TRIM(image_url) != '')
-                  OR (images_json IS NOT NULL AND TRIM(images_json) NOT IN ('', '[]'))
-                THEN SUBSTR(content, 1, 200)
-                ELSE NULL
-              END AS content,
-              image_url,
-              images_json,
-              updated_at,
-              created_at
-       FROM posts
-       ORDER BY created_at DESC, id DESC
-       LIMIT ? OFFSET ?`,
-    )
-      .bind(SITEMAP_PAGE_SIZE, offset)
-      .all<SitemapPostRow>();
-
-    const rows = result?.results ?? [];
-    const entries: SitemapUrlEntry[] = [];
-    for (const post of rows) {
+  return await handleSitemapShard<SitemapPostRow>(c, {
+    page,
+    label: 'posts',
+    sql: `SELECT id,
+                 CASE
+                   WHEN (image_url IS NOT NULL AND TRIM(image_url) != '')
+                     OR (images_json IS NOT NULL AND TRIM(images_json) NOT IN ('', '[]'))
+                   THEN SUBSTR(content, 1, 200)
+                   ELSE NULL
+                 END AS content,
+                 image_url,
+                 images_json,
+                 updated_at,
+                 created_at
+          FROM posts
+          ORDER BY created_at DESC, id DESC
+          LIMIT ? OFFSET ?`,
+    mapRow(post, origin) {
       if (!post.id) {
-        continue;
+        return null;
       }
       const lastmod =
         normalizeIsoDate(post.updated_at) ?? normalizeIsoDate(post.created_at);
@@ -774,31 +759,120 @@ async function handlePostsShard(
             }))
           : undefined;
 
-      entries.push({
+      return {
         loc: `${origin}/posts/${encodeURIComponent(post.id)}`,
         lastmod,
         images,
-      });
-    }
+      };
+    },
+  });
+}
 
-    if (entries.length === 0) {
+interface SitemapLastmodSummary {
+  postsLastmod: string | null;
+  usersLastmod: string | null;
+  topicsLastmod: string | null;
+  latestTimestamp: string | null;
+}
+
+function buildSitemapLastmodStatements(db: AppEnv['Bindings']['DB']) {
+  return [
+    db.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
+    db.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
+    db.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
+    db.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
+    db.prepare(
+      `SELECT MAX(updated_at) AS latest_lastmod
+       FROM topic_stats
+       WHERE posts_count > 0 AND TRIM(tag) != ''`,
+    ),
+  ] as const;
+}
+
+function extractLastmodValue(
+  result: { results?: unknown[] } | undefined,
+): string | null {
+  return normalizeIsoDate(
+    (result?.results?.[0] as SitemapLastmodRow | undefined)?.latest_lastmod,
+  );
+}
+
+function reduceSitemapLastmodResults(
+  results: ReadonlyArray<{ results?: unknown[] } | undefined>,
+): SitemapLastmodSummary {
+  const [
+    postsMaxUpdatedResult,
+    postsMaxCreatedResult,
+    usersMaxUpdatedResult,
+    usersMaxCreatedResult,
+    topicsMaxUpdatedResult,
+  ] = results;
+
+  const postsLastmod = maxIsoDate(
+    extractLastmodValue(postsMaxUpdatedResult),
+    extractLastmodValue(postsMaxCreatedResult),
+  );
+  const usersLastmod = maxIsoDate(
+    extractLastmodValue(usersMaxUpdatedResult),
+    extractLastmodValue(usersMaxCreatedResult),
+  );
+  const topicsLastmod = extractLastmodValue(topicsMaxUpdatedResult);
+  const latestTimestamp = maxIsoDate(postsLastmod, usersLastmod, topicsLastmod);
+
+  return {
+    postsLastmod,
+    usersLastmod,
+    topicsLastmod,
+    latestTimestamp,
+  };
+}
+
+interface RssFeedOptions {
+  origin: string;
+  buildPostsStatement: (
+    db: AppEnv['Bindings']['DB'],
+  ) => ReturnType<AppEnv['Bindings']['DB']['prepare']>;
+  buildChannelMeta: (siteName: string) => Omit<RssChannelInput, 'items'>;
+  errorMessage: string;
+  notFoundOnEmpty?: boolean;
+}
+
+async function handleRssFeed(
+  c: Context<AppEnv>,
+  options: RssFeedOptions,
+): Promise<Response> {
+  try {
+    const [siteResult, postsResult] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+      ),
+      options.buildPostsStatement(c.env.DB),
+    ]);
+
+    const rows = (postsResult?.results ?? []) as RssPostRow[];
+    if (options.notFoundOnEmpty && rows.length === 0) {
       return sitemapNotFoundResponse(c);
     }
 
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml(entries),
-      200,
-      getShardCacheControl(page),
-    );
+    const siteName =
+      (
+        siteResult?.results?.[0] as RssSiteNameRow | undefined
+      )?.site_name?.trim() || DEFAULT_RSS_SITE_NAME;
+    const items = mapPostRowsToRssItems(rows, options.origin);
+
+    const xml = buildRssFeedXml({
+      ...options.buildChannelMeta(siteName),
+      items,
+    });
+
+    return rssXmlResponse(c, xml, 200, RSS_CACHE_CONTROL);
   } catch (err) {
-    console.error(`Failed to generate posts sitemap page ${page}:`, err);
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml([{ loc: `${origin}/` }]),
-      503,
-      SITEMAP_NO_STORE_CACHE_CONTROL,
-    );
+    console.error(options.errorMessage, err);
+    const fallbackXml = buildRssFeedXml({
+      ...options.buildChannelMeta(DEFAULT_RSS_SITE_NAME),
+      items: [],
+    });
+    return rssXmlResponse(c, fallbackXml, 503, SITEMAP_NO_STORE_CACHE_CONTROL);
   }
 }
 
@@ -833,30 +907,18 @@ seoRoutes.get('/sitemap.xml', async (c) => {
     try {
       const [
         postsCountResult,
-        postsMaxUpdatedResult,
-        postsMaxCreatedResult,
         usersCountResult,
-        usersMaxUpdatedResult,
-        usersMaxCreatedResult,
         topicsCountResult,
-        topicsMaxUpdatedResult,
+        ...lastmodResults
       ] = await c.env.DB.batch([
         c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts'),
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
         c.env.DB.prepare('SELECT COUNT(*) AS total FROM users'),
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
            FROM topic_stats
            WHERE posts_count > 0 AND TRIM(tag) != ''`,
         ),
-        c.env.DB.prepare(
-          `SELECT MAX(updated_at) AS latest_lastmod
-           FROM topic_stats
-           WHERE posts_count > 0 AND TRIM(tag) != ''`,
-        ),
+        ...buildSitemapLastmodStatements(c.env.DB),
       ]);
 
       const postsTotal = Math.max(
@@ -881,35 +943,8 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         ),
       );
 
-      const postsLastmod = maxIsoDate(
-        normalizeIsoDate(
-          (postsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-        normalizeIsoDate(
-          (postsMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-      );
-      const usersLastmod = maxIsoDate(
-        normalizeIsoDate(
-          (usersMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-        normalizeIsoDate(
-          (usersMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-      );
-      const topicsLastmod = normalizeIsoDate(
-        (topicsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-          ?.latest_lastmod,
-      );
-      const latestTimestamp = maxIsoDate(
-        postsLastmod,
-        usersLastmod,
-        topicsLastmod,
-      );
+      const { postsLastmod, usersLastmod, topicsLastmod, latestTimestamp } =
+        reduceSitemapLastmodResults(lastmodResults);
 
       const indexEntries: SitemapIndexEntry[] = [
         {
@@ -978,53 +1013,10 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
     const origin = resolveSiteOrigin(c);
 
     try {
-      const [
-        postsMaxUpdatedResult,
-        postsMaxCreatedResult,
-        usersMaxUpdatedResult,
-        usersMaxCreatedResult,
-        topicsMaxUpdatedResult,
-      ] = await c.env.DB.batch([
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
-        c.env.DB.prepare(
-          `SELECT MAX(updated_at) AS latest_lastmod
-           FROM topic_stats
-           WHERE posts_count > 0 AND TRIM(tag) != ''`,
-        ),
+      const lastmodResults = await c.env.DB.batch([
+        ...buildSitemapLastmodStatements(c.env.DB),
       ]);
-
-      const postsLastmod = maxIsoDate(
-        normalizeIsoDate(
-          (postsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-        normalizeIsoDate(
-          (postsMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-      );
-      const usersLastmod = maxIsoDate(
-        normalizeIsoDate(
-          (usersMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-        normalizeIsoDate(
-          (usersMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-            ?.latest_lastmod,
-        ),
-      );
-      const topicsLastmod = normalizeIsoDate(
-        (topicsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
-          ?.latest_lastmod,
-      );
-      const latestTimestamp = maxIsoDate(
-        postsLastmod,
-        usersLastmod,
-        topicsLastmod,
-      );
+      const { latestTimestamp } = reduceSitemapLastmodResults(lastmodResults);
 
       return sitemapXmlResponse(
         c,
@@ -1074,49 +1066,28 @@ seoRoutes.get('/rss.xml', async (c) => {
   const origin = resolveSiteOrigin(c);
   const selfUrl = `${origin}/rss.xml`;
 
-  try {
-    const [siteResult, postsResult] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
-      ),
-      c.env.DB.prepare(
-        `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
-                p.created_at, p.updated_at,
-                u.nickname AS author_nickname
-         FROM posts p
-         JOIN users u ON u.id = p.author_id
-         ORDER BY p.created_at DESC, p.id DESC
-         LIMIT ?`,
-      ).bind(RSS_FEED_LIMIT),
-    ]);
-
-    const siteName =
-      (
-        siteResult?.results?.[0] as RssSiteNameRow | undefined
-      )?.site_name?.trim() || DEFAULT_RSS_SITE_NAME;
-    const rows = (postsResult?.results ?? []) as RssPostRow[];
-    const items = mapPostRowsToRssItems(rows, origin);
-
-    const xml = buildRssFeedXml({
+  return await handleRssFeed(c, {
+    origin,
+    buildPostsStatement: (db) =>
+      db
+        .prepare(
+          `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                  p.created_at, p.updated_at,
+                  u.nickname AS author_nickname
+           FROM posts p
+           JOIN users u ON u.id = p.author_id
+           ORDER BY p.created_at DESC, p.id DESC
+           LIMIT ?`,
+        )
+        .bind(RSS_FEED_LIMIT),
+    buildChannelMeta: (siteName) => ({
       title: `${siteName} - 最新动态`,
       link: `${origin}/`,
       selfUrl,
       description: `${siteName} 全站最新公开技术动态与热点图文订阅源。`,
-      items,
-    });
-
-    return rssXmlResponse(c, xml, 200, RSS_CACHE_CONTROL);
-  } catch (err) {
-    console.error('Failed to generate /rss.xml:', err);
-    const fallbackXml = buildRssFeedXml({
-      title: `${DEFAULT_RSS_SITE_NAME} - 最新动态`,
-      link: `${origin}/`,
-      selfUrl,
-      description: `${DEFAULT_RSS_SITE_NAME} 全站最新公开技术动态与热点图文订阅源。`,
-      items: [],
-    });
-    return rssXmlResponse(c, fallbackXml, 503, SITEMAP_NO_STORE_CACHE_CONTROL);
-  }
+    }),
+    errorMessage: 'Failed to generate /rss.xml:',
+  });
 });
 
 seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
@@ -1133,53 +1104,29 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
   const topicUrl = `${origin}/topics/${encodedTag}`;
   const selfUrl = `${origin}/topics/${encodedTag}/rss.xml`;
 
-  try {
-    const [siteResult, postsResult] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
-      ),
-      c.env.DB.prepare(
-        `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
-                p.created_at, p.updated_at,
-                u.nickname AS author_nickname
-         FROM post_tags pt
-         JOIN posts p ON p.id = pt.post_id
-         JOIN users u ON u.id = p.author_id
-         WHERE pt.tag = ?
-         ORDER BY pt.post_created_at DESC, p.id DESC
-         LIMIT ?`,
-      ).bind(tag, RSS_FEED_LIMIT),
-    ]);
-
-    const rows = (postsResult?.results ?? []) as RssPostRow[];
-    if (rows.length === 0) {
-      return sitemapNotFoundResponse(c);
-    }
-
-    const siteName =
-      (
-        siteResult?.results?.[0] as RssSiteNameRow | undefined
-      )?.site_name?.trim() || DEFAULT_RSS_SITE_NAME;
-    const items = mapPostRowsToRssItems(rows, origin);
-
-    const xml = buildRssFeedXml({
+  return await handleRssFeed(c, {
+    origin,
+    notFoundOnEmpty: true,
+    buildPostsStatement: (db) =>
+      db
+        .prepare(
+          `SELECT p.id, p.content, p.image_url, p.images_json, p.tags_json,
+                  p.created_at, p.updated_at,
+                  u.nickname AS author_nickname
+           FROM post_tags pt
+           JOIN posts p ON p.id = pt.post_id
+           JOIN users u ON u.id = p.author_id
+           WHERE pt.tag = ?
+           ORDER BY pt.post_created_at DESC, p.id DESC
+           LIMIT ?`,
+        )
+        .bind(tag, RSS_FEED_LIMIT),
+    buildChannelMeta: (siteName) => ({
       title: `#${tag} - ${siteName}`,
       link: topicUrl,
       selfUrl,
       description: `${siteName} #${tag} 话题最新公开动态与热点图文订阅源。`,
-      items,
-    });
-
-    return rssXmlResponse(c, xml, 200, RSS_CACHE_CONTROL);
-  } catch (err) {
-    console.error(`Failed to generate topic RSS feed for "${tag}":`, err);
-    const fallbackXml = buildRssFeedXml({
-      title: `#${tag} - ${DEFAULT_RSS_SITE_NAME}`,
-      link: topicUrl,
-      selfUrl,
-      description: `${DEFAULT_RSS_SITE_NAME} #${tag} 话题最新公开动态与热点图文订阅源。`,
-      items: [],
-    });
-    return rssXmlResponse(c, fallbackXml, 503, SITEMAP_NO_STORE_CACHE_CONTROL);
-  }
+    }),
+    errorMessage: `Failed to generate topic RSS feed for "${tag}":`,
+  });
 });
