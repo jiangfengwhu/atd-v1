@@ -154,6 +154,7 @@ export interface PostEditHistoryItem {
   editor: PostAuthor;
   previousContent: string;
   previousImageUrl: string;
+  previousImages?: PostImageItem[];
   previousTags: string[];
   editedAt: string;
 }
@@ -996,6 +997,7 @@ export const api = {
     payload: {
       content: string;
       imageUrl?: string;
+      images?: PostImageItem[];
       tags?: string[];
     },
   ) =>
