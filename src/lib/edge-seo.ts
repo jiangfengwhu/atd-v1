@@ -52,9 +52,14 @@ export interface SeoDocument {
   robots?: string;
   ogType?: 'website' | 'article' | 'profile';
   ogSiteName: string;
+  ogLocale?: string;
   ogImage?: string | null;
+  ogImageAlt?: string;
+  articlePublishedTime?: string;
+  articleModifiedTime?: string;
   twitterCard?: 'summary' | 'summary_large_image';
   jsonLd?: Record<string, unknown>;
+  extraJsonLd?: Array<Record<string, unknown>>;
   fallbackHtml: string;
   cacheControl: string;
 }
@@ -83,6 +88,14 @@ interface SeoPostDetailRow {
   likes_count: number;
   comments_count: number;
   created_at: string;
+  updated_at: string | null;
+  edited_at: string | null;
+  quoted_post_id: string | null;
+  quoted_id: string | null;
+  quoted_content: string | null;
+  quoted_created_at: string | null;
+  quoted_author_id: string | null;
+  quoted_author_nickname: string | null;
   author_nickname: string;
   author_avatar_url: string;
   author_is_official: number;
@@ -503,7 +516,7 @@ function buildNotFoundSeoDocument(
   };
 }
 
-async function buildPostSeoDocument(
+export async function buildPostSeoDocument(
   db: D1Database,
   origin: string,
   postId: string,
@@ -524,6 +537,12 @@ async function buildPostSeoDocument(
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
+                p.updated_at, p.edited_at, p.quoted_post_id,
+                qp.id AS quoted_id,
+                qp.content AS quoted_content,
+                qp.created_at AS quoted_created_at,
+                qp.author_id AS quoted_author_id,
+                qu.nickname AS quoted_author_nickname,
                 u.nickname AS author_nickname,
                 COALESCE(up.avatar_url, '') AS author_avatar_url,
                 CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -532,6 +551,8 @@ async function buildPostSeoDocument(
          JOIN users u ON u.id = p.author_id
          LEFT JOIN user_profiles up ON up.user_id = u.id
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+         LEFT JOIN users qu ON qu.id = qp.author_id
          WHERE p.id = ?
          LIMIT 1`,
       )
@@ -560,6 +581,7 @@ async function buildPostSeoDocument(
 
   const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
   const tags = parseTagsJson(post.tags_json);
+  const primaryTag = tags.map((tag) => tag.trim()).find(Boolean) ?? null;
   const headline = extractPostHeadline(post.content, 50);
   const title = `${headline} - ${post.author_nickname} | ${siteName}`;
   const description = makeContentPreview(post.content, 160);
@@ -567,10 +589,25 @@ async function buildPostSeoDocument(
   const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
   const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
   const postImageUrl = resolvePublicImageUrl(post.image_url, origin);
+  const editedAt = post.edited_at?.trim() || null;
+  const updatedAt = post.updated_at?.trim() || null;
+  const modifiedAt = editedAt || updatedAt || null;
+
+  const hasQuotedPost = Boolean(
+    post.quoted_id &&
+      post.quoted_content !== null &&
+      post.quoted_author_id &&
+      post.quoted_author_nickname,
+  );
+  const hasQuotedReference = Boolean(post.quoted_post_id?.trim());
 
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'DiscussionForumPosting',
+    mainEntityOfPage: {
+      '@type': 'WebPage',
+      '@id': canonicalUrl,
+    },
     headline,
     text: post.content,
     url: canonicalUrl,
@@ -594,11 +631,39 @@ async function buildPostSeoDocument(
     ],
   };
 
+  if (modifiedAt) {
+    jsonLd.dateModified = modifiedAt;
+  }
   if (postImageUrl) {
     jsonLd.image = [postImageUrl];
   }
   if (tags.length > 0) {
     jsonLd.keywords = tags.join(', ');
+  }
+  if (
+    hasQuotedPost &&
+    post.quoted_id &&
+    post.quoted_content !== null &&
+    post.quoted_author_id &&
+    post.quoted_author_nickname
+  ) {
+    const quotedUrl = `${origin}/posts/${encodeURIComponent(post.quoted_id)}`;
+    const quotedAuthorUrl = `${origin}/users/${encodeURIComponent(post.quoted_author_id)}`;
+    const sharedContent: Record<string, unknown> = {
+      '@type': 'DiscussionForumPosting',
+      url: quotedUrl,
+      headline: extractPostHeadline(post.quoted_content, 50),
+      text: post.quoted_content,
+      author: {
+        '@type': 'Person',
+        name: post.quoted_author_nickname,
+        url: quotedAuthorUrl,
+      },
+    };
+    if (post.quoted_created_at?.trim()) {
+      sharedContent.datePublished = post.quoted_created_at;
+    }
+    jsonLd.sharedContent = sharedContent;
   }
   if (comments.length > 0) {
     jsonLd.comment = comments.map((comment) => ({
@@ -611,6 +676,78 @@ async function buildPostSeoDocument(
         url: `${origin}/users/${encodeURIComponent(comment.author_id)}`,
       },
     }));
+  }
+
+  const breadcrumbItems: Array<Record<string, unknown>> = [
+    {
+      '@type': 'ListItem',
+      position: 1,
+      name: '首页',
+      item: `${origin}/`,
+    },
+  ];
+  if (primaryTag) {
+    breadcrumbItems.push({
+      '@type': 'ListItem',
+      position: 2,
+      name: `#${primaryTag}`,
+      item: `${origin}/topics/${encodeURIComponent(primaryTag)}`,
+    });
+    breadcrumbItems.push({
+      '@type': 'ListItem',
+      position: 3,
+      name: headline,
+      item: canonicalUrl,
+    });
+  } else {
+    breadcrumbItems.push({
+      '@type': 'ListItem',
+      position: 2,
+      name: headline,
+      item: canonicalUrl,
+    });
+  }
+
+  const breadcrumbJsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: breadcrumbItems,
+  };
+
+  const breadcrumbHtml = [
+    '<nav aria-label="面包屑"><ol>',
+    '<li><a href="/">首页</a></li>',
+    primaryTag
+      ? `<li><a href="${escapeHtml(`/topics/${encodeURIComponent(primaryTag)}`)}">#${escapeHtml(primaryTag)}</a></li>`
+      : '',
+    `<li aria-current="page">${escapeHtml(headline)}</li>`,
+    '</ol></nav>',
+  ].join('');
+
+  const editedHtml = editedAt
+    ? ` · 已编辑于 <time datetime="${escapeHtml(editedAt)}">${escapeHtml(editedAt)}</time>`
+    : '';
+
+  let quotedPostHtml = '';
+  if (
+    hasQuotedPost &&
+    post.quoted_id &&
+    post.quoted_content !== null &&
+    post.quoted_author_id &&
+    post.quoted_author_nickname
+  ) {
+    const quotedPath = `/posts/${encodeURIComponent(post.quoted_id)}`;
+    const quotedAuthorPath = `/users/${encodeURIComponent(post.quoted_author_id)}`;
+    const quotedExcerpt = makeContentPreview(post.quoted_content, 160);
+    quotedPostHtml = [
+      `<blockquote cite="${escapeHtml(quotedPath)}">`,
+      `<p>引用 <a href="${escapeHtml(quotedAuthorPath)}">${escapeHtml(post.quoted_author_nickname)}</a> 的原帖：</p>`,
+      `<p>${escapeHtml(quotedExcerpt)}</p>`,
+      `<p><a href="${escapeHtml(quotedPath)}">查看原帖</a></p>`,
+      '</blockquote>',
+    ].join('');
+  } else if (hasQuotedReference) {
+    quotedPostHtml = '<blockquote><p>引用的原帖已删除或不可见</p></blockquote>';
   }
 
   const imageHtml = postImageUrl
@@ -639,9 +776,11 @@ async function buildPostSeoDocument(
 
   const fallbackHtml = [
     '<main data-edge-seo="post">',
+    breadcrumbHtml,
     '<article>',
-    `<header><h1>${escapeHtml(headline)}</h1><p>作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a>${badgeHtml} · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time></p></header>`,
+    `<header><h1>${escapeHtml(headline)}</h1><p>作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a>${badgeHtml} · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time>${editedHtml}</p></header>`,
     renderParagraphsHtml(post.content),
+    quotedPostHtml,
     imageHtml,
     renderTagsHtml(tags),
     `<p>${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
@@ -658,9 +797,14 @@ async function buildPostSeoDocument(
     canonicalUrl,
     ogType: 'article',
     ogSiteName: siteName,
+    ogLocale: 'zh_CN',
     ogImage: postImageUrl,
+    ogImageAlt: postImageUrl ? headline : undefined,
+    articlePublishedTime: post.created_at,
+    articleModifiedTime: modifiedAt ?? undefined,
     twitterCard: postImageUrl ? 'summary_large_image' : 'summary',
     jsonLd,
+    extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,
   };
@@ -999,8 +1143,12 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
   }
 
   if (doc.ogType && doc.canonicalUrl) {
+    const ogLocale = doc.ogLocale?.trim() || 'zh_CN';
     tags.push(
       `<meta property="og:site_name" content="${escapeHtml(doc.ogSiteName)}" />`,
+    );
+    tags.push(
+      `<meta property="og:locale" content="${escapeHtml(ogLocale)}" />`,
     );
     tags.push(
       `<meta property="og:type" content="${escapeHtml(doc.ogType)}" />`,
@@ -1018,6 +1166,24 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
       tags.push(
         `<meta property="og:image" content="${escapeHtml(doc.ogImage)}" />`,
       );
+      if (doc.ogImageAlt?.trim()) {
+        tags.push(
+          `<meta property="og:image:alt" content="${escapeHtml(doc.ogImageAlt)}" />`,
+        );
+      }
+    }
+
+    if (doc.ogType === 'article') {
+      if (doc.articlePublishedTime?.trim()) {
+        tags.push(
+          `<meta property="article:published_time" content="${escapeHtml(doc.articlePublishedTime)}" />`,
+        );
+      }
+      if (doc.articleModifiedTime?.trim()) {
+        tags.push(
+          `<meta property="article:modified_time" content="${escapeHtml(doc.articleModifiedTime)}" />`,
+        );
+      }
     }
 
     const twitterCard = doc.twitterCard ?? 'summary';
@@ -1034,6 +1200,11 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
       tags.push(
         `<meta name="twitter:image" content="${escapeHtml(doc.ogImage)}" />`,
       );
+      if (doc.ogImageAlt?.trim()) {
+        tags.push(
+          `<meta name="twitter:image:alt" content="${escapeHtml(doc.ogImageAlt)}" />`,
+        );
+      }
     }
   }
 
@@ -1041,6 +1212,14 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
     tags.push(
       `<script type="application/ld+json">${serializeJsonLd(doc.jsonLd)}</script>`,
     );
+  }
+
+  if (doc.extraJsonLd && doc.extraJsonLd.length > 0) {
+    for (const extra of doc.extraJsonLd) {
+      tags.push(
+        `<script type="application/ld+json">${serializeJsonLd(extra)}</script>`,
+      );
+    }
   }
 
   return `\n    ${tags.join('\n    ')}\n  `;
