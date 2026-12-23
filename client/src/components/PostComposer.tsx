@@ -21,6 +21,7 @@ import {
   toQuotedPostSummary,
 } from '@/components/QuotedPostCard';
 import { UserHoverCard } from '@/components/UserHoverCard';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/input';
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
@@ -1859,17 +1860,14 @@ export function PostComposer({
             )}
 
             {error && (
-              <div
-                role="alert"
-                className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs font-medium text-danger-fg"
-              >
+              <Banner variant="danger" className="px-3 py-2">
                 <p>{error}</p>
                 {oversizedGifItem && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="rounded-full border border-danger-border bg-surface px-2.5 py-1 text-[11px] font-semibold text-danger-fg transition hover:bg-danger-bg"
+                      className="rounded-full border border-current/30 bg-surface px-2.5 py-1 text-[11px] font-semibold text-danger-fg transition hover:bg-danger-bg"
                     >
                       选择更小文件
                     </button>
@@ -1882,7 +1880,7 @@ export function PostComposer({
                     </button>
                   </div>
                 )}
-              </div>
+              </Banner>
             )}
 
             <div className="space-y-2 pt-0.5">

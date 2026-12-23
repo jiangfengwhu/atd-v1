@@ -22,6 +22,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import type { ShowToastFn } from '@/components/ui/toast';
 import {
   ApiError,
   api,
@@ -51,7 +52,7 @@ export interface DiscoverCardsProps {
   onOpenUserProfile: (userId: string) => void;
   onRequireAuth: () => void;
   onFollowChanged?: (targetId: string, following: boolean) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
 }
 
 export function DiscoverCards({
@@ -202,6 +203,7 @@ export function DiscoverCards({
       } else {
         onToast?.(
           err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+          'error',
         );
       }
     } finally {
@@ -247,9 +249,9 @@ export function DiscoverCards({
       );
       if (res.followedUserIds.length > 0) {
         onFollowChanged?.(res.followedUserIds[0], true);
-        onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`);
+        onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`, 'success');
       } else {
-        onToast?.('推荐作者已全部关注');
+        onToast?.('推荐作者已全部关注', 'info');
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -257,6 +259,7 @@ export function DiscoverCards({
       } else {
         onToast?.(
           err instanceof ApiError ? err.message : '批量关注失败，请稍后重试',
+          'error',
         );
       }
     } finally {

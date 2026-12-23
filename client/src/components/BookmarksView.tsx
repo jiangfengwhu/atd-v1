@@ -2,7 +2,9 @@ import { Bookmark, Loader2, RefreshCw } from 'lucide-react';
 import * as React from 'react';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { PostCard } from '@/components/PostCard';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   type PostSyncState,
@@ -33,7 +35,7 @@ interface BookmarksViewProps {
     sharesCount: number,
     channel?: ShareChannel,
   ) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
   onBookmarkChanged?: (
     postId: string,
     bookmarked: boolean,
@@ -97,6 +99,11 @@ export function BookmarksView({
     loadBookmarks();
   }, [loadBookmarks, currentUser.id, refreshKey]);
 
+  const handleActionError = React.useCallback(
+    (msg: string) => onToast?.(msg, 'error'),
+    [onToast],
+  );
+
   const {
     handleToggleLike,
     handleToggleBookmark,
@@ -107,7 +114,7 @@ export function BookmarksView({
     shareSync,
     postSync,
     onRequireAuth,
-    onActionError: onToast,
+    onActionError: handleActionError,
     onLikeOptimistic: (postId) => {
       const target = items.find((post) => post.id === postId);
       if (!target) return undefined;
@@ -230,7 +237,10 @@ export function BookmarksView({
           <Loader2 className="h-6 w-6 animate-spin text-accent-text" />
         </div>
       ) : error ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-danger-border/60 bg-surface py-14 px-6 text-center shadow-card">
+        <Banner
+          variant="danger"
+          className="flex flex-col items-center justify-center rounded-2xl bg-surface py-14 px-6 text-center shadow-card"
+        >
           <p className="text-sm font-medium text-danger-fg">{error}</p>
           <Button
             variant="outline"
@@ -241,7 +251,7 @@ export function BookmarksView({
             <RefreshCw className="h-3.5 w-3.5" />
             重新加载
           </Button>
-        </div>
+        </Banner>
       ) : items.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-muted">

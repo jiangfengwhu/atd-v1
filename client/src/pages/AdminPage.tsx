@@ -11,12 +11,10 @@ import {
   Lock,
   LogOut,
   MessageSquare,
-  Moon,
   RefreshCw,
   Search,
   Send,
   ShieldAlert,
-  Sun,
   Ticket,
   Trash2,
   TrendingUp,
@@ -26,6 +24,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import {
   TICKET_STATUS_META,
   TicketStatusBadge,
@@ -34,6 +33,7 @@ import { Badge } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
 import { useTheme } from '@/hooks/useTheme';
 import {
   type AdminFeedbackTicketItem,
@@ -61,7 +61,8 @@ const TICKET_REPLY_TEMPLATES: Partial<Record<FeedbackTicketStatus, string>> = {
 };
 
 export function AdminPage() {
-  const { resolvedTheme, toggleTheme } = useTheme();
+  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { showToast } = useToast();
   const [checking, setChecking] = React.useState(true);
   const [authenticated, setAuthenticated] = React.useState(false);
   const [mustChangeDefault, setMustChangeDefault] = React.useState(false);
@@ -77,7 +78,6 @@ export function AdminPage() {
   const [resendFromEmail, setResendFromEmail] = React.useState('');
   const [siteName, setSiteName] = React.useState('');
   const [savingSettings, setSavingSettings] = React.useState(false);
-  const [settingsMsg, setSettingsMsg] = React.useState<string | null>(null);
   const [settingsErr, setSettingsErr] = React.useState<string | null>(null);
   const [clearKeyConfirmOpen, setClearKeyConfirmOpen] = React.useState(false);
   const [clearingKey, setClearingKey] = React.useState(false);
@@ -94,7 +94,6 @@ export function AdminPage() {
   const [newPassword, setNewPassword] = React.useState('');
   const [confirmPassword, setConfirmPassword] = React.useState('');
   const [savingPwd, setSavingPwd] = React.useState(false);
-  const [pwdMsg, setPwdMsg] = React.useState<string | null>(null);
   const [pwdErr, setPwdErr] = React.useState<string | null>(null);
 
   // Posts moderation
@@ -137,7 +136,6 @@ export function AdminPage() {
   const [deleteReportError, setDeleteReportError] = React.useState<
     string | null
   >(null);
-  const [reportMsg, setReportMsg] = React.useState<string | null>(null);
   const [reportErr, setReportErr] = React.useState<string | null>(null);
 
   // Feedback tickets
@@ -154,7 +152,6 @@ export function AdminPage() {
   const [replyingTicketId, setReplyingTicketId] = React.useState<string | null>(
     null,
   );
-  const [ticketMsg, setTicketMsg] = React.useState<string | null>(null);
   const [ticketErr, setTicketErr] = React.useState<string | null>(null);
 
   // Google Trends auto-collection panel
@@ -167,7 +164,6 @@ export function AdminPage() {
     React.useState<TrendFilterMode>('tech_only');
   const [savingTrendsConfig, setSavingTrendsConfig] = React.useState(false);
   const [syncingTrends, setSyncingTrends] = React.useState(false);
-  const [trendsMsg, setTrendsMsg] = React.useState<string | null>(null);
   const [trendsErr, setTrendsErr] = React.useState<string | null>(null);
 
   const loadPosts = React.useCallback(
@@ -301,7 +297,6 @@ export function AdminPage() {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSettingsMsg(null);
     setSettingsErr(null);
     setSavingSettings(true);
     try {
@@ -329,7 +324,7 @@ export function AdminPage() {
             }
           : prev,
       );
-      setSettingsMsg('配置已保存并即时生效');
+      showToast('配置已保存并即时生效', 'success');
     } catch (err) {
       setSettingsErr(err instanceof ApiError ? err.message : '保存配置失败');
     } finally {
@@ -339,7 +334,6 @@ export function AdminPage() {
 
   const handleConfirmClearResendKey = async () => {
     if (clearingKey) return;
-    setSettingsMsg(null);
     setSettingsErr(null);
     setClearKeyError(null);
     setClearingKey(true);
@@ -354,8 +348,8 @@ export function AdminPage() {
             }
           : prev,
       );
-      setSettingsMsg('已清空 Resend API Key');
       setClearKeyConfirmOpen(false);
+      showToast('已清空 Resend API Key', 'success');
     } catch (err) {
       setClearKeyError(
         err instanceof ApiError ? err.message : '清空失败，请稍后重试',
@@ -367,7 +361,6 @@ export function AdminPage() {
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    setPwdMsg(null);
     setPwdErr(null);
     if (!currentPassword) {
       setPwdErr('请输入当前管理员密码');
@@ -396,7 +389,7 @@ export function AdminPage() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setPwdMsg('管理员密码修改成功');
+      showToast('管理员密码修改成功', 'success');
     } catch (err) {
       setPwdErr(err instanceof ApiError ? err.message : '修改密码失败');
     } finally {
@@ -435,6 +428,7 @@ export function AdminPage() {
         setPostsTotal(nextTotal);
         setPostsHasMore(postsOffset + remainingInPage.length < nextTotal);
       }
+      showToast('帖子已下架删除', 'success');
     } catch (err) {
       setDeleteError(
         err instanceof ApiError ? err.message : '下架删除失败，请稍后重试',
@@ -475,7 +469,6 @@ export function AdminPage() {
   ) => {
     setHandlingReportId(report.id);
     setReportErr(null);
-    setReportMsg(null);
     try {
       const note = (
         reportNoteDrafts[report.id] ??
@@ -487,10 +480,11 @@ export function AdminPage() {
         resolutionNote: note,
         deleteTarget,
       });
-      setReportMsg(
+      showToast(
         res.deletedTarget
           ? `已删除目标内容并将举报标记为「${res.report.statusLabel}」`
           : `举报已更新为「${res.report.statusLabel}」`,
+        'success',
       );
       if (res.deletedTarget && report.targetType === 'post') {
         setPosts((prev) => prev.filter((p) => p.id !== report.targetId));
@@ -522,7 +516,6 @@ export function AdminPage() {
 
   const handleSaveTrendsConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    setTrendsMsg(null);
     setTrendsErr(null);
     setSavingTrendsConfig(true);
     try {
@@ -535,7 +528,7 @@ export function AdminPage() {
       setTrendsStatus((prev) =>
         prev ? { ...prev, config: res.config } : prev,
       );
-      setTrendsMsg('热点采集配置已保存并即时生效');
+      showToast('热点采集配置已保存并即时生效', 'success');
     } catch (err) {
       setTrendsErr(err instanceof ApiError ? err.message : '保存趋势配置失败');
     } finally {
@@ -544,7 +537,6 @@ export function AdminPage() {
   };
 
   const handleManualTrendsSync = async () => {
-    setTrendsMsg(null);
     setTrendsErr(null);
     setSyncingTrends(true);
     try {
@@ -553,8 +545,9 @@ export function AdminPage() {
         maxPostsPerRun: trendMaxPosts,
         filterMode: trendFilterMode,
       });
-      setTrendsMsg(
+      showToast(
         `同步完成：抓取 ${res.run.fetchedCount} 条，命中 ${res.run.matchedCount} 条，新发帖 ${res.run.publishedCount} 篇，更新 ${res.run.updatedCount} 条`,
+        'success',
       );
       await loadDashboard();
     } catch (err) {
@@ -611,7 +604,6 @@ export function AdminPage() {
 
     setReplyingTicketId(ticket.id);
     setTicketErr(null);
-    setTicketMsg(null);
     try {
       const res = await api.adminReplyFeedbackTicket(ticket.id, {
         status: targetStatus,
@@ -632,8 +624,9 @@ export function AdminPage() {
         ),
       );
       setTicketReplyDrafts((prev) => ({ ...prev, [ticket.id]: '' }));
-      setTicketMsg(
+      showToast(
         `工单已更新为「${res.ticket.statusLabel}」并在原帖下发表官方回复`,
+        'success',
       );
     } catch (err) {
       setTicketErr(err instanceof ApiError ? err.message : '回复工单失败');
@@ -659,21 +652,16 @@ export function AdminPage() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-canvas px-4 text-ink-primary">
         <div className="relative w-full max-w-sm rounded-3xl border border-line-subtle bg-surface p-7 shadow-2xl">
-          <button
-            type="button"
-            data-testid="admin-theme-toggle"
-            onClick={toggleTheme}
-            aria-label={
-              resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-            }
-            className="absolute right-5 top-5 flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
-          >
-            {resolvedTheme === 'dark' ? (
-              <Sun className="h-4 w-4 text-warning" />
-            ) : (
-              <Moon className="h-4 w-4" />
-            )}
-          </button>
+          <div className="absolute right-5 top-5">
+            <ThemeSwitcher
+              theme={theme}
+              resolvedTheme={resolvedTheme}
+              setTheme={setTheme}
+              testId="admin-theme-toggle"
+              variant="menu"
+              align="right"
+            />
+          </div>
 
           <div className="mb-5 flex h-11 w-11 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
             <Lock className="h-5 w-5" />
@@ -700,7 +688,11 @@ export function AdminPage() {
               />
             </div>
 
-            {loginError && <Banner variant="danger">{loginError}</Banner>}
+            {loginError && (
+              <Banner variant="danger" onDismiss={() => setLoginError(null)}>
+                {loginError}
+              </Banner>
+            )}
 
             <Button
               type="submit"
@@ -735,21 +727,13 @@ export function AdminPage() {
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="admin-theme-toggle"
-              onClick={toggleTheme}
-              aria-label={
-                resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-              }
-              className="flex h-8 w-8 items-center justify-center rounded-full border border-line-strong bg-surface text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
-            >
-              {resolvedTheme === 'dark' ? (
-                <Sun className="h-4 w-4 text-warning" />
-              ) : (
-                <Moon className="h-4 w-4" />
-              )}
-            </button>
+            <ThemeSwitcher
+              theme={theme}
+              resolvedTheme={resolvedTheme}
+              setTheme={setTheme}
+              testId="admin-theme-toggle"
+              variant="segmented"
+            />
             <Button
               type="button"
               variant="outline"
@@ -778,32 +762,34 @@ export function AdminPage() {
         {dashboardError && (
           <Banner
             variant="danger"
-            role="alert"
             data-testid="admin-dashboard-error-banner"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4"
+            onDismiss={() => setDashboardError(null)}
+            className="flex-wrap items-center rounded-2xl p-4"
+            action={
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={loadingDashboard}
+                data-testid="admin-dashboard-retry-btn"
+                onClick={() => {
+                  void loadDashboard();
+                }}
+                className="shrink-0 rounded-xl"
+              >
+                {loadingDashboard ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                重新加载
+              </Button>
+            }
           >
             <div className="flex items-start gap-2.5 text-xs leading-relaxed">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{dashboardError}</span>
             </div>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={loadingDashboard}
-              data-testid="admin-dashboard-retry-btn"
-              onClick={() => {
-                void loadDashboard();
-              }}
-              className="shrink-0 rounded-xl"
-            >
-              {loadingDashboard ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <RefreshCw className="h-3.5 w-3.5" />
-              )}
-              重新加载
-            </Button>
           </Banner>
         )}
 
@@ -938,8 +924,11 @@ export function AdminPage() {
                 />
               </div>
 
-              {settingsMsg && <Banner variant="success">{settingsMsg}</Banner>}
-              {settingsErr && <Banner variant="danger">{settingsErr}</Banner>}
+              {settingsErr && (
+                <Banner variant="danger" onDismiss={() => setSettingsErr(null)}>
+                  {settingsErr}
+                </Banner>
+              )}
 
               <Button
                 type="submit"
@@ -1017,8 +1006,11 @@ export function AdminPage() {
                 />
               </div>
 
-              {pwdMsg && <Banner variant="success">{pwdMsg}</Banner>}
-              {pwdErr && <Banner variant="danger">{pwdErr}</Banner>}
+              {pwdErr && (
+                <Banner variant="danger" onDismiss={() => setPwdErr(null)}>
+                  {pwdErr}
+                </Banner>
+              )}
 
               <Button
                 type="submit"
@@ -1174,13 +1166,12 @@ export function AdminPage() {
             </div>
           </form>
 
-          {trendsMsg && (
-            <Banner variant="success" className="mt-3">
-              {trendsMsg}
-            </Banner>
-          )}
           {trendsErr && (
-            <Banner variant="danger" className="mt-3">
+            <Banner
+              variant="danger"
+              onDismiss={() => setTrendsErr(null)}
+              className="mt-3"
+            >
               {trendsErr}
             </Banner>
           )}
@@ -1390,13 +1381,12 @@ export function AdminPage() {
             </div>
           </div>
 
-          {reportMsg && (
-            <Banner variant="success" className="mb-4">
-              {reportMsg}
-            </Banner>
-          )}
           {reportErr && (
-            <Banner variant="danger" className="mb-4">
+            <Banner
+              variant="danger"
+              onDismiss={() => setReportErr(null)}
+              className="mb-4"
+            >
               {reportErr}
             </Banner>
           )}
@@ -1645,13 +1635,12 @@ export function AdminPage() {
             </div>
           </div>
 
-          {ticketMsg && (
-            <Banner variant="success" className="mb-4">
-              {ticketMsg}
-            </Banner>
-          )}
           {ticketErr && (
-            <Banner variant="danger" className="mb-4">
+            <Banner
+              variant="danger"
+              onDismiss={() => setTicketErr(null)}
+              className="mb-4"
+            >
               {ticketErr}
             </Banner>
           )}
@@ -1850,7 +1839,11 @@ export function AdminPage() {
           </div>
 
           {postsErr && (
-            <Banner variant="danger" className="mb-4">
+            <Banner
+              variant="danger"
+              onDismiss={() => setPostsErr(null)}
+              className="mb-4"
+            >
               {postsErr}
             </Banner>
           )}

@@ -38,6 +38,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   type PostSyncState,
@@ -84,7 +85,7 @@ interface ProfileViewProps {
     sharesCount: number,
     channel?: ShareChannel,
   ) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
   onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
   onBookmarkChanged?: (
     postId: string,
@@ -317,6 +318,7 @@ export function ProfileView({
       } else {
         onToast?.(
           err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+          'error',
         );
       }
     } finally {
@@ -418,6 +420,7 @@ export function ProfileView({
       } else {
         onToast?.(
           err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+          'error',
         );
       }
     } finally {
@@ -466,7 +469,10 @@ export function ProfileView({
       if (err instanceof ApiError && err.status === 401) {
         onRequireAuth();
       } else {
-        onToast?.(err instanceof ApiError ? err.message : '头像更新失败');
+        onToast?.(
+          err instanceof ApiError ? err.message : '头像更新失败',
+          'error',
+        );
       }
     } finally {
       setUploadingAvatar(false);
@@ -475,6 +481,11 @@ export function ProfileView({
 
   const isPostTab =
     loadedTab === 'posts' || loadedTab === 'likes' || loadedTab === 'bookmarks';
+
+  const handleActionError = React.useCallback(
+    (msg: string) => onToast?.(msg, 'error'),
+    [onToast],
+  );
 
   const {
     handleToggleLike: handleTogglePostLike,
@@ -486,7 +497,7 @@ export function ProfileView({
     shareSync,
     postSync,
     onRequireAuth,
-    onActionError: onToast,
+    onActionError: handleActionError,
     onLikeOptimistic: (postId) => {
       if (!isPostTab) return undefined;
       const target = (activity.items as PostItem[]).find(
@@ -819,7 +830,10 @@ export function ProfileView({
 
   if (profileError || !profile) {
     return (
-      <div className="flex flex-col items-center justify-center rounded-3xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card">
+      <Banner
+        variant="danger"
+        className="flex flex-col items-center justify-center rounded-3xl bg-surface py-16 px-6 text-center shadow-card"
+      >
         <p className="text-sm font-medium text-danger-fg">
           {profileError || '用户不存在'}
         </p>
@@ -832,7 +846,7 @@ export function ProfileView({
           <RefreshCw className="h-3.5 w-3.5" />
           重新加载
         </Button>
-      </div>
+      </Banner>
     );
   }
 
@@ -1235,7 +1249,10 @@ export function ProfileView({
             <Loader2 className="h-6 w-6 animate-spin text-accent" />
           </div>
         ) : activity.error ? (
-          <div className="flex flex-col items-center justify-center rounded-3xl border border-danger-border bg-surface py-12 text-center">
+          <Banner
+            variant="danger"
+            className="flex flex-col items-center justify-center rounded-3xl bg-surface py-12 text-center"
+          >
             <p className="text-sm text-danger-fg">{activity.error}</p>
             <Button
               variant="outline"
@@ -1245,7 +1262,7 @@ export function ProfileView({
             >
               重新加载
             </Button>
-          </div>
+          </Banner>
         ) : (
           <>
             <Tabs.Content value="posts">

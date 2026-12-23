@@ -132,9 +132,11 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
         await page.screenshot({ path: '/tmp/mobile-messages-chat-light.png' });
         // Also capture dark mode mobile chat
         await page.getByTestId('mobile-theme-toggle').click();
+        await page.getByTestId('mobile-theme-toggle-dark').click();
         await page.waitForTimeout(200);
         await page.screenshot({ path: '/tmp/mobile-messages-chat-dark.png' });
         await page.getByTestId('mobile-theme-toggle').click();
+        await page.getByTestId('mobile-theme-toggle-light').click();
         await page.waitForTimeout(200);
       }
 

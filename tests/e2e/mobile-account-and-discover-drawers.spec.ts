@@ -247,6 +247,7 @@ test.describe('Mobile account dialog & discover drawer', () => {
     // 3) Dark mode visual check at 390px
     await page.getByRole('link', { name: '最新' }).click();
     await page.getByTestId('mobile-theme-toggle').click();
+    await page.getByTestId('mobile-theme-toggle-dark').click();
     await page.waitForTimeout(150);
     if (shouldCapture) {
       await page.screenshot({ path: '/tmp/mobile-feed-discover-dark.png' });

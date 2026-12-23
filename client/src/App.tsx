@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { ToastProvider } from '@/components/ui/toast';
 
 const AdminPage = React.lazy(() =>
   import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
@@ -34,9 +35,11 @@ export function App() {
   }, []);
 
   return (
-    <React.Suspense fallback={<RouteFallback />}>
-      {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
-    </React.Suspense>
+    <ToastProvider>
+      <React.Suspense fallback={<RouteFallback />}>
+        {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
+      </React.Suspense>
+    </ToastProvider>
   );
 }
 

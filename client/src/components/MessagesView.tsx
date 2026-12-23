@@ -19,6 +19,7 @@ import { NewDmDialog } from '@/components/NewDmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -869,9 +870,10 @@ export function MessagesView({
             </div>
           ) : listError ? (
             <div className="p-4">
-              <div
+              <Banner
+                variant="danger"
                 data-testid="messages-list-error"
-                className="flex flex-col items-center gap-2 rounded-xl border border-danger-border bg-danger-bg px-4 py-4 text-center"
+                className="flex flex-col items-center gap-2 px-4 py-4 text-center"
               >
                 <p className="text-xs font-medium text-danger-fg">
                   {listError}
@@ -888,7 +890,7 @@ export function MessagesView({
                   <RefreshCw className="h-3 w-3" />
                   重新加载
                 </Button>
-              </div>
+              </Banner>
             </div>
           ) : displayConversations.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
@@ -1092,9 +1094,10 @@ export function MessagesView({
               >
                 {!activePeer && threadError ? (
                   <div className="flex h-full min-h-[220px] flex-col items-center justify-center px-4 py-10">
-                    <div
+                    <Banner
+                      variant="danger"
                       data-testid="messages-thread-error"
-                      className="flex max-w-xs flex-col items-center gap-2 rounded-xl border border-danger-border bg-danger-bg px-5 py-4 text-center"
+                      className="flex max-w-xs flex-col items-center gap-2 px-5 py-4 text-center"
                     >
                       <AlertCircle className="h-5 w-5 text-danger-fg" />
                       <p className="text-xs font-medium text-danger-fg">
@@ -1112,14 +1115,17 @@ export function MessagesView({
                         <RefreshCw className="h-3 w-3" />
                         重新加载
                       </Button>
-                    </div>
+                    </Banner>
                   </div>
                 ) : (
                   <>
                     {messages.length > 0 && (
                       <div className="flex flex-col items-center justify-center pb-1">
                         {loadOlderError ? (
-                          <div className="flex flex-col items-center gap-1.5 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-center">
+                          <Banner
+                            variant="danger"
+                            className="flex flex-col items-center gap-1.5 px-3 py-2 text-center"
+                          >
                             <p className="text-xs font-medium text-danger-fg">
                               {loadOlderError}
                             </p>
@@ -1143,7 +1149,7 @@ export function MessagesView({
                                 </>
                               )}
                             </Button>
-                          </div>
+                          </Banner>
                         ) : hasMoreMessages ? (
                           <Button
                             type="button"
@@ -1306,46 +1312,53 @@ export function MessagesView({
               </div>
 
               {threadError && activePeer && (
-                <div className="border-t border-danger-border bg-danger-bg px-4 py-2 text-xs text-danger-fg">
+                <Banner
+                  variant="danger"
+                  onDismiss={() => setThreadError(null)}
+                  className="rounded-none border-x-0 border-b-0 px-4 py-2"
+                >
                   {threadError}
-                </div>
+                </Banner>
               )}
 
               {blockState.isBlockedByMe && activePeer && (
-                <div
+                <Banner
+                  variant="danger"
                   data-testid="dm-blocked-by-me-banner"
-                  className="flex flex-wrap items-center justify-between gap-2 border-t border-danger-border bg-danger-bg px-4 py-2.5 text-xs text-danger-fg"
+                  className="flex-wrap items-center rounded-none border-x-0 border-b-0 px-4 py-2.5"
+                  action={
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={blocking}
+                      onClick={async () => {
+                        setBlocking(true);
+                        try {
+                          await api.unblockUser(activePeer.id);
+                          setBlockState((prev) => ({
+                            ...prev,
+                            isBlockedByMe: false,
+                          }));
+                          await loadConversations(true);
+                        } catch (err) {
+                          setThreadError(
+                            err instanceof ApiError
+                              ? err.message
+                              : '解除拉黑失败',
+                          );
+                        } finally {
+                          setBlocking(false);
+                        }
+                      }}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      解除拉黑
+                    </Button>
+                  }
                 >
-                  <span>你已拉黑对方，解除拉黑后可继续发送私信。</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={blocking}
-                    onClick={async () => {
-                      setBlocking(true);
-                      try {
-                        await api.unblockUser(activePeer.id);
-                        setBlockState((prev) => ({
-                          ...prev,
-                          isBlockedByMe: false,
-                        }));
-                        await loadConversations(true);
-                      } catch (err) {
-                        setThreadError(
-                          err instanceof ApiError
-                            ? err.message
-                            : '解除拉黑失败',
-                        );
-                      } finally {
-                        setBlocking(false);
-                      }
-                    }}
-                    className="h-7 px-2.5 text-xs"
-                  >
-                    解除拉黑
-                  </Button>
-                </div>
+                  你已拉黑对方，解除拉黑后可继续发送私信。
+                </Banner>
               )}
 
               {!blockState.isBlockedByMe && blockState.hasBlockedMe && (

@@ -16,6 +16,7 @@ import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   ApiError,
@@ -33,7 +34,7 @@ interface NotificationsViewProps {
   onUnreadUpdated: (unreadCount: number) => void;
   onOpenPost: (postId: string, options?: { commentId?: string | null }) => void;
   onOpenUserProfile: (userId: string) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
 }
 
 const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
@@ -479,7 +480,10 @@ export function NotificationsView({
           <Loader2 className="h-6 w-6 animate-spin text-accent-text" />
         </div>
       ) : error ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-danger-border/60 bg-surface py-14 px-6 text-center shadow-card">
+        <Banner
+          variant="danger"
+          className="flex flex-col items-center justify-center rounded-2xl bg-surface py-14 px-6 text-center shadow-card"
+        >
           <p className="text-sm font-medium text-danger-fg">{error}</p>
           <Button
             variant="outline"
@@ -490,7 +494,7 @@ export function NotificationsView({
             <RefreshCw className="h-3.5 w-3.5" />
             重新加载
           </Button>
-        </div>
+        </Banner>
       ) : notifications.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-muted">

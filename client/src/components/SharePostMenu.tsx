@@ -1,5 +1,6 @@
 import { Check, Copy, Link2, Send, Share, Share2 } from 'lucide-react';
 import * as React from 'react';
+import type { ShowToastFn } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { api, type PostItem, type ShareChannel } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -15,7 +16,7 @@ interface SharePostMenuProps {
     sharesCount: number,
     channel: ShareChannel,
   ) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
 }
 
 function buildShareCopyText(post: PostItem, shareUrl: string): string {
@@ -77,14 +78,14 @@ export function SharePostMenu({
           await navigator.clipboard.writeText(shareUrl).catch(() => {});
         }
         markCopied();
-        onToast?.('已复制分享链接');
+        onToast?.('已复制分享链接', 'success');
       } else if (channel === 'copy_text') {
         const shareText = buildShareCopyText(post, shareUrl);
         if (navigator.clipboard?.writeText) {
           await navigator.clipboard.writeText(shareText).catch(() => {});
         }
         markCopied();
-        onToast?.('已复制分享文案');
+        onToast?.('已复制分享文案', 'success');
       } else {
         const shareText = buildShareCopyText(post, shareUrl);
         if (
@@ -97,7 +98,7 @@ export function SharePostMenu({
               text: post.content.slice(0, 120),
               url: shareUrl,
             });
-            onToast?.('已完成分享');
+            onToast?.('已完成分享', 'success');
             return;
           } catch (err) {
             if (err instanceof Error && err.name === 'AbortError') {
@@ -109,10 +110,10 @@ export function SharePostMenu({
           await navigator.clipboard.writeText(shareText).catch(() => {});
         }
         markCopied();
-        onToast?.('已复制带摘要的分享链接，可粘贴分享给其他应用');
+        onToast?.('已复制带摘要的分享链接，可粘贴分享给其他应用', 'success');
       }
     } catch {
-      onToast?.('分享失败，请稍后重试');
+      onToast?.('分享失败，请稍后重试', 'error');
     } finally {
       setPending(false);
     }

@@ -12,13 +12,11 @@ import {
   LogIn,
   LogOut,
   MessageSquare,
-  Moon,
   Plus,
   RefreshCw,
   Rss,
   Search,
   Settings,
-  Sun,
   Terminal,
   User as UserIcon,
   UserPlus,
@@ -39,8 +37,11 @@ import {
 } from '@/components/MuteOptionsDialog';
 import { PostCard } from '@/components/PostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
@@ -187,7 +188,12 @@ export function CommunityPage() {
     () => parseRouteLocation(window.location.pathname, window.location.search),
     [],
   );
-  const { resolvedTheme, toggleTheme } = useTheme();
+  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { showToast } = useToast();
+  const showErrorToast = React.useCallback(
+    (msg: string) => showToast(msg, 'error'),
+    [showToast],
+  );
 
   const [user, setUser] = React.useState<UserProfile | null>(null);
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
@@ -285,7 +291,6 @@ export function CommunityPage() {
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
   >(null);
-  const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
   const [quotingPost, setQuotingPost] = React.useState<PostItem | null>(null);
   const [feedReportTarget, setFeedReportTarget] =
@@ -333,13 +338,6 @@ export function CommunityPage() {
     },
     [],
   );
-
-  const showToast = React.useCallback((msg: string) => {
-    setToastMessage(msg);
-    window.setTimeout(() => {
-      setToastMessage((curr) => (curr === msg ? null : curr));
-    }, 2400);
-  }, []);
 
   const syncUrl = React.useCallback((url: string) => {
     const current = `${window.location.pathname}${window.location.search}`;
@@ -1266,7 +1264,7 @@ export function CommunityPage() {
           return { ...p, quotesCount: nextQuotesCount };
         }),
       );
-      showToast('已发布引用转发');
+      showToast('已发布引用转发', 'success');
     }
     setQuotingPost(null);
     setProfileRefreshKey((k) => k + 1);
@@ -1285,7 +1283,7 @@ export function CommunityPage() {
       setUser(null);
       requireAuthThen();
     },
-    onActionError: showToast,
+    onActionError: showErrorToast,
     onLikeOptimistic: (postId) => {
       const target = posts.find((post) => post.id === postId);
       if (!target) return undefined;
@@ -1444,9 +1442,12 @@ export function CommunityPage() {
       realtimeClient.disconnect();
       const res = await api.switchAccount(targetUserId);
       applyAccountTransition(res.user, res.accounts, previousUserId);
-      showToast(`已切换至账号：${res.user.nickname}`);
+      showToast(`已切换至账号：${res.user.nickname}`, 'success');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : '切换账号失败');
+      showToast(
+        err instanceof ApiError ? err.message : '切换账号失败',
+        'error',
+      );
       loadUser();
     } finally {
       setSwitchingAccountId(null);
@@ -1544,24 +1545,13 @@ export function CommunityPage() {
                 </span>
               </a>
 
-              <button
-                type="button"
-                data-testid="theme-toggle"
-                onClick={toggleTheme}
-                aria-label={
-                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-                }
-                title={
-                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-                }
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-secondary shadow-card transition hover:border-line-strong hover:text-ink-primary"
-              >
-                {resolvedTheme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-warning" />
-                ) : (
-                  <Moon className="h-4 w-4" />
-                )}
-              </button>
+              <ThemeSwitcher
+                theme={theme}
+                resolvedTheme={resolvedTheme}
+                setTheme={setTheme}
+                testId="theme-toggle"
+                variant="segmented"
+              />
             </div>
 
             {/* Primary Navigation */}
@@ -1896,21 +1886,14 @@ export function CommunityPage() {
             </a>
 
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="mobile-theme-toggle"
-                onClick={toggleTheme}
-                aria-label={
-                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-                }
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-line-subtle bg-surface-subtle text-ink-secondary"
-              >
-                {resolvedTheme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-warning" />
-                ) : (
-                  <Moon className="h-4 w-4" />
-                )}
-              </button>
+              <ThemeSwitcher
+                theme={theme}
+                resolvedTheme={resolvedTheme}
+                setTheme={setTheme}
+                testId="mobile-theme-toggle"
+                variant="menu"
+                align="right"
+              />
               <Button
                 variant="gradient"
                 size="sm"
@@ -2218,7 +2201,10 @@ export function CommunityPage() {
                       ))}
                     </div>
                   ) : error ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card">
+                    <Banner
+                      variant="danger"
+                      className="flex flex-col items-center justify-center rounded-2xl bg-surface py-16 px-6 text-center shadow-card"
+                    >
                       <p className="text-sm font-medium text-danger-fg">
                         {error}
                       </p>
@@ -2231,7 +2217,7 @@ export function CommunityPage() {
                         <RefreshCw className="h-3.5 w-3.5" />
                         重新加载
                       </Button>
-                    </div>
+                    </Banner>
                   ) : posts.length === 0 ? (
                     sort === 'following' ? (
                       <div
@@ -3117,7 +3103,7 @@ export function CommunityPage() {
                 setProfileRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
                 setDeletingPost(null);
-                showToast('动态已删除');
+                showToast('动态已删除', 'success');
               } catch (err) {
                 setDeletePostError(
                   err instanceof ApiError
@@ -3130,16 +3116,6 @@ export function CommunityPage() {
             }}
           />
         </React.Suspense>
-      )}
-
-      {toastMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-line-strong bg-surface-elevated px-4 py-2 text-xs font-semibold text-ink-primary shadow-lg md:bottom-6"
-        >
-          {toastMessage}
-        </div>
       )}
     </div>
   );

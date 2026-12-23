@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import type { ShowToastFn } from '@/components/ui/toast';
 import {
   ApiError,
   api,
@@ -27,7 +28,7 @@ interface ShareViaDmDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onShared: (postId: string, sharesCount: number, sentCount: number) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
 }
 
 function getRelationshipTag(user: ShareRecipientItem): string | null {
