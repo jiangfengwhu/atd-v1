@@ -1,4 +1,7 @@
-import type { D1PreparedStatement } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
 import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
@@ -9,6 +12,7 @@ import {
 import { isOfficialUserId } from '../lib/official';
 import { normalizePostVisibility } from '../lib/post-visibility';
 import {
+  type BuildPostSelectQueryOptions,
   buildPostSelectQuery,
   hydratePosts,
   type PostRow,
@@ -125,35 +129,57 @@ const PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN = [
   'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
 ].join('\n');
 
-const PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH = `${PROFILE_POSTS_EVENTS_CTE}
-${buildPostSelectQuery({
-  fromClause: 'FROM deduped_events de JOIN posts p ON p.id = de.post_id',
-  includeViewerState: true,
-  extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
-  extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
-  orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
-  limitClause: 'LIMIT ? OFFSET ?',
-})}`;
+function buildAuthAnonPostSelectQueries(
+  options: Omit<BuildPostSelectQueryOptions, 'includeViewerState'>,
+  ctePrefix?: string,
+): { auth: string; anon: string } {
+  const build = (includeViewerState: boolean): string => {
+    const query = buildPostSelectQuery({ ...options, includeViewerState });
+    return ctePrefix ? `${ctePrefix}\n${query}` : query;
+  };
+  return {
+    auth: build(true),
+    anon: build(false),
+  };
+}
 
-const PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_ONLY = `${PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY}
-${buildPostSelectQuery({
+const PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS: Omit<
+  BuildPostSelectQueryOptions,
+  'includeViewerState'
+> = {
   fromClause: 'FROM deduped_events de JOIN posts p ON p.id = de.post_id',
-  includeViewerState: true,
   extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
   extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
   orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
   limitClause: 'LIMIT ? OFFSET ?',
-})}`;
+};
 
-const PROFILE_POSTS_WITH_REPOSTS_LIST_ANON = `${PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY}
-${buildPostSelectQuery({
-  fromClause: 'FROM deduped_events de JOIN posts p ON p.id = de.post_id',
-  includeViewerState: false,
-  extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
-  extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
-  orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
+const { auth: PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH } =
+  buildAuthAnonPostSelectQueries(
+    PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
+    PROFILE_POSTS_EVENTS_CTE,
+  );
+
+const {
+  auth: PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_ONLY,
+  anon: PROFILE_POSTS_WITH_REPOSTS_LIST_ANON,
+} = buildAuthAnonPostSelectQueries(
+  PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
+  PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY,
+);
+
+const ACTIVITY_POSTS_LIST_QUERIES = buildAuthAnonPostSelectQueries({
+  whereClause: 'WHERE p.author_id = ?',
+  orderByClause: 'ORDER BY p.created_at DESC',
   limitClause: 'LIMIT ? OFFSET ?',
-})}`;
+});
+
+const ACTIVITY_LIKES_LIST_QUERIES = buildAuthAnonPostSelectQueries({
+  fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
+  whereClause: 'WHERE pl.user_id = ?',
+  orderByClause: 'ORDER BY pl.created_at DESC',
+  limitClause: 'LIMIT ? OFFSET ?',
+});
 
 export const PROFILE_ACTIVITY_QUERIES = {
   profileLikesCount: 'SELECT COUNT(*) AS cnt FROM post_likes WHERE user_id = ?',
@@ -164,36 +190,14 @@ SELECT COUNT(*) AS cnt
 FROM matched_replies mr
 JOIN comment_replies cr ON cr.id = mr.id
 JOIN comments cm ON cm.id = cr.comment_id`,
-  activityPostsListAuth: buildPostSelectQuery({
-    includeViewerState: true,
-    whereClause: 'WHERE p.author_id = ?',
-    orderByClause: 'ORDER BY p.created_at DESC',
-    limitClause: 'LIMIT ? OFFSET ?',
-  }),
-  activityPostsListAnon: buildPostSelectQuery({
-    includeViewerState: false,
-    whereClause: 'WHERE p.author_id = ?',
-    orderByClause: 'ORDER BY p.created_at DESC',
-    limitClause: 'LIMIT ? OFFSET ?',
-  }),
+  activityPostsListAuth: ACTIVITY_POSTS_LIST_QUERIES.auth,
+  activityPostsListAnon: ACTIVITY_POSTS_LIST_QUERIES.anon,
   activityLikesCount: `SELECT COUNT(*) AS total
  FROM post_likes pl
  JOIN posts p ON p.id = pl.post_id
  WHERE pl.user_id = ?`,
-  activityLikesListAuth: buildPostSelectQuery({
-    fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
-    includeViewerState: true,
-    whereClause: 'WHERE pl.user_id = ?',
-    orderByClause: 'ORDER BY pl.created_at DESC',
-    limitClause: 'LIMIT ? OFFSET ?',
-  }),
-  activityLikesListAnon: buildPostSelectQuery({
-    fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
-    includeViewerState: false,
-    whereClause: 'WHERE pl.user_id = ?',
-    orderByClause: 'ORDER BY pl.created_at DESC',
-    limitClause: 'LIMIT ? OFFSET ?',
-  }),
+  activityLikesListAuth: ACTIVITY_LIKES_LIST_QUERIES.auth,
+  activityLikesListAnon: ACTIVITY_LIKES_LIST_QUERIES.anon,
   activityCommentsCount: `SELECT COUNT(*) AS total
  FROM comments cm
  JOIN posts p ON p.id = cm.post_id
@@ -1691,6 +1695,63 @@ userRoutes.get('/:id/follows', async (c) => {
   });
 });
 
+interface UserActivityBatchResult<T> {
+  rows: T[];
+  total: number;
+}
+
+async function runUserActivityBatch<T>(
+  db: D1Database,
+  targetId: string,
+  countStmt: D1PreparedStatement,
+  listStmt: D1PreparedStatement,
+): Promise<UserActivityBatchResult<T> | null> {
+  const targetUserStmt = db
+    .prepare("SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1")
+    .bind(targetId);
+  const [targetUserRes, countRes, listRes] = await db.batch([
+    targetUserStmt,
+    countStmt,
+    listStmt,
+  ]);
+
+  if (!targetUserRes.results?.[0]) {
+    return null;
+  }
+
+  const countRow =
+    (countRes.results?.[0] as { total: number } | undefined) ?? null;
+
+  return {
+    rows: (listRes.results ?? []) as T[],
+    total: Number(countRow?.total ?? 0),
+  };
+}
+
+async function runUserActivityPostsBatch(
+  db: D1Database,
+  targetId: string,
+  countStmt: D1PreparedStatement,
+  listStmt: D1PreparedStatement,
+  viewerId?: string,
+): Promise<{
+  items: Awaited<ReturnType<typeof hydratePosts>>;
+  total: number;
+} | null> {
+  const batch = await runUserActivityBatch<PostRow>(
+    db,
+    targetId,
+    countStmt,
+    listStmt,
+  );
+  if (!batch) {
+    return null;
+  }
+
+  const items = await hydratePosts(db, batch.rows, viewerId);
+  return { items, total: batch.total };
+}
+
 userRoutes.get('/:id/activity', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
@@ -1720,18 +1781,6 @@ userRoutes.get('/:id/activity', async (c) => {
     return c.json({ error: '查询参数无效' }, 400);
   }
 
-  if (tab === 'bookmarks') {
-    if (!sessionUser) {
-      return c.json({ error: '请先登录' }, 401);
-    }
-    if (targetId !== sessionUser.id) {
-      return c.json({ error: '无权查看他人的收藏列表' }, 403);
-    }
-  }
-
-  const targetUserStmt = c.env.DB.prepare(
-    "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1",
-  ).bind(targetId);
   const visFilter = buildViewerPostVisibilityCondition(sessionUser?.id ?? null);
 
   c.header('Vary', 'Cookie');
@@ -1741,9 +1790,10 @@ userRoutes.get('/:id/activity', async (c) => {
     if (!sessionUser) {
       return c.json({ error: '请先登录' }, 401);
     }
+    if (targetId !== sessionUser.id) {
+      return c.json({ error: '无权查看他人的收藏列表' }, 403);
+    }
     const viewerId = sessionUser.id;
-    c.header('Vary', 'Cookie');
-    c.header('Cache-Control', 'private, no-store');
 
     const q = (c.req.query('q') || '').trim();
     const tagRaw = (c.req.query('tag') || '').trim();
@@ -1937,8 +1987,9 @@ userRoutes.get('/:id/activity', async (c) => {
       limitClause: 'LIMIT ? OFFSET ?',
     });
 
-    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
-      targetUserStmt,
+    const result = await runUserActivityPostsBatch(
+      c.env.DB,
+      targetId,
       c.env.DB.prepare(
         `SELECT COUNT(*) AS total
          FROM post_bookmarks pb
@@ -1952,20 +2003,15 @@ userRoutes.get('/:id/activity', async (c) => {
         limit,
         offset,
       ),
-    ]);
-
-    if (!targetUserRes.results?.[0]) {
+      viewerId,
+    );
+    if (!result) {
       return c.json({ error: '用户不存在' }, 404);
     }
 
-    const countRow =
-      (countRes.results?.[0] as { total: number } | undefined) ?? null;
-    const postResults = (listRes.results ?? []) as PostRow[];
-    const items = await hydratePosts(c.env.DB, postResults, viewerId);
-
     const collectionIdsByPost: Record<string, string[]> = {};
-    if (postResults.length > 0) {
-      const postIds = postResults.map((p) => p.id);
+    if (result.items.length > 0) {
+      const postIds = result.items.map((p) => p.id);
       const placeholders = postIds.map(() => '?').join(', ');
       const mappingRes = await c.env.DB.prepare(
         `SELECT post_id, collection_id
@@ -1984,8 +2030,8 @@ userRoutes.get('/:id/activity', async (c) => {
 
     return c.json({
       tab,
-      items,
-      total: Number(countRow?.total ?? 0),
+      items: result.items,
+      total: result.total,
       collectionIdsByPost,
     });
   }
@@ -2031,26 +2077,17 @@ userRoutes.get('/:id/activity', async (c) => {
           offset,
         );
 
-    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
-      targetUserStmt,
+    const result = await runUserActivityPostsBatch(
+      c.env.DB,
+      targetId,
       c.env.DB.prepare(countSql).bind(targetId, targetId, targetId),
       listStmt,
-    ]);
-
-    if (!targetUserRes.results?.[0]) {
+      sessionUser?.id,
+    );
+    if (!result) {
       return c.json({ error: '用户不存在' }, 404);
     }
-
-    const countRow =
-      (countRes.results?.[0] as { total: number } | undefined) ?? null;
-    const postResults = (listRes.results ?? []) as PostRow[];
-    const items = await hydratePosts(c.env.DB, postResults, sessionUser?.id);
-
-    return c.json({
-      tab,
-      items,
-      total: Number(countRow?.total ?? 0),
-    });
+    return c.json({ tab, items: result.items, total: result.total });
   }
 
   if (tab === 'likes') {
@@ -2078,8 +2115,9 @@ userRoutes.get('/:id/activity', async (c) => {
           offset,
         );
 
-    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
-      targetUserStmt,
+    const result = await runUserActivityPostsBatch(
+      c.env.DB,
+      targetId,
       c.env.DB.prepare(
         `SELECT COUNT(*) AS total
          FROM post_likes pl
@@ -2087,27 +2125,18 @@ userRoutes.get('/:id/activity', async (c) => {
          WHERE pl.user_id = ? AND ${visFilter.clause}`,
       ).bind(targetId, ...visFilter.params),
       listStmt,
-    ]);
-
-    if (!targetUserRes.results?.[0]) {
+      sessionUser?.id,
+    );
+    if (!result) {
       return c.json({ error: '用户不存在' }, 404);
     }
-
-    const countRow =
-      (countRes.results?.[0] as { total: number } | undefined) ?? null;
-    const postResults = (listRes.results ?? []) as PostRow[];
-    const items = await hydratePosts(c.env.DB, postResults, sessionUser?.id);
-
-    return c.json({
-      tab,
-      items,
-      total: Number(countRow?.total ?? 0),
-    });
+    return c.json({ tab, items: result.items, total: result.total });
   }
 
   if (tab === 'comments') {
-    const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
-      targetUserStmt,
+    const batch = await runUserActivityBatch<CommentActivityRow>(
+      c.env.DB,
+      targetId,
       c.env.DB.prepare(
         `SELECT COUNT(*) AS total
          FROM comments cm
@@ -2126,19 +2155,14 @@ userRoutes.get('/:id/activity', async (c) => {
          ORDER BY cm.created_at DESC
          LIMIT ? OFFSET ?`,
       ).bind(targetId, ...visFilter.params, limit, offset),
-    ]);
-
-    if (!targetUserRes.results?.[0]) {
+    );
+    if (!batch) {
       return c.json({ error: '用户不存在' }, 404);
     }
 
-    const countRow =
-      (countRes.results?.[0] as { total: number } | undefined) ?? null;
-    const rows = (listRes.results ?? []) as CommentActivityRow[];
-
     return c.json({
       tab,
-      items: rows.map((cm) => ({
+      items: batch.rows.map((cm) => ({
         id: cm.id,
         postId: cm.post_id,
         postContentPreview: makeContentPreview(cm.post_content, 80),
@@ -2151,13 +2175,14 @@ userRoutes.get('/:id/activity', async (c) => {
         },
         createdAt: cm.created_at,
       })),
-      total: Number(countRow?.total ?? 0),
+      total: batch.total,
     });
   }
 
   // tab === 'replies'
-  const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
-    targetUserStmt,
+  const batch = await runUserActivityBatch<ReplyActivityRow>(
+    c.env.DB,
+    targetId,
     c.env.DB.prepare(
       `${MATCHED_REPLIES_CTE}
 SELECT COUNT(*) AS total
@@ -2186,19 +2211,14 @@ WHERE ${visFilter.clause}
 ORDER BY cr.created_at DESC
 LIMIT ? OFFSET ?`,
     ).bind(targetId, targetId, targetId, ...visFilter.params, limit, offset),
-  ]);
-
-  if (!targetUserRes.results?.[0]) {
+  );
+  if (!batch) {
     return c.json({ error: '用户不存在' }, 404);
   }
 
-  const countRow =
-    (countRes.results?.[0] as { total: number } | undefined) ?? null;
-  const rows = (listRes.results ?? []) as ReplyActivityRow[];
-
   return c.json({
     tab,
-    items: rows.map((r) => ({
+    items: batch.rows.map((r) => ({
       id: r.id,
       commentId: r.comment_id,
       postId: r.post_id,
@@ -2219,6 +2239,6 @@ LIMIT ? OFFSET ?`,
           : null,
       createdAt: r.created_at,
     })),
-    total: Number(countRow?.total ?? 0),
+    total: batch.total,
   });
 });

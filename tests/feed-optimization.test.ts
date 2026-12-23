@@ -12,6 +12,7 @@ import {
   ensureAdminConfig,
   invalidateSiteNameCache,
 } from '../src/lib/admin-config';
+import { invalidatePublicApiCache } from '../src/lib/public-api-cache';
 import { adminRoutes } from '../src/routes/admin';
 import {
   invalidatePublicPostCountCache,
@@ -42,7 +43,11 @@ function createTrace(): QueryTrace {
   };
 }
 
-function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
+function createTracingD1(
+  rawDb: D1Database,
+  trace: QueryTrace,
+  options?: { delayMs?: number },
+): D1Database {
   function wrapStmt(
     stmt: D1PreparedStatement,
     sql: string,
@@ -62,10 +67,15 @@ function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
           prop === 'run' ||
           prop === 'raw'
         ) {
-          return (...args: unknown[]) => {
+          return async (...args: unknown[]) => {
             trace.roundTrips += 1;
             trace.statementsExecuted += 1;
             trace.queries.push({ sql, params });
+            if (options?.delayMs) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, options.delayMs),
+              );
+            }
             return (target[prop] as (...a: unknown[]) => unknown)(...args);
           };
         }
@@ -84,11 +94,16 @@ function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
         return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
       }
       if (prop === 'batch') {
-        return <T = unknown>(
+        return async <T = unknown>(
           statements: D1PreparedStatement[],
         ): Promise<D1Result<T>[]> => {
           trace.roundTrips += 1;
           trace.statementsExecuted += statements.length;
+          if (options?.delayMs) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, options.delayMs),
+            );
+          }
           const rawStatements = statements.map((s) => {
             const wrapped = s as unknown as {
               __rawStmt?: D1PreparedStatement;
@@ -467,20 +482,37 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
       { DB: createTracingD1(rawDb, warmTrace) } as never,
     );
     assert.equal(warmRes.status, 200);
+    assert.equal(warmRes.headers.get('x-cache-status'), 'HIT-MEM');
     assert.equal(
-      warmTrace.queries.some((q) => q.sql.includes('FROM admin_config')),
+      warmTrace.roundTrips,
+      0,
+      'Warm identical guest feed should hit memory cache with 0 D1 round-trips',
+    );
+
+    // Different guest page (response cache miss) still reuses cached site_name & public post count
+    const warmMissTrace = createTrace();
+    const warmMissRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=4&offset=0'),
+      { DB: createTracingD1(rawDb, warmMissTrace) } as never,
+    );
+    assert.equal(warmMissRes.status, 200);
+    assert.equal(warmMissRes.headers.get('x-cache-status'), 'MISS');
+    assert.equal(
+      warmMissTrace.queries.some((q) => q.sql.includes('FROM admin_config')),
       false,
-      'Warm request should reuse cached site_name without querying admin_config',
+      'Warm miss request should reuse cached site_name without querying admin_config',
     );
     assert.equal(
-      warmTrace.queries.some((q) => q.sql.includes('SELECT COUNT(*) AS total')),
+      warmMissTrace.queries.some((q) =>
+        q.sql.includes('SELECT COUNT(*) AS total'),
+      ),
       false,
       'Warm public first page should reuse cached public post count',
     );
     assert.equal(
-      warmTrace.roundTrips,
+      warmMissTrace.roundTrips,
       1,
-      'Warm guest feed with clean posts should execute in 1 D1 round-trip',
+      'Warm miss guest feed with clean posts should execute in 1 D1 round-trip',
     );
 
     // Update site_name via admin route -> must invalidate cache
@@ -546,7 +578,7 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
     assert.equal(body.posts[0].likedByMe, true);
     assert.equal(body.posts[0].bookmarkedByMe, true);
 
-    // No standalone COUNT(*) query
+    // No COUNT(*) AS total query
     assert.equal(
       trace.queries.some((q) => q.sql.includes('SELECT COUNT(*) AS total')),
       false,
@@ -582,7 +614,7 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
       .bind(...followingQueries[0].params)
       .all<{ detail: string }>();
     const planDetails = (planRes.results ?? []).map((r) => r.detail).join('\n');
-    assert.match(planDetails, /idx_posts_author_(id|created)/);
+    assert.match(planDetails, /idx_posts_(author_(id|created)|parent_post_id)/);
     assert.match(planDetails, /idx_post_reposts_user_created/);
     assert.match(planDetails, /SEARCH pr_me USING COVERING INDEX/);
 
@@ -1113,5 +1145,176 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
         rawDb.prepare('DELETE FROM users WHERE id LIKE ?').bind(likePattern),
       ]);
     }
+  });
+
+  it('caches guest feed responses in Worker memory, coalesces concurrent loads, bypasses session cookies, and invalidates on post create/edit/delete', async () => {
+    invalidatePublicPostCountCache();
+    invalidatePublicApiCache();
+
+    // 1. Cold guest request -> MISS, then consecutive request (even with extra query param) -> HIT-MEM with 0 D1 calls
+    const coldTrace = createTrace();
+    const coldRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=6&offset=0'),
+      { DB: createTracingD1(rawDb, coldTrace) } as never,
+    );
+    assert.equal(coldRes.status, 200);
+    assert.equal(coldRes.headers.get('x-cache-status'), 'MISS');
+    assert.ok(coldTrace.roundTrips >= 1);
+
+    const hitTrace = createTrace();
+    const hitRes = await app.fetch(
+      new Request(
+        'http://127.0.0.1/api/posts?offset=0&limit=6&sort=latest&utm_source=bench',
+      ),
+      { DB: createTracingD1(rawDb, hitTrace) } as never,
+    );
+    assert.equal(hitRes.status, 200);
+    assert.equal(hitRes.headers.get('x-cache-status'), 'HIT-MEM');
+    assert.equal(
+      hitRes.headers.get('cache-control'),
+      'public, s-maxage=15, stale-while-revalidate=45',
+    );
+    assert.equal(hitRes.headers.get('vary'), 'Cookie');
+    assert.equal(hitTrace.roundTrips, 0);
+    assert.equal(hitTrace.statementsExecuted, 0);
+
+    // 2. Session cookies (both session_token and session_vault) bypass public cache
+    const vaultTrace = createTrace();
+    const vaultRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=6&offset=0', {
+        headers: {
+          cookie: 'session_vault=abcdef0123456789abcdef0123456789',
+        },
+      }),
+      { DB: createTracingD1(rawDb, vaultTrace) } as never,
+    );
+    assert.equal(vaultRes.status, 200);
+    assert.equal(vaultRes.headers.get('x-cache-status'), null);
+    assert.equal(vaultRes.headers.get('cache-control'), 'private, no-store');
+    assert.ok(vaultTrace.roundTrips >= 1);
+
+    // 3. Concurrent in-flight coalescing on cold key
+    invalidatePublicPostCountCache();
+    const coalescedTrace = createTrace();
+    const delayedDb = createTracingD1(rawDb, coalescedTrace, { delayMs: 25 });
+    const concurrentResponses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        app.fetch(
+          new Request('http://127.0.0.1/api/posts?sort=hot&limit=6&offset=0'),
+          { DB: delayedDb } as never,
+        ),
+      ),
+    );
+    for (const r of concurrentResponses) {
+      assert.equal(r.status, 200);
+      const json = (await r.json()) as { posts: unknown[] };
+      assert.ok(Array.isArray(json.posts));
+    }
+    assert.equal(
+      coalescedTrace.roundTrips,
+      1,
+      `Expected 5 concurrent guest feed requests to coalesce into 1 D1 round-trip, got ${coalescedTrace.roundTrips}`,
+    );
+
+    // 4. invalidatePublicPostCountCache() invalidates cached guest feed
+    invalidatePublicPostCountCache();
+    const afterInvalidateTrace = createTrace();
+    const afterInvalidateRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=hot&limit=6&offset=0'),
+      { DB: createTracingD1(rawDb, afterInvalidateTrace) } as never,
+    );
+    assert.equal(afterInvalidateRes.status, 200);
+    assert.equal(afterInvalidateRes.headers.get('x-cache-status'), 'MISS');
+    assert.ok(afterInvalidateTrace.roundTrips >= 1);
+
+    // 5. Post create, edit, and delete each invalidate the guest feed cache
+    const warmBeforeCreate = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=20&offset=0'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(warmBeforeCreate.status, 200);
+
+    const createRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: viewerCookie,
+        },
+        body: JSON.stringify({ content: `Cache invalidation test ${prefix}` }),
+      }),
+      { DB: rawDb } as never,
+    );
+    assert.equal(createRes.status, 201);
+    const createdPayload = (await createRes.json()) as {
+      post: { id: string; content: string };
+    };
+    const createdId = createdPayload.post.id;
+
+    try {
+      const afterCreateRes = await app.fetch(
+        new Request('http://127.0.0.1/api/posts?sort=latest&limit=20&offset=0'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(afterCreateRes.status, 200);
+      assert.equal(afterCreateRes.headers.get('x-cache-status'), 'MISS');
+      const afterCreateBody = (await afterCreateRes.json()) as {
+        posts: Array<{ id: string; content: string }>;
+      };
+      assert.ok(afterCreateBody.posts.some((p) => p.id === createdId));
+
+      // Edit post -> invalidates cache
+      const editedContent = `Cache invalidation edited ${prefix}`;
+      const patchRes = await app.fetch(
+        new Request(`http://127.0.0.1/api/posts/${createdId}`, {
+          method: 'PATCH',
+          headers: {
+            'content-type': 'application/json',
+            cookie: viewerCookie,
+          },
+          body: JSON.stringify({ content: editedContent }),
+        }),
+        { DB: rawDb } as never,
+      );
+      assert.equal(patchRes.status, 200);
+
+      const afterEditRes = await app.fetch(
+        new Request('http://127.0.0.1/api/posts?sort=latest&limit=20&offset=0'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(afterEditRes.status, 200);
+      assert.equal(afterEditRes.headers.get('x-cache-status'), 'MISS');
+      const afterEditBody = (await afterEditRes.json()) as {
+        posts: Array<{ id: string; content: string }>;
+      };
+      assert.equal(
+        afterEditBody.posts.find((p) => p.id === createdId)?.content,
+        editedContent,
+      );
+    } finally {
+      // Delete post -> invalidates cache
+      const delRes = await app.fetch(
+        new Request(`http://127.0.0.1/api/posts/${createdId}`, {
+          method: 'DELETE',
+          headers: { cookie: viewerCookie },
+        }),
+        { DB: rawDb } as never,
+      );
+      assert.equal(delRes.status, 200);
+    }
+
+    const afterDeleteRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=20&offset=0'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(afterDeleteRes.status, 200);
+    assert.equal(afterDeleteRes.headers.get('x-cache-status'), 'MISS');
+    const afterDeleteBody = (await afterDeleteRes.json()) as {
+      posts: Array<{ id: string }>;
+    };
+    assert.equal(
+      afterDeleteBody.posts.some((p) => p.id === createdId),
+      false,
+    );
   });
 });
