@@ -97,7 +97,7 @@ test.describe
 
         // 1. Alice's initial message shows 未读 before Bob opens the thread
         const composerInput = pageAlice.locator(
-          'input[placeholder*="输入私信内容"]',
+          'textarea[placeholder*="输入私信内容"]',
         );
         await expect(composerInput).toBeEnabled();
 

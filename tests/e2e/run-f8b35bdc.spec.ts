@@ -387,7 +387,7 @@ test.describe
       await anonCtx.close();
 
       try {
-        await page.goto('/admin');
+        await page.goto('/admin?tab=settings');
         const pwdInput = page.locator('input[type="password"]').first();
         await expect(pwdInput).toBeVisible({ timeout: 10000 });
 

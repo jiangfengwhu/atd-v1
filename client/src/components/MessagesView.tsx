@@ -34,7 +34,7 @@ import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/input';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import {
   ApiError,
@@ -91,7 +91,12 @@ interface MessagesViewProps {
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onUnreadUpdated: (totalUnread: number) => void;
+  onActivePeerChange?: (hasActivePeer: boolean) => void;
 }
+
+const MAX_MESSAGE_LENGTH = 2000;
+const MESSAGE_LENGTH_WARNING_THRESHOLD = 1800;
+const MAX_COMPOSER_HEIGHT = 136;
 
 const DM_PRIVACY_OPTIONS: Array<{
   value: DmPolicy;
@@ -170,6 +175,7 @@ export function MessagesView({
   onOpenPost,
   onOpenUserProfile,
   onUnreadUpdated,
+  onActivePeerChange,
 }: MessagesViewProps) {
   const [conversations, setConversations] = React.useState<ConversationItem[]>(
     [],
@@ -247,6 +253,8 @@ export function MessagesView({
     null,
   );
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const isComposingRef = React.useRef(false);
   const conversationsRef = React.useRef<ConversationItem[]>([]);
   conversationsRef.current = conversations;
   const messagesRef = React.useRef<DirectMessageItem[]>([]);
@@ -1055,7 +1063,9 @@ export function MessagesView({
     }
   };
 
-  const handleComposerPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+  const handleComposerPaste = (
+    e: React.ClipboardEvent<HTMLTextAreaElement>,
+  ) => {
     const items = e.clipboardData?.items;
     if (!items) return;
     const imageFiles: File[] = [];
@@ -1193,9 +1203,14 @@ export function MessagesView({
     }
   };
 
-  const handleSend = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!isThreadReady || !activePeerId || !canMessagePeer || uploadingImages) {
+  const submitMessage = async () => {
+    if (
+      !isThreadReady ||
+      !activePeerId ||
+      !canMessagePeer ||
+      sending ||
+      uploadingImages
+    ) {
       return;
     }
     const targetPeerId = activePeerId;
@@ -1242,6 +1257,32 @@ export function MessagesView({
       if (isMountedRef.current) {
         setSending(false);
       }
+    }
+  };
+
+  const handleSend = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitMessage();
+  };
+
+  const handleComposerKeyDown = (
+    e: React.KeyboardEvent<HTMLTextAreaElement>,
+  ) => {
+    if (e.key !== 'Enter' || e.shiftKey) return;
+    if (
+      e.nativeEvent.isComposing ||
+      isComposingRef.current ||
+      e.keyCode === 229
+    ) {
+      return;
+    }
+    e.preventDefault();
+    if (
+      !isComposerDisabled &&
+      !uploadingImages &&
+      (draft.trim() || pendingImages.length > 0)
+    ) {
+      void submitMessage();
     }
   };
 
@@ -1297,11 +1338,44 @@ export function MessagesView({
 
   const hasActivePeer = Boolean(activePeerId);
 
+  React.useEffect(() => {
+    onActivePeerChange?.(hasActivePeer);
+  }, [hasActivePeer, onActivePeerChange]);
+
+  React.useEffect(() => {
+    return () => {
+      onActivePeerChange?.(false);
+    };
+  }, [onActivePeerChange]);
+
+  React.useLayoutEffect(() => {
+    void draft;
+    void activePeerId;
+    void loadingThread;
+    void activePeer;
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextHeight = Math.min(el.scrollHeight, MAX_COMPOSER_HEIGHT);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY =
+      el.scrollHeight > MAX_COMPOSER_HEIGHT ? 'auto' : 'hidden';
+  }, [draft, activePeerId, loadingThread, activePeer]);
+
+  const draftLength = draft.length;
+  const remainingChars = MAX_MESSAGE_LENGTH - draftLength;
+  const showCharCounter = draftLength >= MESSAGE_LENGTH_WARNING_THRESHOLD;
+
   return (
-    <div className={cn('space-y-4', hasActivePeer && 'space-y-0 md:space-y-4')}>
+    <div
+      className={cn(
+        'flex flex-col md:min-h-0 md:flex-1 md:gap-4',
+        hasActivePeer ? 'h-[calc(100dvh-3.5rem)] md:h-auto' : 'gap-4',
+      )}
+    >
       <div
         className={cn(
-          'flex items-center justify-between gap-2',
+          'flex shrink-0 items-center justify-between gap-2',
           hasActivePeer && 'hidden md:flex',
         )}
       >
@@ -1455,7 +1529,10 @@ export function MessagesView({
           role="status"
           aria-live="polite"
           data-testid="messages-reconnecting-banner"
-          className="flex items-center gap-2 rounded-xl border border-warning-border bg-warning-bg px-3.5 py-2 text-xs font-medium text-warning-fg"
+          className={cn(
+            'flex shrink-0 items-center gap-2 rounded-xl border border-warning-border bg-warning-bg px-3.5 py-2 text-xs font-medium text-warning-fg',
+            hasActivePeer && 'mx-3 mt-2 md:mx-0 md:mt-0',
+          )}
         >
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
           <span>实时连接已断开，正在尝试重新连接...</span>
@@ -1464,21 +1541,21 @@ export function MessagesView({
 
       <div
         className={cn(
-          'grid grid-cols-1 overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card md:min-h-[540px] md:grid-cols-12 md:rounded-3xl',
+          'grid grid-cols-1 overflow-hidden border-line-subtle bg-surface shadow-card md:min-h-0 md:flex-1 md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] md:rounded-3xl md:border',
           hasActivePeer
-            ? 'h-[calc(100dvh-8.75rem)] md:h-auto'
-            : 'min-h-[420px]',
+            ? 'min-h-0 flex-1 grid-rows-[minmax(0,1fr)] rounded-none border-0'
+            : 'min-h-[420px] rounded-2xl border',
         )}
       >
         {/* Conversation list pane */}
         <div
           data-testid="messages-conversation-list"
           className={cn(
-            'border-b border-line-subtle md:col-span-4 md:block md:border-b-0 md:border-r',
+            'border-b border-line-subtle md:col-span-4 md:flex md:min-h-0 md:flex-col md:border-b-0 md:border-r',
             hasActivePeer && 'hidden',
           )}
         >
-          <div className="space-y-2 border-b border-line-subtle px-4 py-3">
+          <div className="shrink-0 space-y-2 border-b border-line-subtle px-4 py-3">
             <div className="text-xs font-semibold text-ink-secondary">
               会话列表 ({displayConversations.length})
             </div>
@@ -1508,11 +1585,11 @@ export function MessagesView({
           </div>
 
           {loadingList ? (
-            <div className="flex h-60 items-center justify-center">
+            <div className="flex h-60 flex-1 items-center justify-center">
               <Loader2 className="h-5 w-5 animate-spin text-accent" />
             </div>
           ) : listError ? (
-            <div className="p-4">
+            <div className="flex-1 p-4">
               <Banner
                 variant="danger"
                 data-testid="messages-list-error"
@@ -1536,7 +1613,7 @@ export function MessagesView({
               </Banner>
             </div>
           ) : displayConversations.length === 0 ? (
-            <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center">
               <MessageSquare className="h-8 w-8 text-ink-muted" />
               <p className="mt-3 text-sm font-medium text-ink-secondary">
                 还没有私信会话
@@ -1576,7 +1653,7 @@ export function MessagesView({
               </Button>
             </div>
           ) : (
-            <ul className="max-h-[calc(100dvh-17.5rem)] divide-y divide-line-subtle overflow-y-auto md:max-h-[450px]">
+            <ul className="min-h-0 flex-1 max-h-[calc(100dvh-17.5rem)] divide-y divide-line-subtle overflow-y-auto md:max-h-none">
               {filteredConversations.map((conv) => {
                 const selected = conv.peer.id === activePeerId;
                 return (
@@ -1740,7 +1817,7 @@ export function MessagesView({
                   ref={scrollContainerRef}
                   data-testid="messages-scroll-container"
                   onScroll={handleMessagesScroll}
-                  className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-surface-subtle p-4 sm:p-5 md:max-h-[400px]"
+                  className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-surface-subtle p-4 sm:p-5"
                 >
                   {!activePeer && threadError ? (
                     <div className="flex h-full min-h-[220px] flex-col items-center justify-center px-4 py-10">
@@ -2274,7 +2351,7 @@ export function MessagesView({
               {pendingImages.length > 0 && activePeerId && (
                 <div
                   data-testid="dm-pending-images-preview"
-                  className="border-t border-line-subtle bg-surface-subtle/60 px-3.5 py-2.5"
+                  className="shrink-0 border-t border-line-subtle bg-surface-subtle/60 px-3.5 py-2.5"
                 >
                   <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-muted">
                     <span>
@@ -2323,69 +2400,98 @@ export function MessagesView({
 
               <form
                 onSubmit={handleSend}
-                className="flex items-center gap-2 border-t border-line-subtle bg-surface p-3.5"
+                className="shrink-0 border-t border-line-subtle bg-surface px-3.5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:py-3.5"
               >
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  aria-label="添加图片"
-                  title={`添加图片（最多 ${DM_MAX_IMAGES} 张，单张 ≤ 2MB）`}
-                  data-testid="dm-image-upload-button"
-                  disabled={
-                    isComposerDisabled ||
-                    uploadingImages ||
-                    pendingImages.length >= DM_MAX_IMAGES
-                  }
-                  onClick={() => fileInputRef.current?.click()}
-                  className="h-10 w-10 shrink-0 rounded-xl p-0"
-                >
-                  {uploadingImages ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ImagePlus className="h-4 w-4" />
-                  )}
-                </Button>
-                <Input
-                  value={draft}
-                  onChange={(e) => {
-                    if (!activePeerId) return;
-                    setPeerDraft(activePeerId, e.target.value);
-                  }}
-                  onPaste={handleComposerPaste}
-                  placeholder={
-                    !isThreadReady
-                      ? threadError
-                        ? '会话加载失败，请重试后再发送'
-                        : '会话加载中...'
-                      : blockState.isBlockedByMe
-                        ? '已拉黑对方，无法发送私信'
-                        : blockState.hasBlockedMe
-                          ? '暂时无法向该用户发送私信'
-                          : !canMessagePeer
-                            ? dmBlockedReason || '对方暂不接收私信'
-                            : '输入私信内容或粘贴图片，按回车发送...'
-                  }
-                  maxLength={2000}
-                  disabled={isComposerDisabled}
-                />
-                <Button
-                  type="submit"
-                  variant="gradient"
-                  disabled={
-                    isComposerDisabled ||
-                    uploadingImages ||
-                    (!draft.trim() && pendingImages.length === 0)
-                  }
-                  className="shrink-0 rounded-xl px-4"
-                >
-                  {sending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Send className="h-4 w-4" />
-                  )}
-                  发送
-                </Button>
+                <div className="flex items-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="添加图片"
+                    title={`添加图片（最多 ${DM_MAX_IMAGES} 张，单张 ≤ 2MB）`}
+                    data-testid="dm-image-upload-button"
+                    disabled={
+                      isComposerDisabled ||
+                      uploadingImages ||
+                      pendingImages.length >= DM_MAX_IMAGES
+                    }
+                    onClick={() => fileInputRef.current?.click()}
+                    className="h-10 w-10 shrink-0 rounded-xl p-0"
+                  >
+                    {uploadingImages ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ImagePlus className="h-4 w-4" />
+                    )}
+                  </Button>
+                  <Textarea
+                    ref={composerRef}
+                    rows={1}
+                    data-testid="messages-composer-input"
+                    value={draft}
+                    onChange={(e) => {
+                      if (!activePeerId) return;
+                      setPeerDraft(activePeerId, e.target.value);
+                    }}
+                    onPaste={handleComposerPaste}
+                    onKeyDown={handleComposerKeyDown}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true;
+                    }}
+                    onCompositionEnd={() => {
+                      isComposingRef.current = false;
+                    }}
+                    placeholder={
+                      !isThreadReady
+                        ? threadError
+                          ? '会话加载失败，请重试后再发送'
+                          : '会话加载中...'
+                        : blockState.isBlockedByMe
+                          ? '已拉黑对方，无法发送私信'
+                          : blockState.hasBlockedMe
+                            ? '暂时无法向该用户发送私信'
+                            : !canMessagePeer
+                              ? dmBlockedReason || '对方暂不接收私信'
+                              : '输入私信内容或粘贴图片，按回车发送...'
+                    }
+                    maxLength={MAX_MESSAGE_LENGTH}
+                    disabled={isComposerDisabled}
+                    className="min-h-[40px] max-h-[136px] flex-1 resize-none py-2 leading-5"
+                  />
+                  <Button
+                    type="submit"
+                    variant="gradient"
+                    disabled={
+                      isComposerDisabled ||
+                      uploadingImages ||
+                      (!draft.trim() && pendingImages.length === 0)
+                    }
+                    className="h-10 shrink-0 rounded-xl px-4"
+                  >
+                    {sending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Send className="h-4 w-4" />
+                    )}
+                    发送
+                  </Button>
+                </div>
+                {showCharCounter && (
+                  <div
+                    data-testid="messages-char-counter"
+                    aria-live="polite"
+                    className={cn(
+                      'mt-1.5 flex items-center justify-end text-[11px] tabular-nums',
+                      remainingChars <= 50
+                        ? 'font-semibold text-danger-fg'
+                        : 'font-medium text-warning-fg',
+                    )}
+                  >
+                    {remainingChars === 0
+                      ? `已达字数上限 · ${draftLength} / ${MAX_MESSAGE_LENGTH}`
+                      : `还可输入 ${remainingChars} 字 · ${draftLength} / ${MAX_MESSAGE_LENGTH}`}
+                  </div>
+                )}
               </form>
             </>
           )}
