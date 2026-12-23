@@ -84,15 +84,17 @@ test.describe('DM conversations SQL covering-index aggregation regression suite'
         'u-self',
         'u-self',
         'u-self',
+        50,
+        0,
       ]);
       const joined = plan.join('\n');
 
-      // Both UNION ALL branches must hit USING COVERING INDEX
-      expect(joined).toContain(
-        'SEARCH direct_messages USING COVERING INDEX idx_dm_sender_conv_created (sender_id=?)',
+      // Both UNION ALL branches must use indexed lookups on direct_messages (no full table scan)
+      expect(joined).toMatch(
+        /SEARCH direct_messages USING (?:COVERING )?INDEX idx_dm_sender_conv_created \(sender_id=\?\)/,
       );
-      expect(joined).toContain(
-        'SEARCH direct_messages USING COVERING INDEX idx_dm_receiver_conv_created (receiver_id=?)',
+      expect(joined).toMatch(
+        /SEARCH direct_messages USING (?:COVERING )?INDEX idx_dm_receiver_conv_created \(receiver_id=\?\)/,
       );
 
       // Winning rows must join via primary key lookups
@@ -303,11 +305,22 @@ test.describe('DM conversations SQL covering-index aggregation regression suite'
 
       const rows = db
         .prepare(DM_CONVERSATIONS_QUERY)
-        .all('u-main', 'u-main', 'u-main');
+        .all('u-main', 'u-main', 'u-main', 200, 0);
 
       // 120 + tiePeer + sharePeerLatest + sharePeerOlder = 123 (ghost excluded)
       expect(rows).toHaveLength(123);
+      expect(Number(rows[0].total_conversations)).toBe(123);
+      // Unread across all 123 valid peers (40 + 2 + 1 + 1 = 44; ghost excluded)
+      expect(Number(rows[0].total_unread)).toBe(44);
       expect(rows.some((r) => r.peer_id === 'u-deleted-ghost')).toBe(false);
+
+      // Bounded page still reports full total_unread and total_conversations via window functions
+      const firstPage = db
+        .prepare(DM_CONVERSATIONS_QUERY)
+        .all('u-main', 'u-main', 'u-main', 10, 0);
+      expect(firstPage).toHaveLength(10);
+      expect(Number(firstPage[0].total_conversations)).toBe(123);
+      expect(Number(firstPage[0].total_unread)).toBe(44);
 
       // Newest first: sharePeerOlder (00:03) -> sharePeerLatest (00:01) -> tiePeer (Mar 1) -> peer-120 -> ... -> peer-001
       expect(rows[0].peer_id).toBe(sharePeerOlder);

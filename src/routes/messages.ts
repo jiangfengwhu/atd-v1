@@ -81,7 +81,10 @@ interface ShareRecipientRow {
   is_following: number;
   is_follower: number;
   last_dm_at: string | null;
+  is_blocked: number;
 }
+
+const UNICODE_PREFIX_UPPER_SUFFIX = '\u{10FFFF}';
 
 export const DM_CONVERSATIONS_QUERY = `WITH per_direction AS (
   SELECT
@@ -117,6 +120,8 @@ SELECT
   dmps.post_id AS shared_post_id,
   dm.created_at,
   ca.unread_count,
+  SUM(ca.unread_count) OVER () AS total_unread,
+  COUNT(*) OVER () AS total_conversations,
   u.id AS peer_id,
   u.nickname AS peer_nickname,
   u.avatar_seed AS peer_avatar_seed,
@@ -131,7 +136,8 @@ WHERE NOT EXISTS (
   SELECT 1 FROM user_blocks ub
   WHERE ub.blocker_id = ?1 AND ub.blocked_id = u.id
 )
-ORDER BY dm.created_at DESC, dm.id DESC`;
+ORDER BY dm.created_at DESC, dm.id DESC
+LIMIT ? OFFSET ?`;
 
 interface DmConversationRow {
   id: string;
@@ -142,6 +148,8 @@ interface DmConversationRow {
   shared_post_id: string | null;
   created_at: string;
   unread_count: number;
+  total_unread: number;
+  total_conversations: number;
   peer_id: string;
   peer_nickname: string;
   peer_avatar_seed: string;
@@ -285,7 +293,8 @@ export const SHARE_RECIPIENTS_QUERIES = {
     COALESCE(oa.badge_label, '') AS official_badge,
     CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
     CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
-    dp.last_dm_at AS last_dm_at
+    dp.last_dm_at AS last_dm_at,
+    CASE WHEN ub_out.blocked_id IS NOT NULL OR ub_in.blocker_id IS NOT NULL THEN 1 ELSE 0 END AS is_blocked
   FROM candidates c
   INNER JOIN users u ON u.id = c.user_id
   LEFT JOIN dm_peers dp ON dp.peer_id = u.id
@@ -293,6 +302,8 @@ export const SHARE_RECIPIENTS_QUERIES = {
   LEFT JOIN official_accounts oa ON oa.user_id = u.id
   LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
   LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
+  LEFT JOIN user_blocks ub_out ON ub_out.blocker_id = ?1 AND ub_out.blocked_id = u.id
+  LEFT JOIN user_blocks ub_in ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?1
   WHERE u.id != ?
   ORDER BY
     CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
@@ -302,7 +313,7 @@ export const SHARE_RECIPIENTS_QUERIES = {
     dp.last_dm_at DESC,
     u.created_at DESC
   LIMIT ?`,
-  searchByNickname: `WITH dm_peers AS (
+  searchByNicknamePrefix: `WITH dm_peers AS (
     SELECT peer_id, MAX(created_at) AS last_dm_at
     FROM (
       SELECT receiver_id AS peer_id, created_at
@@ -326,16 +337,65 @@ export const SHARE_RECIPIENTS_QUERIES = {
     COALESCE(oa.badge_label, '') AS official_badge,
     CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
     CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
-    dp.last_dm_at AS last_dm_at
+    dp.last_dm_at AS last_dm_at,
+    CASE WHEN ub_out.blocked_id IS NOT NULL OR ub_in.blocker_id IS NOT NULL THEN 1 ELSE 0 END AS is_blocked
   FROM users u
   LEFT JOIN dm_peers dp ON dp.peer_id = u.id
   LEFT JOIN user_profiles up ON up.user_id = u.id
   LEFT JOIN official_accounts oa ON oa.user_id = u.id
   LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
   LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
-  WHERE u.id != ? AND u.nickname LIKE ? ESCAPE '\\'
+  LEFT JOIN user_blocks ub_out ON ub_out.blocker_id = ?1 AND ub_out.blocked_id = u.id
+  LEFT JOIN user_blocks ub_in ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?1
+  WHERE u.nickname_lower >= ?
+    AND u.nickname_lower < ?
+    AND u.id != ?
   ORDER BY
-    CASE WHEN LOWER(u.nickname) LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END ASC,
+    CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
+    CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
+    is_following DESC,
+    is_follower DESC,
+    dp.last_dm_at DESC,
+    u.created_at DESC
+  LIMIT ?`,
+  searchByNicknameInfix: `WITH dm_peers AS (
+    SELECT peer_id, MAX(created_at) AS last_dm_at
+    FROM (
+      SELECT receiver_id AS peer_id, created_at
+      FROM direct_messages
+      WHERE sender_id = ?
+      UNION ALL
+      SELECT sender_id AS peer_id, created_at
+      FROM direct_messages
+      WHERE receiver_id = ?
+    )
+    GROUP BY peer_id
+  )
+  SELECT
+    u.id,
+    u.nickname,
+    u.avatar_seed,
+    COALESCE(up.avatar_url, '') AS avatar_url,
+    COALESCE(up.bio, '') AS bio,
+    COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+    COALESCE(oa.badge_label, '') AS official_badge,
+    CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+    CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
+    dp.last_dm_at AS last_dm_at,
+    CASE WHEN ub_out.blocked_id IS NOT NULL OR ub_in.blocker_id IS NOT NULL THEN 1 ELSE 0 END AS is_blocked
+  FROM users u
+  LEFT JOIN dm_peers dp ON dp.peer_id = u.id
+  LEFT JOIN user_profiles up ON up.user_id = u.id
+  LEFT JOIN official_accounts oa ON oa.user_id = u.id
+  LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
+  LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
+  LEFT JOIN user_blocks ub_out ON ub_out.blocker_id = ?1 AND ub_out.blocked_id = u.id
+  LEFT JOIN user_blocks ub_in ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?1
+  WHERE u.id != ?
+    AND u.nickname_lower LIKE ? ESCAPE '\\'
+    AND (u.nickname_lower < ? OR u.nickname_lower >= ?)
+  ORDER BY
     CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
     CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
     is_following DESC,
@@ -411,52 +471,63 @@ messageRoutes.get('/share-recipients', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 30 的整数' }, 400);
   }
 
-  const rows = q
-    ? await c.env.DB.prepare(SHARE_RECIPIENTS_QUERIES.searchByNickname)
+  let recipientRows: ShareRecipientRow[];
+  if (q) {
+    const qLower = q.toLowerCase();
+    const prefixUpper = `${qLower}${UNICODE_PREFIX_UPPER_SUFFIX}`;
+    const prefixRes = await c.env.DB.prepare(
+      SHARE_RECIPIENTS_QUERIES.searchByNicknamePrefix,
+    )
+      .bind(
+        user.id,
+        user.id,
+        user.id,
+        user.id,
+        qLower,
+        prefixUpper,
+        user.id,
+        limit,
+      )
+      .all<ShareRecipientRow>();
+    recipientRows = prefixRes.results ?? [];
+
+    if (recipientRows.length < limit) {
+      const remaining = limit - recipientRows.length;
+      const likePattern = `%${escapeSqlLike(qLower)}%`;
+      const infixRes = await c.env.DB.prepare(
+        SHARE_RECIPIENTS_QUERIES.searchByNicknameInfix,
+      )
         .bind(
           user.id,
           user.id,
           user.id,
           user.id,
           user.id,
-          `%${escapeSqlLike(q)}%`,
-          `${escapeSqlLike(q.toLowerCase())}%`,
-          limit,
-        )
-        .all<ShareRecipientRow>()
-    : await c.env.DB.prepare(SHARE_RECIPIENTS_QUERIES.defaultCandidates)
-        .bind(
-          user.id,
-          user.id,
-          user.id,
-          user.id,
-          limit + 1,
-          user.id,
-          user.id,
-          user.id,
-          limit,
+          likePattern,
+          qLower,
+          prefixUpper,
+          remaining,
         )
         .all<ShareRecipientRow>();
-
-  const recipientRows = rows.results ?? [];
-  const blockedIds = new Set<string>();
-  if (recipientRows.length > 0) {
-    const candidateIds = recipientRows.map((r) => r.id);
-    const placeholders = candidateIds.map(() => '?').join(', ');
-    const blockRows = await c.env.DB.prepare(
-      `SELECT blocker_id, blocked_id FROM user_blocks
-       WHERE (blocker_id = ? AND blocked_id IN (${placeholders}))
-          OR (blocked_id = ? AND blocker_id IN (${placeholders}))`,
-    )
-      .bind(user.id, ...candidateIds, user.id, ...candidateIds)
-      .all<{ blocker_id: string; blocked_id: string }>();
-    for (const row of blockRows.results ?? []) {
-      if (row.blocker_id === user.id) {
-        blockedIds.add(row.blocked_id);
-      } else if (row.blocked_id === user.id) {
-        blockedIds.add(row.blocker_id);
-      }
+      recipientRows = [...recipientRows, ...(infixRes.results ?? [])];
     }
+  } else {
+    const defaultRes = await c.env.DB.prepare(
+      SHARE_RECIPIENTS_QUERIES.defaultCandidates,
+    )
+      .bind(
+        user.id,
+        user.id,
+        user.id,
+        user.id,
+        limit + 1,
+        user.id,
+        user.id,
+        user.id,
+        limit,
+      )
+      .all<ShareRecipientRow>();
+    recipientRows = defaultRes.results ?? [];
   }
 
   return c.json({
@@ -467,7 +538,7 @@ messageRoutes.get('/share-recipients', async (c) => {
       const permission = evaluateDmPermission({
         dmPolicy: normalizeDmPolicy(r.dm_policy),
         recipientFollowsSender: isFollower,
-        isBlocked: blockedIds.has(r.id),
+        isBlocked: Boolean(r.is_blocked),
       });
       return {
         id: r.id,
@@ -494,14 +565,39 @@ messageRoutes.get('/conversations', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const [convRows, totalUnread] = await Promise.all([
-    c.env.DB.prepare(DM_CONVERSATIONS_QUERY)
-      .bind(user.id, user.id, user.id)
-      .all<DmConversationRow>(),
-    getMessagesUnreadCount(c.env.DB, user.id),
-  ]);
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
 
-  const conversations = (convRows.results ?? []).map((row) => {
+  if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '分页参数无效' }, 400);
+  }
+
+  const convRows = await c.env.DB.prepare(DM_CONVERSATIONS_QUERY)
+    .bind(user.id, user.id, user.id, limit, offset)
+    .all<DmConversationRow>();
+
+  const rows = convRows.results ?? [];
+  const totalConversations =
+    rows.length > 0 ? Number(rows[0].total_conversations ?? rows.length) : 0;
+  const hasMore = rows.length > 0 && offset + rows.length < totalConversations;
+  const totalUnread =
+    rows.length > 0
+      ? Number(rows[0].total_unread ?? 0)
+      : offset > 0
+        ? await getMessagesUnreadCount(c.env.DB, user.id)
+        : 0;
+
+  const conversations = rows.map((row) => {
     const isRecalled = Boolean(row.recalled_at);
     const imagesCount = isRecalled
       ? 0
@@ -530,6 +626,7 @@ messageRoutes.get('/conversations', async (c) => {
   return c.json({
     conversations,
     totalUnread,
+    hasMore,
   });
 });
 
@@ -550,6 +647,8 @@ messageRoutes.get('/with/:peerId', async (c) => {
   const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
 
   if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 100 ||
@@ -559,7 +658,18 @@ messageRoutes.get('/with/:peerId', async (c) => {
     return c.json({ error: '分页参数无效' }, 400);
   }
 
-  const [peer, blockState, peerFollowsMeRow] = await Promise.all([
+  const convKey = buildConversationKey(user.id, peerId);
+
+  const [
+    peerRes,
+    blockedByMeRes,
+    hasBlockedMeRes,
+    peerFollowsMeRes,
+    readRes,
+    countRes,
+    rowsRes,
+    reactionsRes,
+  ] = await c.env.DB.batch([
     c.env.DB.prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
@@ -572,31 +682,74 @@ messageRoutes.get('/with/:peerId', async (c) => {
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE u.id = ?
        LIMIT 1`,
-    )
-      .bind(peerId)
-      .first<PeerRow>(),
-    getBlockStateBetween(c.env.DB, user.id, peerId),
+    ).bind(peerId),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+    ).bind(user.id, peerId),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+    ).bind(peerId, user.id),
     c.env.DB.prepare(
       'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-    )
-      .bind(peerId, user.id)
-      .first<{ ok: number }>(),
+    ).bind(peerId, user.id),
+    c.env.DB.prepare(
+      'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
+    ).bind(convKey, user.id),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total
+       FROM direct_messages
+       WHERE conversation_key = ?
+         AND NOT (sender_id = ? AND deleted_by_sender = 1)
+         AND NOT (receiver_id = ? AND deleted_by_receiver = 1)`,
+    ).bind(convKey, user.id, user.id),
+    c.env.DB.prepare(
+      `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content,
+              dm.images_json, dm.recalled_at, dm.is_read, dm.created_at,
+              dmps.post_id AS shared_post_id,
+              p.id AS post_exists_id,
+              p.content AS post_content,
+              p.image_url AS post_image_url,
+              p.created_at AS post_created_at,
+              pu.id AS post_author_id,
+              pu.nickname AS post_author_nickname,
+              pu.avatar_seed AS post_author_avatar_seed,
+              COALESCE(pup.avatar_url, '') AS post_author_avatar_url,
+              CASE WHEN poa.user_id IS NOT NULL THEN 1 ELSE 0 END AS post_author_is_official,
+              COALESCE(poa.badge_label, '') AS post_author_official_badge
+       FROM direct_messages dm
+       LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
+       LEFT JOIN posts p ON p.id = dmps.post_id
+       LEFT JOIN users pu ON pu.id = p.author_id
+       LEFT JOIN user_profiles pup ON pup.user_id = pu.id
+       LEFT JOIN official_accounts poa ON poa.user_id = pu.id
+       WHERE dm.conversation_key = ?
+         AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+         AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+       ORDER BY dm.created_at DESC, dm.id DESC
+       LIMIT ? OFFSET ?`,
+    ).bind(convKey, user.id, user.id, limit, offset),
+    c.env.DB.prepare(
+      `SELECT r.message_id, r.emoji, r.user_id
+       FROM direct_message_reactions r
+       WHERE r.message_id IN (
+         SELECT dm.id
+         FROM direct_messages dm
+         WHERE dm.conversation_key = ?
+           AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+           AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
+         ORDER BY dm.created_at DESC, dm.id DESC
+         LIMIT ? OFFSET ?
+       )
+       ORDER BY r.created_at ASC`,
+    ).bind(convKey, user.id, user.id, limit, offset),
   ]);
 
+  const peer = (peerRes?.results?.[0] as PeerRow | undefined) ?? null;
   if (!peer) {
     return c.json({ error: '用户不存在' }, 404);
   }
 
-  const convKey = buildConversationKey(user.id, peerId);
-
-  // Mark incoming messages from peer as read
-  const readRes = await c.env.DB.prepare(
-    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
-  )
-    .bind(convKey, user.id)
-    .run();
-
-  if (readRes.meta.changes && readRes.meta.changes > 0) {
+  if (readRes?.meta?.changes && readRes.meta.changes > 0) {
     const readAt = new Date().toISOString();
     runInBackground(
       c,
@@ -619,47 +772,21 @@ messageRoutes.get('/with/:peerId', async (c) => {
     );
   }
 
-  const countRow = await c.env.DB.prepare(
-    `SELECT COUNT(*) AS total
-     FROM direct_messages
-     WHERE conversation_key = ?
-       AND NOT (sender_id = ? AND deleted_by_sender = 1)
-       AND NOT (receiver_id = ? AND deleted_by_receiver = 1)`,
-  )
-    .bind(convKey, user.id, user.id)
-    .first<{ total: number }>();
+  const blockState = {
+    isBlockedByMe: Boolean(
+      (blockedByMeRes?.results?.[0] as { ok: number } | undefined)?.ok,
+    ),
+    hasBlockedMe: Boolean(
+      (hasBlockedMeRes?.results?.[0] as { ok: number } | undefined)?.ok,
+    ),
+  };
+  const peerFollowsMeRow =
+    (peerFollowsMeRes?.results?.[0] as { ok: number } | undefined) ?? null;
+  const countRow =
+    (countRes?.results?.[0] as { total: number } | undefined) ?? null;
   const total = Number(countRow?.total ?? 0);
 
-  const rows = await c.env.DB.prepare(
-    `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content,
-            dm.images_json, dm.recalled_at, dm.is_read, dm.created_at,
-            dmps.post_id AS shared_post_id,
-            p.id AS post_exists_id,
-            p.content AS post_content,
-            p.image_url AS post_image_url,
-            p.created_at AS post_created_at,
-            pu.id AS post_author_id,
-            pu.nickname AS post_author_nickname,
-            pu.avatar_seed AS post_author_avatar_seed,
-            COALESCE(pup.avatar_url, '') AS post_author_avatar_url,
-            CASE WHEN poa.user_id IS NOT NULL THEN 1 ELSE 0 END AS post_author_is_official,
-            COALESCE(poa.badge_label, '') AS post_author_official_badge
-     FROM direct_messages dm
-     LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
-     LEFT JOIN posts p ON p.id = dmps.post_id
-     LEFT JOIN users pu ON pu.id = p.author_id
-     LEFT JOIN user_profiles pup ON pup.user_id = pu.id
-     LEFT JOIN official_accounts poa ON poa.user_id = pu.id
-     WHERE dm.conversation_key = ?
-       AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
-       AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
-     ORDER BY dm.created_at DESC, dm.id DESC
-     LIMIT ? OFFSET ?`,
-  )
-    .bind(convKey, user.id, user.id, limit, offset)
-    .all<DmThreadRow>();
-
-  const fetchedRows = rows.results ?? [];
+  const fetchedRows = (rowsRes?.results as DmThreadRow[] | undefined) ?? [];
   const chronologicalRows = [...fetchedRows].reverse();
   const hasMore = offset + fetchedRows.length < total;
 
@@ -667,27 +794,16 @@ messageRoutes.get('/with/:peerId', async (c) => {
     string,
     Array<{ emoji: string; user_id: string }>
   >();
-  const activeMsgIds = fetchedRows
-    .filter((m) => !m.recalled_at)
-    .map((m) => m.id);
-  if (activeMsgIds.length > 0) {
-    const placeholders = activeMsgIds.map(() => '?').join(', ');
-    const reactionRows = await c.env.DB.prepare(
-      `SELECT message_id, emoji, user_id
-       FROM direct_message_reactions
-       WHERE message_id IN (${placeholders})
-       ORDER BY created_at ASC`,
-    )
-      .bind(...activeMsgIds)
-      .all<{ message_id: string; emoji: string; user_id: string }>();
-
-    for (const r of reactionRows.results ?? []) {
-      const list = reactionsByMessageId.get(r.message_id);
-      if (list) {
-        list.push(r);
-      } else {
-        reactionsByMessageId.set(r.message_id, [r]);
-      }
+  const fetchedReactionRows =
+    (reactionsRes?.results as
+      | Array<{ message_id: string; emoji: string; user_id: string }>
+      | undefined) ?? [];
+  for (const r of fetchedReactionRows) {
+    const list = reactionsByMessageId.get(r.message_id);
+    if (list) {
+      list.push(r);
+    } else {
+      reactionsByMessageId.set(r.message_id, [r]);
     }
   }
 
