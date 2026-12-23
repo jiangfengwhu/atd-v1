@@ -78,6 +78,15 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
 
     // Create a post containing Chinese text, hashtag, and XSS payload characters
     const chineseTopicTag = `边缘专题_${Date.now().toString(36).slice(-4)}`;
+    // Seed a second post under chineseTopicTag so the topic meets MIN_INDEXABLE_TOPIC_POSTS (>= 2) for /sitemap-topics.xml
+    const seedTopicPostRes = await request.post('/api/posts', {
+      data: {
+        content: `边缘专题预热讨论：保障话题达到可索引阈值 #${chineseTopicTag}`,
+        tags: [chineseTopicTag],
+      },
+    });
+    expect(seedTopicPostRes.status()).toBe(201);
+
     const xssPayload = `</script><script>window.__SEO_XSS__=1</script>"quotes"`;
     const postContent = `Workers HTMLRewriter 边缘 SEO 实践分享。包含特殊字符 ${xssPayload} 以及更多技术细节 #Cloudflare`;
     const createPostRes = await request.post('/api/posts', {
