@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import {
   decodeHtmlEntities,
   isBlockedSsrfHost,
@@ -1140,6 +1143,152 @@ export async function fetchGoogleTrendsRss(
   }
 }
 
+type InsertTrendTopicMode =
+  { status: 'observed' } | { status: 'published'; postId: string };
+
+async function buildPostImageUpdateStatement(
+  db: D1Database,
+  postId: string | null,
+  item: ScoredTrendItem,
+  itemNowIso: string,
+  fetchImpl?: typeof fetch,
+): Promise<D1PreparedStatement | null> {
+  if (!postId) return null;
+  const existingPost = await db
+    .prepare('SELECT image_url FROM posts WHERE id = ? LIMIT 1')
+    .bind(postId)
+    .first<{ image_url: string | null }>();
+  if (!existingPost) return null;
+
+  const currentImage = (existingPost.image_url ?? '').trim();
+  const isCurrentEmpty = currentImage === '';
+  const isCurrentLowRes =
+    !isCurrentEmpty && isLowResTrendThumbnailUrl(currentImage);
+
+  // Already has a non-empty HD cover image: do not fetch or overwrite
+  if (!isCurrentEmpty && !isCurrentLowRes) {
+    return null;
+  }
+
+  const resolved = await resolveTrendCoverImage(item, { fetchImpl });
+  if (!resolved.imageUrl) return null;
+
+  if (isCurrentEmpty) {
+    return db
+      .prepare(
+        `UPDATE posts
+         SET image_url = ?, updated_at = ?
+         WHERE id = ? AND (image_url IS NULL OR trim(image_url) = '')`,
+      )
+      .bind(resolved.imageUrl, itemNowIso, postId);
+  }
+
+  if (isCurrentLowRes && resolved.isHdCover) {
+    return db
+      .prepare(
+        `UPDATE posts
+         SET image_url = ?, updated_at = ?
+         WHERE id = ?
+           AND (
+             image_url IS NULL
+             OR trim(image_url) = ''
+             OR lower(image_url) LIKE '%encrypted-tbn%'
+           )`,
+      )
+      .bind(resolved.imageUrl, itemNowIso, postId);
+  }
+
+  return null;
+}
+
+async function updateExistingTrendTopic(
+  db: D1Database,
+  existingTopic: { id: string; post_id: string | null },
+  item: ScoredTrendItem,
+  newsJson: string,
+  itemNowIso: string,
+  fetchImpl?: typeof fetch,
+): Promise<void> {
+  // Idempotent update: refresh traffic snapshot and related news without creating a duplicate post,
+  // backfill empty image_url, or upgrade encrypted-tbn thumbnails to HD cover images.
+  const updateStatements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE trend_topics
+         SET approx_traffic = ?,
+             approx_traffic_num = ?,
+             relevance_score = ?,
+             news_items_json = ?,
+             last_seen_at = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        item.approxTraffic,
+        item.approxTrafficNum,
+        item.relevanceScore,
+        newsJson,
+        itemNowIso,
+        itemNowIso,
+        existingTopic.id,
+      ),
+  ];
+  const postImageStmt = await buildPostImageUpdateStatement(
+    db,
+    existingTopic.post_id,
+    item,
+    itemNowIso,
+    fetchImpl,
+  );
+  if (postImageStmt) {
+    updateStatements.push(postImageStmt);
+  }
+  await db.batch(updateStatements);
+}
+
+function buildInsertTrendTopicStatement(
+  db: D1Database,
+  params: {
+    topicId: string;
+    trendKey: string;
+    geo: TrendGeo;
+    item: ScoredTrendItem;
+    newsJson: string;
+    itemNowIso: string;
+  },
+  mode: InsertTrendTopicMode,
+): D1PreparedStatement {
+  const isObserved = mode.status === 'observed';
+  const insertClause = isObserved
+    ? 'INSERT OR IGNORE INTO trend_topics'
+    : 'INSERT INTO trend_topics';
+  const postId = isObserved ? null : mode.postId;
+
+  return db
+    .prepare(
+      `${insertClause}
+       (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      params.topicId,
+      params.trendKey,
+      params.geo,
+      params.item.normalizedSlug,
+      params.item.title,
+      params.item.normalizedTag,
+      params.item.approxTraffic,
+      params.item.approxTrafficNum,
+      params.item.relevanceScore,
+      params.newsJson,
+      mode.status,
+      postId,
+      params.itemNowIso,
+      params.itemNowIso,
+      params.itemNowIso,
+    );
+}
+
 export async function runTrendsSync(
   db: D1Database,
   options: RunTrendsSyncOptions,
@@ -1205,6 +1354,53 @@ export async function runTrendsSync(
   let updatedCount = 0;
   const publishedPostIds: string[] = [];
 
+  const finalizeRun = async (
+    status: 'success' | 'failed',
+    errorMessage: string,
+  ): Promise<RunTrendsSyncResult> => {
+    const finishedAt = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE trend_runs
+         SET status = ?,
+             fetched_count = ?,
+             matched_count = ?,
+             published_count = ?,
+             updated_count = ?,
+             error_message = ?,
+             finished_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        status,
+        fetchedCount,
+        matchedCount,
+        publishedCount,
+        updatedCount,
+        errorMessage,
+        finishedAt,
+        runId,
+      )
+      .run();
+
+    return {
+      run: {
+        id: runId,
+        triggerSource: options.triggerSource,
+        geo,
+        status,
+        fetchedCount,
+        matchedCount,
+        publishedCount,
+        updatedCount,
+        errorMessage,
+        startedAt,
+        finishedAt,
+      },
+      publishedPostIds,
+    };
+  };
+
   try {
     await ensureOfficialTrendsAccount(db);
 
@@ -1243,131 +1439,25 @@ export async function runTrendsSync(
       const itemNowIso = new Date().toISOString();
       const newsJson = JSON.stringify(item.newsItems);
 
-      const buildPostImageUpdateStatement = async (postId: string | null) => {
-        if (!postId) return null;
-        const existingPost = await db
-          .prepare('SELECT image_url FROM posts WHERE id = ? LIMIT 1')
-          .bind(postId)
-          .first<{ image_url: string | null }>();
-        if (!existingPost) return null;
-
-        const currentImage = (existingPost.image_url ?? '').trim();
-        const isCurrentEmpty = currentImage === '';
-        const isCurrentLowRes =
-          !isCurrentEmpty && isLowResTrendThumbnailUrl(currentImage);
-
-        // Already has a non-empty HD cover image: do not fetch or overwrite
-        if (!isCurrentEmpty && !isCurrentLowRes) {
-          return null;
-        }
-
-        const resolved = await resolveTrendCoverImage(item, {
-          fetchImpl: options.fetchImpl,
-        });
-        if (!resolved.imageUrl) return null;
-
-        if (isCurrentEmpty) {
-          return db
-            .prepare(
-              `UPDATE posts
-               SET image_url = ?, updated_at = ?
-               WHERE id = ? AND (image_url IS NULL OR trim(image_url) = '')`,
-            )
-            .bind(resolved.imageUrl, itemNowIso, postId);
-        }
-
-        if (isCurrentLowRes && resolved.isHdCover) {
-          return db
-            .prepare(
-              `UPDATE posts
-               SET image_url = ?, updated_at = ?
-               WHERE id = ?
-                 AND (
-                   image_url IS NULL
-                   OR trim(image_url) = ''
-                   OR lower(image_url) LIKE '%encrypted-tbn%'
-                 )`,
-            )
-            .bind(resolved.imageUrl, itemNowIso, postId);
-        }
-
-        return null;
-      };
-
-      if (existing) {
-        // Idempotent update: refresh traffic snapshot and related news without creating a duplicate post,
-        // backfill empty image_url, or upgrade encrypted-tbn thumbnails to HD cover images.
-        const updateStatements = [
-          db
-            .prepare(
-              `UPDATE trend_topics
-               SET approx_traffic = ?,
-                   approx_traffic_num = ?,
-                   relevance_score = ?,
-                   news_items_json = ?,
-                   last_seen_at = ?,
-                   updated_at = ?
-               WHERE id = ?`,
-            )
-            .bind(
-              item.approxTraffic,
-              item.approxTrafficNum,
-              item.relevanceScore,
-              newsJson,
-              itemNowIso,
-              itemNowIso,
-              existing.id,
-            ),
-        ];
-        const postImageStmt = await buildPostImageUpdateStatement(
-          existing.post_id,
-        );
-        if (postImageStmt) {
-          updateStatements.push(postImageStmt);
-        }
-        await db.batch(updateStatements);
-        updatedCount += 1;
-        continue;
-      }
-
       const trendKey = `${geo}:${item.normalizedSlug}:${windowBucket}`;
-      const existingByKey = await db
-        .prepare(
-          'SELECT id, post_id FROM trend_topics WHERE trend_key = ? LIMIT 1',
-        )
-        .bind(trendKey)
-        .first<{ id: string; post_id: string | null }>();
+      const existingTopic =
+        existing ??
+        (await db
+          .prepare(
+            'SELECT id, post_id FROM trend_topics WHERE trend_key = ? LIMIT 1',
+          )
+          .bind(trendKey)
+          .first<{ id: string; post_id: string | null }>());
 
-      if (existingByKey) {
-        const updateStatements = [
-          db
-            .prepare(
-              `UPDATE trend_topics
-               SET approx_traffic = ?,
-                   approx_traffic_num = ?,
-                   relevance_score = ?,
-                   news_items_json = ?,
-                   last_seen_at = ?,
-                   updated_at = ?
-               WHERE id = ?`,
-            )
-            .bind(
-              item.approxTraffic,
-              item.approxTrafficNum,
-              item.relevanceScore,
-              newsJson,
-              itemNowIso,
-              itemNowIso,
-              existingByKey.id,
-            ),
-        ];
-        const postImageStmt = await buildPostImageUpdateStatement(
-          existingByKey.post_id,
+      if (existingTopic) {
+        await updateExistingTrendTopic(
+          db,
+          existingTopic,
+          item,
+          newsJson,
+          itemNowIso,
+          options.fetchImpl,
         );
-        if (postImageStmt) {
-          updateStatements.push(postImageStmt);
-        }
-        await db.batch(updateStatements);
         updatedCount += 1;
         continue;
       }
@@ -1375,28 +1465,11 @@ export async function runTrendsSync(
       if (publishedCount >= maxPostsPerRun) {
         // Record observed trend topic without publishing another post so discover can still surface it
         const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO trend_topics
-             (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', 'observed', NULL, ?, ?, ?)`,
-          )
-          .bind(
-            topicId,
-            trendKey,
-            geo,
-            item.normalizedSlug,
-            item.title,
-            item.normalizedTag,
-            item.approxTraffic,
-            item.approxTrafficNum,
-            item.relevanceScore,
-            newsJson,
-            itemNowIso,
-            itemNowIso,
-            itemNowIso,
-          )
-          .run();
+        await buildInsertTrendTopicStatement(
+          db,
+          { topicId, trendKey, geo, item, newsJson, itemNowIso },
+          { status: 'observed' },
+        ).run();
         continue;
       }
 
@@ -1428,116 +1501,22 @@ export async function runTrendsSync(
           )
           .bind(OFFICIAL_TRENDS_USER_ID),
         ...buildInsertPostTagsStatements(db, postId, draft.tags, itemNowIso),
-        db
-          .prepare(
-            `INSERT INTO trend_topics
-             (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', 'published', ?, ?, ?, ?)`,
-          )
-          .bind(
-            topicId,
-            trendKey,
-            geo,
-            item.normalizedSlug,
-            item.title,
-            item.normalizedTag,
-            item.approxTraffic,
-            item.approxTrafficNum,
-            item.relevanceScore,
-            newsJson,
-            postId,
-            itemNowIso,
-            itemNowIso,
-            itemNowIso,
-          ),
+        buildInsertTrendTopicStatement(
+          db,
+          { topicId, trendKey, geo, item, newsJson, itemNowIso },
+          { status: 'published', postId },
+        ),
       ]);
 
       publishedCount += 1;
       publishedPostIds.push(postId);
     }
 
-    const finishedAt = new Date().toISOString();
-    await db
-      .prepare(
-        `UPDATE trend_runs
-         SET status = 'success',
-             fetched_count = ?,
-             matched_count = ?,
-             published_count = ?,
-             updated_count = ?,
-             error_message = '',
-             finished_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        finishedAt,
-        runId,
-      )
-      .run();
-
-    return {
-      run: {
-        id: runId,
-        triggerSource: options.triggerSource,
-        geo,
-        status: 'success',
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage: '',
-        startedAt,
-        finishedAt,
-      },
-      publishedPostIds,
-    };
+    return await finalizeRun('success', '');
   } catch (err) {
     const errorMessage =
       err instanceof Error ? err.message.slice(0, 500) : '未知同步错误';
-    const finishedAt = new Date().toISOString();
-    await db
-      .prepare(
-        `UPDATE trend_runs
-         SET status = 'failed',
-             fetched_count = ?,
-             matched_count = ?,
-             published_count = ?,
-             updated_count = ?,
-             error_message = ?,
-             finished_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage,
-        finishedAt,
-        runId,
-      )
-      .run();
-
-    return {
-      run: {
-        id: runId,
-        triggerSource: options.triggerSource,
-        geo,
-        status: 'failed',
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage,
-        startedAt,
-        finishedAt,
-      },
-      publishedPostIds,
-    };
+    return await finalizeRun('failed', errorMessage);
   }
 }
 

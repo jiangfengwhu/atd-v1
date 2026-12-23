@@ -14,7 +14,6 @@ import {
   buildRssItemDescription,
   buildSitemapIndexXml,
   buildSitemapXml,
-  type EdgeCacheLike,
   escapeXml,
   formatRfc2822Date,
   inferImageMimeType,
@@ -1678,21 +1677,32 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     let putCount = 0;
     const putKeys: string[] = [];
 
-    const mockCache: EdgeCacheLike = {
-      async match(request: Request): Promise<Response | undefined> {
+    const toCacheKey = (request: RequestInfo | URL): string =>
+      typeof request === 'string'
+        ? request
+        : request instanceof URL
+          ? request.toString()
+          : request.url;
+
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
         matchCount += 1;
-        const found = store.get(request.url);
+        const found = store.get(toCacheKey(request));
         return found ? found.clone() : undefined;
       },
-      async put(request: Request, response: Response): Promise<void> {
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
         putCount += 1;
-        putKeys.push(request.url);
-        store.set(request.url, response.clone());
+        const key = toCacheKey(request);
+        putKeys.push(key);
+        store.set(key, response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
       },
     };
 
     const globalRef = globalThis as unknown as {
-      caches?: { default?: EdgeCacheLike };
+      caches?: { default?: Cache };
     };
     const originalCaches = globalRef.caches;
     globalRef.caches = { default: mockCache };

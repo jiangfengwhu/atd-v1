@@ -1,7 +1,5 @@
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
   ArrowUpRight,
   AtSign,
   BarChart3,
@@ -21,6 +19,9 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { PostImageAltEditor } from '@/components/PostImageAltEditor';
+import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
+import { PostImageQueueGrid } from '@/components/PostImageQueueGrid';
 import {
   QuotedPostCard,
   toQuotedPostSummary,
@@ -62,6 +63,13 @@ import {
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
+import {
+  isGifImageFile,
+  isSupportedImageFile,
+  MAX_POST_IMAGES,
+  movePostImageById,
+  updatePostImageAltById,
+} from '@/lib/post-image-utils';
 import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
@@ -77,8 +85,6 @@ const ImageCropDialog = React.lazy(() =>
   })),
 );
 
-const MAX_POST_IMAGES = 4;
-const MAX_IMAGE_ALT_LENGTH = 1000;
 const MIN_POLL_OPTIONS = 2;
 const MAX_POLL_OPTIONS = 4;
 const MAX_POLL_OPTION_LENGTH = 50;
@@ -134,28 +140,6 @@ function createInitialMentionLookup(): Map<string, MentionCandidateItem> {
     map.set(alias, OFFICIAL_FEEDBACK_SEED);
   }
   return map;
-}
-
-const ALLOWED_IMAGE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'image/gif',
-]);
-
-function isSupportedImageFile(file: File): boolean {
-  const mime = (file.type || '').trim().toLowerCase();
-  if (mime) {
-    return ALLOWED_IMAGE_TYPES.has(mime);
-  }
-  return /\.(png|jpe?g|webp|gif)$/i.test(file.name || '');
-}
-
-function isGifImageFile(file: File): boolean {
-  const mime = (file.type || '').trim().toLowerCase();
-  if (mime === 'image/gif') return true;
-  return !mime && /\.gif$/i.test(file.name || '');
 }
 
 function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
@@ -1163,23 +1147,11 @@ export function PostComposer({
   };
 
   const moveImage = (id: string, direction: -1 | 1) => {
-    setImages((prev) => {
-      const idx = prev.findIndex((img) => img.id === id);
-      if (idx < 0) return prev;
-      const targetIdx = idx + direction;
-      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(targetIdx, 0, moved);
-      return copy;
-    });
+    setImages((prev) => movePostImageById(prev, id, direction));
   };
 
   const updateImageAlt = (id: string, nextAlt: string) => {
-    const clamped = nextAlt.slice(0, MAX_IMAGE_ALT_LENGTH);
-    setImages((prev) =>
-      prev.map((img) => (img.id === id ? { ...img, alt: clamped } : img)),
-    );
+    setImages((prev) => updatePostImageAltById(prev, id, nextAlt));
   };
 
   const clearAutoImage = () => {
@@ -1717,194 +1689,65 @@ export function PostComposer({
             )}
 
             {imageNotice && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="composer-image-limit-notice"
-                className="flex items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs font-medium text-warning-fg"
-              >
-                <span>{imageNotice}</span>
-                <button
-                  type="button"
-                  aria-label="关闭提示"
-                  onClick={() => setImageNotice(null)}
-                  className="rounded-full p-0.5 transition hover:bg-black/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <PostImageNoticeBanner
+                notice={imageNotice}
+                onDismiss={() => setImageNotice(null)}
+                testId="composer-image-limit-notice"
+              />
             )}
 
             {/* Multi-Image Attachment Queue Preview */}
             {images.length > 0 && (
               <div className="space-y-2">
-                <div
-                  data-testid="composer-images-grid"
-                  className={cn(
-                    'grid gap-2',
-                    images.length === 1 ? 'grid-cols-1' : 'grid-cols-2',
-                  )}
-                >
-                  {images.map((item, idx) => {
-                    const hasAlt = item.alt.trim().length > 0;
-                    const isEditingThisAlt = editingAltId === item.id;
-                    return (
-                      <div
-                        key={item.id}
-                        data-testid={`composer-image-item-${idx}`}
-                        className={cn(
-                          'relative overflow-hidden rounded-2xl border bg-surface-subtle transition',
-                          isEditingThisAlt
-                            ? 'border-accent ring-2 ring-accent/25'
-                            : 'border-line-subtle',
-                        )}
+                <PostImageQueueGrid
+                  items={images}
+                  getImageSrc={(item) => item.previewUrl}
+                  editingAltId={editingAltId}
+                  testIdPrefix="composer"
+                  renderTopLeft={(item) =>
+                    item.autoCompressedSize ? (
+                      <span
+                        data-testid="image-compression-badge"
+                        className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
                       >
-                        <img
-                          src={item.previewUrl}
-                          alt={item.alt.trim() || '配图预览'}
-                          className={cn(
-                            'w-full object-cover',
-                            images.length === 1 ? 'max-h-56' : 'h-36 sm:h-40',
-                          )}
-                        />
-
-                        {item.autoCompressedSize && (
-                          <span
-                            data-testid="image-compression-badge"
-                            className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
-                          >
-                            已自动压缩至 {item.autoCompressedSize}
-                          </span>
-                        )}
-
-                        {/* Top-Right Controls: Crop & Remove */}
-                        <div className="absolute right-2 top-2 flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid={`composer-image-crop-btn-${idx}`}
-                            onClick={() => setCropTargetId(item.id)}
-                            className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
-                          >
-                            <Crop className="h-3 w-3" />
-                            <span>裁剪编辑</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`composer-image-remove-btn-${idx}`}
-                            onClick={() => removeImageById(item.id)}
-                            aria-label="移除配图"
-                            className="rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-
-                        {/* Bottom Controls: ALT Button + Reorder Arrows */}
-                        <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
-                          <button
-                            type="button"
-                            data-testid={`composer-image-alt-btn-${idx}`}
-                            aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
-                            aria-expanded={isEditingThisAlt}
-                            onClick={() =>
-                              setEditingAltId((prev) =>
-                                prev === item.id ? null : item.id,
-                              )
-                            }
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                              hasAlt
-                                ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                                : 'bg-black/80 text-white hover:bg-black',
-                            )}
-                          >
-                            <span>ALT</span>
-                            {hasAlt && <Check className="h-3 w-3" />}
-                          </button>
-
-                          {images.length > 1 && (
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                data-testid={`composer-image-move-left-${idx}`}
-                                aria-label={`将第 ${idx + 1} 张图片前移`}
-                                disabled={idx === 0}
-                                onClick={() => moveImage(item.id, -1)}
-                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                              >
-                                <ArrowLeft className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`composer-image-move-right-${idx}`}
-                                aria-label={`将第 ${idx + 1} 张图片后移`}
-                                disabled={idx === images.length - 1}
-                                onClick={() => moveImage(item.id, 1)}
-                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                              >
-                                <ArrowRight className="h-3 w-3" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        已自动压缩至 {item.autoCompressedSize}
+                      </span>
+                    ) : null
+                  }
+                  renderTopRightExtra={(item, idx) => (
+                    <button
+                      type="button"
+                      data-testid={`composer-image-crop-btn-${idx}`}
+                      onClick={() => setCropTargetId(item.id)}
+                      className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
+                    >
+                      <Crop className="h-3 w-3" />
+                      <span>裁剪编辑</span>
+                    </button>
+                  )}
+                  onRemove={removeImageById}
+                  onToggleAlt={(id) =>
+                    setEditingAltId((prev) => (prev === id ? null : id))
+                  }
+                  onMove={moveImage}
+                />
 
                 {/* Inline Per-Image Alt Text Editor */}
                 {editingAltItem && (
-                  <div
-                    data-testid="composer-alt-editor"
-                    className="rounded-xl border border-line-strong bg-surface-subtle p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor={`composer-alt-input-${editingAltItem.id}`}
-                        className="text-xs font-semibold text-ink-primary"
-                      >
-                        图 {editingAltIndex + 1} / {images.length} 的 Alt 描述
-                      </label>
-                      <span
-                        data-testid="composer-alt-char-count"
-                        className="text-[11px] text-ink-muted tabular-nums"
-                      >
-                        {editingAltItem.alt.length}/{MAX_IMAGE_ALT_LENGTH}
-                      </span>
-                    </div>
-                    <Textarea
-                      id={`composer-alt-input-${editingAltItem.id}`}
-                      data-testid="composer-alt-textarea"
-                      value={editingAltItem.alt}
-                      onChange={(e) =>
-                        updateImageAlt(editingAltItem.id, e.target.value)
-                      }
-                      maxLength={MAX_IMAGE_ALT_LENGTH}
-                      rows={2}
-                      placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
-                      className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      {editingAltItem.alt.length > 0 && (
-                        <button
-                          type="button"
-                          data-testid="composer-alt-clear-btn"
-                          onClick={() => updateImageAlt(editingAltItem.id, '')}
-                          className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
-                        >
-                          清空
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid="composer-alt-done-btn"
-                        onClick={() => setEditingAltId(null)}
-                        className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
-                      >
-                        完成
-                      </button>
-                    </div>
-                  </div>
+                  <PostImageAltEditor
+                    inputId={`composer-alt-input-${editingAltItem.id}`}
+                    label={`图 ${editingAltIndex + 1} / ${images.length} 的 Alt 描述`}
+                    value={editingAltItem.alt}
+                    onChange={(nextAlt) =>
+                      updateImageAlt(editingAltItem.id, nextAlt)
+                    }
+                    onDone={() => setEditingAltId(null)}
+                    editorTestId="composer-alt-editor"
+                    charCountTestId="composer-alt-char-count"
+                    textareaTestId="composer-alt-textarea"
+                    clearButtonTestId="composer-alt-clear-btn"
+                    doneButtonTestId="composer-alt-done-btn"
+                  />
                 )}
               </div>
             )}
@@ -1960,54 +1803,15 @@ export function PostComposer({
                 </div>
 
                 {editingAltId === '__auto__' && (
-                  <div
-                    data-testid="composer-alt-editor"
-                    className="rounded-xl border border-line-strong bg-surface-subtle p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="composer-alt-input-auto"
-                        className="text-xs font-semibold text-ink-primary"
-                      >
-                        配图 Alt 描述
-                      </label>
-                      <span className="text-[11px] text-ink-muted tabular-nums">
-                        {autoImageAlt.length}/{MAX_IMAGE_ALT_LENGTH}
-                      </span>
-                    </div>
-                    <Textarea
-                      id="composer-alt-input-auto"
-                      data-testid="composer-alt-textarea"
-                      value={autoImageAlt}
-                      onChange={(e) =>
-                        setAutoImageAlt(
-                          e.target.value.slice(0, MAX_IMAGE_ALT_LENGTH),
-                        )
-                      }
-                      maxLength={MAX_IMAGE_ALT_LENGTH}
-                      rows={2}
-                      placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
-                      className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      {autoImageAlt.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setAutoImageAlt('')}
-                          className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
-                        >
-                          清空
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setEditingAltId(null)}
-                        className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
-                      >
-                        完成
-                      </button>
-                    </div>
-                  </div>
+                  <PostImageAltEditor
+                    inputId="composer-alt-input-auto"
+                    label="配图 Alt 描述"
+                    value={autoImageAlt}
+                    onChange={setAutoImageAlt}
+                    onDone={() => setEditingAltId(null)}
+                    editorTestId="composer-alt-editor"
+                    textareaTestId="composer-alt-textarea"
+                  />
                 )}
               </div>
             )}
