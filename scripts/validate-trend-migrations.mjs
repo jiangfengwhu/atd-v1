@@ -6,12 +6,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 
-export const LEGACY_BASELINE_PREFIX = 34;
+export const LEGACY_BASELINE_PREFIX = 37;
 export const MAX_POST_IMAGES = 4;
 
 /**
- * Frozen historical migration files (<= 0034).
- * Any new migration must use a globally unique 4-digit prefix strictly greater than 0034.
+ * Frozen historical migration files (<= 0037).
+ * Any new migration must use a globally unique 4-digit prefix strictly greater than 0037.
  */
 export const LEGACY_BASELINE_FILES = new Set([
   '0001_init.sql',
@@ -69,13 +69,18 @@ export const LEGACY_BASELINE_FILES = new Set([
   '0034_post_threads.sql',
   '0034_seed_trends_20261223_1400.sql',
   '0034_user_data_exports.sql',
+  '0035_backfill_trend_images_json.sql',
+  '0035_user_profile_banner_links.sql',
+  '0036_notifications_unread_partial_index.sql',
+  '0037_account_security_center.sql',
+  '0037_post_visibility.sql',
 ]);
 
 /**
- * Frozen historical 10 prefix conflict groups (<= 0034).
+ * Frozen historical 12 prefix conflict groups (<= 0037).
  */
 export const LEGACY_CONFLICT_PREFIXES = new Set([
-  10, 11, 15, 17, 25, 27, 30, 31, 32, 34,
+  10, 11, 15, 17, 25, 27, 30, 31, 32, 34, 35, 37,
 ]);
 
 /**

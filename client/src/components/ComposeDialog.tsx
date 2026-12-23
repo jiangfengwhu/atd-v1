@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
-  type ComposerUnsavedMediaState,
+  type ComposerCloseGuardState,
+  type ComposerDraftActions,
   PostComposer,
 } from '@/components/PostComposer';
 import {
@@ -22,11 +23,28 @@ interface ComposeDialogProps {
   onCreated: (post: PostItem) => void;
 }
 
-const INITIAL_MEDIA_STATE: ComposerUnsavedMediaState = {
+const INITIAL_GUARD_STATE: ComposerCloseGuardState = {
   hasLocalImage: false,
   compressingImage: false,
   cropOpen: false,
+  hasDraftChanges: false,
+  hasTextContent: false,
+  hasPollConfig: false,
+  hasContentWarning: false,
+  hasSensitiveFlag: false,
+  hasNonDefaultReplyPolicy: false,
+  draftSaveFailed: false,
 };
+
+function buildUnsavedItemsSummary(state: ComposerCloseGuardState): string {
+  const parts: string[] = [];
+  if (state.hasTextContent) parts.push('正文内容');
+  if (state.hasPollConfig) parts.push('投票配置');
+  if (state.hasContentWarning) parts.push('内容警告');
+  if (state.hasSensitiveFlag) parts.push('敏感图片标记');
+  if (state.hasNonDefaultReplyPolicy) parts.push('评论权限设置');
+  return parts.length > 0 ? parts.join('、') : '发帖配置';
+}
 
 export function ComposeDialog({
   open,
@@ -36,28 +54,48 @@ export function ComposeDialog({
   onOpenChange,
   onCreated,
 }: ComposeDialogProps) {
-  const [unsavedMedia, setUnsavedMedia] =
-    React.useState<ComposerUnsavedMediaState>(INITIAL_MEDIA_STATE);
+  const [guardState, setGuardState] =
+    React.useState<ComposerCloseGuardState>(INITIAL_GUARD_STATE);
   const [discardConfirmOpen, setDiscardConfirmOpen] = React.useState(false);
+  const [flushFailedOnClose, setFlushFailedOnClose] = React.useState(false);
+  const draftActionsRef = React.useRef<ComposerDraftActions | null>(null);
 
   React.useEffect(() => {
     if (!open) {
       setDiscardConfirmOpen(false);
-      setUnsavedMedia(INITIAL_MEDIA_STATE);
+      setFlushFailedOnClose(false);
+      setGuardState(INITIAL_GUARD_STATE);
     }
   }, [open]);
 
   const hasUnsavedMedia =
-    unsavedMedia.hasLocalImage || unsavedMedia.compressingImage;
-  const shouldGuardClose = hasUnsavedMedia && !unsavedMedia.cropOpen;
+    guardState.hasLocalImage || guardState.compressingImage;
+  const hasUnsavedDraftFailure =
+    (guardState.draftSaveFailed || flushFailedOnClose) &&
+    guardState.hasDraftChanges;
+  const shouldGuardClose =
+    (hasUnsavedMedia || hasUnsavedDraftFailure) && !guardState.cropOpen;
 
   const requestClose = React.useCallback(() => {
     if (shouldGuardClose) {
       setDiscardConfirmOpen(true);
       return;
     }
+    if (guardState.hasDraftChanges && !guardState.cropOpen) {
+      const flushed = draftActionsRef.current?.flushDraft() ?? true;
+      if (!flushed) {
+        setFlushFailedOnClose(true);
+        setDiscardConfirmOpen(true);
+        return;
+      }
+    }
     onOpenChange(false);
-  }, [shouldGuardClose, onOpenChange]);
+  }, [
+    shouldGuardClose,
+    guardState.hasDraftChanges,
+    guardState.cropOpen,
+    onOpenChange,
+  ]);
 
   const handleDialogOpenChange = React.useCallback(
     (nextOpen: boolean) => {
@@ -71,9 +109,37 @@ export function ComposeDialog({
   );
 
   const handleConfirmDiscard = React.useCallback(() => {
+    if (
+      hasUnsavedMedia &&
+      guardState.hasDraftChanges &&
+      !hasUnsavedDraftFailure
+    ) {
+      draftActionsRef.current?.flushDraft();
+    }
     setDiscardConfirmOpen(false);
+    setFlushFailedOnClose(false);
     onOpenChange(false);
-  }, [onOpenChange]);
+  }, [
+    hasUnsavedMedia,
+    guardState.hasDraftChanges,
+    hasUnsavedDraftFailure,
+    onOpenChange,
+  ]);
+
+  const unsavedSummary = buildUnsavedItemsSummary(guardState);
+  const confirmTitle = hasUnsavedMedia
+    ? '放弃当前未上传配图？'
+    : '草稿未能自动保存，确定关闭？';
+  const confirmDescription = hasUnsavedMedia
+    ? hasUnsavedDraftFailure
+      ? `关闭弹窗将放弃当前本地配图，且由于浏览器存储受限，已填写的${unsavedSummary}也无法自动保存并会丢失。`
+      : guardState.compressingImage
+        ? '图片仍在自动压缩中，关闭弹窗将中止压缩并放弃当前配图；已输入的正文及投票、警告等草稿配置仍会自动保留。'
+        : '已选择的本地图片无法自动保存到草稿，关闭弹窗将放弃当前配图；已输入的正文及投票、警告等草稿配置仍会自动保留。'
+    : `当前浏览器存储受限，草稿未能自动保存。关闭弹窗将丢失已填写的${unsavedSummary}。`;
+  const confirmButtonLabel = hasUnsavedMedia
+    ? '放弃配图并关闭'
+    : '放弃内容并关闭';
 
   return (
     <>
@@ -89,6 +155,15 @@ export function ComposeDialog({
             if (shouldGuardClose) {
               event.preventDefault();
               setDiscardConfirmOpen(true);
+              return;
+            }
+            if (guardState.hasDraftChanges && !guardState.cropOpen) {
+              const flushed = draftActionsRef.current?.flushDraft() ?? true;
+              if (!flushed) {
+                event.preventDefault();
+                setFlushFailedOnClose(true);
+                setDiscardConfirmOpen(true);
+              }
             }
           }}
           onEscapeKeyDown={(event) => {
@@ -99,6 +174,15 @@ export function ComposeDialog({
             if (shouldGuardClose) {
               event.preventDefault();
               setDiscardConfirmOpen(true);
+              return;
+            }
+            if (guardState.hasDraftChanges && !guardState.cropOpen) {
+              const flushed = draftActionsRef.current?.flushDraft() ?? true;
+              if (!flushed) {
+                event.preventDefault();
+                setFlushFailedOnClose(true);
+                setDiscardConfirmOpen(true);
+              }
             }
           }}
         >
@@ -126,9 +210,11 @@ export function ComposeDialog({
               }
               submitLabel={quotedPost ? '发布引用' : '立即发布'}
               onCancel={requestClose}
-              onUnsavedMediaChange={setUnsavedMedia}
+              onUnsavedMediaChange={setGuardState}
+              draftActionsRef={draftActionsRef}
               onCreated={(post) => {
                 setDiscardConfirmOpen(false);
+                setFlushFailedOnClose(false);
                 onCreated(post);
                 onOpenChange(false);
               }}
@@ -139,16 +225,17 @@ export function ComposeDialog({
 
       <ConfirmDialog
         open={discardConfirmOpen}
-        onOpenChange={setDiscardConfirmOpen}
+        onOpenChange={(nextOpen) => {
+          setDiscardConfirmOpen(nextOpen);
+          if (!nextOpen) {
+            setFlushFailedOnClose(false);
+          }
+        }}
         testId="compose-discard-media-dialog"
-        title="放弃当前未上传配图？"
-        description={
-          unsavedMedia.compressingImage
-            ? '图片仍在自动压缩中，关闭弹窗将中止压缩并放弃当前配图；已输入的正文草稿仍会自动保留。'
-            : '已选择的本地图片无法自动保存到草稿，关闭弹窗将放弃当前配图；已输入的正文草稿仍会自动保留。'
-        }
+        title={confirmTitle}
+        description={confirmDescription}
         cancelLabel="继续编辑"
-        confirmLabel="放弃配图并关闭"
+        confirmLabel={confirmButtonLabel}
         variant="destructive"
         onConfirm={handleConfirmDiscard}
       />

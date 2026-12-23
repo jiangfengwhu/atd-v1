@@ -2,6 +2,7 @@ import { Flame } from 'lucide-react';
 import {
   DiscoverCards,
   type DiscoverCardsProps,
+  SiteRssFooter,
 } from '@/components/DiscoverSidebar';
 import {
   Dialog,
@@ -69,6 +70,7 @@ export function MobileDiscoverDrawer({
               onRequireAuth();
             }}
           />
+          <SiteRssFooter className="mt-4 border-t border-line-subtle pt-3" />
         </div>
       </DialogContent>
     </Dialog>

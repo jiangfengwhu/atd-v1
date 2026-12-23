@@ -1,14 +1,90 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import { invalidateSiteNameCache } from '../src/lib/admin-config';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import { listRoutes, MAX_LISTS_PER_USER } from '../src/routes/lists';
 import { postRoutes } from '../src/routes/posts';
 import type { AppEnv } from '../src/types';
+
+interface ListQueryTrace {
+  roundTrips: number;
+  batchCalls: number;
+  queries: Array<{ sql: string; params: unknown[] }>;
+}
+
+function createTracingD1(rawDb: D1Database, trace: ListQueryTrace): D1Database {
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStmt(target.bind(...values), sql, values);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            trace.roundTrips += 1;
+            trace.queries.push({ sql, params });
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          trace.roundTrips += 1;
+          trace.batchCalls += 1;
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            trace.queries.push({
+              sql: wrapped.__sql ?? '',
+              params: wrapped.__params ?? [],
+            });
+            return wrapped.__rawStmt ?? s;
+          });
+          return target.batch<T>(rawStatements);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
 
 function createTestApp() {
   const app = new Hono<AppEnv>();
@@ -582,5 +658,178 @@ describe('private user lists & list timeline integration', () => {
       .map((r) => r.detail)
       .join('\n');
     assert.match(planMembersText, /idx_user_list_members_list_added/);
+  });
+
+  it('batches session + user_lists auth into 1 D1 round-trip, preserves 401/403/404 priority, and keeps dedup & pagination consistent', async () => {
+    // Warm admin_config cache first
+    invalidateSiteNameCache();
+    await app.request('/api/posts?limit=1', {}, { DB: db });
+
+    // Create a fresh list with memberA and memberB
+    const createRes = await app.request(
+      '/api/lists',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Cookie: ownerCookie,
+        },
+        body: JSON.stringify({ name: '批处理校验列表' }),
+      },
+      { DB: db },
+    );
+    assert.equal(createRes.status, 201);
+    const { list } = (await createRes.json()) as { list: { id: string } };
+    const listId = list.id;
+
+    for (const uid of [memberAId, memberBId]) {
+      const addRes = await app.request(
+        `/api/lists/${listId}/members`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ userId: uid }),
+        },
+        { DB: db },
+      );
+      assert.equal(addRes.status, 200);
+    }
+
+    // 1. Unauthenticated without cookie -> 401 with 0 DB round-trips
+    const noCookieTrace: ListQueryTrace = {
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    };
+    const noCookieRes = await app.request(
+      `/api/posts?listId=${listId}`,
+      {},
+      { DB: createTracingD1(db, noCookieTrace) },
+    );
+    assert.equal(noCookieRes.status, 401);
+    assert.equal(noCookieTrace.roundTrips, 0);
+
+    // 2. Invalid session cookie -> 401 (takes precedence over 404/403) in 1 batched round-trip
+    const badCookieTrace: ListQueryTrace = {
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    };
+    const badCookieRes = await app.request(
+      '/api/posts?listId=nonexistent-list-id',
+      { headers: { Cookie: `${USER_SESSION_COOKIE}=invalid_token_xyz` } },
+      { DB: createTracingD1(db, badCookieTrace) },
+    );
+    assert.equal(badCookieRes.status, 401);
+    assert.equal(badCookieTrace.roundTrips, 1);
+    assert.equal(badCookieTrace.batchCalls, 1);
+
+    // 3. Authenticated non-existent list -> 404 in 1 batched round-trip
+    const notFoundTrace: ListQueryTrace = {
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    };
+    const notFoundRes = await app.request(
+      '/api/posts?listId=nonexistent-list-id',
+      { headers: { Cookie: ownerCookie } },
+      { DB: createTracingD1(db, notFoundTrace) },
+    );
+    assert.equal(notFoundRes.status, 404);
+    assert.equal(notFoundTrace.roundTrips, 1);
+    assert.equal(notFoundTrace.batchCalls, 1);
+
+    // 4. Authenticated non-owner -> 403 in 1 batched round-trip
+    const forbiddenTrace: ListQueryTrace = {
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    };
+    const forbiddenRes = await app.request(
+      `/api/posts?listId=${listId}`,
+      { headers: { Cookie: otherCookie } },
+      { DB: createTracingD1(db, forbiddenTrace) },
+    );
+    assert.equal(forbiddenRes.status, 403);
+    assert.equal(forbiddenTrace.roundTrips, 1);
+    assert.equal(forbiddenTrace.batchCalls, 1);
+
+    // 5. Authenticated owner -> 2 total D1 round-trips (1 batch for session+listRow, 1 batch for bounded feed)
+    const page1Trace: ListQueryTrace = {
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    };
+    const page1Res = await app.request(
+      `/api/posts?listId=${listId}&limit=2&offset=0`,
+      { headers: { Cookie: ownerCookie } },
+      { DB: createTracingD1(db, page1Trace) },
+    );
+    assert.equal(page1Res.status, 200);
+    assert.equal(
+      page1Trace.roundTrips,
+      2,
+      `Expected 2 D1 round-trips (batched session+list + bounded list feed), got ${page1Trace.roundTrips}`,
+    );
+    assert.equal(page1Trace.batchCalls, 2);
+    const listQueryExecuted = page1Trace.queries.find((q) =>
+      q.sql.includes('WITH list_events AS'),
+    );
+    assert.ok(listQueryExecuted, 'Expected list_events CTE query');
+    assert.match(
+      listQueryExecuted.sql,
+      /ORDER BY p\.created_at DESC, p\.id DESC\s+LIMIT \?/,
+    );
+    assert.match(
+      listQueryExecuted.sql,
+      /ORDER BY pr\.created_at DESC, pr\.post_id DESC\s+LIMIT \?/,
+    );
+
+    const page1 = (await page1Res.json()) as {
+      posts: Array<{ id: string; repostedBy?: { userId: string } }>;
+      hasMore: boolean;
+      total: number;
+    };
+    assert.equal(page1.hasMore, true);
+    assert.equal(page1.total, 3);
+    assert.deepEqual(
+      page1.posts.map((p) => p.id),
+      [`p_a1_${runId}`, `p_out1_${runId}`],
+    );
+
+    // 6. Page 2 reaches the end cleanly with hasMore = false and no fallback round-trip
+    const page2Trace: ListQueryTrace = {
+      roundTrips: 0,
+      batchCalls: 0,
+      queries: [],
+    };
+    const page2Res = await app.request(
+      `/api/posts?listId=${listId}&limit=2&offset=2`,
+      { headers: { Cookie: ownerCookie } },
+      { DB: createTracingD1(db, page2Trace) },
+    );
+    assert.equal(page2Res.status, 200);
+    assert.equal(page2Trace.roundTrips, 2);
+    const page2 = (await page2Res.json()) as {
+      posts: Array<{ id: string }>;
+      hasMore: boolean;
+      total: number;
+    };
+    assert.equal(page2.hasMore, false);
+    assert.equal(page2.total, 3);
+    assert.deepEqual(
+      page2.posts.map((p) => p.id),
+      [`p_b1_${runId}`],
+    );
+
+    // Cleanup list
+    await app.request(
+      `/api/lists/${listId}`,
+      { method: 'DELETE', headers: { Cookie: ownerCookie } },
+      { DB: db },
+    );
   });
 });

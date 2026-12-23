@@ -1,13 +1,16 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import {
   Ban,
+  Check,
   Download,
   Hash,
   Loader2,
+  Pencil,
   Plus,
   Shield,
   Trash2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -64,6 +67,23 @@ function formatRemainingExpiry(expiresAt: string | null): string {
   return `剩余约 ${days} 天`;
 }
 
+function inferDurationHours(expiresAt: string | null): number | null {
+  if (!expiresAt) return null;
+  const diffMs = new Date(expiresAt).getTime() - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 24;
+  const remainingHours = Math.ceil(diffMs / (60 * 60 * 1000));
+  const finiteOptions = MUTE_DURATION_OPTIONS.filter(
+    (opt): opt is { label: string; shortLabel: string; hours: number } =>
+      opt.hours !== null,
+  );
+  for (const opt of finiteOptions) {
+    if (remainingHours <= opt.hours) {
+      return opt.hours;
+    }
+  }
+  return finiteOptions[finiteOptions.length - 1]?.hours ?? 24 * 30;
+}
+
 interface SafetyListsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -100,8 +120,36 @@ export function SafetyListsDialog({
   const [wordDurationHours, setWordDurationHours] = React.useState<
     number | null
   >(null);
+  const [editingRuleId, setEditingRuleId] = React.useState<string | null>(null);
   const [wordSubmitting, setWordSubmitting] = React.useState(false);
   const [wordFormError, setWordFormError] = React.useState<string | null>(null);
+  const wordInputRef = React.useRef<HTMLInputElement>(null);
+
+  const resetWordForm = React.useCallback(() => {
+    setWordInput('');
+    setWordTarget('both');
+    setWordActorScope('all');
+    setWordMuteNotifications(false);
+    setWordDurationHours(null);
+    setEditingRuleId(null);
+    setWordFormError(null);
+  }, []);
+
+  const normalizedWordInput = React.useMemo(
+    () => wordInput.trim().replace(/^#+/, '').trim().toLowerCase(),
+    [wordInput],
+  );
+
+  const matchedExistingRule = React.useMemo(
+    () =>
+      normalizedWordInput
+        ? (mutedWords.find((item) => item.keyword === normalizedWordInput) ??
+          null)
+        : null,
+    [mutedWords, normalizedWordInput],
+  );
+
+  const isUpdatingExistingWord = Boolean(matchedExistingRule);
 
   const loadLists = React.useCallback(async () => {
     setLoading(true);
@@ -127,10 +175,12 @@ export function SafetyListsDialog({
 
   React.useEffect(() => {
     if (open) {
-      setWordFormError(null);
+      resetWordForm();
       void loadLists();
+    } else {
+      resetWordForm();
     }
-  }, [open, loadLists]);
+  }, [open, loadLists, resetWordForm]);
 
   const handleUnblock = async (user: BlockedUserItem) => {
     if (busyId) return;
@@ -172,6 +222,22 @@ export function SafetyListsDialog({
     }
   };
 
+  const handleStartEditMutedWord = (rule: MutedWordItem) => {
+    setEditingRuleId(rule.id);
+    setWordInput(rule.target === 'tag' ? `#${rule.keyword}` : rule.keyword);
+    setWordTarget(rule.target);
+    setWordActorScope(rule.actorScope);
+    setWordMuteNotifications(rule.muteNotifications);
+    setWordDurationHours(inferDurationHours(rule.expiresAt));
+    setWordFormError(null);
+    setError(null);
+    if (typeof window !== 'undefined') {
+      window.requestAnimationFrame(() => {
+        wordInputRef.current?.focus();
+      });
+    }
+  };
+
   const handleAddMutedWord = async (e: React.FormEvent) => {
     e.preventDefault();
     if (wordSubmitting) return;
@@ -208,9 +274,20 @@ export function SafetyListsDialog({
       });
       setMutedWords((prev) => [
         res.rule,
-        ...prev.filter((item) => item.id !== res.rule.id),
+        ...prev.filter(
+          (item) =>
+            item.id !== res.rule.id && item.keyword !== res.rule.keyword,
+        ),
       ]);
-      setWordInput('');
+      resetWordForm();
+      emitSafetySync({
+        userId: '',
+        action: res.updated ? 'muted_word_update' : 'muted_word_add',
+        ruleId: res.rule.id,
+        keyword: res.rule.keyword,
+        muteNotifications: res.rule.muteNotifications,
+        expiresAt: res.rule.expiresAt,
+      });
       const displayTerm =
         res.rule.target === 'tag' ? `#${res.rule.keyword}` : res.rule.keyword;
       onChanged?.(
@@ -235,6 +312,17 @@ export function SafetyListsDialog({
     try {
       await api.deleteMutedWord(rule.id);
       setMutedWords((prev) => prev.filter((item) => item.id !== rule.id));
+      if (editingRuleId === rule.id) {
+        resetWordForm();
+      }
+      emitSafetySync({
+        userId: '',
+        action: 'muted_word_delete',
+        ruleId: rule.id,
+        keyword: rule.keyword,
+        muteNotifications: rule.muteNotifications,
+        expiresAt: rule.expiresAt,
+      });
       const displayTerm =
         rule.target === 'tag' ? `#${rule.keyword}` : rule.keyword;
       onChanged?.(`已删除屏蔽词「${displayTerm}」`);
@@ -525,6 +613,7 @@ export function SafetyListsDialog({
                   >
                     <div className="flex gap-2">
                       <input
+                        ref={wordInputRef}
                         type="text"
                         value={wordInput}
                         onChange={(e) => {
@@ -545,12 +634,41 @@ export function SafetyListsDialog({
                       >
                         {wordSubmitting ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isUpdatingExistingWord ? (
+                          <Check className="h-3.5 w-3.5" />
                         ) : (
                           <Plus className="h-3.5 w-3.5" />
                         )}
-                        添加
+                        {isUpdatingExistingWord ? '更新规则' : '添加'}
                       </Button>
+                      {editingRuleId && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={wordSubmitting}
+                          onClick={resetWordForm}
+                          data-testid="muted-word-cancel-edit-btn"
+                          className="h-8 shrink-0 gap-1 px-2.5 text-xs"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          取消
+                        </Button>
+                      )}
                     </div>
+
+                    {matchedExistingRule && (
+                      <div
+                        role="status"
+                        data-testid="muted-word-overwrite-hint"
+                        className="rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-[11px] text-warning-fg"
+                      >
+                        {editingRuleId &&
+                        matchedExistingRule.id === editingRuleId
+                          ? `正在编辑规则「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交后将更新当前配置。`
+                          : `已存在屏蔽词「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交将覆盖更新原有规则配置。`}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-3 gap-2">
                       <select
@@ -656,7 +774,12 @@ export function SafetyListsDialog({
                           <li
                             key={rule.id}
                             data-testid="muted-word-item"
-                            className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
+                            className={cn(
+                              'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors',
+                              editingRuleId === rule.id
+                                ? 'border-accent bg-accent-soft/40'
+                                : 'border-line-subtle bg-surface-subtle',
+                            )}
                           >
                             <div className="min-w-0 flex-1 space-y-1">
                               <p className="truncate text-xs font-bold text-ink-primary">
@@ -681,24 +804,38 @@ export function SafetyListsDialog({
                                 </span>
                               </div>
                             </div>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={busyId === rule.id}
-                              onClick={() => handleDeleteMutedWord(rule)}
-                              data-testid="muted-word-delete-btn"
-                              className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                            >
-                              {busyId === rule.id ? (
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                              ) : (
-                                <>
-                                  <Trash2 className="h-3 w-3" />
-                                  删除
-                                </>
-                              )}
-                            </Button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId === rule.id || wordSubmitting}
+                                onClick={() => handleStartEditMutedWord(rule)}
+                                data-testid="muted-word-edit-btn"
+                                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                              >
+                                <Pencil className="h-3 w-3" />
+                                编辑
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId === rule.id}
+                                onClick={() => handleDeleteMutedWord(rule)}
+                                data-testid="muted-word-delete-btn"
+                                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                              >
+                                {busyId === rule.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <>
+                                    <Trash2 className="h-3 w-3" />
+                                    删除
+                                  </>
+                                )}
+                              </Button>
+                            </div>
                           </li>
                         ))}
                       </ul>

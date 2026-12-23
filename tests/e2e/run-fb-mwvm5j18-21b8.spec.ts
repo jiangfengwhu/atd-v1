@@ -164,7 +164,12 @@ test.describe
       await expect(inlineForm.getByRole('alert')).toContainText(/仅支持/);
       await expect(inlineForm.locator('img[alt="配图预览"]')).toHaveCount(0);
 
-      // 3) 拖入合法 PNG 图片应清除报错并展示预览，提交后自动上传并持久化
+      // 3) 拖入合法 PNG 图片应清除报错并立即上传预览，提交后直接发布持久化
+      const uploadPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/uploads') &&
+          res.request().method() === 'POST',
+      );
       await textarea.evaluate((el, base64Png) => {
         const bin = atob(base64Png);
         const bytes = new Uint8Array(bin.length);
@@ -197,6 +202,9 @@ test.describe
         );
       }, TINY_PNG.toString('base64'));
 
+      const uploadRes = await uploadPromise;
+      expect(uploadRes.status()).toBe(201);
+
       await expect(
         inlineForm.locator('img[alt="配图预览"]').first(),
       ).toBeVisible({ timeout: 8000 });
@@ -205,19 +213,12 @@ test.describe
       const postText = `直接拖拽图片上传验证-${Date.now()} #DragDrop`;
       await textarea.fill(postText);
 
-      const uploadPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes('/api/uploads') &&
-          res.request().method() === 'POST',
-      );
       const postPromise = page.waitForResponse(
         (res) =>
           res.url().endsWith('/api/posts') && res.request().method() === 'POST',
       );
       await inlineForm.locator('button[type="submit"]').click();
 
-      const uploadRes = await uploadPromise;
-      expect(uploadRes.status()).toBe(201);
       const postRes = await postPromise;
       expect(postRes.status()).toBe(201);
       const createdPost = (await postRes.json()).post;

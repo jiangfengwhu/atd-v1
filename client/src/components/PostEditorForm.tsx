@@ -1,13 +1,19 @@
 import {
   AlertTriangle,
+  AtSign,
+  BarChart3,
+  Globe,
   Hash,
   ImagePlus,
   Link2,
   Loader2,
+  Lock,
   Plus,
+  UserCheck,
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageAltEditor } from '@/components/PostImageAltEditor';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
@@ -16,37 +22,27 @@ import { normalizePostImages } from '@/components/PostImagesGrid';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { ApiError, api, type PostImageItem, type PostItem } from '@/lib/api';
-import { extractHashtagsFromContent } from '@/lib/hashtags';
-import { compressImageFile, MAX_IMAGE_EXPORT_BYTES } from '@/lib/image-crop';
+import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
 import {
-  isGifImageFile,
+  ApiError,
+  api,
+  type PostImageItem,
+  type PostItem,
+  type ReplyPolicy,
+} from '@/lib/api';
+import { extractHashtagsFromContent } from '@/lib/hashtags';
+import {
+  type InitialMediaImage,
   isSupportedImageFile,
   MAX_POST_IMAGES,
-  movePostImageById,
-  updatePostImageAltById,
-} from '@/lib/post-image-utils';
+  MAX_UPLOAD_CONCURRENCY,
+} from '@/lib/mediaUploadQueue';
+import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import { cn } from '@/lib/utils';
 
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
 const STATIC_AVATAR_PATH_REGEX =
   /^\/avatars\/[a-zA-Z0-9_-]{1,80}\.(?:svg|png|webp|jpg|jpeg)$/;
-
-interface EditorImageItem {
-  id: string;
-  url: string;
-  alt: string;
-}
-
-function makeImageId(): string {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
-    return crypto.randomUUID();
-  }
-  return `edit_img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-}
 
 function isValidClientImageUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -61,9 +57,8 @@ function isValidClientImageUrl(url: string): boolean {
   }
 }
 
-function toEditorImages(post: PostItem): EditorImageItem[] {
+function toInitialMediaImages(post: PostItem): InitialMediaImage[] {
   return normalizePostImages(post).map((img) => ({
-    id: makeImageId(),
     url: img.url,
     alt: img.alt,
   }));
@@ -96,6 +91,7 @@ export function PostEditorForm({
 }: PostEditorFormProps) {
   const contentInputId = React.useId();
   const cwInputId = React.useId();
+  const hasPoll = Boolean(post.poll);
   const [content, setContent] = React.useState(post.content);
   const [contentWarning, setContentWarning] = React.useState(
     post.contentWarning ?? '',
@@ -103,9 +99,18 @@ export function PostEditorForm({
   const [isSensitive, setIsSensitive] = React.useState(
     Boolean(post.isSensitive),
   );
-  const [images, setImages] = React.useState<EditorImageItem[]>(() =>
-    toEditorImages(post),
+  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
+    post.replyPolicy ?? 'everyone',
   );
+  const mediaQueue = useMediaUploadQueue({
+    initialImages: toInitialMediaImages(post),
+    maxImages: MAX_POST_IMAGES,
+    maxConcurrency: MAX_UPLOAD_CONCURRENCY,
+  });
+  const images = mediaQueue.items;
+  const uploading = mediaQueue.hasUploading;
+  const hasFailedImages = mediaQueue.hasFailed;
+  const { reset: resetMediaQueue } = mediaQueue;
   const [imageUrlInput, setImageUrlInput] = React.useState('');
   const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
   const [extraTags, setExtraTags] = React.useState<string[]>(() => {
@@ -113,19 +118,22 @@ export function PostEditorForm({
     return (post.tags ?? []).filter((t) => !inlineSet.has(t));
   });
   const [tagInput, setTagInput] = React.useState('');
-  const [uploading, setUploading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [imageNotice, setImageNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const imagesRef = React.useRef<EditorImageItem[]>(images);
-  imagesRef.current = images;
+  const isFirstPostSyncRef = React.useRef(true);
 
   React.useEffect(() => {
+    if (isFirstPostSyncRef.current) {
+      isFirstPostSyncRef.current = false;
+      return;
+    }
     setContent(post.content);
     setContentWarning(post.contentWarning ?? '');
     setIsSensitive(Boolean(post.isSensitive));
-    setImages(toEditorImages(post));
+    setReplyPolicy(post.replyPolicy ?? 'everyone');
+    resetMediaQueue(toInitialMediaImages(post));
     setImageUrlInput('');
     setEditingAltId(null);
     const inlineSet = new Set(extractHashtagsFromContent(post.content));
@@ -133,7 +141,7 @@ export function PostEditorForm({
     setTagInput('');
     setImageNotice(null);
     setError(null);
-  }, [post]);
+  }, [post, resetMediaQueue]);
 
   const busy = saving || uploading;
   React.useEffect(() => {
@@ -191,6 +199,10 @@ export function PostEditorForm({
   };
 
   const handleAddImageUrl = () => {
+    if (hasPoll) {
+      setError('包含投票的动态不能同时添加配图');
+      return;
+    }
     const trimmed = imageUrlInput.trim();
     if (!trimmed) return;
     if (images.length >= MAX_POST_IMAGES) {
@@ -201,21 +213,22 @@ export function PostEditorForm({
       setError('图片链接仅支持站内上传路径或 http/https 地址');
       return;
     }
-    setImages((prev) => [
-      ...prev,
-      { id: makeImageId(), url: trimmed, alt: '' },
-    ]);
+    mediaQueue.addExternalUrl(trimmed, '');
     setImageUrlInput('');
     setImageNotice(null);
     setError(null);
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (hasPoll) {
+      setError('包含投票的动态不能同时添加配图');
+      return;
+    }
     if (selectedFiles.length === 0) return;
 
-    const remainingSlots = MAX_POST_IMAGES - imagesRef.current.length;
+    const remainingSlots = MAX_POST_IMAGES - images.length;
     if (remainingSlots <= 0) {
       setImageNotice(`单条动态最多支持 ${MAX_POST_IMAGES} 张配图`);
       return;
@@ -227,69 +240,47 @@ export function PostEditorForm({
       return;
     }
 
-    const filesToUpload = supportedFiles.slice(0, remainingSlots);
     if (supportedFiles.length > remainingSlots) {
       setImageNotice(
         `单条动态最多支持 ${MAX_POST_IMAGES} 张配图，已自动选取前 ${remainingSlots} 张`,
       );
+    } else if (supportedFiles.length < selectedFiles.length) {
+      setImageNotice('已忽略非图片文件，仅支持 PNG、JPEG、WebP、GIF 格式');
     } else {
       setImageNotice(null);
     }
 
-    setUploading(true);
     setError(null);
-    try {
-      const uploadedItems: EditorImageItem[] = [];
-      for (const file of filesToUpload) {
-        let uploadFile = file;
-        if (file.size > MAX_IMAGE_EXPORT_BYTES) {
-          if (isGifImageFile(file)) {
-            throw new Error('GIF 动图超过 2MB 限制，请压缩后再上传');
-          }
-          const compressed = await compressImageFile(file);
-          uploadFile = compressed.file;
-        }
-        const uploaded = await api.uploadImage(uploadFile);
-        uploadedItems.push({
-          id: makeImageId(),
-          url: uploaded.url,
-          alt: '',
-        });
-      }
-      if (uploadedItems.length > 0) {
-        setImages((prev) =>
-          [...prev, ...uploadedItems].slice(0, MAX_POST_IMAGES),
-        );
-      }
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : '图片上传失败，请稍后重试',
-      );
-    } finally {
-      setUploading(false);
+    const result = mediaQueue.enqueueFiles(supportedFiles);
+    if (result.rejectedOversizedCount > 0) {
+      setError('原始图片过大，请选择 10MB 以内的图片');
     }
   };
 
   const removeImageById = (id: string) => {
-    setImages((prev) => prev.filter((item) => item.id !== id));
+    mediaQueue.removeItem(id);
     setEditingAltId((prev) => (prev === id ? null : prev));
     setImageNotice(null);
   };
 
   const moveImage = (id: string, delta: -1 | 1) => {
-    setImages((prev) => movePostImageById(prev, id, delta));
+    mediaQueue.moveItem(id, delta);
   };
 
   const updateImageAlt = (id: string, nextAlt: string) => {
-    setImages((prev) => updatePostImageAltById(prev, id, nextAlt));
+    mediaQueue.updateItemAlt(id, nextAlt);
   };
 
   const submitForm = async () => {
-    if (saving || uploading) return;
+    if (saving) return;
+    if (uploading) {
+      setError('图片仍在上传中，请稍候完成后再保存');
+      return;
+    }
+    if (hasFailedImages) {
+      setError('存在上传失败的图片，请先重试或移除失败图片后再保存');
+      return;
+    }
 
     const trimmed = content.trim();
     if (trimmed.length < 1 || trimmed.length > 5000) {
@@ -298,12 +289,23 @@ export function PostEditorForm({
     }
 
     const pendingUrl = imageUrlInput.trim();
-    let finalImages: PostImageItem[] = images.map((item) => ({
-      url: item.url.trim(),
-      alt: item.alt.trim(),
-    }));
+    let finalImages: PostImageItem[] = hasPoll
+      ? []
+      : images
+          .filter(
+            (item) => item.status === 'uploaded' && Boolean(item.uploadedUrl),
+          )
+          .map((item) => ({
+            url: (item.uploadedUrl ?? '').trim(),
+            alt: item.alt.trim(),
+          }));
 
-    if (pendingUrl) {
+    if (hasPoll) {
+      if (pendingUrl || images.length > 0) {
+        setError('包含投票的动态不能同时添加配图');
+        return;
+      }
+    } else if (pendingUrl) {
       if (finalImages.length >= MAX_POST_IMAGES) {
         setError(`单条动态最多支持 ${MAX_POST_IMAGES} 张配图`);
         return;
@@ -330,7 +332,8 @@ export function PostEditorForm({
         imageUrl: finalImages[0]?.url ?? '',
         tags: extraTags,
         contentWarning: trimmedCw,
-        isSensitive,
+        isSensitive: hasPoll ? false : isSensitive,
+        replyPolicy,
       });
       onSaved(res.post);
     } catch (err) {
@@ -375,7 +378,7 @@ export function PostEditorForm({
           value={content}
           onChange={setContent}
           onSubmitShortcut={() => {
-            if (!saving && !uploading && content.trim()) {
+            if (!saving && !uploading && !hasFailedImages && content.trim()) {
               void submitForm();
             }
           }}
@@ -457,125 +460,208 @@ export function PostEditorForm({
         </div>
       </div>
 
-      {/* Multi-image editor */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-ink-secondary">
-            配图（{images.length}/{MAX_POST_IMAGES}，可选）
-          </span>
-          <div className="flex items-center gap-1.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              className="hidden"
-              onChange={handleFileChange}
+      {/* Multi-image editor or Poll mutual-exclusion guard */}
+      {hasPoll ? (
+        <div
+          data-testid="edit-poll-image-guard"
+          className="flex items-start gap-2.5 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3.5 py-2.5 text-xs text-ink-secondary"
+        >
+          <BarChart3 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+          <div className="space-y-0.5">
+            <p className="font-semibold text-ink-primary">
+              当前动态包含投票，暂不支持添加配图
+            </p>
+            <p className="text-[11px] leading-relaxed text-ink-muted">
+              投票与配图互斥，已隐藏图片上传与外链入口；你仍可修改正文、话题标签、内容警告或评论权限。
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-ink-secondary">
+              配图（{images.length}/{MAX_POST_IMAGES}，可选）
+            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="hidden"
+                onChange={handleFileChange}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="edit-image-upload-btn"
+                disabled={saving || images.length >= MAX_POST_IMAGES}
+                onClick={() => fileInputRef.current?.click()}
+                className="h-7 px-2.5 text-xs"
+              >
+                {uploading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ImagePlus className="h-3.5 w-3.5" />
+                )}
+                上传图片
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex gap-2">
+            <Input
+              data-testid="edit-post-image-input"
+              value={imageUrlInput}
+              onChange={(e) => setImageUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddImageUrl();
+                }
+              }}
+              placeholder={
+                images.length >= MAX_POST_IMAGES
+                  ? `已达到 ${MAX_POST_IMAGES} 张配图上限`
+                  : '输入图片链接（/api/uploads/... 或 https://...）添加配图'
+              }
+              className="h-9 text-xs"
+              disabled={saving || uploading || images.length >= MAX_POST_IMAGES}
             />
             <Button
               type="button"
               variant="outline"
               size="sm"
-              data-testid="edit-image-upload-btn"
-              disabled={saving || uploading || images.length >= MAX_POST_IMAGES}
-              onClick={() => fileInputRef.current?.click()}
-              className="h-7 px-2.5 text-xs"
+              data-testid="edit-post-image-add-btn"
+              onClick={handleAddImageUrl}
+              disabled={
+                saving ||
+                uploading ||
+                !imageUrlInput.trim() ||
+                images.length >= MAX_POST_IMAGES
+              }
+              className="h-9 shrink-0"
             >
-              {uploading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ImagePlus className="h-3.5 w-3.5" />
-              )}
-              上传图片
+              <Link2 className="h-3.5 w-3.5" />
+              添加链接
             </Button>
           </div>
-        </div>
 
-        <div className="flex gap-2">
-          <Input
-            data-testid="edit-post-image-input"
-            value={imageUrlInput}
-            onChange={(e) => setImageUrlInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleAddImageUrl();
-              }
-            }}
-            placeholder={
-              images.length >= MAX_POST_IMAGES
-                ? `已达到 ${MAX_POST_IMAGES} 张配图上限`
-                : '输入图片链接（/api/uploads/... 或 https://...）添加配图'
-            }
-            className="h-9 text-xs"
-            disabled={saving || uploading || images.length >= MAX_POST_IMAGES}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="edit-post-image-add-btn"
-            onClick={handleAddImageUrl}
-            disabled={
-              saving ||
-              uploading ||
-              !imageUrlInput.trim() ||
-              images.length >= MAX_POST_IMAGES
-            }
-            className="h-9 shrink-0"
-          >
-            <Link2 className="h-3.5 w-3.5" />
-            添加链接
-          </Button>
-        </div>
-
-        {imageNotice && (
-          <PostImageNoticeBanner
-            notice={imageNotice}
-            onDismiss={() => setImageNotice(null)}
-          />
-        )}
-
-        {images.length > 0 && (
-          <div className="space-y-2">
-            <PostImageQueueGrid
-              items={images}
-              getImageSrc={(item) => item.url}
-              getImageAlt={(item, idx) =>
-                item.alt.trim() || `配图 ${idx + 1} 预览`
-              }
-              editingAltId={editingAltId}
-              testIdPrefix="edit"
-              disabled={saving || uploading}
-              itemClassName="bg-surface-muted"
-              singleImageClassName="max-h-56 object-contain"
-              getRemoveAriaLabel={(idx) => `移除第 ${idx + 1} 张配图`}
-              onRemove={removeImageById}
-              onToggleAlt={(id) =>
-                setEditingAltId((prev) => (prev === id ? null : id))
-              }
-              onMove={moveImage}
+          {imageNotice && (
+            <PostImageNoticeBanner
+              notice={imageNotice}
+              onDismiss={() => setImageNotice(null)}
             />
+          )}
 
-            {editingAltItem && (
-              <PostImageAltEditor
-                inputId={`edit-alt-input-${editingAltItem.id}`}
-                label={`图 ${editingAltIndex + 1} / ${images.length} 的 Alt 描述`}
-                value={editingAltItem.alt}
-                onChange={(nextAlt) =>
-                  updateImageAlt(editingAltItem.id, nextAlt)
+          {images.length > 0 && (
+            <div className="space-y-2">
+              <PostImageQueueGrid
+                items={images}
+                getImageSrc={(item) => item.previewUrl}
+                getImageAlt={(item, idx) =>
+                  item.alt.trim() || `配图 ${idx + 1} 预览`
                 }
-                onDone={() => setEditingAltId(null)}
+                editingAltId={editingAltId}
+                testIdPrefix="edit"
                 disabled={saving}
-                editorTestId="edit-image-alt-editor"
-                charCountTestId="edit-image-alt-char-count"
-                textareaTestId="edit-image-alt-textarea"
-                clearButtonTestId="edit-image-alt-clear-btn"
-                doneButtonTestId="edit-image-alt-done-btn"
+                removeDisabled={saving}
+                itemClassName="bg-surface-muted"
+                singleImageClassName="max-h-56 object-contain"
+                getRemoveAriaLabel={(idx) => `移除第 ${idx + 1} 张配图`}
+                getItemUploadStatus={(item) => item.status}
+                isItemFailed={(item) =>
+                  item.status === 'error' || item.status === 'aborted'
+                }
+                isItemUploading={(item) =>
+                  item.status === 'queued' ||
+                  item.status === 'compressing' ||
+                  item.status === 'uploading'
+                }
+                renderTopLeft={(item) =>
+                  item.autoCompressedSize && item.status === 'uploaded' ? (
+                    <span
+                      data-testid="image-compression-badge"
+                      className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
+                    >
+                      已自动压缩至 {item.autoCompressedSize}
+                    </span>
+                  ) : null
+                }
+                renderOverlay={(item, idx) => (
+                  <MediaUploadStatusOverlay
+                    item={item}
+                    index={idx}
+                    testIdPrefix="edit-image"
+                    onCancel={removeImageById}
+                    onRetry={mediaQueue.retryItem}
+                  />
+                )}
+                onRemove={removeImageById}
+                onToggleAlt={(id) =>
+                  setEditingAltId((prev) => (prev === id ? null : id))
+                }
+                onMove={moveImage}
               />
-            )}
-          </div>
-        )}
+
+              {editingAltItem && (
+                <PostImageAltEditor
+                  inputId={`edit-alt-input-${editingAltItem.id}`}
+                  label={`图 ${editingAltIndex + 1} / ${images.length} 的 Alt 描述`}
+                  value={editingAltItem.alt}
+                  onChange={(nextAlt) =>
+                    updateImageAlt(editingAltItem.id, nextAlt)
+                  }
+                  onDone={() => setEditingAltId(null)}
+                  disabled={saving}
+                  editorTestId="edit-image-alt-editor"
+                  charCountTestId="edit-image-alt-char-count"
+                  textareaTestId="edit-image-alt-textarea"
+                  clearButtonTestId="edit-image-alt-clear-btn"
+                  doneButtonTestId="edit-image-alt-done-btn"
+                />
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Reply policy selector */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/60 px-3 py-2.5">
+        <div className="space-y-0.5">
+          <span className="block text-xs font-semibold text-ink-secondary">
+            评论权限
+          </span>
+          <span className="block text-[11px] text-ink-muted">
+            仅调整评论权限不会生成内容编辑历史
+          </span>
+        </div>
+        <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+          {replyPolicy === 'everyone' ? (
+            <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+          ) : replyPolicy === 'following' ? (
+            <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+          ) : replyPolicy === 'mentioned' ? (
+            <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+          ) : (
+            <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
+          )}
+          <select
+            aria-label="评论权限"
+            data-testid="edit-reply-policy-select"
+            value={replyPolicy}
+            onChange={(e) => setReplyPolicy(e.target.value as ReplyPolicy)}
+            disabled={saving}
+            className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {REPLY_POLICY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       {/* Optional Content Warning & Sensitive Media Controls */}
@@ -603,22 +689,41 @@ export function PostEditorForm({
           placeholder="输入内容警告提示（清空即移除警告，最多 100 字）..."
           className="h-9 text-xs"
         />
-        {(images.length > 0 ||
-          imageUrlInput.trim().length > 0 ||
-          isSensitive) && (
-          <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
-            <input
-              type="checkbox"
-              data-testid="edit-post-sensitive-checkbox"
-              checked={isSensitive}
-              disabled={saving}
-              onChange={(e) => setIsSensitive(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
-            />
-            <span>标记为敏感图片（默认模糊遮罩）</span>
-          </label>
-        )}
+        {!hasPoll &&
+          (images.length > 0 ||
+            imageUrlInput.trim().length > 0 ||
+            isSensitive) && (
+            <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
+              <input
+                type="checkbox"
+                data-testid="edit-post-sensitive-checkbox"
+                checked={isSensitive}
+                disabled={saving}
+                onChange={(e) => setIsSensitive(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
+              />
+              <span>标记为敏感图片（默认模糊遮罩）</span>
+            </label>
+          )}
       </div>
+
+      {(uploading || hasFailedImages) && (
+        <div
+          role={hasFailedImages ? 'alert' : 'status'}
+          aria-live="polite"
+          data-testid="edit-upload-status-hint"
+          className={cn(
+            'rounded-xl border px-3 py-2 text-xs font-medium',
+            hasFailedImages
+              ? 'border-danger-border bg-danger-bg text-danger-fg'
+              : 'border-info-border bg-info-bg text-info-fg',
+          )}
+        >
+          {hasFailedImages
+            ? `有 ${mediaQueue.failedCount} 张图片上传失败或不符合要求，请点击图片上的「重试」或移除后再保存`
+            : `正在上传图片（已完成 ${mediaQueue.uploadedCount}/${images.length}），上传完成后即可保存修改`}
+        </div>
+      )}
 
       <div className="flex items-center justify-end gap-2 pt-2">
         <Button
@@ -626,7 +731,7 @@ export function PostEditorForm({
           variant="outline"
           size="sm"
           data-testid="edit-post-cancel"
-          disabled={saving || uploading}
+          disabled={saving}
           onClick={onCancel}
         >
           取消
@@ -635,10 +740,18 @@ export function PostEditorForm({
           type="submit"
           size="sm"
           data-testid={submitTestId}
-          disabled={saving || uploading || !content.trim()}
+          disabled={saving || uploading || hasFailedImages || !content.trim()}
         >
-          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          保存修改
+          {(saving || uploading) && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          )}
+          {saving
+            ? '保存中...'
+            : uploading
+              ? '图片上传中...'
+              : hasFailedImages
+                ? '请先处理失败图片'
+                : '保存修改'}
         </Button>
       </div>
     </form>

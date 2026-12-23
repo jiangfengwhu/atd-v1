@@ -1,8 +1,14 @@
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
+import { withPublicApiCache } from '../lib/public-api-cache';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
+
+const DISCOVER_TOPICS_CACHE_TTL_SECONDS = 60;
+const DISCOVER_TOPICS_CACHE_SWR_SECONDS = 120;
+const DISCOVER_GUEST_CACHE_TTL_SECONDS = 30;
+const DISCOVER_GUEST_CACHE_SWR_SECONDS = 60;
 
 const DISCOVER_TOPICS_CACHE_CONTROL =
   'public, s-maxage=60, stale-while-revalidate=120';
@@ -233,64 +239,81 @@ discoverRoutes.get('/topics', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 12 的整数' }, 400);
   }
 
-  let topicStatRows: TopicAggregateRow[] = [];
-  let trendFallbackRows: TrendTopicTagRow[] = [];
+  return withPublicApiCache(
+    c,
+    {
+      prefix: 'discover:topics',
+      routePath: '/api/discover/topics',
+      queryParams: { limit },
+      ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
+      swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
+      cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
+    },
+    async () => {
+      const topicStatsRes = await c.env.DB.prepare(
+        DISCOVER_TOPICS_QUERIES.topicStats,
+      )
+        .bind(limit)
+        .all<TopicAggregateRow>();
+      const topicStatRows = topicStatsRes.results ?? [];
 
-  try {
-    const [topicStatsRes, trendFallbackRes] = await c.env.DB.batch([
-      c.env.DB.prepare(DISCOVER_TOPICS_QUERIES.topicStats).bind(limit),
-      c.env.DB.prepare(DISCOVER_TOPICS_QUERIES.trendFallback).bind(limit * 2),
-    ]);
-    topicStatRows = (topicStatsRes.results ?? []) as TopicAggregateRow[];
-    trendFallbackRows = (trendFallbackRes.results ?? []) as TrendTopicTagRow[];
-  } catch (err) {
-    // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
-    console.warn('Failed to query trend_topics for discover fallback:', err);
-    const fallbackRes = await c.env.DB.prepare(
-      DISCOVER_TOPICS_QUERIES.topicStats,
-    )
-      .bind(limit)
-      .all<TopicAggregateRow>();
-    topicStatRows = fallbackRes.results ?? [];
-  }
-
-  const topics = topicStatRows.map((r) => ({
-    tag: r.tag,
-    postsCount: Number(r.posts_count ?? 0),
-    heatScore: Number(r.heat_score ?? 0),
-  }));
-
-  if (topics.length < limit) {
-    const existingTags = new Set(topics.map((t) => t.tag));
-
-    // Prefer recent active trend_topics tags before developer static fallbacks
-    for (const row of trendFallbackRows) {
-      if (topics.length >= limit) break;
-      const trendTag = (row.normalized_tag || '').trim();
-      if (!trendTag || existingTags.has(trendTag)) continue;
-      existingTags.add(trendTag);
-      topics.push({
-        tag: trendTag,
-        postsCount: 0,
-        heatScore: 0,
-      });
-    }
-
-    for (const fallbackTag of FALLBACK_TOPICS) {
-      if (topics.length >= limit) break;
-      if (!existingTags.has(fallbackTag)) {
-        existingTags.add(fallbackTag);
-        topics.push({
-          tag: fallbackTag,
-          postsCount: 0,
-          heatScore: 0,
-        });
+      let trendFallbackRows: TrendTopicTagRow[] = [];
+      if (topicStatRows.length < limit) {
+        try {
+          const trendFallbackRes = await c.env.DB.prepare(
+            DISCOVER_TOPICS_QUERIES.trendFallback,
+          )
+            .bind(limit * 2)
+            .all<TrendTopicTagRow>();
+          trendFallbackRows = trendFallbackRes.results ?? [];
+        } catch (err) {
+          // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
+          console.warn(
+            'Failed to query trend_topics for discover fallback:',
+            err,
+          );
+        }
       }
-    }
-  }
 
-  c.header('Cache-Control', DISCOVER_TOPICS_CACHE_CONTROL);
-  return c.json({ topics });
+      const topics = topicStatRows.map((r) => ({
+        tag: r.tag,
+        postsCount: Number(r.posts_count ?? 0),
+        heatScore: Number(r.heat_score ?? 0),
+      }));
+
+      if (topics.length < limit) {
+        const existingTags = new Set(topics.map((t) => t.tag));
+
+        // Prefer recent active trend_topics tags before developer static fallbacks
+        for (const row of trendFallbackRows) {
+          if (topics.length >= limit) break;
+          const trendTag = (row.normalized_tag || '').trim();
+          if (!trendTag || existingTags.has(trendTag)) continue;
+          existingTags.add(trendTag);
+          topics.push({
+            tag: trendTag,
+            postsCount: 0,
+            heatScore: 0,
+          });
+        }
+
+        for (const fallbackTag of FALLBACK_TOPICS) {
+          if (topics.length >= limit) break;
+          if (!existingTags.has(fallbackTag)) {
+            existingTags.add(fallbackTag);
+            topics.push({
+              tag: fallbackTag,
+              postsCount: 0,
+              heatScore: 0,
+            });
+          }
+        }
+      }
+
+      c.header('Cache-Control', DISCOVER_TOPICS_CACHE_CONTROL);
+      return c.json({ topics });
+    },
+  );
 });
 
 discoverRoutes.get('/recommended-users', async (c) => {
@@ -302,7 +325,34 @@ discoverRoutes.get('/recommended-users', async (c) => {
   }
 
   const hasCookie = hasSessionCookies(c);
-  const sessionUser = hasCookie ? await getSessionUser(c) : null;
+  if (!hasCookie) {
+    return withPublicApiCache(
+      c,
+      {
+        prefix: 'discover:recommended-users',
+        routePath: '/api/discover/recommended-users',
+        queryParams: { limit },
+        ttlSeconds: DISCOVER_GUEST_CACHE_TTL_SECONDS,
+        swrSeconds: DISCOVER_GUEST_CACHE_SWR_SECONDS,
+        cacheControl: DISCOVER_GUEST_CACHE_CONTROL,
+        vary: 'Cookie',
+      },
+      async () => {
+        const rows = await c.env.DB.prepare(
+          DISCOVER_RECOMMENDED_USERS_QUERIES.guest,
+        )
+          .bind(limit)
+          .all<RecommendedUserRow>();
+
+        applySessionAwareCacheHeaders(c, true);
+        return c.json({
+          users: (rows.results ?? []).map((u) => mapRecommendedUser(u)),
+        });
+      },
+    );
+  }
+
+  const sessionUser = await getSessionUser(c);
   const viewerId = sessionUser?.id ?? '';
 
   const rows = viewerId
@@ -313,7 +363,7 @@ discoverRoutes.get('/recommended-users', async (c) => {
         .bind(limit)
         .all<RecommendedUserRow>();
 
-  applySessionAwareCacheHeaders(c, !hasCookie && !sessionUser);
+  applySessionAwareCacheHeaders(c, false);
   return c.json({
     users: (rows.results ?? []).map((u) => mapRecommendedUser(u)),
   });
@@ -374,103 +424,121 @@ discoverRoutes.get('/starter-packs', async (c) => {
   }
 
   const hasCookie = hasSessionCookies(c);
-  const sessionUser = hasCookie ? await getSessionUser(c) : null;
-  const viewerId = sessionUser?.id ?? '';
-  const fallbackPoolLimit = Math.max(usersPerPack * 2, 16);
+  const loadStarterPacks = async (): Promise<Response> => {
+    const sessionUser = hasCookie ? await getSessionUser(c) : null;
+    const viewerId = sessionUser?.id ?? '';
+    const fallbackPoolLimit = Math.max(usersPerPack * 2, 16);
 
-  const [topicsRes, fallbackUsersRes] = await c.env.DB.batch([
-    c.env.DB.prepare(DISCOVER_TOPICS_QUERIES.topicStats).bind(limit),
-    viewerId
-      ? c.env.DB.prepare(DISCOVER_STARTER_PACK_QUERIES.fallbackUsersAuth).bind(
-          viewerId,
-          viewerId,
-          viewerId,
-          viewerId,
-          fallbackPoolLimit,
-        )
-      : c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.guest).bind(
-          fallbackPoolLimit,
+    const [topicsRes, fallbackUsersRes] = await c.env.DB.batch([
+      c.env.DB.prepare(DISCOVER_TOPICS_QUERIES.topicStats).bind(limit),
+      viewerId
+        ? c.env.DB.prepare(
+            DISCOVER_STARTER_PACK_QUERIES.fallbackUsersAuth,
+          ).bind(viewerId, viewerId, viewerId, viewerId, fallbackPoolLimit)
+        : c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.guest).bind(
+            fallbackPoolLimit,
+          ),
+    ]);
+
+    const topicRows = (topicsRes.results ?? []) as TopicAggregateRow[];
+    const fallbackUsers = (
+      (fallbackUsersRes.results ?? []) as RecommendedUserRow[]
+    ).map((u) => mapRecommendedUser(u, { includeTopicPostsCount: true }));
+
+    const packs: Array<{
+      id: string;
+      tag: string;
+      title: string;
+      description: string;
+      postsCount: number;
+      heatScore: number;
+      users: MappedStarterPackUser[];
+    }> = [];
+
+    if (topicRows.length > 0) {
+      const topicUserResults = await c.env.DB.batch(
+        topicRows.map((topic) =>
+          viewerId
+            ? c.env.DB.prepare(
+                DISCOVER_STARTER_PACK_QUERIES.topicUsersAuth,
+              ).bind(
+                topic.tag,
+                STARTER_PACK_TOPIC_POST_WINDOW,
+                viewerId,
+                viewerId,
+                viewerId,
+                viewerId,
+                usersPerPack,
+              )
+            : c.env.DB.prepare(
+                DISCOVER_STARTER_PACK_QUERIES.topicUsersGuest,
+              ).bind(topic.tag, STARTER_PACK_TOPIC_POST_WINDOW, usersPerPack),
         ),
-  ]);
-
-  const topicRows = (topicsRes.results ?? []) as TopicAggregateRow[];
-  const fallbackUsers = (
-    (fallbackUsersRes.results ?? []) as RecommendedUserRow[]
-  ).map((u) => mapRecommendedUser(u, { includeTopicPostsCount: true }));
-
-  const packs: Array<{
-    id: string;
-    tag: string;
-    title: string;
-    description: string;
-    postsCount: number;
-    heatScore: number;
-    users: MappedStarterPackUser[];
-  }> = [];
-
-  if (topicRows.length > 0) {
-    const topicUserResults = await c.env.DB.batch(
-      topicRows.map((topic) =>
-        viewerId
-          ? c.env.DB.prepare(DISCOVER_STARTER_PACK_QUERIES.topicUsersAuth).bind(
-              topic.tag,
-              STARTER_PACK_TOPIC_POST_WINDOW,
-              viewerId,
-              viewerId,
-              viewerId,
-              viewerId,
-              usersPerPack,
-            )
-          : c.env.DB.prepare(
-              DISCOVER_STARTER_PACK_QUERIES.topicUsersGuest,
-            ).bind(topic.tag, STARTER_PACK_TOPIC_POST_WINDOW, usersPerPack),
-      ),
-    );
-
-    for (let i = 0; i < topicRows.length; i += 1) {
-      const topic = topicRows[i];
-      const rawUsers = (topicUserResults[i]?.results ??
-        []) as StarterPackUserRow[];
-      const packUsers = rawUsers.map((u) =>
-        mapRecommendedUser(u, { includeTopicPostsCount: true }),
       );
-      const seenIds = new Set(packUsers.map((u) => u.id));
 
-      if (packUsers.length < usersPerPack) {
-        for (const fallback of fallbackUsers) {
-          if (packUsers.length >= usersPerPack) break;
-          if (seenIds.has(fallback.id)) continue;
-          seenIds.add(fallback.id);
-          packUsers.push(fallback);
+      for (let i = 0; i < topicRows.length; i += 1) {
+        const topic = topicRows[i];
+        const rawUsers = (topicUserResults[i]?.results ??
+          []) as StarterPackUserRow[];
+        const packUsers = rawUsers.map((u) =>
+          mapRecommendedUser(u, { includeTopicPostsCount: true }),
+        );
+        const seenIds = new Set(packUsers.map((u) => u.id));
+
+        if (packUsers.length < usersPerPack) {
+          for (const fallback of fallbackUsers) {
+            if (packUsers.length >= usersPerPack) break;
+            if (seenIds.has(fallback.id)) continue;
+            seenIds.add(fallback.id);
+            packUsers.push(fallback);
+          }
+        }
+
+        if (packUsers.length > 0) {
+          const postsCount = Number(topic.posts_count ?? 0);
+          packs.push({
+            id: `topic:${topic.tag}`,
+            tag: topic.tag,
+            title: `#${topic.tag} 热门创作者`,
+            description: `${postsCount} 篇话题动态 · 精选 ${packUsers.length} 位活跃创作者`,
+            postsCount,
+            heatScore: Number(topic.heat_score ?? 0),
+            users: packUsers,
+          });
         }
       }
-
-      if (packUsers.length > 0) {
-        const postsCount = Number(topic.posts_count ?? 0);
-        packs.push({
-          id: `topic:${topic.tag}`,
-          tag: topic.tag,
-          title: `#${topic.tag} 热门创作者`,
-          description: `${postsCount} 篇话题动态 · 精选 ${packUsers.length} 位活跃创作者`,
-          postsCount,
-          heatScore: Number(topic.heat_score ?? 0),
-          users: packUsers,
-        });
-      }
+    } else if (fallbackUsers.length > 0) {
+      const featuredUsers = fallbackUsers.slice(0, usersPerPack);
+      packs.push({
+        id: 'featured',
+        tag: '社区精选',
+        title: '社区活跃创作者入门包',
+        description: `精选 ${featuredUsers.length} 位高活跃度创作者，一键填充关注时间线`,
+        postsCount: 0,
+        heatScore: 0,
+        users: featuredUsers,
+      });
     }
-  } else if (fallbackUsers.length > 0) {
-    const featuredUsers = fallbackUsers.slice(0, usersPerPack);
-    packs.push({
-      id: 'featured',
-      tag: '社区精选',
-      title: '社区活跃创作者入门包',
-      description: `精选 ${featuredUsers.length} 位高活跃度创作者，一键填充关注时间线`,
-      postsCount: 0,
-      heatScore: 0,
-      users: featuredUsers,
-    });
+
+    applySessionAwareCacheHeaders(c, !hasCookie && !sessionUser);
+    return c.json({ packs });
+  };
+
+  if (!hasCookie) {
+    return withPublicApiCache(
+      c,
+      {
+        prefix: 'discover:starter-packs',
+        routePath: '/api/discover/starter-packs',
+        queryParams: { limit, usersPerPack },
+        ttlSeconds: DISCOVER_GUEST_CACHE_TTL_SECONDS,
+        swrSeconds: DISCOVER_GUEST_CACHE_SWR_SECONDS,
+        cacheControl: DISCOVER_GUEST_CACHE_CONTROL,
+        vary: 'Cookie',
+      },
+      loadStarterPacks,
+    );
   }
 
-  applySessionAwareCacheHeaders(c, !hasCookie && !sessionUser);
-  return c.json({ packs });
+  return loadStarterPacks();
 });

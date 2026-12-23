@@ -1,9 +1,12 @@
 import {
+  Bell,
   Check,
   Download,
+  List,
   LogOut,
   Settings,
   Shield,
+  ShieldCheck,
   User as UserIcon,
   UserPlus,
 } from 'lucide-react';
@@ -28,7 +31,10 @@ interface MobileAccountDialogProps {
   onAddAccount: () => void;
   onViewProfile: () => void;
   onEditProfile: () => void;
+  onOpenUserLists?: () => void;
+  onOpenNotificationSettings: () => void;
   onOpenSafetyLists: () => void;
+  onOpenAccountSecurity?: () => void;
   onOpenDataExport: () => void;
   onLogout: (options?: { userId?: string; all?: boolean }) => void;
 }
@@ -43,7 +49,10 @@ export function MobileAccountDialog({
   onAddAccount,
   onViewProfile,
   onEditProfile,
+  onOpenUserLists,
+  onOpenNotificationSettings,
   onOpenSafetyLists,
+  onOpenAccountSecurity,
   onOpenDataExport,
   onLogout,
 }: MobileAccountDialogProps) {
@@ -160,6 +169,34 @@ export function MobileAccountDialog({
             <span>编辑资料</span>
           </button>
 
+          {onOpenUserLists && (
+            <button
+              type="button"
+              data-testid="mobile-account-user-lists-btn"
+              onClick={() => {
+                onOpenChange(false);
+                onOpenUserLists();
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+            >
+              <List className="h-4 w-4 text-ink-secondary" />
+              <span>管理自定义列表</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="mobile-account-notification-settings-btn"
+            onClick={() => {
+              onOpenChange(false);
+              onOpenNotificationSettings();
+            }}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+          >
+            <Bell className="h-4 w-4 text-ink-secondary" />
+            <span>通知设置</span>
+          </button>
+
           <button
             type="button"
             data-testid="mobile-account-safety-lists-btn"
@@ -172,6 +209,21 @@ export function MobileAccountDialog({
             <Shield className="h-4 w-4 text-ink-secondary" />
             <span>隐私与安全</span>
           </button>
+
+          {onOpenAccountSecurity && (
+            <button
+              type="button"
+              data-testid="mobile-account-security-btn"
+              onClick={() => {
+                onOpenChange(false);
+                onOpenAccountSecurity();
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+            >
+              <ShieldCheck className="h-4 w-4 text-ink-secondary" />
+              <span>账号与安全</span>
+            </button>
+          )}
 
           <button
             type="button"

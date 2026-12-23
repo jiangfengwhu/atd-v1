@@ -565,4 +565,200 @@ test.describe('Post actions hardening, cross-view sync & error recovery', () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('AC-5: hidden kept-alive BookmarksView & ProfileView emit 0 background requests on refreshKey increments and coalesce into 1 refresh on return', async ({
+    page,
+    browser,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const targetPostMarker = `隐藏门控目标帖-${RUN_ID}`;
+    const quoteMarker1 = `隐藏门控引用一-${RUN_ID}`;
+    const quoteMarker2 = `隐藏门控引用二-${RUN_ID}`;
+    const readerNick = `门控读者${RUN_ID.slice(-4)}`;
+
+    let targetPostId = '';
+    const seedCtx = await browser.newContext();
+    try {
+      await loginUserViaApi(
+        seedCtx.request,
+        makeEmail('ac5-author'),
+        `门控作者${RUN_ID.slice(-4)}`,
+      );
+      const createRes = await seedCtx.request.post('/api/posts', {
+        data: {
+          content: `${targetPostMarker} 验证隐藏常驻视图不发起后台无效请求`,
+        },
+      });
+      expect(createRes.status()).toBe(201);
+      targetPostId = (await createRes.json()).post.id;
+    } finally {
+      await seedCtx.close();
+    }
+
+    const reader = await loginUserViaApi(
+      page.request,
+      makeEmail('ac5-reader'),
+      readerNick,
+    );
+    // Bookmark target post so it appears in BookmarksView and ProfileView
+    const bmSeed = await page.request.post(
+      `/api/posts/${targetPostId}/bookmark`,
+    );
+    expect(bmSeed.status()).toBe(200);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // --- Part 1: Kept-alive BookmarksView hidden behind PostDetailView ---
+    await page.goto('/bookmarks');
+    const bmCard = page
+      .locator('main article:visible')
+      .filter({ hasText: targetPostMarker })
+      .first();
+    await expect(bmCard).toBeVisible({ timeout: 10000 });
+
+    let bookmarksReqCount = 0;
+    page.on('request', (req) => {
+      if (req.method() !== 'GET') return;
+      const url = new URL(req.url());
+      if (
+        url.pathname === '/api/users/me/activity' &&
+        url.searchParams.get('tab') === 'bookmarks'
+      ) {
+        bookmarksReqCount += 1;
+      }
+    });
+
+    // Open PostDetailView from BookmarksView and return without incrementing bookmarksRefreshKey -> 0 requests
+    await bmCard
+      .locator(`a[href="/posts/${encodeURIComponent(targetPostId)}"]`)
+      .click();
+    const detailView = page.getByTestId('post-detail-view');
+    await expect(detailView).toBeVisible({ timeout: 10000 });
+    await detailView.getByRole('button', { name: '返回' }).click();
+    await expect(detailView).toHaveCount(0);
+    await page.waitForTimeout(250);
+    expect(bookmarksReqCount).toBe(0);
+
+    // Open PostDetailView again and trigger 2 bookmarksRefreshKey increments (mute + unmute author)
+    await bmCard
+      .locator(`a[href="/posts/${encodeURIComponent(targetPostId)}"]`)
+      .click();
+    await expect(detailView).toBeVisible({ timeout: 10000 });
+
+    // 1) Mute author -> increments bookmarksRefreshKey while BookmarksView is hidden
+    await detailView.locator('button[aria-haspopup="menu"]').first().click();
+    await page.getByRole('menuitem', { name: '屏蔽作者' }).click();
+    const muteDialog = page.getByRole('dialog');
+    await expect(muteDialog).toBeVisible({ timeout: 5000 });
+    await muteDialog.getByRole('button', { name: '确认屏蔽' }).click();
+    await expect(
+      detailView.getByRole('button', { name: '取消屏蔽' }),
+    ).toBeVisible({ timeout: 10000 });
+
+    // 2) Unmute author -> increments bookmarksRefreshKey a 2nd time while BookmarksView is hidden
+    await detailView.getByRole('button', { name: '取消屏蔽' }).click();
+    await expect(
+      detailView.getByRole('button', { name: '取消屏蔽' }),
+    ).toHaveCount(0, { timeout: 10000 });
+
+    await page.waitForTimeout(300);
+    expect(bookmarksReqCount).toBe(0);
+
+    // Return to BookmarksView -> exactly 1 coalesced refresh
+    const bookmarksRespPromise = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'GET' &&
+        new URL(res.url()).pathname === '/api/users/me/activity' &&
+        new URL(res.url()).searchParams.get('tab') === 'bookmarks',
+    );
+    await detailView.getByRole('button', { name: '返回' }).click();
+    await bookmarksRespPromise;
+    await page.waitForTimeout(200);
+    expect(bookmarksReqCount).toBe(1);
+
+    // --- Part 2: Kept-alive ProfileView hidden behind PostDetailView ---
+    await page.getByRole('link', { name: '主页' }).first().click();
+    await expect(page).toHaveURL(/\/profile$/);
+    await expect(page.getByRole('heading', { name: readerNick })).toBeVisible({
+      timeout: 10000,
+    });
+    // Switch to bookmarks tab and open targetPostId (authored by another user so
+    // PostDetailView's author sidebar does not hit reader's /activity endpoint)
+    await page.getByRole('tab', { name: /收藏/ }).click();
+    const profileBmCard = page
+      .locator('main article:visible')
+      .filter({ hasText: targetPostMarker })
+      .first();
+    await expect(profileBmCard).toBeVisible({ timeout: 10000 });
+
+    let profileReqCount = 0;
+    let profileActivityReqCount = 0;
+    const encodedReaderId = encodeURIComponent(reader.id);
+    page.on('request', (req) => {
+      if (req.method() !== 'GET') return;
+      const url = new URL(req.url());
+      if (url.pathname === `/api/users/${encodedReaderId}`) {
+        profileReqCount += 1;
+      } else if (url.pathname === `/api/users/${encodedReaderId}/activity`) {
+        profileActivityReqCount += 1;
+      }
+    });
+
+    // Open PostDetailView from ProfileView and return without incrementing profileRefreshKey -> 0 requests
+    await profileBmCard
+      .locator(`a[href="/posts/${encodeURIComponent(targetPostId)}"]`)
+      .click();
+    await expect(detailView).toBeVisible({ timeout: 10000 });
+    await detailView.getByRole('button', { name: '返回' }).click();
+    await expect(detailView).toHaveCount(0);
+    await page.waitForTimeout(250);
+    expect(profileReqCount).toBe(0);
+    expect(profileActivityReqCount).toBe(0);
+
+    // Open PostDetailView again and publish 2 quote posts (2 profileRefreshKey increments while hidden)
+    await profileBmCard
+      .locator(`a[href="/posts/${encodeURIComponent(targetPostId)}"]`)
+      .click();
+    await expect(detailView).toBeVisible({ timeout: 10000 });
+
+    for (const quoteText of [quoteMarker1, quoteMarker2]) {
+      await detailView.getByRole('button', { name: /转发/ }).first().click();
+      await page.getByRole('menuitem', { name: '引用转发' }).click();
+      const composeDialog = page.getByRole('dialog');
+      await expect(composeDialog).toBeVisible({ timeout: 5000 });
+      await composeDialog.locator('textarea').fill(quoteText);
+      await composeDialog.getByRole('button', { name: '发布引用' }).click();
+      await expect(composeDialog).toHaveCount(0, { timeout: 10000 });
+    }
+
+    await page.waitForTimeout(300);
+    expect(profileReqCount).toBe(0);
+    expect(profileActivityReqCount).toBe(0);
+
+    // Return to ProfileView -> exactly 1 coalesced profile + 1 coalesced activity refresh
+    const profileRespPromise = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'GET' &&
+        new URL(res.url()).pathname === `/api/users/${encodedReaderId}`,
+    );
+    const profileActivityRespPromise = page.waitForResponse(
+      (res) =>
+        res.request().method() === 'GET' &&
+        new URL(res.url()).pathname ===
+          `/api/users/${encodedReaderId}/activity`,
+    );
+    await detailView.getByRole('button', { name: '返回' }).click();
+    await Promise.all([profileRespPromise, profileActivityRespPromise]);
+    await expect(page.getByRole('tab', { name: /历史发帖/ })).toContainText(
+      '(2)',
+      { timeout: 10000 },
+    );
+    await page.waitForTimeout(200);
+    expect(profileReqCount).toBe(1);
+    expect(profileActivityReqCount).toBe(1);
+
+    expect(pageErrors).toEqual([]);
+  });
 });
