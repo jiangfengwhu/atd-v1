@@ -60,6 +60,7 @@ import {
   type ShareSyncState,
   usePostActions,
 } from '@/hooks/usePostActions';
+import { adminMe } from '@/lib/adminApi';
 import {
   ApiError,
   api,
@@ -296,8 +297,7 @@ export function PostDetailView({
       return;
     }
     let cancelled = false;
-    api
-      .adminMe()
+    adminMe()
       .then((res) => {
         if (!cancelled) setLocalIsAdmin(Boolean(res.authenticated));
       })

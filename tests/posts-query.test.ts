@@ -12,6 +12,7 @@ import {
   buildPostSelectQuery,
   buildQuotedPostsStatementsForIds,
   buildUnavailableQuotedPost,
+  fetchPostEnrichments,
   hydratePosts,
   type PostRow,
   parsePostImages,
@@ -529,6 +530,104 @@ describe('posts-query helper', () => {
     assert.match(capturedSql[0], /p\.content_warning/);
     assert.match(capturedSql[0], /p\.is_sensitive/);
     assert.match(capturedSql[0], /p\.edited_at/);
+  });
+
+  it('buildPostSelectQuery projects reposted_by_me via LEFT JOIN post_reposts and enrichment EXISTS flags', () => {
+    const authSql = buildPostSelectQuery({
+      includeViewerState: true,
+      whereClause: 'WHERE p.id = ?',
+    });
+    assert.match(
+      authSql,
+      /CASE WHEN pr_me\.user_id IS NOT NULL THEN 1 ELSE 0 END AS reposted_by_me/,
+    );
+    assert.match(
+      authSql,
+      /LEFT JOIN post_reposts pr_me ON pr_me\.post_id = p\.id AND pr_me\.user_id = \?/,
+    );
+    assert.match(authSql, /AS has_mentions/);
+    assert.match(authSql, /AS has_feedback_ticket/);
+    assert.match(authSql, /AS has_poll/);
+
+    const anonSql = buildPostSelectQuery({
+      includeViewerState: false,
+    });
+    assert.match(anonSql, /0 AS reposted_by_me/);
+    assert.doesNotMatch(anonSql, /LEFT JOIN post_reposts pr_me/);
+  });
+
+  it('hydratePosts skips D1 completely when enrichment flags are 0 and reads row.reposted_by_me directly', async () => {
+    let dbTouched = false;
+    const mockDb = {
+      prepare() {
+        dbTouched = true;
+        throw new Error('should not be called');
+      },
+      batch() {
+        dbTouched = true;
+        throw new Error('should not be called');
+      },
+    } as unknown as D1Database;
+
+    const rows: PostRow[] = [
+      {
+        id: 'post-clean-1',
+        author_id: 'user-1',
+        content: 'Plain post',
+        image_url: '',
+        tags_json: '[]',
+        likes_count: 1,
+        comments_count: 0,
+        created_at: '2026-01-01T00:00:00.000Z',
+        author_nickname: 'Tester',
+        author_avatar_seed: 'seed-1',
+        liked_by_me: 1,
+        bookmarked_by_me: 0,
+        reposted_by_me: 1,
+        has_mentions: 0,
+        has_feedback_ticket: 0,
+        has_poll: 0,
+      },
+    ];
+
+    const result = await hydratePosts(mockDb, rows, 'viewer-1');
+    assert.equal(dbTouched, false);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].repostedByMe, true);
+    assert.equal(result[0].likedByMe, true);
+    assert.equal(result[0].bookmarkedByMe, false);
+  });
+
+  it('fetchPostEnrichments never queries post_reposts even when viewerId is passed', async () => {
+    const preparedSql: string[] = [];
+    const mockDb = {
+      prepare(sql: string) {
+        preparedSql.push(sql);
+        return {
+          bind(..._args: unknown[]) {
+            return { sql };
+          },
+        };
+      },
+      async batch(stmts: unknown[]) {
+        return stmts.map(() => ({ results: [] }));
+      },
+    } as unknown as D1Database;
+
+    await fetchPostEnrichments(mockDb, ['p1', 'p2'], {
+      viewerId: 'viewer-1',
+      mentionPostIds: ['p1'],
+      ticketPostIds: [],
+      pollPostIds: [],
+      quotedPostIds: [],
+    });
+
+    assert.equal(preparedSql.length, 1);
+    assert.match(preparedSql[0], /FROM post_mentions/);
+    assert.equal(
+      preparedSql.some((s) => s.includes('post_reposts')),
+      false,
+    );
   });
 
   it('buildCommentMentionsStatementsForCommentIds splits into indexed comment and reply queries per chunk of 20', () => {

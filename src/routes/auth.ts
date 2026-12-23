@@ -178,6 +178,50 @@ export async function getSessionUser(
   return mapUserRow(row);
 }
 
+export async function getSessionUserForFeed(
+  c: Context<AppEnv>,
+  nowIso: string = new Date().toISOString(),
+): Promise<{
+  user: AuthUser | null;
+  hasSessionCookie: boolean;
+  hasActiveMutedWords: boolean;
+}> {
+  const token = getCookie(c, USER_SESSION_COOKIE);
+  if (!token) {
+    return { user: null, hasSessionCookie: false, hasActiveMutedWords: false };
+  }
+  const tokenHash = await sha256Hex(token);
+
+  const row = await c.env.DB.prepare(
+    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+              EXISTS (
+                SELECT 1
+                FROM user_muted_words mw
+                WHERE mw.user_id = u.id
+                  AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+              ) AS has_active_muted_words
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE s.token_hash = ? AND s.expires_at > ?
+       LIMIT 1`,
+  )
+    .bind(nowIso, tokenHash, nowIso)
+    .first<UserRow & { has_active_muted_words?: number }>();
+
+  if (!row) {
+    return { user: null, hasSessionCookie: true, hasActiveMutedWords: false };
+  }
+  return {
+    user: mapUserRow(row),
+    hasSessionCookie: true,
+    hasActiveMutedWords: Boolean(row.has_active_muted_words),
+  };
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
