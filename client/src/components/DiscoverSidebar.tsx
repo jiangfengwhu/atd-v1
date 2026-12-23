@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import type { ShowToastFn } from '@/components/ui/toast';
+import { useFollowToggle } from '@/hooks/useFollowToggle';
 import {
   ApiError,
   api,
@@ -91,13 +92,14 @@ export function DiscoverCards({
   const [users, setUsers] = React.useState<RecommendedUserItem[]>([]);
   const [usersLoading, setUsersLoading] = React.useState(true);
   const [usersError, setUsersError] = React.useState<string | null>(null);
-  const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
-    () => new Set(),
-  );
   const [batchFollowing, setBatchFollowing] = React.useState(false);
-  const followInFlightRef = React.useRef<Set<string>>(new Set());
   const lastLoadedTopicsRefreshKeyRef = React.useRef<number | null>(null);
   const lastLoadedUsersRefreshKeyRef = React.useRef<number | null>(null);
+  const { isFollowPending, toggleFollow } = useFollowToggle({
+    currentUser,
+    onRequireAuth,
+    onToast,
+  });
 
   const loadLocalTopics = React.useCallback(async () => {
     setLocalTopicsLoading(true);
@@ -152,13 +154,6 @@ export function DiscoverCards({
   const effectiveSort: FeedSort = sort === 'hot' ? 'hot' : 'latest';
 
   const handleToggleFollow = async (targetId: string) => {
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    if (followInFlightRef.current.has(targetId)) {
-      return;
-    }
     const target = users.find((u) => u.id === targetId);
     if (!target) return;
 
@@ -170,66 +165,49 @@ export function DiscoverCards({
       prevFollowersCount + (nextFollowing ? 1 : -1),
     );
 
-    followInFlightRef.current.add(targetId);
-    setFollowPendingIds((prev) => {
-      const next = new Set(prev);
-      next.add(targetId);
-      return next;
+    await toggleFollow({
+      targetId,
+      onOptimistic: () => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? {
+                  ...u,
+                  isFollowing: nextFollowing,
+                  followersCount: nextFollowersCount,
+                }
+              : u,
+          ),
+        );
+      },
+      onSuccess: (res) => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? {
+                  ...u,
+                  isFollowing: res.following,
+                  followersCount: res.followersCount,
+                }
+              : u,
+          ),
+        );
+        onFollowChanged?.(targetId, res.following);
+      },
+      onRollback: () => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? {
+                  ...u,
+                  isFollowing: prevFollowing,
+                  followersCount: prevFollowersCount,
+                }
+              : u,
+          ),
+        );
+      },
     });
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === targetId
-          ? {
-              ...u,
-              isFollowing: nextFollowing,
-              followersCount: nextFollowersCount,
-            }
-          : u,
-      ),
-    );
-
-    try {
-      const res = await api.toggleFollow(targetId);
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === targetId
-            ? {
-                ...u,
-                isFollowing: res.following,
-                followersCount: res.followersCount,
-              }
-            : u,
-        ),
-      );
-      onFollowChanged?.(targetId, res.following);
-    } catch (err) {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === targetId
-            ? {
-                ...u,
-                isFollowing: prevFollowing,
-                followersCount: prevFollowersCount,
-              }
-            : u,
-        ),
-      );
-      if (err instanceof ApiError && err.kind === 'unauthorized') {
-        return;
-      }
-      onToast?.(
-        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        'error',
-      );
-    } finally {
-      followInFlightRef.current.delete(targetId);
-      setFollowPendingIds((prev) => {
-        if (!prev.has(targetId)) return prev;
-        const next = new Set(prev);
-        next.delete(targetId);
-        return next;
-      });
-    }
   };
 
   const unfollowedUsers = React.useMemo(
@@ -495,7 +473,7 @@ export function DiscoverCards({
         ) : (
           <ul className="space-y-3">
             {users.map((u) => {
-              const pending = followPendingIds.has(u.id);
+              const pending = isFollowPending(u.id);
               return (
                 <li
                   key={u.id}

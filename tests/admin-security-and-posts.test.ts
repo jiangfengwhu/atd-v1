@@ -335,4 +335,164 @@ describe('Admin security hardening and offset-paginated post search', () => {
       assert.equal(res.status, 400, `Expected 400 for query: ${qs}`);
     }
   });
+
+  it('public/special admin routes work without auth and login/logout manage session cookie', async () => {
+    const meUnauthRes = await requestAdmin('/api/admin/me', {
+      authenticated: false,
+    });
+    assert.equal(meUnauthRes.status, 200);
+    assert.deepEqual(await meUnauthRes.json(), { authenticated: false });
+
+    const logoutUnauthRes = await requestAdmin('/api/admin/logout', {
+      method: 'POST',
+      authenticated: false,
+    });
+    assert.equal(logoutUnauthRes.status, 200);
+    assert.deepEqual(await logoutUnauthRes.json(), { ok: true });
+
+    // Login uses the updated password from the earlier password-change test
+    const loginRes = await requestAdmin('/api/admin/login', {
+      method: 'POST',
+      authenticated: false,
+      body: { password: 'NewStrongPassword123!' },
+    });
+    assert.equal(loginRes.status, 200);
+    const loginJson = (await loginRes.json()) as {
+      ok: boolean;
+      mustChangeDefaultPassword: boolean;
+    };
+    assert.equal(loginJson.ok, true);
+
+    const setCookieHeader = loginRes.headers.get('set-cookie') ?? '';
+    assert.match(
+      setCookieHeader,
+      new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`),
+    );
+    assert.match(setCookieHeader, /HttpOnly/i);
+    assert.match(setCookieHeader, /Path=\//i);
+    assert.match(setCookieHeader, /SameSite=Lax/i);
+    assert.match(setCookieHeader, /Max-Age=86400/i);
+
+    const match = setCookieHeader.match(
+      new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`),
+    );
+    const issuedToken = match?.[1];
+    assert.ok(issuedToken, 'Expected login to issue session token cookie');
+
+    const meAuthedRes = await requestAdmin('/api/admin/me', {
+      cookieToken: issuedToken,
+    });
+    assert.equal(meAuthedRes.status, 200);
+    const meAuthedJson = (await meAuthedRes.json()) as {
+      authenticated: boolean;
+    };
+    assert.equal(meAuthedJson.authenticated, true);
+
+    // Clean up issued session via logout
+    const logoutRes = await requestAdmin('/api/admin/logout', {
+      method: 'POST',
+      cookieToken: issuedToken,
+    });
+    assert.equal(logoutRes.status, 200);
+
+    const meAfterLogoutRes = await requestAdmin('/api/admin/me', {
+      cookieToken: issuedToken,
+    });
+    assert.equal(meAfterLogoutRes.status, 200);
+    assert.deepEqual(await meAfterLogoutRes.json(), { authenticated: false });
+  });
+
+  it('all 14 protected admin routes reject unauthenticated requests with 401 and unknown admin routes fail closed', async () => {
+    const protectedEndpoints: Array<{ method: string; path: string }> = [
+      { method: 'POST', path: '/api/admin/password' },
+      { method: 'GET', path: '/api/admin/settings' },
+      { method: 'PUT', path: '/api/admin/settings' },
+      { method: 'GET', path: '/api/admin/posts' },
+      { method: 'DELETE', path: '/api/admin/posts/nonexistent' },
+      {
+        method: 'DELETE',
+        path: '/api/admin/posts/nonexistent/comments/nonexistent',
+      },
+      {
+        method: 'DELETE',
+        path: '/api/admin/posts/nonexistent/comments/nonexistent/replies/nonexistent',
+      },
+      { method: 'GET', path: '/api/admin/feedback-tickets' },
+      { method: 'POST', path: '/api/admin/feedback-tickets/nonexistent/reply' },
+      { method: 'GET', path: '/api/admin/trends/status' },
+      { method: 'PUT', path: '/api/admin/trends/config' },
+      { method: 'POST', path: '/api/admin/trends/sync' },
+      { method: 'GET', path: '/api/admin/reports' },
+      { method: 'PATCH', path: '/api/admin/reports/nonexistent' },
+    ];
+
+    for (const endpoint of protectedEndpoints) {
+      const res = await requestAdmin(endpoint.path, {
+        method: endpoint.method,
+        authenticated: false,
+      });
+      assert.equal(
+        res.status,
+        401,
+        `Expected 401 for unauthenticated ${endpoint.method} ${endpoint.path}`,
+      );
+      assert.deepEqual(await res.json(), { error: '未授权访问管理后台' });
+    }
+
+    const unknownUnauthRes = await requestAdmin('/api/admin/nonexistent', {
+      authenticated: false,
+    });
+    assert.equal(unknownUnauthRes.status, 401);
+    assert.deepEqual(await unknownUnauthRes.json(), {
+      error: '未授权访问管理后台',
+    });
+
+    const unknownAuthedRes = await requestAdmin('/api/admin/nonexistent');
+    assert.equal(unknownAuthedRes.status, 404);
+  });
+
+  it('POST /api/admin/password rotates sessions and sets valid session cookie', async () => {
+    const changeRes = await requestAdmin('/api/admin/password', {
+      method: 'POST',
+      body: {
+        currentPassword: 'NewStrongPassword123!',
+        newPassword: 'AnotherStrongPassword456!',
+      },
+    });
+    assert.equal(changeRes.status, 200);
+    assert.deepEqual(await changeRes.json(), { ok: true });
+
+    const setCookieHeader = changeRes.headers.get('set-cookie') ?? '';
+    assert.match(
+      setCookieHeader,
+      new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`),
+    );
+    assert.match(setCookieHeader, /HttpOnly/i);
+    assert.match(setCookieHeader, /Path=\//i);
+    assert.match(setCookieHeader, /SameSite=Lax/i);
+    assert.match(setCookieHeader, /Max-Age=86400/i);
+
+    const match = setCookieHeader.match(
+      new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`),
+    );
+    const rotatedToken = match?.[1];
+    assert.ok(rotatedToken, 'Expected password change to issue rotated cookie');
+
+    // Old token must be invalidated
+    const oldTokenRes = await requestAdmin('/api/admin/settings');
+    assert.equal(oldTokenRes.status, 401);
+
+    // Rotated token must authenticate protected endpoints
+    const rotatedTokenRes = await requestAdmin('/api/admin/settings', {
+      cookieToken: rotatedToken,
+    });
+    assert.equal(rotatedTokenRes.status, 200);
+
+    // Clean up rotated session
+    const logoutRes = await requestAdmin('/api/admin/logout', {
+      method: 'POST',
+      cookieToken: rotatedToken,
+    });
+    assert.equal(logoutRes.status, 200);
+  });
 });

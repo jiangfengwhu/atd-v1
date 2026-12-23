@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { ADMIN_SESSION_COOKIE, USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import {
+  buildReplyPermissionStatements,
   evaluateReplyPermission,
   isValidReplyPolicy,
   normalizeReplyPolicy,
@@ -14,6 +19,7 @@ import {
   REPLY_POLICY_FOLLOWING_REASON,
   REPLY_POLICY_MENTIONED_REASON,
   REPLY_POLICY_NONE_REASON,
+  resolveReplyPermissionResults,
 } from '../src/lib/reply-policy';
 import { postRoutes } from '../src/routes/posts';
 import type { AppEnv } from '../src/types';
@@ -132,6 +138,108 @@ describe('reply-policy pure evaluation unit tests', () => {
       }).canReply,
       true,
     );
+  });
+
+  it('buildReplyPermissionStatements skips DB statements for author, official, and anonymous viewers', () => {
+    const preparedSql: string[] = [];
+    const mockDb = {
+      prepare(sql: string) {
+        preparedSql.push(sql);
+        return {
+          bind(...args: unknown[]) {
+            return { sql, args };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const authorPlan = buildReplyPermissionStatements(mockDb, {
+      postId: 'p1',
+      postAuthorId: 'u_author',
+      replyPolicy: 'none',
+      viewerId: 'u_author',
+    });
+    assert.equal(authorPlan.statements.length, 0);
+    assert.equal(resolveReplyPermissionResults(authorPlan, []).canReply, true);
+
+    const officialPlan = buildReplyPermissionStatements(mockDb, {
+      postId: 'p1',
+      postAuthorId: 'u_author',
+      replyPolicy: 'none',
+      viewerId: 'u_other',
+      isOfficialExempt: true,
+    });
+    assert.equal(officialPlan.statements.length, 0);
+    assert.equal(
+      resolveReplyPermissionResults(officialPlan, []).canReply,
+      true,
+    );
+
+    const anonPlan = buildReplyPermissionStatements(mockDb, {
+      postId: 'p1',
+      postAuthorId: 'u_author',
+      replyPolicy: 'following',
+      viewerId: null,
+    });
+    assert.equal(anonPlan.statements.length, 0);
+    assert.equal(resolveReplyPermissionResults(anonPlan, []).canReply, false);
+    assert.equal(
+      resolveReplyPermissionResults(anonPlan, []).code,
+      'policy_following',
+    );
+    assert.equal(preparedSql.length, 0);
+  });
+
+  it('buildReplyPermissionStatements reuses knownViewerIsMentioned to skip duplicate post_mentions query while preserving block priority', () => {
+    const preparedSql: string[] = [];
+    const mockDb = {
+      prepare(sql: string) {
+        preparedSql.push(sql);
+        return {
+          bind(...args: unknown[]) {
+            return { sql, args };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const knownMentionedPlan = buildReplyPermissionStatements(mockDb, {
+      postId: 'p1',
+      postAuthorId: 'u_author',
+      replyPolicy: 'mentioned',
+      viewerId: 'u_viewer',
+      knownViewerIsMentioned: true,
+    });
+    // Only user_blocks statement should be emitted (no post_mentions lookup)
+    assert.equal(knownMentionedPlan.statements.length, 1);
+    assert.equal(knownMentionedPlan.needMention, false);
+    assert.ok(preparedSql.every((sql) => !sql.includes('post_mentions')));
+
+    const allowedRes = resolveReplyPermissionResults(knownMentionedPlan, [
+      { results: [] } as unknown as D1Result,
+    ]);
+    assert.equal(allowedRes.canReply, true);
+    assert.equal(allowedRes.code, 'allowed');
+
+    // Bidirectional block still takes precedence even when knownViewerIsMentioned is true
+    const blockedRes = resolveReplyPermissionResults(knownMentionedPlan, [
+      { results: [{ ok: 1 }] } as unknown as D1Result,
+    ]);
+    assert.equal(blockedRes.canReply, false);
+    assert.equal(blockedRes.code, 'blocked');
+    assert.equal(blockedRes.reason, REPLY_BLOCKED_REASON);
+
+    // Without knownViewerIsMentioned, post_mentions query IS emitted
+    preparedSql.length = 0;
+    const fallbackPlan = buildReplyPermissionStatements(mockDb, {
+      postId: 'p1',
+      postAuthorId: 'u_author',
+      replyPolicy: 'mentioned',
+      viewerId: 'u_viewer',
+    });
+    assert.equal(fallbackPlan.statements.length, 2);
+    assert.equal(fallbackPlan.needMention, true);
+    assert.ok(preparedSql.some((sql) => sql.includes('post_mentions')));
   });
 });
 
@@ -620,5 +728,213 @@ describe('Post reply_policy API enforcement and serialization', () => {
     };
     assert.equal(anonDetail.post.canReply, false);
     assert.equal(anonDetail.post.replyDisabledReason, REPLY_POLICY_NONE_REASON);
+  });
+
+  it('GET /api/posts/:id merges quotedPost, comment hydration, and replyPermission into <= 3 D1 round-trips (<= 2 when empty)', async () => {
+    interface CallStats {
+      roundTrips: number;
+      batchCalls: number;
+      singleCalls: number;
+      prepareCalls: number;
+      preparedSql: string[];
+    }
+
+    function wrapDb(raw: D1Database, stats: CallStats): D1Database {
+      function wrapStmt(stmt: D1PreparedStatement): D1PreparedStatement {
+        return new Proxy(stmt, {
+          get(target, prop, receiver) {
+            if (prop === 'bind') {
+              return (...values: unknown[]) => wrapStmt(target.bind(...values));
+            }
+            if (
+              prop === 'first' ||
+              prop === 'all' ||
+              prop === 'run' ||
+              prop === 'raw'
+            ) {
+              return (...args: unknown[]) => {
+                stats.roundTrips += 1;
+                stats.singleCalls += 1;
+                return (target[prop] as (...a: unknown[]) => unknown)(...args);
+              };
+            }
+            if (prop === '__raw') return target;
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      }
+
+      return new Proxy(raw, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare') {
+            return (sql: string) => {
+              stats.prepareCalls += 1;
+              stats.preparedSql.push(sql);
+              return wrapStmt(target.prepare(sql));
+            };
+          }
+          if (prop === 'batch') {
+            return <T = unknown>(stmts: D1PreparedStatement[]) => {
+              stats.roundTrips += 1;
+              stats.batchCalls += 1;
+              const unwrapped = stmts.map(
+                (s) =>
+                  (s as unknown as { __raw?: D1PreparedStatement }).__raw ?? s,
+              );
+              return target.batch<T>(unwrapped);
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+    }
+
+    async function reqWithStats(
+      pathname: string,
+      token?: string,
+    ): Promise<{ res: Response; stats: CallStats }> {
+      const stats: CallStats = {
+        roundTrips: 0,
+        batchCalls: 0,
+        singleCalls: 0,
+        prepareCalls: 0,
+        preparedSql: [],
+      };
+      const headers: Record<string, string> = {};
+      if (token) {
+        headers.Cookie = `${USER_SESSION_COOKIE}=${token}`;
+      }
+      const res = await app.fetch(
+        new Request(`http://localhost${pathname}`, { headers }),
+        { DB: wrapDb(db, stats) },
+      );
+      return { res, stats };
+    }
+
+    // 1. Bare post (no quotedPost, no comments)
+    const bareRes = await req('/api/posts', {
+      method: 'POST',
+      token: authorToken,
+      body: { content: '无引用无评论测试动态', replyPolicy: 'everyone' },
+    });
+    assert.equal(bareRes.status, 201);
+    const barePostId = ((await bareRes.json()) as { post: { id: string } }).post
+      .id;
+    createdPostIds.push(barePostId);
+
+    // Anonymous viewer on bare post -> 1 D1 round-trip (<= 2), 1 batch call
+    const anonBare = await reqWithStats(`/api/posts/${barePostId}`);
+    assert.equal(anonBare.res.status, 200);
+    assert.ok(
+      anonBare.stats.roundTrips <= 2,
+      `Expected <= 2 round-trips for anon bare post, got ${anonBare.stats.roundTrips}`,
+    );
+    assert.equal(anonBare.stats.batchCalls, 1);
+
+    // Author on bare post -> 2 D1 round-trips (session + main batch, follow-up batch skipped)
+    const authorBare = await reqWithStats(
+      `/api/posts/${barePostId}`,
+      authorToken,
+    );
+    assert.equal(authorBare.res.status, 200);
+    assert.equal(authorBare.stats.roundTrips, 2);
+    assert.equal(authorBare.stats.batchCalls, 1);
+
+    // 2. Complex post with quotedPost + mentioned replyPolicy + comment + reply
+    const richRes = await req('/api/posts', {
+      method: 'POST',
+      token: authorToken,
+      body: {
+        content: `带引用与提及策略 @${mentionedNick} 请看`,
+        quotedPostId: barePostId,
+        replyPolicy: 'mentioned',
+      },
+    });
+    assert.equal(richRes.status, 201);
+    const richPostId = ((await richRes.json()) as { post: { id: string } }).post
+      .id;
+    createdPostIds.push(richPostId);
+
+    const cmRes = await req(`/api/posts/${richPostId}/comments`, {
+      method: 'POST',
+      token: mentionedToken,
+      body: { content: '被提及用户的评论' },
+    });
+    assert.equal(cmRes.status, 201);
+    const cmId = ((await cmRes.json()) as { comment: { id: string } }).comment
+      .id;
+
+    const repRes = await req(
+      `/api/posts/${richPostId}/comments/${cmId}/replies`,
+      {
+        method: 'POST',
+        token: authorToken,
+        body: { content: '作者的回复' },
+      },
+    );
+    assert.equal(repRes.status, 201);
+
+    // Logged-in non-author (mentioned user) on rich post -> <= 3 D1 round-trips
+    const mentionedRich = await reqWithStats(
+      `/api/posts/${richPostId}`,
+      mentionedToken,
+    );
+    assert.equal(mentionedRich.res.status, 200);
+    assert.ok(
+      mentionedRich.stats.roundTrips <= 3,
+      `Expected <= 3 round-trips for auth non-author rich post, got ${mentionedRich.stats.roundTrips}`,
+    );
+    assert.equal(mentionedRich.stats.batchCalls, 2);
+    // Should not issue a duplicate SELECT 1 AS ok FROM post_mentions query
+    assert.ok(
+      !mentionedRich.stats.preparedSql.some((sql) =>
+        sql.includes('SELECT 1 AS ok FROM post_mentions'),
+      ),
+      'Expected post_mentions lookup to be skipped when reusing mentionsMap',
+    );
+    const mentionedBody = (await mentionedRich.res.json()) as {
+      post: {
+        canReply: boolean;
+        replyDisabledReason: string | null;
+        quotedPost: { id: string } | null;
+      };
+      comments: Array<{ id: string; replies: Array<{ id: string }> }>;
+    };
+    assert.equal(mentionedBody.post.canReply, true);
+    assert.equal(mentionedBody.post.replyDisabledReason, null);
+    assert.equal(mentionedBody.post.quotedPost?.id, barePostId);
+    assert.equal(mentionedBody.comments.length, 1);
+    assert.equal(mentionedBody.comments[0].replies.length, 1);
+
+    // Logged-in non-author (unmentioned stranger) -> <= 3 round-trips and canReply=false
+    const strangerRich = await reqWithStats(
+      `/api/posts/${richPostId}`,
+      strangerToken,
+    );
+    assert.equal(strangerRich.res.status, 200);
+    assert.ok(strangerRich.stats.roundTrips <= 3);
+    const strangerBody = (await strangerRich.res.json()) as {
+      post: { canReply: boolean; replyDisabledReason: string | null };
+    };
+    assert.equal(strangerBody.post.canReply, false);
+    assert.equal(
+      strangerBody.post.replyDisabledReason,
+      REPLY_POLICY_MENTIONED_REASON,
+    );
+
+    // Blocked user on rich post -> <= 3 round-trips and blocked takes priority
+    const blockedRich = await reqWithStats(
+      `/api/posts/${richPostId}`,
+      blockedToken,
+    );
+    assert.equal(blockedRich.res.status, 200);
+    assert.ok(blockedRich.stats.roundTrips <= 3);
+    const blockedBody = (await blockedRich.res.json()) as {
+      post: { canReply: boolean; replyDisabledReason: string | null };
+    };
+    assert.equal(blockedBody.post.canReply, false);
+    assert.equal(blockedBody.post.replyDisabledReason, REPLY_BLOCKED_REASON);
   });
 });
