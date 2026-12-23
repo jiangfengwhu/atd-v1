@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type WebSocketRoute } from '@playwright/test';
 import type { PostMentionItem } from '../../client/src/lib/api';
 import {
   buildMentionLookup,
@@ -320,11 +320,11 @@ test.describe('Feed memoization & text parsing regression', () => {
     page,
   }) => {
     const mockPosts = buildMockPosts(36);
-    let activeWs: import('@playwright/test').WebSocketRoute | null = null;
+    const activeWsRef: { current: WebSocketRoute | null } = { current: null };
 
     await setupCommonMocks(page, mockPosts, {
       onWsConnect: (ws) => {
-        activeWs = ws;
+        activeWsRef.current = ws;
       },
     });
 
@@ -418,6 +418,7 @@ test.describe('Feed memoization & text parsing regression', () => {
 
     // 4. Updating notificationsUnread and messagesUnread via realtime push should cause 0 PostCard re-renders
     await page.evaluate(() => window.__ATD_RESET_METRICS__?.());
+    const activeWs = activeWsRef.current;
     if (!activeWs) {
       throw new Error('Expected active WebSocket connection');
     }
@@ -491,11 +492,11 @@ test.describe('Feed memoization & text parsing regression', () => {
     page,
   }) => {
     const mockPosts = buildMockPosts(12);
-    let activeWs: import('@playwright/test').WebSocketRoute | null = null;
+    const activeWsRef: { current: WebSocketRoute | null } = { current: null };
 
     await setupCommonMocks(page, mockPosts, {
       onWsConnect: (ws) => {
-        activeWs = ws;
+        activeWsRef.current = ws;
       },
     });
 
@@ -528,6 +529,7 @@ test.describe('Feed memoization & text parsing regression', () => {
     ).toBeVisible();
 
     // Push unread updates while PostDetailView is open
+    const activeWs = activeWsRef.current;
     if (!activeWs) {
       throw new Error('Expected active WebSocket connection');
     }
@@ -575,12 +577,12 @@ test.describe('Feed memoization & text parsing regression', () => {
       bookmarkedByMe: true,
       bookmarksCount: Math.max(1, p.bookmarksCount),
     }));
-    let activeWs: import('@playwright/test').WebSocketRoute | null = null;
+    const activeWsRef: { current: WebSocketRoute | null } = { current: null };
 
     await setupCommonMocks(page, mockPosts, {
       bookmarkedPosts,
       onWsConnect: (ws) => {
-        activeWs = ws;
+        activeWsRef.current = ws;
       },
     });
 
@@ -600,6 +602,7 @@ test.describe('Feed memoization & text parsing regression', () => {
     ).toBeVisible();
     await accountTrigger.click();
 
+    const activeWs = activeWsRef.current;
     if (!activeWs) {
       throw new Error('Expected active WebSocket connection');
     }
