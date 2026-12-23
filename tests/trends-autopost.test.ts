@@ -33,6 +33,7 @@ import {
   sanitizeHttpsUrl,
   sanitizePublicHttpsUrl,
   scoreAndFilterTrendItems,
+  TREND_COVER_CONCURRENCY,
   updateTrendConfig,
 } from '../src/lib/trends';
 import { adminRoutes } from '../src/routes/admin';
@@ -1346,5 +1347,559 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         return true;
       },
     );
+  });
+
+  it('15. resolveTrendCoverImage fetches up to 3 links concurrently, preserves news order priority, and aborts lower-priority slow requests', async () => {
+    const makeDelayedFetch = (
+      behaviors: Record<
+        string,
+        { delayMs: number; coverUrl?: string; status?: number }
+      >,
+    ) => {
+      let inflight = 0;
+      let peakConcurrency = 0;
+      const abortedUrls: string[] = [];
+
+      const fetchImpl: typeof fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const cfg = behaviors[url] ?? { delayMs: 10, status: 404 };
+        inflight += 1;
+        peakConcurrency = Math.max(peakConcurrency, inflight);
+
+        try {
+          await new Promise<void>((resolve, reject) => {
+            if (init?.signal?.aborted) {
+              abortedUrls.push(url);
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+              return;
+            }
+            const timer = setTimeout(resolve, cfg.delayMs);
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                abortedUrls.push(url);
+                const err = new Error('Aborted');
+                err.name = 'AbortError';
+                reject(err);
+              },
+              { once: true },
+            );
+          });
+
+          if (cfg.coverUrl) {
+            return new Response(
+              `<html><head><meta property="og:image" content="${cfg.coverUrl}"></head></html>`,
+              { status: 200, headers: { 'content-type': 'text/html' } },
+            );
+          }
+          return new Response('Not Found', { status: cfg.status ?? 404 });
+        } finally {
+          inflight -= 1;
+        }
+      };
+
+      return {
+        fetchImpl,
+        getPeakConcurrency: () => peakConcurrency,
+        abortedUrls,
+      };
+    };
+
+    const threeNewsItem = {
+      picture: 'https://encrypted-tbn0.gstatic.com/images?q=tbn:fallback',
+      newsItems: [
+        {
+          title: 'Primary',
+          url: 'https://news.example.com/p0',
+          source: 'A',
+          snippet: '',
+          picture: '',
+        },
+        {
+          title: 'Secondary',
+          url: 'https://news.example.com/p1',
+          source: 'B',
+          snippet: '',
+          picture: '',
+        },
+        {
+          title: 'Tertiary',
+          url: 'https://news.example.com/p2',
+          source: 'C',
+          snippet: '',
+          picture: '',
+        },
+      ],
+    };
+
+    // Case A: First link succeeds quickly -> aborts slow lower-priority links #1 and #2 immediately
+    const caseA = makeDelayedFetch({
+      'https://news.example.com/p0': {
+        delayMs: 30,
+        coverUrl: 'https://cdn.example.com/p0-hd.jpg',
+      },
+      'https://news.example.com/p1': {
+        delayMs: 1200,
+        coverUrl: 'https://cdn.example.com/p1-hd.jpg',
+      },
+      'https://news.example.com/p2': {
+        delayMs: 1200,
+        coverUrl: 'https://cdn.example.com/p2-hd.jpg',
+      },
+    });
+    const tA0 = performance.now();
+    const resA = await resolveTrendCoverImage(threeNewsItem, {
+      fetchImpl: caseA.fetchImpl,
+    });
+    const elapsedA = performance.now() - tA0;
+    assert.equal(resA.imageUrl, 'https://cdn.example.com/p0-hd.jpg');
+    assert.equal(resA.isHdCover, true);
+    assert.equal(
+      caseA.getPeakConcurrency(),
+      3,
+      'Must launch up to 3 news links concurrently',
+    );
+    assert.ok(
+      elapsedA < 400,
+      `Expected early return on first link hit, took ${Math.round(elapsedA)}ms`,
+    );
+    assert.ok(
+      caseA.abortedUrls.includes('https://news.example.com/p1'),
+      'Slow link #1 must be aborted once link #0 succeeds',
+    );
+    assert.ok(
+      caseA.abortedUrls.includes('https://news.example.com/p2'),
+      'Slow link #2 must be aborted once link #0 succeeds',
+    );
+
+    // Case B: Link #1 finishes faster (30ms) than link #0 (120ms), both return HD covers ->
+    // Link #0 must still win (strict priority order), while link #2 is aborted immediately at 30ms.
+    const caseB = makeDelayedFetch({
+      'https://news.example.com/p0': {
+        delayMs: 120,
+        coverUrl: 'https://cdn.example.com/p0-priority.jpg',
+      },
+      'https://news.example.com/p1': {
+        delayMs: 30,
+        coverUrl: 'https://cdn.example.com/p1-faster.jpg',
+      },
+      'https://news.example.com/p2': {
+        delayMs: 1200,
+        coverUrl: 'https://cdn.example.com/p2-slow.jpg',
+      },
+    });
+    const tB0 = performance.now();
+    const resB = await resolveTrendCoverImage(threeNewsItem, {
+      fetchImpl: caseB.fetchImpl,
+    });
+    const elapsedB = performance.now() - tB0;
+    assert.equal(
+      resB.imageUrl,
+      'https://cdn.example.com/p0-priority.jpg',
+      'Higher-priority news link #0 must win even if link #1 returns earlier',
+    );
+    assert.equal(resB.isHdCover, true);
+    assert.ok(
+      elapsedB < 500,
+      `Expected priority resolution without waiting for slow link #2, took ${Math.round(elapsedB)}ms`,
+    );
+    assert.ok(
+      caseB.abortedUrls.includes('https://news.example.com/p2'),
+      'Slow link #2 must be aborted once link #1 succeeds',
+    );
+
+    // Case C: Link #1 finishes fast (30ms), link #0 fails (404 at 90ms) -> link #1 wins and link #2 is aborted
+    const caseC = makeDelayedFetch({
+      'https://news.example.com/p0': { delayMs: 90, status: 404 },
+      'https://news.example.com/p1': {
+        delayMs: 30,
+        coverUrl: 'https://cdn.example.com/p1-winner.jpg',
+      },
+      'https://news.example.com/p2': {
+        delayMs: 1200,
+        coverUrl: 'https://cdn.example.com/p2-unused.jpg',
+      },
+    });
+    const resC = await resolveTrendCoverImage(threeNewsItem, {
+      fetchImpl: caseC.fetchImpl,
+    });
+    assert.equal(resC.imageUrl, 'https://cdn.example.com/p1-winner.jpg');
+    assert.equal(resC.isHdCover, true);
+    assert.ok(caseC.abortedUrls.includes('https://news.example.com/p2'));
+  });
+
+  it('16. runTrendsSync batches D1 reads/writes, skips cover fetches for observed/HD items, and accelerates 10-candidate slow sync', async () => {
+    await db.batch([
+      db.prepare('DELETE FROM trend_topics'),
+      db.prepare('DELETE FROM trend_runs'),
+    ]);
+
+    const keywords = [
+      'Cloudflare',
+      'OpenAI',
+      'TypeScript',
+      'Kubernetes',
+      'Rust',
+      'PostgreSQL',
+      'Docker',
+      'GitHub',
+      'Linux',
+      'Python',
+      'React',
+      'Redis',
+    ];
+    const itemsXml = keywords
+      .map(
+        (kw, i) => `
+      <item>
+        <title>${kw} Perf Batch Topic ${i + 1}</title>
+        <ht:approx_traffic>${(200 - i * 10) * 1000}+</ht:approx_traffic>
+        <pubDate>Tue, 22 Dec 2026 08:00:00 GMT</pubDate>
+        <ht:picture>https://encrypted-tbn0.gstatic.com/images?q=tbn:perf-${i}</ht:picture>
+        <ht:news_item>
+          <ht:news_item_title>${kw} news 1</ht:news_item_title>
+          <ht:news_item_url>https://news.example.com/perf-${i}/link-1</ht:news_item_url>
+          <ht:news_item_source>TechNews</ht:news_item_source>
+        </ht:news_item>
+        <ht:news_item>
+          <ht:news_item_title>${kw} news 2</ht:news_item_title>
+          <ht:news_item_url>https://news.example.com/perf-${i}/link-2</ht:news_item_url>
+          <ht:news_item_source>TechNews</ht:news_item_source>
+        </ht:news_item>
+        <ht:news_item>
+          <ht:news_item_title>${kw} news 3</ht:news_item_title>
+          <ht:news_item_url>https://news.example.com/perf-${i}/link-3</ht:news_item_url>
+          <ht:news_item_source>TechNews</ht:news_item_source>
+        </ht:news_item>
+      </item>`,
+      )
+      .join('\n');
+    const rssXml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss"><channel>${itemsXml}</channel></rss>`;
+
+    const createSpyDb = (targetDb: D1Database) => {
+      const selectSqls: string[] = [];
+      let prepareCount = 0;
+      let batchCount = 0;
+      const proxyDb = new Proxy(targetDb, {
+        get(target, prop) {
+          if (prop === 'prepare') {
+            return (sql: string) => {
+              prepareCount += 1;
+              if (/^\s*SELECT\b/i.test(sql)) {
+                selectSqls.push(sql);
+              }
+              return target.prepare(sql);
+            };
+          }
+          if (prop === 'batch') {
+            return (stmts: Parameters<D1Database['batch']>[0]) => {
+              batchCount += 1;
+              return target.batch(stmts);
+            };
+          }
+          const value = Reflect.get(target, prop);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      return {
+        proxyDb,
+        getStats: () => ({
+          selectCount: selectSqls.length,
+          candidateSelectCount: selectSqls.filter(
+            (sql) =>
+              /\bFROM\s+trend_topics\b/i.test(sql) ||
+              /\bFROM\s+posts\b/i.test(sql),
+          ).length,
+          prepareCount,
+          batchCount,
+        }),
+      };
+    };
+
+    const postsCountBefore =
+      (
+        await db
+          .prepare('SELECT posts_count FROM users WHERE id = ?')
+          .bind(OFFICIAL_TRENDS_USER_ID)
+          .first<{ posts_count: number }>()
+      )?.posts_count ?? 0;
+
+    let inflight = 0;
+    let peakConcurrency = 0;
+    const fetchedUrlsRun1: string[] = [];
+    const slowFetchRun1: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      fetchedUrlsRun1.push(url);
+      inflight += 1;
+      peakConcurrency = Math.max(peakConcurrency, inflight);
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, 200);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        });
+        if (url.endsWith('/link-3')) {
+          const slug = url.split('/').slice(-2).join('-');
+          return new Response(
+            `<html><head><meta property="og:image" content="https://cdn.example.com/${slug}.jpg"></head></html>`,
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      } finally {
+        inflight -= 1;
+      }
+    };
+
+    // Run 1: 12 candidates, maxPostsPerRun = 10 -> 10 published (all slow 3-link fetches), 2 observed (0 cover fetches)
+    const spy1 = createSpyDb(db);
+    const t0 = performance.now();
+    const run1 = await runTrendsSync(spy1.proxyDb, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 10,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T18:00:00.000Z'),
+      rssXmlOverride: rssXml,
+      fetchImpl: slowFetchRun1,
+    });
+    const elapsedRun1 = performance.now() - t0;
+    const stats1 = spy1.getStats();
+
+    assert.equal(run1.run.status, 'success');
+    assert.equal(run1.run.matchedCount, 12);
+    assert.equal(run1.run.publishedCount, 10);
+    assert.equal(run1.publishedPostIds.length, 10);
+    createdPostIds.push(...run1.publishedPostIds);
+
+    // D1 candidate pre-query must be constant (<= 2 SELECTs, NOT 20-30 O(N) SELECTs)
+    assert.ok(
+      stats1.candidateSelectCount <= 2,
+      `Expected <= 2 candidate D1 SELECT queries, got ${stats1.candidateSelectCount}`,
+    );
+    assert.ok(
+      stats1.batchCount <= 3,
+      `Expected chunked db.batch calls <= 3, got ${stats1.batchCount}`,
+    );
+
+    // Concurrency & latency: serial 10 * 3 * 200ms >= 6000ms; concurrent pool must finish well under 2500ms
+    assert.ok(
+      peakConcurrency >= 4 && peakConcurrency <= TREND_COVER_CONCURRENCY * 3,
+      `Expected bounded concurrent cover fetches in [4, ${TREND_COVER_CONCURRENCY * 3}], got ${peakConcurrency}`,
+    );
+    assert.ok(
+      elapsedRun1 < 2500,
+      `Expected concurrent 10-topic slow sync < 2500ms (serial baseline >= 6000ms), got ${Math.round(elapsedRun1)}ms`,
+    );
+
+    // Observed topics (beyond maxPostsPerRun) must NOT trigger any cover fetch
+    const observedRows = await db
+      .prepare(
+        `SELECT normalized_slug FROM trend_topics WHERE status = 'observed'`,
+      )
+      .all<{ normalized_slug: string }>();
+    assert.equal(observedRows.results?.length, 2);
+    assert.equal(
+      fetchedUrlsRun1.length,
+      30,
+      'Only the 10 published topics (3 links each) should trigger cover fetches, never observed topics',
+    );
+
+    // users.posts_count consistency
+    const postsCountAfter =
+      (
+        await db
+          .prepare('SELECT posts_count FROM users WHERE id = ?')
+          .bind(OFFICIAL_TRENDS_USER_ID)
+          .first<{ posts_count: number }>()
+      )?.posts_count ?? 0;
+    assert.equal(postsCountAfter, postsCountBefore + 10);
+
+    // Run 2: downgrade 2 posts to low-res encrypted-tbn and 1 post to empty image_url, keep 7 HD posts
+    const lowResPostId1 = run1.publishedPostIds[0];
+    const lowResPostId2 = run1.publishedPostIds[1];
+    const emptyPostId = run1.publishedPostIds[2];
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE posts SET image_url = 'https://encrypted-tbn0.gstatic.com/images?q=tbn:old-1' WHERE id = ?`,
+        )
+        .bind(lowResPostId1),
+      db
+        .prepare(
+          `UPDATE posts SET image_url = 'https://encrypted-tbn1.gstatic.com/images?q=tbn:old-2' WHERE id = ?`,
+        )
+        .bind(lowResPostId2),
+      db
+        .prepare(`UPDATE posts SET image_url = '' WHERE id = ?`)
+        .bind(emptyPostId),
+    ]);
+
+    const fetchedTopicsRun2 = new Set<string>();
+    const spy2 = createSpyDb(db);
+    const run2 = await runTrendsSync(spy2.proxyDb, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 10,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T19:00:00.000Z'),
+      rssXmlOverride: rssXml,
+      fetchImpl: async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const topicMatch = url.match(/\/(perf-\d+)\//);
+        if (topicMatch) fetchedTopicsRun2.add(topicMatch[1]);
+        if (url.endsWith('/link-1')) {
+          const slug = url.split('/').slice(-2).join('-');
+          return new Response(
+            `<html><head><meta property="og:image" content="https://cdn.example.com/upgraded-${slug}.jpg"></head></html>`,
+            { status: 200, headers: { 'content-type': 'text/html' } },
+          );
+        }
+        return new Response('Not Found', { status: 404 });
+      },
+    });
+    const stats2 = spy2.getStats();
+
+    assert.equal(run2.run.status, 'success');
+    assert.equal(run2.run.publishedCount, 0);
+    assert.equal(run2.run.updatedCount, 12);
+    assert.ok(
+      stats2.candidateSelectCount <= 2,
+      `Expected <= 2 candidate D1 SELECT queries (1 trend_topics + 1 posts) on update run, got ${stats2.candidateSelectCount}`,
+    );
+    assert.equal(
+      stats2.batchCount,
+      1,
+      `Expected single db.batch for 12 topic updates + 3 image backfills, got ${stats2.batchCount}`,
+    );
+    assert.equal(
+      fetchedTopicsRun2.size,
+      3,
+      `Only the 3 topics with empty/low-res images should fetch covers, got ${fetchedTopicsRun2.size}`,
+    );
+
+    const upgradedPosts = await db
+      .prepare(`SELECT id, image_url FROM posts WHERE id IN (?, ?, ?)`)
+      .bind(lowResPostId1, lowResPostId2, emptyPostId)
+      .all<{ id: string; image_url: string }>();
+    assert.equal(upgradedPosts.results?.length, 3);
+    for (const row of upgradedPosts.results ?? []) {
+      assert.ok(
+        row.image_url.startsWith('https://cdn.example.com/upgraded-'),
+        `Expected ${row.id} to be upgraded/backfilled to HD cover, got ${row.image_url}`,
+      );
+    }
+  });
+
+  it('17. runTrendsSync enforces coverSyncBudgetMs and falls back cleanly when external sources hang', async () => {
+    await db.batch([
+      db.prepare('DELETE FROM trend_topics'),
+      db.prepare('DELETE FROM trend_runs'),
+    ]);
+
+    const keywords = [
+      'Cloudflare',
+      'OpenAI',
+      'TypeScript',
+      'Kubernetes',
+      'Rust',
+      'PostgreSQL',
+    ];
+    const itemsXml = keywords
+      .map(
+        (kw, i) => `
+      <item>
+        <title>${kw} Budget Hanging Topic ${i + 1}</title>
+        <ht:approx_traffic>${(100 - i * 5) * 1000}+</ht:approx_traffic>
+        <pubDate>Tue, 22 Dec 2026 08:00:00 GMT</pubDate>
+        <ht:picture>https://encrypted-tbn0.gstatic.com/images?q=tbn:budget-${i}</ht:picture>
+        <ht:news_item>
+          <ht:news_item_title>${kw} hanging article</ht:news_item_title>
+          <ht:news_item_url>https://news.example.com/hang-${i}</ht:news_item_url>
+          <ht:news_item_source>SlowNews</ht:news_item_source>
+        </ht:news_item>
+      </item>`,
+      )
+      .join('\n');
+    const rssXml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss"><channel>${itemsXml}</channel></rss>`;
+
+    let abortCount = 0;
+    const hangingFetch: typeof fetch = async (_input, init) =>
+      new Promise((_resolve, reject) => {
+        if (init?.signal?.aborted) {
+          abortCount += 1;
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          reject(err);
+          return;
+        }
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            abortCount += 1;
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          },
+          { once: true },
+        );
+      });
+
+    const t0 = performance.now();
+    const res = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
+      geo: 'US',
+      maxPostsPerRun: 6,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T20:00:00.000Z'),
+      rssXmlOverride: rssXml,
+      fetchImpl: hangingFetch,
+      coverConcurrency: 4,
+      coverFetchTimeoutMs: 4_000,
+      coverSyncBudgetMs: 250,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.equal(res.run.status, 'success');
+    assert.equal(res.run.publishedCount, 6);
+    createdPostIds.push(...res.publishedPostIds);
+    assert.ok(
+      elapsedMs < 1500,
+      `Expected sync budget (250ms) to cap hanging fetches well under 1500ms, got ${Math.round(elapsedMs)}ms`,
+    );
+    assert.ok(
+      abortCount >= 4,
+      `Expected hanging fetches to be aborted by sync budget, got ${abortCount}`,
+    );
+
+    const posts = await db
+      .prepare(
+        `SELECT image_url FROM posts WHERE id IN (${res.publishedPostIds.map(() => '?').join(', ')})`,
+      )
+      .bind(...res.publishedPostIds)
+      .all<{ image_url: string }>();
+    assert.equal(posts.results?.length, 6);
+    for (const row of posts.results ?? []) {
+      assert.ok(
+        row.image_url.startsWith(
+          'https://encrypted-tbn0.gstatic.com/images?q=tbn:budget-',
+        ),
+        `Expected RSS thumbnail fallback after budget abort, got ${row.image_url}`,
+      );
+    }
   });
 });
