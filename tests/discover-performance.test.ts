@@ -302,7 +302,7 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
       `Expected covering index idx_post_tags_tag_created in auth topic plan:\n${topicAuthText}`,
     );
     const topicBlockSearches = topicAuthPlan.filter((line) =>
-      /SEARCH ub USING COVERING INDEX/.test(line),
+      /SEARCH ub(?:_out|_in)? USING COVERING INDEX/.test(line),
     );
     assert.equal(
       topicBlockSearches.length,
@@ -311,7 +311,7 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     );
     assert.doesNotMatch(
       topicAuthText,
-      /SCAN ub\b/i,
+      /SCAN ub(?:_out|_in)?\b/i,
       `Unexpected table scan on user_blocks:\n${topicAuthText}`,
     );
 
@@ -328,7 +328,7 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
       `Expected idx_users_discover_rank in fallbackUsersAuth:\n${fallbackAuthText}`,
     );
     const fallbackBlockSearches = fallbackAuthPlan.filter((line) =>
-      /SEARCH ub USING COVERING INDEX/.test(line),
+      /SEARCH ub(?:_out|_in)? USING COVERING INDEX/.test(line),
     );
     assert.equal(
       fallbackBlockSearches.length,
@@ -337,7 +337,7 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     );
     assert.doesNotMatch(
       fallbackAuthText,
-      /SCAN ub\b/i,
+      /SCAN ub(?:_out|_in)?\b/i,
       `Unexpected table scan on user_blocks:\n${fallbackAuthText}`,
     );
   });

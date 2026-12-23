@@ -400,7 +400,7 @@ describe('Onboarding isNewUser, batch follow & starter packs API', () => {
       packs: Array<{
         id: string;
         tag: string;
-        users: Array<{ id: string; nickname: string }>;
+        users: Array<{ id: string; nickname: string; topicPostsCount: number }>;
       }>;
     };
 
@@ -411,6 +411,19 @@ describe('Onboarding isNewUser, batch follow & starter packs API', () => {
       idsInPack.includes(author2.id),
       'Should include unfollowed topic author2',
     );
+    const author2Entry = targetPack.users.find((u) => u.id === author2.id);
+    assert.equal(
+      author2Entry?.topicPostsCount,
+      1,
+      'Starter pack topic user should retain topicPostsCount',
+    );
+    for (const u of targetPack.users) {
+      assert.equal(
+        typeof u.topicPostsCount,
+        'number',
+        'Every starter pack user should include numeric topicPostsCount',
+      );
+    }
     assert.ok(
       !idsInPack.includes(author1.id),
       'Should exclude already-followed author1',
