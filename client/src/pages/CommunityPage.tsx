@@ -9,7 +9,6 @@ import {
   Compass,
   Edit3,
   Flame,
-  Hash,
   Image as ImageIcon,
   List,
   Lock,
@@ -18,7 +17,6 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  Rss,
   Search,
   Settings,
   Shield,
@@ -48,6 +46,7 @@ import {
   ViewFallback,
 } from '@/components/ResilienceFallbacks';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { TopicContextBanner } from '@/components/TopicContextBanner';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -908,7 +907,6 @@ export function CommunityPage() {
 
   const postsRef = React.useRef<PostItem[]>(posts);
   postsRef.current = posts;
-  const hasTopicPosts = total > 0;
 
   React.useEffect(() => {
     let nextTitle: string | null = null;
@@ -1012,11 +1010,7 @@ export function CommunityPage() {
 
     const trimmedTag = activeTag.trim();
     const shouldShowTopicRss =
-      activeNav === 'feed' &&
-      !detailPostId &&
-      Boolean(trimmedTag) &&
-      !loading &&
-      hasTopicPosts;
+      activeNav === 'feed' && !detailPostId && Boolean(trimmedTag);
 
     if (shouldShowTopicRss) {
       const topicRssHref = `${window.location.origin}${buildTopicRssHref(trimmedTag)}`;
@@ -1043,8 +1037,6 @@ export function CommunityPage() {
     siteName,
     activeNav,
     activeTag,
-    loading,
-    hasTopicPosts,
     sort,
     page,
     detailPostId,
@@ -1531,9 +1523,10 @@ export function CommunityPage() {
     });
   };
 
-  const hasActiveFilters = Boolean(
-    activeTag || activeQuery || authorFilter || sinceFilter || untilFilter,
+  const hasNonTagFilters = Boolean(
+    activeQuery || authorFilter || sinceFilter || untilFilter,
   );
+  const hasActiveFilters = Boolean(activeTag || hasNonTagFilters);
   const activeStructuredFilterCount = [
     authorFilter,
     sinceFilter,
@@ -2821,6 +2814,22 @@ export function CommunityPage() {
                       </div>
                     )}
 
+                    {/* Active Topic Context Banner */}
+                    {activeTag && (
+                      <TopicContextBanner
+                        tag={activeTag}
+                        total={total}
+                        loading={loading}
+                        error={error}
+                        isAuthenticated={Boolean(user)}
+                        onComposeInTopic={() => {
+                          setQuotingPost(null);
+                          handleOpenCompose();
+                        }}
+                        onClearTopic={() => selectTopicTag('')}
+                      />
+                    )}
+
                     {/* Mobile / Tablet Search & Collapsible Structured Filter */}
                     <div className="mb-3 space-y-2.5 lg:hidden">
                       <div className="flex items-center gap-2">
@@ -2872,6 +2881,8 @@ export function CommunityPage() {
                     <MobileTopicsBar
                       topics={discoverTopics}
                       loading={discoverTopicsLoading}
+                      error={discoverTopicsError}
+                      onReload={loadDiscoverTopics}
                       activeTag={activeTag}
                       sort={sort}
                       onSelectTag={selectTopicTag}
@@ -2893,24 +2904,13 @@ export function CommunityPage() {
                     )}
 
                     {/* Active Filter Indicator */}
-                    {hasActiveFilters && (
+                    {hasNonTagFilters && (
                       <div
                         data-testid="active-filter-bar"
                         className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs"
                       >
                         <div className="flex flex-wrap items-center gap-2 text-ink-primary">
                           <span className="font-semibold">当前筛选：</span>
-                          {activeTag && (
-                            <button
-                              type="button"
-                              onClick={() => selectTopicTag('')}
-                              className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 font-semibold text-accent-foreground"
-                            >
-                              <Hash className="h-3 w-3" />
-                              {activeTag}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
                           {activeQuery && (
                             <button
                               type="button"
@@ -2965,19 +2965,6 @@ export function CommunityPage() {
                           )}
                         </div>
                         <div className="flex items-center gap-3">
-                          {activeTag && !loading && total > 0 && (
-                            <a
-                              href={buildTopicRssHref(activeTag)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid="topic-rss-link"
-                              title={`订阅 #${activeTag} 话题 RSS`}
-                              className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/80 px-2.5 py-0.5 font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-accent-text"
-                            >
-                              <Rss className="h-3 w-3" />
-                              <span>订阅 RSS</span>
-                            </a>
-                          )}
                           <button
                             type="button"
                             onClick={resetAllFilters}

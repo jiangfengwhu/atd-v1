@@ -27,6 +27,7 @@ export const RSS_FEED_LIMIT = 50;
 export const RSS_CONTENT_TYPE = 'application/rss+xml; charset=utf-8';
 export const RSS_CACHE_CONTROL =
   'public, max-age=300, s-maxage=900, stale-while-revalidate=600';
+export const RSS_EMPTY_TOPIC_CACHE_CONTROL = 'no-cache';
 const DEFAULT_RSS_SITE_NAME = 'dev社区';
 const RSS_DESCRIPTION_MAX_LENGTH = 600;
 const RSS_DESCRIPTION_EXCERPT_LENGTH = 320;
@@ -853,7 +854,7 @@ interface RssFeedOptions {
   ) => ReturnType<AppEnv['Bindings']['DB']['prepare']>;
   buildChannelMeta: (siteName: string) => Omit<RssChannelInput, 'items'>;
   errorMessage: string;
-  notFoundOnEmpty?: boolean;
+  emptyCacheControl?: string;
 }
 
 async function handleRssFeed(
@@ -869,9 +870,6 @@ async function handleRssFeed(
     ]);
 
     const rows = (postsResult?.results ?? []) as RssPostRow[];
-    if (options.notFoundOnEmpty && rows.length === 0) {
-      return sitemapNotFoundResponse(c);
-    }
 
     const siteName =
       (
@@ -884,7 +882,11 @@ async function handleRssFeed(
       items,
     });
 
-    return rssXmlResponse(c, xml, 200, RSS_CACHE_CONTROL);
+    const cacheControl =
+      rows.length === 0 && options.emptyCacheControl
+        ? options.emptyCacheControl
+        : RSS_CACHE_CONTROL;
+    return rssXmlResponse(c, xml, 200, cacheControl);
   } catch (err) {
     console.error(options.errorMessage, err);
     const fallbackXml = buildRssFeedXml({
@@ -1133,7 +1135,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
 
   return await handleRssFeed(c, {
     origin,
-    notFoundOnEmpty: true,
+    emptyCacheControl: RSS_EMPTY_TOPIC_CACHE_CONTROL,
     buildPostsStatement: (db) =>
       db
         .prepare(
