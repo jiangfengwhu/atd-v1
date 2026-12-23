@@ -1,0 +1,681 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type { D1Database } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
+import { USER_SESSION_COOKIE } from '../src/lib/cookies';
+import { sha256Hex } from '../src/lib/crypto';
+import { MAX_MUTED_WORDS_PER_USER } from '../src/lib/safety';
+import { authRoutes } from '../src/routes/auth';
+import { notificationRoutes } from '../src/routes/notifications';
+import { postRoutes } from '../src/routes/posts';
+import { userRoutes } from '../src/routes/users';
+import type { AppEnv } from '../src/types';
+
+const app = new Hono<AppEnv>();
+app.route('/api/auth', authRoutes);
+app.route('/api/users', userRoutes);
+app.route('/api/posts', postRoutes);
+app.route('/api/notifications', notificationRoutes);
+
+describe('Muted words & topics CRUD, feed/search/notification filtering, and limits', () => {
+  let disposeProxy: () => Promise<void>;
+  let db: D1Database;
+
+  const prefix = `mw_${Date.now()}`;
+  const viewerId = `${prefix}_viewer`;
+  const followedId = `${prefix}_followed`;
+  const strangerId = `${prefix}_stranger`;
+  const limitUserId = `${prefix}_limit`;
+
+  const viewerToken = `${prefix}_viewer_tok`;
+  const limitToken = `${prefix}_limit_tok`;
+
+  const now = '2026-06-01T12:00:00.000Z';
+  const futureExp = '2099-01-01T00:00:00.000Z';
+
+  // Unique token so search/tag assertions are isolated from seeded posts
+  const scopeMarker = `mwmark${Date.now().toString(36)}`;
+  const spoilerWord = `spoil${Date.now().toString(36)}`;
+  const topicTag = `tpc${Date.now().toString(36)}`;
+
+  const postIds: string[] = [];
+  const notifIds: string[] = [];
+
+  async function req(
+    pathname: string,
+    options: { method?: string; token?: string; body?: unknown } = {},
+  ): Promise<Response> {
+    const headers: Record<string, string> = {};
+    if (options.token) {
+      headers.Cookie = `${USER_SESSION_COOKIE}=${options.token}`;
+    }
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return app.fetch(
+      new Request(`http://localhost${pathname}`, {
+        method: options.method ?? 'GET',
+        headers,
+        body:
+          options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      }),
+      { DB: db },
+    );
+  }
+
+  async function seedPost(params: {
+    id: string;
+    authorId: string;
+    content: string;
+    tags?: string[];
+    likesCount?: number;
+    createdAt?: string;
+  }) {
+    const createdAt = params.createdAt ?? now;
+    const tags = params.tags ?? [];
+    postIds.push(params.id);
+    await db
+      .prepare(
+        `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, '', ?, ?, 0, ?, ?)`,
+      )
+      .bind(
+        params.id,
+        params.authorId,
+        params.content,
+        JSON.stringify(tags),
+        params.likesCount ?? 0,
+        createdAt,
+        createdAt,
+      )
+      .run();
+    for (const tag of tags) {
+      await db
+        .prepare(
+          'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+        )
+        .bind(params.id, tag, createdAt)
+        .run();
+    }
+  }
+
+  async function seedNotification(params: {
+    id: string;
+    recipientId: string;
+    actorId: string;
+    type: 'comment' | 'like' | 'mention';
+    postId: string | null;
+    contentPreview: string;
+  }) {
+    notifIds.push(params.id);
+    await db
+      .prepare(
+        `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, 0, ?)`,
+      )
+      .bind(
+        params.id,
+        params.recipientId,
+        params.actorId,
+        params.type,
+        params.postId,
+        params.contentPreview,
+        now,
+      )
+      .run();
+  }
+
+  before(async () => {
+    const proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+    });
+    db = proxy.env.DB;
+    disposeProxy = proxy.dispose;
+
+    const users = [
+      { id: viewerId, nick: `Viewer_${prefix.slice(-5)}`, token: viewerToken },
+      { id: followedId, nick: `Followed_${prefix.slice(-5)}`, token: null },
+      { id: strangerId, nick: `Stranger_${prefix.slice(-5)}`, token: null },
+      { id: limitUserId, nick: `Limit_${prefix.slice(-5)}`, token: limitToken },
+    ];
+
+    for (const u of users) {
+      await db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          u.id,
+          `${u.id}@example.com`,
+          u.nick,
+          u.nick.toLowerCase(),
+          `seed_${u.id}`,
+          now,
+          now,
+        )
+        .run();
+
+      if (u.token) {
+        const tokenHash = await sha256Hex(u.token);
+        await db
+          .prepare(
+            `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .bind(crypto.randomUUID(), u.id, tokenHash, futureExp, now)
+          .run();
+      }
+    }
+
+    // Viewer follows followedId (NOT strangerId)
+    await db
+      .prepare(
+        'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+      )
+      .bind(viewerId, followedId, now)
+      .run();
+
+    // Seed posts covering content, tags, followed vs stranger, self-authored, and SQL wildcards
+    await seedPost({
+      id: `${prefix}_p_stranger_content`,
+      authorId: strangerId,
+      content: `${scopeMarker} 大结局 ${spoilerWord.toUpperCase()} 正文讨论`,
+      tags: ['normal'],
+      likesCount: 20,
+      createdAt: '2026-06-01T12:05:00.000Z',
+    });
+    await seedPost({
+      id: `${prefix}_p_stranger_tag_only`,
+      authorId: strangerId,
+      content: `${scopeMarker} 只带话题标签的动态`,
+      tags: [topicTag.toUpperCase()],
+      likesCount: 15,
+      createdAt: '2026-06-01T12:04:00.000Z',
+    });
+    await seedPost({
+      id: `${prefix}_p_followed_spoiler`,
+      authorId: followedId,
+      content: `${scopeMarker} 已关注博主发的 ${spoilerWord} 讨论`,
+      tags: [topicTag],
+      likesCount: 10,
+      createdAt: '2026-06-01T12:03:00.000Z',
+    });
+    await seedPost({
+      id: `${prefix}_p_self_spoiler`,
+      authorId: viewerId,
+      content: `${scopeMarker} 我自己发的 ${spoilerWord} 动态`,
+      tags: [topicTag],
+      likesCount: 5,
+      createdAt: '2026-06-01T12:02:00.000Z',
+    });
+    await seedPost({
+      id: `${prefix}_p_wildcard_literal`,
+      authorId: strangerId,
+      content: `${scopeMarker} 限时 100%_优惠 活动`,
+      tags: [],
+      likesCount: 2,
+      createdAt: '2026-06-01T12:01:00.000Z',
+    });
+    await seedPost({
+      id: `${prefix}_p_wildcard_nonmatch`,
+      authorId: strangerId,
+      content: `${scopeMarker} 限时 10099优惠 活动`,
+      tags: [],
+      likesCount: 1,
+      createdAt: '2026-06-01T12:00:00.000Z',
+    });
+
+    // Seed notifications for viewer
+    await seedNotification({
+      id: `${prefix}_n_stranger_spoiler`,
+      recipientId: viewerId,
+      actorId: strangerId,
+      type: 'comment',
+      postId: `${prefix}_p_self_spoiler`,
+      contentPreview: `陌生人评论了 ${spoilerWord} 内容`,
+    });
+    await seedNotification({
+      id: `${prefix}_n_stranger_tag_post`,
+      recipientId: viewerId,
+      actorId: strangerId,
+      type: 'like',
+      postId: `${prefix}_p_stranger_tag_only`,
+      contentPreview: '赞了你的动态',
+    });
+    await seedNotification({
+      id: `${prefix}_n_followed_spoiler`,
+      recipientId: viewerId,
+      actorId: followedId,
+      type: 'mention',
+      postId: `${prefix}_p_followed_spoiler`,
+      contentPreview: `关注对象提到了 ${spoilerWord}`,
+    });
+    await seedNotification({
+      id: `${prefix}_n_clean`,
+      recipientId: viewerId,
+      actorId: strangerId,
+      type: 'comment',
+      postId: `${prefix}_p_wildcard_nonmatch`,
+      contentPreview: '一条普通友好评论',
+    });
+  });
+
+  after(async () => {
+    await db
+      .prepare('DELETE FROM user_muted_words WHERE user_id IN (?, ?, ?, ?)')
+      .bind(viewerId, followedId, strangerId, limitUserId)
+      .run();
+    for (const nid of notifIds) {
+      await db
+        .prepare('DELETE FROM notifications WHERE id = ?')
+        .bind(nid)
+        .run();
+    }
+    for (const pid of postIds) {
+      await db
+        .prepare('DELETE FROM post_tags WHERE post_id = ?')
+        .bind(pid)
+        .run();
+      await db.prepare('DELETE FROM posts WHERE id = ?').bind(pid).run();
+    }
+    await db
+      .prepare('DELETE FROM user_follows WHERE follower_id = ?')
+      .bind(viewerId)
+      .run();
+    await db
+      .prepare('DELETE FROM sessions WHERE user_id IN (?, ?)')
+      .bind(viewerId, limitUserId)
+      .run();
+    await db
+      .prepare('DELETE FROM users WHERE id IN (?, ?, ?, ?)')
+      .bind(viewerId, followedId, strangerId, limitUserId)
+      .run();
+    await disposeProxy();
+  });
+
+  it('rejects unauthenticated requests to muted-words endpoints with 401', async () => {
+    assert.equal((await req('/api/users/me/muted-words')).status, 401);
+    assert.equal(
+      (
+        await req('/api/users/me/muted-words', {
+          method: 'POST',
+          body: { keyword: 'test' },
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await req('/api/users/me/muted-words/nonexistent', { method: 'DELETE' }))
+        .status,
+      401,
+    );
+  });
+
+  it('validates input fields and returns clear Chinese errors', async () => {
+    const emptyRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: '   ###  ' },
+    });
+    assert.equal(emptyRes.status, 400);
+
+    const tooLongRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: 'a'.repeat(65) },
+    });
+    assert.equal(tooLongRes.status, 400);
+
+    const badTargetRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: 'ok', target: 'invalid' },
+    });
+    assert.equal(badTargetRes.status, 400);
+
+    const badScopeRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: 'ok', actorScope: 'invalid' },
+    });
+    assert.equal(badScopeRes.status, 400);
+
+    const badDurationRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: 'ok', durationHours: 9999 },
+    });
+    assert.equal(badDurationRes.status, 400);
+  });
+
+  it('normalizes #prefix and case, supports idempotent upsert, and filters feeds & search consistently', async () => {
+    // 1. Add content-only rule with actorScope = 'exclude_following'
+    const createRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `  #${spoilerWord.toUpperCase()}  `,
+        target: 'content',
+        actorScope: 'exclude_following',
+        muteNotifications: false,
+        durationHours: 24 * 7,
+      },
+    });
+    assert.equal(createRes.status, 200);
+    const createJson = (await createRes.json()) as {
+      ok: boolean;
+      updated: boolean;
+      rule: {
+        id: string;
+        keyword: string;
+        target: string;
+        actorScope: string;
+        muteNotifications: boolean;
+        expiresAt: string | null;
+      };
+    };
+    assert.equal(createJson.ok, true);
+    assert.equal(createJson.updated, false);
+    assert.equal(createJson.rule.keyword, spoilerWord);
+    assert.equal(createJson.rule.target, 'content');
+    assert.equal(createJson.rule.actorScope, 'exclude_following');
+    assert.ok(createJson.rule.expiresAt);
+
+    // Search with scopeMarker across latest & hot
+    for (const sort of ['latest', 'hot'] as const) {
+      const res = await req(
+        `/api/posts?q=${encodeURIComponent(scopeMarker)}&sort=${sort}`,
+        { token: viewerToken },
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      const ids = data.posts.map((p) => p.id);
+      assert.equal(data.total, ids.length);
+      // Stranger's content-matching post is hidden
+      assert.ok(!ids.includes(`${prefix}_p_stranger_content`));
+      // Followed author's post is kept because actorScope = exclude_following
+      assert.ok(ids.includes(`${prefix}_p_followed_spoiler`));
+      // Self-authored post is always kept
+      assert.ok(ids.includes(`${prefix}_p_self_spoiler`));
+      // Tag-only post (without spoilerWord in content) is kept
+      assert.ok(ids.includes(`${prefix}_p_stranger_tag_only`));
+    }
+
+    // Guest sees all 6 posts (progressive compatibility)
+    const guestRes = await req(
+      `/api/posts?q=${encodeURIComponent(scopeMarker)}&sort=latest`,
+    );
+    const guestData = (await guestRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(guestData.total, 6);
+
+    // 2. Idempotent upsert same keyword to actorScope = 'all' -> hides followed author's post in following feed too
+    const upsertRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: spoilerWord,
+        target: 'both',
+        actorScope: 'all',
+        muteNotifications: false,
+      },
+    });
+    assert.equal(upsertRes.status, 200);
+    const upsertJson = (await upsertRes.json()) as {
+      updated: boolean;
+      rule: { id: string; actorScope: string; expiresAt: string | null };
+    };
+    assert.equal(upsertJson.updated, true);
+    assert.equal(upsertJson.rule.id, createJson.rule.id);
+    assert.equal(upsertJson.rule.actorScope, 'all');
+    assert.equal(upsertJson.rule.expiresAt, null);
+
+    // Following feed now hides followed author's spoiler post
+    const followingRes = await req(
+      `/api/posts?q=${encodeURIComponent(scopeMarker)}&sort=following`,
+      { token: viewerToken },
+    );
+    const followingData = (await followingRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(followingData.total, 0);
+    assert.equal(followingData.posts.length, 0);
+
+    // 3. Add tag-only rule for #topicTag
+    const tagRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `#${topicTag}`,
+        target: 'tag',
+        actorScope: 'all',
+        muteNotifications: true,
+      },
+    });
+    assert.equal(tagRuleRes.status, 200);
+    const tagRuleJson = (await tagRuleRes.json()) as { rule: { id: string } };
+
+    // Tag search returns ONLY self-authored post (stranger & followed posts with topicTag are hidden)
+    const tagSearchRes = await req(
+      `/api/posts?tag=${encodeURIComponent(topicTag)}`,
+      { token: viewerToken },
+    );
+    const tagSearchData = (await tagSearchRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(tagSearchData.total, 1);
+    assert.deepEqual(
+      tagSearchData.posts.map((p) => p.id),
+      [`${prefix}_p_self_spoiler`],
+    );
+
+    // 4. SQL wildcard characters (% and _) match literally, not as wildcards
+    const wildcardRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: { keyword: '100%_', target: 'content' },
+    });
+    const wildcardRuleJson = (await wildcardRuleRes.json()) as {
+      rule: { id: string };
+    };
+
+    const wildcardPostsRes = await req(
+      `/api/posts?q=${encodeURIComponent(scopeMarker)}`,
+      { token: viewerToken },
+    );
+    const wildcardPostsData = (await wildcardPostsRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    const wIds = wildcardPostsData.posts.map((p) => p.id);
+    assert.ok(!wIds.includes(`${prefix}_p_wildcard_literal`));
+    assert.ok(wIds.includes(`${prefix}_p_wildcard_nonmatch`));
+    assert.equal(wildcardPostsData.total, wIds.length);
+
+    // Cleanup wildcard rule
+    await req(`/api/users/me/muted-words/${wildcardRuleJson.rule.id}`, {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+    // Keep spoilerWord and topicTag rules for notification & expiry tests
+    await req(`/api/users/me/muted-words/${tagRuleJson.rule.id}`, {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+    await req(`/api/users/me/muted-words/${createJson.rule.id}`, {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+  });
+
+  it('filters notifications and unread counts only when muteNotifications is enabled, and respects expiry', async () => {
+    // Baseline: all 4 notifications visible
+    const baseNotifRes = await req('/api/notifications', {
+      token: viewerToken,
+    });
+    const baseNotif = (await baseNotifRes.json()) as {
+      notifications: Array<{ id: string }>;
+      total: number;
+      unreadCount: number;
+    };
+    assert.equal(baseNotif.total, 4);
+    assert.equal(baseNotif.unreadCount, 4);
+
+    // Rule with muteNotifications = false should NOT filter notifications
+    const noNotifRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: spoilerWord,
+        target: 'both',
+        actorScope: 'all',
+        muteNotifications: false,
+      },
+    });
+    const noNotifRule = (await noNotifRuleRes.json()) as {
+      rule: { id: string };
+    };
+
+    const afterFalseRes = await req('/api/notifications/unread-count', {
+      token: viewerToken,
+    });
+    const afterFalse = (await afterFalseRes.json()) as {
+      notificationsUnread: number;
+    };
+    assert.equal(afterFalse.notificationsUnread, 4);
+
+    // Update rule to muteNotifications = true and actorScope = 'exclude_following'
+    await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: spoilerWord,
+        target: 'both',
+        actorScope: 'exclude_following',
+        muteNotifications: true,
+      },
+    });
+
+    // Also add tag rule with muteNotifications = true
+    const tagNotifRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: topicTag,
+        target: 'tag',
+        actorScope: 'all',
+        muteNotifications: true,
+      },
+    });
+    const tagNotifRule = (await tagNotifRuleRes.json()) as {
+      rule: { id: string };
+    };
+
+    // Now:
+    // - n_stranger_spoiler hidden (spoilerWord, stranger)
+    // - n_stranger_tag_post hidden (topicTag on associated post)
+    // - n_followed_spoiler hidden by topicTag (since followed post has topicTag and tag rule has actorScope='all')
+    // - n_clean visible
+    const filteredNotifRes = await req('/api/notifications', {
+      token: viewerToken,
+    });
+    const filteredNotif = (await filteredNotifRes.json()) as {
+      notifications: Array<{ id: string }>;
+      total: number;
+      unreadCount: number;
+    };
+    assert.equal(filteredNotif.total, 1);
+    assert.equal(filteredNotif.unreadCount, 1);
+    assert.deepEqual(
+      filteredNotif.notifications.map((n) => n.id),
+      [`${prefix}_n_clean`],
+    );
+
+    const unreadCountRes = await req('/api/notifications/unread-count', {
+      token: viewerToken,
+    });
+    const unreadCountData = (await unreadCountRes.json()) as {
+      notificationsUnread: number;
+    };
+    assert.equal(unreadCountData.notificationsUnread, 1);
+
+    // Expire both rules in DB -> rules vanish from GET /me/muted-words and notifications/posts recover
+    const pastIso = '2020-01-01T00:00:00.000Z';
+    await db
+      .prepare('UPDATE user_muted_words SET expires_at = ? WHERE user_id = ?')
+      .bind(pastIso, viewerId)
+      .run();
+
+    const listAfterExpiryRes = await req('/api/users/me/muted-words', {
+      token: viewerToken,
+    });
+    const listAfterExpiry = (await listAfterExpiryRes.json()) as {
+      rules: Array<{ id: string }>;
+    };
+    assert.equal(listAfterExpiry.rules.length, 0);
+
+    const notifAfterExpiryRes = await req('/api/notifications/unread-count', {
+      token: viewerToken,
+    });
+    const notifAfterExpiry = (await notifAfterExpiryRes.json()) as {
+      notificationsUnread: number;
+    };
+    assert.equal(notifAfterExpiry.notificationsUnread, 4);
+
+    // Cleanup
+    await req(`/api/users/me/muted-words/${noNotifRule.rule.id}`, {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+    await req(`/api/users/me/muted-words/${tagNotifRule.rule.id}`, {
+      method: 'DELETE',
+      token: viewerToken,
+    });
+  });
+
+  it('enforces the 50 active rules limit while still allowing feed queries without hitting SQL parameter limits', async () => {
+    for (let i = 0; i < MAX_MUTED_WORDS_PER_USER; i++) {
+      const res = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: limitToken,
+        body: { keyword: `limitword_${i}` },
+      });
+      assert.equal(res.status, 200);
+    }
+
+    // 51st distinct keyword rejected
+    const overLimitRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: limitToken,
+      body: { keyword: 'limitword_overflow' },
+    });
+    assert.equal(overLimitRes.status, 400);
+
+    // Updating an existing active keyword still succeeds
+    const updateExistingRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: limitToken,
+      body: { keyword: 'limitword_0', target: 'tag' },
+    });
+    assert.equal(updateExistingRes.status, 200);
+
+    // Querying GET /api/posts with 50 active rules succeeds (no SQLITE_MAX_VARIABLE_NUMBER error)
+    const postsRes = await req(
+      `/api/posts?q=${encodeURIComponent(scopeMarker)}`,
+      { token: limitToken },
+    );
+    assert.equal(postsRes.status, 200);
+    const postsJson = (await postsRes.json()) as { total: number };
+    assert.equal(postsJson.total, 6);
+  });
+});

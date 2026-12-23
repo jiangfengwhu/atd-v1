@@ -85,6 +85,7 @@ interface ProfileViewProps {
     channel?: ShareChannel,
   ) => void;
   onToast?: (message: string) => void;
+  onSafetyChanged?: (message: string) => void;
   onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
   onBookmarkChanged?: (
     postId: string,
@@ -113,6 +114,7 @@ export function ProfileView({
   onShareViaDm,
   onPostShared,
   onToast,
+  onSafetyChanged,
   onLikeChanged,
   onBookmarkChanged,
   onCurrentUserUpdated,
@@ -1653,7 +1655,10 @@ export function ProfileView({
         open={safetyListsOpen}
         onOpenChange={setSafetyListsOpen}
         onOpenUser={onOpenUserProfile}
-        onChanged={(msg) => onToast?.(msg)}
+        onChanged={(msg) => {
+          onToast?.(msg);
+          onSafetyChanged?.(msg);
+        }}
       />
 
       <ConfirmDialog

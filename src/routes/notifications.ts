@@ -7,7 +7,11 @@ import {
   sumUnreadByType,
 } from '../lib/notifications';
 import { pushUserEvent } from '../lib/realtime';
-import { buildNotificationVisibilityFilter } from '../lib/safety';
+import {
+  buildNotificationMutedWordsFilter,
+  buildNotificationVisibilityFilter,
+  hasActiveMutedWords,
+} from '../lib/safety';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 import { getMessagesUnreadCount } from './messages';
@@ -51,18 +55,42 @@ notificationRoutes.get('/', async (c) => {
     return c.json({ error: '通知查询参数无效' }, 400);
   }
 
-  const safety = buildNotificationVisibilityFilter('n.actor_id', user.id);
+  const nowIso = new Date().toISOString();
+  const safety = buildNotificationVisibilityFilter(
+    'n.actor_id',
+    user.id,
+    nowIso,
+  );
+  const hasMutedWordRules = await hasActiveMutedWords(c.env.DB, user.id, {
+    nowIso,
+    onlyMuteNotifications: true,
+  });
+  const clauses = [...safety.clauses];
+  const safetyParams = [...safety.params];
+  if (hasMutedWordRules) {
+    const mutedWords = buildNotificationMutedWordsFilter(
+      'n',
+      'p',
+      user.id,
+      nowIso,
+    );
+    clauses.push(...mutedWords.clauses);
+    safetyParams.push(...mutedWords.params);
+  }
   const baseWhere =
     type === 'all' ? 'n.recipient_id = ?' : 'n.recipient_id = ? AND n.type = ?';
-  const whereSql = `${baseWhere} AND ${safety.clauses.join(' AND ')}`;
+  const whereSql = `${baseWhere} AND ${clauses.join(' AND ')}`;
   const filterBindings =
     type === 'all'
-      ? [user.id, ...safety.params]
-      : [user.id, type, ...safety.params];
+      ? [user.id, ...safetyParams]
+      : [user.id, type, ...safetyParams];
+  const countFromSql = hasMutedWordRules
+    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
+    : 'FROM notifications n';
 
   const [countRow, unreadByType, rows] = await Promise.all([
     c.env.DB.prepare(
-      `SELECT COUNT(*) AS total FROM notifications n WHERE ${whereSql}`,
+      `SELECT COUNT(*) AS total ${countFromSql} WHERE ${whereSql}`,
     )
       .bind(...filterBindings)
       .first<{ total: number }>(),

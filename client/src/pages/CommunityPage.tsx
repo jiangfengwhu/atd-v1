@@ -2651,6 +2651,13 @@ export function CommunityPage() {
                         onShareViaDm={handleRequestShareViaDm}
                         onPostShared={handlePostSharedCount}
                         onToast={showToast}
+                        onSafetyChanged={() => {
+                          feedLoadedKeyRef.current = null;
+                          void loadPosts();
+                          void loadUnreadSummary(user);
+                          setBookmarksRefreshKey((k) => k + 1);
+                          setDiscoverRefreshKey((k) => k + 1);
+                        }}
                         onLikeChanged={(postId, liked, likesCount) => {
                           const patch = {
                             likedByMe: liked,

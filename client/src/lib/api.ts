@@ -248,6 +248,19 @@ export interface MutedUserItem {
   mutedAt: string;
 }
 
+export type MutedWordTarget = 'content' | 'tag' | 'both';
+export type MutedWordActorScope = 'all' | 'exclude_following';
+
+export interface MutedWordItem {
+  id: string;
+  keyword: string;
+  target: MutedWordTarget;
+  actorScope: MutedWordActorScope;
+  muteNotifications: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
 export interface MessageBlockState {
   isBlockedByMe: boolean;
   hasBlockedMe: boolean;
@@ -1184,6 +1197,32 @@ export const api = {
 
   listMutedUsers: () =>
     requestJson<{ users: MutedUserItem[] }>('/api/users/me/mutes'),
+
+  listMutedWords: () =>
+    requestJson<{ rules: MutedWordItem[]; maxRules: number }>(
+      '/api/users/me/muted-words',
+    ),
+
+  createMutedWord: (payload: {
+    keyword: string;
+    target?: MutedWordTarget;
+    actorScope?: MutedWordActorScope;
+    muteNotifications?: boolean;
+    durationHours?: number | null;
+  }) =>
+    requestJson<{ ok: true; updated: boolean; rule: MutedWordItem }>(
+      '/api/users/me/muted-words',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteMutedWord: (ruleId: string) =>
+    requestJson<{ ok: true; deleted: boolean }>(
+      `/api/users/me/muted-words/${encodeURIComponent(ruleId)}`,
+      { method: 'DELETE' },
+    ),
 
   submitReport: (payload: {
     targetType: ReportTargetType;
