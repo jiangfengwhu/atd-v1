@@ -9,8 +9,8 @@ const distClientDir = path.join(rootDir, 'dist', 'client');
 const assetsDir = path.join(distClientDir, 'assets');
 const indexHtmlPath = path.join(distClientDir, 'index.html');
 
-const ENTRY_MAX_RAW_BYTES = 50 * 1024;
-const ENTRY_MAX_GZIP_BYTES = 20 * 1024;
+const ENTRY_MAX_RAW_BYTES = 15 * 1024;
+const ENTRY_MAX_GZIP_BYTES = 6 * 1024;
 
 const FORBIDDEN_IN_ENTRY = [
   'react-easy-crop',
@@ -28,6 +28,12 @@ const FORBIDDEN_IN_ENTRY = [
 ];
 
 const FORBIDDEN_IN_ENTRY_ONLY = [
+  'conflictingClassGroups',
+  'lucide-',
+  'WifiOff',
+  'RefreshCw',
+  'RotateCcw',
+  'TriangleAlert',
   'class-variance-authority',
   'tailwind-merge',
   'app-toast',
@@ -57,6 +63,8 @@ const REQUIRED_CHUNK_PREFIXES = [
   'MobileDiscoverDrawer-',
   'MuteOptionsDialog-',
   'ReportDialog-',
+  'ErrorBoundaryFallback-',
+  'NetworkStatusBannerView-',
   'adminApi-',
 ];
 
