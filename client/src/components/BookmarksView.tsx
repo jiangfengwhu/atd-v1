@@ -45,7 +45,7 @@ interface BookmarksViewProps {
   onGoFeed: () => void;
 }
 
-export function BookmarksView({
+export const BookmarksView = React.memo(function BookmarksView({
   currentUser,
   refreshKey = 0,
   shareSync,
@@ -327,4 +327,4 @@ export function BookmarksView({
       )}
     </div>
   );
-}
+});

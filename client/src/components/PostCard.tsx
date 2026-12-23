@@ -107,7 +107,14 @@ export const PostCard = React.memo(function PostCard({
   onPollUpdated,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
-  const postImages = React.useMemo(() => normalizePostImages(post), [post]);
+  const postImages = React.useMemo(
+    () =>
+      normalizePostImages({
+        images: post.images,
+        imageUrl: post.imageUrl,
+      }),
+    [post.images, post.imageUrl],
+  );
   const [failedImagesKey, setFailedImagesKey] = React.useState<string | null>(
     null,
   );
@@ -118,6 +125,9 @@ export const PostCard = React.memo(function PostCard({
         : '',
     [post.id, postImages],
   );
+  const handleAllImagesError = React.useCallback(() => {
+    setFailedImagesKey(imagesKey);
+  }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
@@ -483,7 +493,7 @@ export const PostCard = React.memo(function PostCard({
                   fallbackAlt={post.content.slice(0, 40) || '动态配图'}
                   variant="card"
                   isSensitive={Boolean(post.isSensitive)}
-                  onAllImagesError={() => setFailedImagesKey(imagesKey)}
+                  onAllImagesError={handleAllImagesError}
                 />
               ) : primaryPreviewUrl ? (
                 <LinkPreview

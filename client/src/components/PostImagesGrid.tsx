@@ -33,7 +33,7 @@ export interface PostImagesGridProps {
   onAllImagesError?: () => void;
 }
 
-export function PostImagesGrid({
+export const PostImagesGrid = React.memo(function PostImagesGrid({
   images,
   fallbackAlt,
   variant,
@@ -514,4 +514,4 @@ export function PostImagesGrid({
       />
     </>
   );
-}
+});
