@@ -141,7 +141,7 @@ export function ImageLightboxDialog({
             returnFocusRef.current.focus();
           }
         }}
-        className="w-[calc(100vw-1.5rem)] max-w-5xl max-h-[92vh] overflow-hidden rounded-2xl border border-white/15 bg-black/95 p-0 text-white shadow-2xl"
+        className="w-[calc(100vw-1.5rem)] max-w-5xl max-h-dvh-92 overflow-hidden rounded-2xl border border-white/15 bg-black/95 p-0 text-white shadow-2xl"
       >
         <DialogTitle className="sr-only">
           {activeAltAttr ? `图片预览：${activeAltAttr}` : '图片预览'}
@@ -236,8 +236,8 @@ export function ImageLightboxDialog({
             className={cn(
               'relative flex min-h-[280px] w-full bg-black/95',
               activeCustomAlt
-                ? 'max-h-[calc(92vh-124px)]'
-                : 'max-h-[calc(92vh-54px)]',
+                ? 'lightbox-stage-alt-max-h'
+                : 'lightbox-stage-max-h',
               actualSize && loadStatus === 'loaded'
                 ? 'items-start justify-start overflow-auto p-4'
                 : 'items-center justify-center overflow-hidden p-3 sm:p-5',
@@ -344,8 +344,8 @@ export function ImageLightboxDialog({
                     actualSize
                       ? 'h-auto w-auto max-w-none max-h-none'
                       : activeCustomAlt
-                        ? 'max-h-[calc(92vh-164px)] max-w-full object-contain'
-                        : 'max-h-[calc(92vh-94px)] max-w-full object-contain',
+                        ? 'lightbox-img-alt-max-h max-w-full object-contain'
+                        : 'lightbox-img-max-h max-w-full object-contain',
                   )}
                 />
               </button>

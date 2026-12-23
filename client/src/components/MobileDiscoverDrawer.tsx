@@ -29,7 +29,8 @@ export function MobileDiscoverDrawer({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="mobile-discover-drawer"
-        className="max-h-[85vh] max-w-md p-5 sm:p-6"
+        mobileLayout="drawer"
+        className="sm:max-w-md sm:max-h-dvh-85"
       >
         <DialogHeader className="pr-8">
           <DialogTitle className="flex items-center gap-2 text-base">

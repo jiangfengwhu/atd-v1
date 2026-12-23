@@ -1029,7 +1029,7 @@ export function MessagesView({
         className={cn(
           'grid grid-cols-1 overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card md:min-h-[540px] md:grid-cols-12 md:rounded-3xl',
           hasActivePeer
-            ? 'h-[calc(100dvh-8.75rem)] md:h-auto'
+            ? 'h-[calc(100dvh-8.75rem-var(--safe-area-bottom))] md:h-auto'
             : 'min-h-[420px]',
         )}
       >
@@ -1095,7 +1095,7 @@ export function MessagesView({
               </Button>
             </div>
           ) : (
-            <ul className="max-h-[calc(100dvh-14.5rem)] divide-y divide-line-subtle overflow-y-auto md:max-h-[490px]">
+            <ul className="max-h-[calc(100dvh-14.5rem-var(--safe-area-bottom))] divide-y divide-line-subtle overflow-y-auto md:max-h-[490px]">
               {displayConversations.map((conv) => {
                 const selected = conv.peer.id === activePeerId;
                 return (

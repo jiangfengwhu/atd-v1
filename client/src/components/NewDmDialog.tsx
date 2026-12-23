@@ -36,7 +36,8 @@ export function NewDmDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="new-dm-dialog"
-        className="max-w-lg p-5 sm:p-6"
+        mobileLayout="top"
+        className="sm:max-w-lg"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           searchInputRef.current?.focus();

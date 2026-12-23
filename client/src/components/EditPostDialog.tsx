@@ -35,7 +35,8 @@ export function EditPostDialog({
       <DialogContent
         data-testid="edit-post-dialog"
         hideClose={busy}
-        className="max-w-xl max-h-[90vh] overflow-y-auto p-6"
+        mobileLayout="top"
+        className="sm:max-w-xl"
       >
         {post && (
           <PostEditorForm

@@ -79,7 +79,8 @@ export function ComposeDialog({
     <>
       <Dialog open={open} onOpenChange={handleDialogOpenChange}>
         <DialogContent
-          className="w-[calc(100vw-2rem)] max-w-xl max-h-[90vh] overflow-y-auto"
+          mobileLayout="top"
+          className="sm:max-w-xl"
           onPointerDownOutside={(event) => {
             if (discardConfirmOpen) {
               event.preventDefault();
