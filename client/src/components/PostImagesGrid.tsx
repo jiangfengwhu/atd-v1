@@ -1,10 +1,15 @@
 import { Eye, EyeOff, ImageOff, RotateCw, X, ZoomIn } from 'lucide-react';
 import * as React from 'react';
-import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import type { PostImageItem } from '@/lib/api';
 import { buildRetryImageUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
+
+const ImageLightboxDialog = React.lazy(() =>
+  import('@/components/ImageLightboxDialog').then((m) => ({
+    default: m.ImageLightboxDialog,
+  })),
+);
 
 export function normalizePostImages(post: {
   images?: PostImageItem[];
@@ -61,6 +66,7 @@ export function PostImagesGrid({
   );
   const [sensitiveRevealed, setSensitiveRevealed] = React.useState(false);
   const activeTriggerRef = React.useRef<HTMLElement | null>(null);
+  const wasLightboxOpenRef = React.useRef(false);
   const altPopoverRef = React.useRef<HTMLDivElement | null>(null);
   const altTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const onAllImagesErrorRef = React.useRef(onAllImagesError);
@@ -101,6 +107,16 @@ export function PostImagesGrid({
     containerRef: altPopoverRef,
     triggerRef: altTriggerRef,
   });
+
+  React.useEffect(() => {
+    if (wasLightboxOpenRef.current && !lightboxOpen) {
+      const triggerEl = activeTriggerRef.current;
+      if (triggerEl?.isConnected) {
+        triggerEl.focus();
+      }
+    }
+    wasLightboxOpenRef.current = lightboxOpen;
+  }, [lightboxOpen]);
 
   if (images.length === 0) {
     return null;
@@ -494,14 +510,18 @@ export function PostImagesGrid({
         )}
       </div>
 
-      <ImageLightboxDialog
-        open={lightboxOpen}
-        onOpenChange={setLightboxOpen}
-        images={images}
-        initialIndex={lightboxIndex}
-        fallbackAlt={fallbackAlt}
-        returnFocusRef={activeTriggerRef}
-      />
+      {lightboxOpen && (
+        <React.Suspense fallback={null}>
+          <ImageLightboxDialog
+            open={lightboxOpen}
+            onOpenChange={setLightboxOpen}
+            images={images}
+            initialIndex={lightboxIndex}
+            fallbackAlt={fallbackAlt}
+            returnFocusRef={activeTriggerRef}
+          />
+        </React.Suspense>
+      )}
     </>
   );
 }
