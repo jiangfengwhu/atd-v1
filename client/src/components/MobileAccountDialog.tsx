@@ -5,6 +5,7 @@ import {
   LogOut,
   Settings,
   Shield,
+  ShieldCheck,
   User as UserIcon,
   UserPlus,
 } from 'lucide-react';
@@ -31,6 +32,7 @@ interface MobileAccountDialogProps {
   onEditProfile: () => void;
   onOpenNotificationSettings: () => void;
   onOpenSafetyLists: () => void;
+  onOpenAccountSecurity?: () => void;
   onOpenDataExport: () => void;
   onLogout: (options?: { userId?: string; all?: boolean }) => void;
 }
@@ -47,6 +49,7 @@ export function MobileAccountDialog({
   onEditProfile,
   onOpenNotificationSettings,
   onOpenSafetyLists,
+  onOpenAccountSecurity,
   onOpenDataExport,
   onLogout,
 }: MobileAccountDialogProps) {
@@ -188,6 +191,21 @@ export function MobileAccountDialog({
             <Shield className="h-4 w-4 text-ink-secondary" />
             <span>隐私与安全</span>
           </button>
+
+          {onOpenAccountSecurity && (
+            <button
+              type="button"
+              data-testid="mobile-account-security-btn"
+              onClick={() => {
+                onOpenChange(false);
+                onOpenAccountSecurity();
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+            >
+              <ShieldCheck className="h-4 w-4 text-ink-secondary" />
+              <span>账号与安全</span>
+            </button>
+          )}
 
           <button
             type="button"

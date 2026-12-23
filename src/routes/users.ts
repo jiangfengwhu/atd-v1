@@ -1061,7 +1061,7 @@ userRoutes.get('/:id', async (c) => {
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN posts pp ON pp.id = up.pinned_post_id AND pp.author_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE u.id = ?
+       WHERE u.id = ? AND u.status = 'active'
        LIMIT 1`,
     ).bind(targetId),
     isSelf
@@ -1730,7 +1730,7 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   const targetUserStmt = c.env.DB.prepare(
-    'SELECT id FROM users WHERE id = ? LIMIT 1',
+    "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1",
   ).bind(targetId);
   const visFilter = buildViewerPostVisibilityCondition(sessionUser?.id ?? null);
 
