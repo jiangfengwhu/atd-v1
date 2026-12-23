@@ -1,3 +1,4 @@
+import { FEED_PAGE_SIZE } from '@shared/feed';
 import {
   Bell,
   Bookmark,
@@ -159,8 +160,6 @@ function ViewFallback() {
     </div>
   );
 }
-
-const FEED_PAGE_SIZE = 36;
 
 function extractClientPostHeadline(content: string, maxLength = 50): string {
   const cleaned = content.replace(/\r\n/g, '\n').trim();

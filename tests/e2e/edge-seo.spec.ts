@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { FEED_PAGE_SIZE } from '@shared/feed';
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -271,7 +272,13 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       '<meta property="og:type" content="website" />',
     );
     expect(topicBrowserHtml).toContain(
-      '<meta name="twitter:card" content="summary" />',
+      `<meta property="og:image" content="http://127.0.0.1:8787${imageUrl}" />`,
+    );
+    expect(topicBrowserHtml).toContain(
+      `<meta name="twitter:image" content="http://127.0.0.1:8787${imageUrl}" />`,
+    );
+    expect(topicBrowserHtml).toContain(
+      '<meta name="twitter:card" content="summary_large_image" />',
     );
     expect(topicBrowserHtml).toContain('<div id="root"></div>');
     expect(topicBrowserHtml).not.toContain('data-edge-seo="topic"');
@@ -468,9 +475,10 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       `分页作者_${suffix}`,
     );
 
-    // Create 14 posts so page 1 has 12 and page 2 has at least 2 distinct posts
+    // Create FEED_PAGE_SIZE + 2 posts so page 1 has FEED_PAGE_SIZE and page 2 has at least 2 distinct posts
+    const totalCreated = FEED_PAGE_SIZE + 2;
     const createdIds: string[] = [];
-    for (let i = 1; i <= 14; i += 1) {
+    for (let i = 1; i <= totalCreated; i += 1) {
       const marker = `边缘分页动态_${suffix}_idx_${String(i).padStart(2, '0')}`;
       const res = await request.post('/api/posts', {
         data: { content: `${marker} 用于验证边缘端排序与分页渲染` },
@@ -508,9 +516,10 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(page1Html).not.toContain('<link rel="prev"');
     expect(page1Html).toContain('<a href="/?sort=hot">最热</a>');
     expect(page1Html).toContain('<nav aria-label="分页导航"');
-    expect(page1Html).toContain(`边缘分页动态_${suffix}_idx_14`);
+    const newestMarker = `边缘分页动态_${suffix}_idx_${String(totalCreated).padStart(2, '0')}`;
+    expect(page1Html).toContain(newestMarker);
 
-    // 2. Page 2 latest `/?page=2` should have distinct posts (not idx_14), rel="prev" to `/`
+    // 2. Page 2 latest `/?page=2` should have distinct posts (not newestMarker), rel="prev" to `/`
     const page2Res = await request.get('/?page=2', {
       headers: { 'User-Agent': CRAWLER_UA },
     });
@@ -524,7 +533,7 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(page2Html).toContain(
       '<link rel="prev" href="http://127.0.0.1:8787/" />',
     );
-    expect(page2Html).not.toContain(`边缘分页动态_${suffix}_idx_14`);
+    expect(page2Html).not.toContain(newestMarker);
     expect(page2Html).toContain(`边缘分页动态_${suffix}_idx_02`);
 
     // Normal browser on `/?page=2` still gets canonical/prev/title and Vary: User-Agent, with empty #root
@@ -597,5 +606,227 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     );
     expect(outOfRangeBrowserHtml).toContain('<div id="root"></div>');
     expect(outOfRangeBrowserHtml).not.toContain('当前页码超出范围');
+  });
+
+  test('renders topic edge SEO sort, pagination, out-of-range noindex, and cover image metadata', async ({
+    request,
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    const suffix = Date.now().toString(36).slice(-5);
+    const author = await loginUser(
+      request,
+      makeEmail('seo-topic-pag'),
+      `话题分页作者_${suffix}`,
+    );
+
+    // 1. Verify text-only topic keeps twitter:card="summary" and omits og:image/twitter:image
+    const textOnlyTag = `纯文专题_${suffix}`;
+    const encodedTextOnlyTag = encodeURIComponent(textOnlyTag);
+    const textPostRes = await request.post('/api/posts', {
+      data: {
+        content: `纯文本专题测试动态_${suffix}`,
+        tags: [textOnlyTag],
+      },
+    });
+    expect(textPostRes.status()).toBe(201);
+
+    const textOnlyRes = await request.get(`/topics/${encodedTextOnlyTag}`, {
+      headers: { 'User-Agent': SOCIAL_CRAWLER_UA },
+    });
+    expect(textOnlyRes.status()).toBe(200);
+    const textOnlyHtml = await textOnlyRes.text();
+    expect(textOnlyHtml).toContain(
+      '<meta name="twitter:card" content="summary" />',
+    );
+    expect(textOnlyHtml).not.toContain('property="og:image"');
+    expect(textOnlyHtml).not.toContain('name="twitter:image"');
+
+    // 2. Create a multi-page topic with FEED_PAGE_SIZE + 2 posts where idx_01 has an image and highest engagement
+    const uploadRes = await request.post('/api/uploads', {
+      data: {
+        filename: 'topic-cover.png',
+        mimeType: 'image/png',
+        dataBase64: TINY_PNG_BASE64,
+      },
+    });
+    expect(uploadRes.status()).toBe(201);
+    const uploadJson = await uploadRes.json();
+    const coverImageUrl = uploadJson.url as string;
+
+    const topicTag = `热门分页专题_${suffix}`;
+    const encodedTopicTag = encodeURIComponent(topicTag);
+    const totalTopicPosts = FEED_PAGE_SIZE + 2;
+    const topicPostIds: string[] = [];
+
+    for (let i = 1; i <= totalTopicPosts; i += 1) {
+      const marker = `话题分页帖_${suffix}_idx_${String(i).padStart(2, '0')}`;
+      const res = await request.post('/api/posts', {
+        data: {
+          content: `${marker} 用于验证专题边缘排序分页与封面图`,
+          imageUrl: i === 1 ? coverImageUrl : undefined,
+          tags: [topicTag],
+        },
+      });
+      expect(res.status()).toBe(201);
+      const json = await res.json();
+      topicPostIds.push(json.post.id as string);
+    }
+
+    // Boost idx_01 with like and comments so it leads /topics/:tag?sort=hot
+    const hotPostId = topicPostIds[0];
+    const likeRes = await request.post(`/api/posts/${hotPostId}/like`);
+    expect(likeRes.status()).toBe(200);
+    for (let c = 1; c <= 2; c += 1) {
+      const commentRes = await request.post(
+        `/api/posts/${hotPostId}/comments`,
+        { data: { content: `专题热帖评论 ${c} by ${author.nickname}` } },
+      );
+      expect(commentRes.status()).toBe(201);
+    }
+
+    const newestMarker = `话题分页帖_${suffix}_idx_${String(totalTopicPosts).padStart(2, '0')}`;
+
+    // Page 1 latest: falls back to topic cover image even though page 1 posts are text-only
+    const topicPage1Res = await request.get(`/topics/${encodedTopicTag}`, {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(topicPage1Res.status()).toBe(200);
+    expect(topicPage1Res.headers().vary?.toLowerCase()).toContain('user-agent');
+    const topicPage1Html = await topicPage1Res.text();
+    expect(topicPage1Html).toContain(`<title>#${topicTag} - dev社区</title>`);
+    expect(topicPage1Html).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/topics/${encodedTopicTag}" />`,
+    );
+    expect(topicPage1Html).toContain(
+      `<link rel="next" href="http://127.0.0.1:8787/topics/${encodedTopicTag}?page=2" />`,
+    );
+    expect(topicPage1Html).not.toContain('<link rel="prev"');
+    expect(topicPage1Html).toContain(
+      `<meta property="og:image" content="http://127.0.0.1:8787${coverImageUrl}" />`,
+    );
+    expect(topicPage1Html).toContain(
+      `<meta name="twitter:image" content="http://127.0.0.1:8787${coverImageUrl}" />`,
+    );
+    expect(topicPage1Html).toContain(
+      '<meta name="twitter:card" content="summary_large_image" />',
+    );
+    expect(topicPage1Html).toContain(newestMarker);
+    expect(topicPage1Html).toContain('<nav aria-label="话题排序"');
+    expect(topicPage1Html).toContain('<nav aria-label="分页导航"');
+
+    // Page 2 latest: distinct older posts, rel="prev", ItemList position starts at FEED_PAGE_SIZE + 1
+    const topicPage2Res = await request.get(
+      `/topics/${encodedTopicTag}?page=2`,
+      { headers: { 'User-Agent': CRAWLER_UA } },
+    );
+    expect(topicPage2Res.status()).toBe(200);
+    const topicPage2Html = await topicPage2Res.text();
+    expect(topicPage2Html).toContain(
+      `<title>#${topicTag} - 第 2 页 - dev社区</title>`,
+    );
+    expect(topicPage2Html).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/topics/${encodedTopicTag}?page=2" />`,
+    );
+    expect(topicPage2Html).toContain(
+      `<link rel="prev" href="http://127.0.0.1:8787/topics/${encodedTopicTag}" />`,
+    );
+    expect(topicPage2Html).not.toContain('<link rel="next"');
+    expect(topicPage2Html).not.toContain(newestMarker);
+    expect(topicPage2Html).toContain(`话题分页帖_${suffix}_idx_01`);
+    const page2Ld = extractJsonLd(topicPage2Html);
+    const page2Items = (
+      page2Ld.mainEntity as { itemListElement: Array<{ position: number }> }
+    ).itemListElement;
+    expect(page2Items[0].position).toBe(FEED_PAGE_SIZE + 1);
+
+    // Hot sort page 1 & page 2
+    const topicHot1Res = await request.get(
+      `/topics/${encodedTopicTag}?sort=hot`,
+      { headers: { 'User-Agent': CRAWLER_UA } },
+    );
+    expect(topicHot1Res.status()).toBe(200);
+    const topicHot1Html = await topicHot1Res.text();
+    expect(topicHot1Html).toContain(
+      `<title>#${topicTag} - 最热动态 - dev社区</title>`,
+    );
+    expect(topicHot1Html).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/topics/${encodedTopicTag}?sort=hot" />`,
+    );
+    expect(topicHot1Html).toContain(
+      `<link rel="next" href="http://127.0.0.1:8787/topics/${encodedTopicTag}?sort=hot&amp;page=2" />`,
+    );
+    expect(topicHot1Html).toContain(`话题分页帖_${suffix}_idx_01`);
+
+    const topicHot2Res = await request.get(
+      `/topics/${encodedTopicTag}?sort=hot&page=2`,
+      { headers: { 'User-Agent': CRAWLER_UA } },
+    );
+    expect(topicHot2Res.status()).toBe(200);
+    const topicHot2Html = await topicHot2Res.text();
+    expect(topicHot2Html).toContain(
+      `<title>#${topicTag} - 最热动态 - 第 2 页 - dev社区</title>`,
+    );
+    expect(topicHot2Html).toContain(
+      `<link rel="canonical" href="http://127.0.0.1:8787/topics/${encodedTopicTag}?sort=hot&amp;page=2" />`,
+    );
+    expect(topicHot2Html).toContain(
+      `<link rel="prev" href="http://127.0.0.1:8787/topics/${encodedTopicTag}?sort=hot" />`,
+    );
+    expect(topicHot2Html).not.toContain('<link rel="next"');
+
+    // Out-of-range page on existing topic returns 200 + noindex, follow (not 404)
+    const topicOorRes = await request.get(
+      `/topics/${encodedTopicTag}?page=99`,
+      { headers: { 'User-Agent': CRAWLER_UA } },
+    );
+    expect(topicOorRes.status()).toBe(200);
+    expect(topicOorRes.headers()['x-robots-tag']).toBe('noindex, follow');
+    expect(topicOorRes.headers().vary?.toLowerCase()).toContain('user-agent');
+    const topicOorHtml = await topicOorRes.text();
+    expect(topicOorHtml).toContain(
+      '<meta name="robots" content="noindex, follow" />',
+    );
+    expect(topicOorHtml).not.toContain('<link rel="prev"');
+    expect(topicOorHtml).not.toContain('<link rel="next"');
+    expect(topicOorHtml).toContain('当前页码超出范围');
+    expect(topicOorHtml).toContain(
+      `<a href="/topics/${encodedTopicTag}?page=2">返回第 2 页</a>`,
+    );
+    expect(topicOorHtml).toContain(
+      `<a href="/topics/${encodedTopicTag}">返回话题首页</a>`,
+    );
+
+    // Browser on out-of-range topic page gets noindex, follow + empty #root
+    const topicOorBrowserRes = await request.get(
+      `/topics/${encodedTopicTag}?page=99`,
+      { headers: { 'User-Agent': BROWSER_UA } },
+    );
+    expect(topicOorBrowserRes.status()).toBe(200);
+    expect(topicOorBrowserRes.headers()['x-robots-tag']).toBe(
+      'noindex, follow',
+    );
+    const topicOorBrowserHtml = await topicOorBrowserRes.text();
+    expect(topicOorBrowserHtml).toContain('<div id="root"></div>');
+    expect(topicOorBrowserHtml).not.toContain('当前页码超出范围');
+
+    // Nonexistent topic with high page still returns 404 + noindex, nofollow
+    const missingTopicOorRes = await request.get(
+      `/topics/non-existent-topic-${suffix}?page=99`,
+      { headers: { 'User-Agent': CRAWLER_UA } },
+    );
+    expect(missingTopicOorRes.status()).toBe(404);
+    expect(missingTopicOorRes.headers()['x-robots-tag']).toBe(
+      'noindex, nofollow',
+    );
+
+    // Verify browser rendering on /topics/:tag?sort=hot&page=2 aligns offset with edge SEO
+    await page.goto(`/topics/${encodedTopicTag}?sort=hot&page=2`, {
+      waitUntil: 'networkidle',
+    });
+    await page.screenshot({
+      path: '/tmp/edge-seo-topic-hot-page2.png',
+      fullPage: false,
+    });
   });
 });

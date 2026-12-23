@@ -6,6 +6,7 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
+import { FEED_PAGE_SIZE } from '../shared/feed';
 import {
   appendVaryHeader,
   applySeoRewriter,
@@ -13,6 +14,7 @@ import {
   buildHomeSeoDocument,
   buildHomeSeoUrl,
   buildTopicSeoDocument,
+  buildTopicSeoUrl,
   classifySeoRoute,
   escapeHtml,
   extractPostHeadline,
@@ -83,6 +85,7 @@ function createMockHomeDb(options: {
 
 function createTopicMockD1(options: {
   siteName?: string;
+  totalPosts?: number;
   topicStats?: Array<{
     tag: string;
     posts_count: number;
@@ -93,48 +96,92 @@ function createTopicMockD1(options: {
     id: string;
     author_id: string;
     content: string;
+    image_url?: string;
     tags_json: string;
     likes_count: number;
     comments_count: number;
     created_at: string;
     author_nickname: string;
   }>;
-}): { db: D1Database; batchCalls: () => number; queries: string[] } {
+  fallbackImages?: Array<{ image_url: string }>;
+}): {
+  db: D1Database;
+  batchCalls: () => number;
+  fallbackImageCalls: () => number;
+  queries: string[];
+  statements: RecordedStatement[];
+} {
   let batchCount = 0;
+  let fallbackImageCount = 0;
   const queries: string[] = [];
+  const statements: RecordedStatement[] = [];
+  const resolvedTotalPosts =
+    options.totalPosts ??
+    options.topicStats?.[0]?.posts_count ??
+    options.posts?.length ??
+    0;
 
   const db = {
     prepare(query: string) {
-      const stmt = {
+      const makeStmt = (params: unknown[]) => ({
         query,
-        params: [] as unknown[],
+        params,
         bind(...values: unknown[]) {
-          return { ...stmt, params: values };
+          return makeStmt(values);
         },
         async first() {
           queries.push(query);
+          statements.push({ sql: query, params });
           if (query.includes('FROM admin_config')) {
             return { site_name: options.siteName ?? 'dev社区' };
           }
           return null;
         },
-      };
-      return stmt as unknown as D1PreparedStatement;
+        async all() {
+          queries.push(query);
+          statements.push({ sql: query, params });
+          if (
+            query.includes('p.image_url') &&
+            query.includes('FROM post_tags')
+          ) {
+            fallbackImageCount += 1;
+            return {
+              results: options.fallbackImages ?? [],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          }
+          return {
+            results: [],
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
+        },
+      });
+      return makeStmt([]) as unknown as D1PreparedStatement;
     },
     async batch<T = unknown>(
-      statements: D1PreparedStatement[],
+      batchStatements: D1PreparedStatement[],
     ): Promise<D1Result<T>[]> {
       batchCount += 1;
-      return statements.map((s) => {
-        const sql = (s as unknown as { query?: string }).query ?? '';
+      return batchStatements.map((s) => {
+        const recorded = s as unknown as { query?: string; params?: unknown[] };
+        const sql = recorded.query ?? '';
+        const params = recorded.params ?? [];
         queries.push(sql);
+        statements.push({ sql, params });
         let results: unknown[] = [];
         if (sql.includes('FROM admin_config')) {
           results = [{ site_name: options.siteName ?? 'dev社区' }];
         } else if (sql.includes('FROM topic_stats')) {
           results = options.topicStats ?? [];
+        } else if (sql.includes('COUNT(*)') && sql.includes('FROM post_tags')) {
+          results = [{ cnt: resolvedTotalPosts }];
         } else if (sql.includes('FROM post_tags')) {
-          results = options.posts ?? [];
+          results = (options.posts ?? []).map((p) => ({
+            image_url: '',
+            ...p,
+          }));
         }
         return {
           results: results as T[],
@@ -148,7 +195,9 @@ function createTopicMockD1(options: {
   return {
     db,
     batchCalls: () => batchCount,
+    fallbackImageCalls: () => fallbackImageCount,
     queries,
+    statements,
   };
 }
 
@@ -449,7 +498,7 @@ describe('edge-seo helpers', () => {
     };
     const mock = createMockHomeDb({
       siteName: 'dev社区',
-      totalPosts: 25,
+      totalPosts: HOME_SEO_PAGE_SIZE + 5,
       posts: [samplePost],
     });
 
@@ -492,7 +541,7 @@ describe('edge-seo helpers', () => {
   it('builds home SEO document for /?page=2 with offset, prev, and next links', async () => {
     const mock = createMockHomeDb({
       siteName: 'dev社区',
-      totalPosts: 30,
+      totalPosts: HOME_SEO_PAGE_SIZE * 2 + 6,
       posts: [
         {
           id: 'p-page2',
@@ -540,7 +589,7 @@ describe('edge-seo helpers', () => {
   it('builds home SEO document for /?sort=hot&page=2 on last page', async () => {
     const mock = createMockHomeDb({
       siteName: 'dev社区',
-      totalPosts: 20,
+      totalPosts: HOME_SEO_PAGE_SIZE + 8,
       posts: [
         {
           id: 'p-hot-p2',
@@ -597,7 +646,7 @@ describe('edge-seo helpers', () => {
   it('returns empty list with noindex, follow and recovery links for out-of-range page', async () => {
     const mock = createMockHomeDb({
       siteName: 'dev社区',
-      totalPosts: 20,
+      totalPosts: HOME_SEO_PAGE_SIZE + 8,
       posts: [],
     });
 
@@ -766,6 +815,310 @@ describe('edge-seo helpers', () => {
     assert.equal(zeroPostDoc.status, 404);
     assert.equal(zeroPostDoc.robots, 'noindex, nofollow');
     assert.equal(zeroPostDoc.cacheControl, 'no-store');
+  });
+
+  it('aligns HOME_SEO_PAGE_SIZE with shared FEED_PAGE_SIZE constant', () => {
+    assert.equal(FEED_PAGE_SIZE, 24);
+    assert.equal(HOME_SEO_PAGE_SIZE, FEED_PAGE_SIZE);
+  });
+
+  it('builds canonical topic SEO URLs omitting default sort=latest and page=1', () => {
+    const tag = '架构设计 & Rust';
+    const encoded = encodeURIComponent(tag);
+    assert.equal(
+      buildTopicSeoUrl('https://dev.example.com', tag, 'latest', 1),
+      `https://dev.example.com/topics/${encoded}`,
+    );
+    assert.equal(
+      buildTopicSeoUrl('https://dev.example.com/', tag, 'latest', 1),
+      `https://dev.example.com/topics/${encoded}`,
+    );
+    assert.equal(
+      buildTopicSeoUrl('https://dev.example.com', tag, 'hot', 1),
+      `https://dev.example.com/topics/${encoded}?sort=hot`,
+    );
+    assert.equal(
+      buildTopicSeoUrl('https://dev.example.com', tag, 'latest', 2),
+      `https://dev.example.com/topics/${encoded}?page=2`,
+    );
+    assert.equal(
+      buildTopicSeoUrl('https://dev.example.com', tag, 'hot', 2),
+      `https://dev.example.com/topics/${encoded}?sort=hot&page=2`,
+    );
+  });
+
+  it('builds topic SEO document for sort=hot&page=2 with hot ordering, offset, prev/next, ItemList position, and nav links', async () => {
+    const tag = 'Cloudflare';
+    const mock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: FEED_PAGE_SIZE * 2 + 5,
+      posts: [
+        {
+          id: 'p-topic-hot-25',
+          author_id: 'u-10',
+          content: '热门专题第二页帖子',
+          image_url: '/api/uploads/topic-cover-1',
+          tags_json: JSON.stringify([tag]),
+          likes_count: 42,
+          comments_count: 8,
+          created_at: '2026-04-12T07:30:00.000Z',
+          author_nickname: '热帖作者',
+        },
+      ],
+    });
+
+    const doc = await buildTopicSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=hot&page=2'),
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    assert.equal(mock.fallbackImageCalls(), 0);
+    const listStmt = mock.statements[2];
+    assert.ok(
+      listStmt.sql.includes(
+        'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC, pt.post_id ASC',
+      ),
+    );
+    assert.ok(listStmt.sql.includes('LIMIT ? OFFSET ?'));
+    assert.deepEqual(listStmt.params, [tag, FEED_PAGE_SIZE, FEED_PAGE_SIZE]);
+
+    assert.equal(doc.status, 200);
+    assert.equal(doc.title, `#${tag} - 最热动态 - 第 2 页 - dev社区`);
+    assert.equal(
+      doc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot&page=2`,
+    );
+    assert.equal(doc.prevUrl, `https://dev.example.com/topics/${tag}?sort=hot`);
+    assert.equal(
+      doc.nextUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot&page=3`,
+    );
+    assert.equal(doc.robots, undefined);
+    assert.equal(
+      doc.ogImage,
+      'https://dev.example.com/api/uploads/topic-cover-1',
+    );
+    assert.equal(doc.twitterCard, 'summary_large_image');
+
+    const mainEntity = doc.jsonLd?.mainEntity as {
+      numberOfItems: number;
+      itemListElement: Array<{ position: number }>;
+    };
+    assert.equal(mainEntity.numberOfItems, FEED_PAGE_SIZE * 2 + 5);
+    assert.equal(mainEntity.itemListElement[0].position, FEED_PAGE_SIZE + 1);
+
+    assert.ok(doc.fallbackHtml.includes('<nav aria-label="话题排序"'));
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `<a href="/topics/${tag}?sort=hot" aria-current="page">最热</a>`,
+      ),
+    );
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `<a href="/topics/${tag}?sort=hot" rel="prev">上一页</a>`,
+      ),
+    );
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `<a href="/topics/${tag}?sort=hot&amp;page=3" rel="next">下一页</a>`,
+      ),
+    );
+  });
+
+  it('builds topic SEO document for sort=latest&page=2 with latest ordering and offset', async () => {
+    const tag = 'TypeScript';
+    const mock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: FEED_PAGE_SIZE + 4,
+      posts: [
+        {
+          id: 'p-ts-25',
+          author_id: 'u-11',
+          content: '第二页最新 TypeScript 帖子',
+          image_url: '',
+          tags_json: JSON.stringify([tag]),
+          likes_count: 3,
+          comments_count: 1,
+          created_at: '2026-04-12T06:00:00.000Z',
+          author_nickname: 'TS作者',
+        },
+      ],
+      fallbackImages: [
+        { image_url: 'javascript:alert(1)' },
+        { image_url: 'https://cdn.example.com/ts-cover.png' },
+      ],
+    });
+
+    const doc = await buildTopicSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('page=2'),
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    assert.equal(mock.fallbackImageCalls(), 1);
+    const listStmt = mock.statements[2];
+    assert.ok(
+      listStmt.sql.includes('ORDER BY pt.post_created_at DESC, pt.post_id ASC'),
+    );
+    assert.deepEqual(listStmt.params, [tag, FEED_PAGE_SIZE, FEED_PAGE_SIZE]);
+
+    assert.equal(doc.status, 200);
+    assert.equal(doc.title, `#${tag} - 第 2 页 - dev社区`);
+    assert.equal(
+      doc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}?page=2`,
+    );
+    assert.equal(doc.prevUrl, `https://dev.example.com/topics/${tag}`);
+    assert.equal(doc.nextUrl, undefined);
+    assert.equal(doc.ogImage, 'https://cdn.example.com/ts-cover.png');
+    assert.equal(doc.twitterCard, 'summary_large_image');
+  });
+
+  it('returns 200 with noindex, follow and recovery links for out-of-range topic page', async () => {
+    const tag = 'Cloudflare';
+    const mock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: FEED_PAGE_SIZE + 3,
+      posts: [],
+    });
+
+    const doc = await buildTopicSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('page=99'),
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    assert.equal(mock.fallbackImageCalls(), 0);
+    assert.equal(doc.status, 200);
+    assert.equal(doc.robots, 'noindex, follow');
+    assert.equal(doc.prevUrl, undefined);
+    assert.equal(doc.nextUrl, undefined);
+    assert.equal(doc.title, `#${tag} - 第 99 页 - dev社区`);
+    assert.equal(
+      doc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}?page=99`,
+    );
+    assert.equal(doc.fallbackHtml.includes('<ul class="space-y-4">'), false);
+    assert.ok(doc.fallbackHtml.includes('当前页码超出范围'));
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `<a href="/topics/${tag}?page=2">返回第 2 页</a>`,
+      ),
+    );
+    assert.ok(
+      doc.fallbackHtml.includes(`<a href="/topics/${tag}">返回话题首页</a>`),
+    );
+  });
+
+  it('returns 404 with noindex, nofollow for nonexistent topic even with high page param', async () => {
+    const mock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: 0,
+      posts: [],
+    });
+
+    const doc = await buildTopicSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'missing-tag',
+      new URLSearchParams('page=99'),
+    );
+
+    assert.equal(doc.status, 404);
+    assert.equal(doc.robots, 'noindex, nofollow');
+    assert.equal(doc.cacheControl, 'no-store');
+  });
+
+  it('omits og:image and keeps summary twitterCard when topic has no valid images', async () => {
+    const tag = '纯文字话题';
+    const mock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: 2,
+      posts: [
+        {
+          id: 'p-text-1',
+          author_id: 'u-1',
+          content: '第一条无图帖子',
+          image_url: 'javascript:alert(1)',
+          tags_json: JSON.stringify([tag]),
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-04-12T07:00:00.000Z',
+          author_nickname: '作者1',
+        },
+        {
+          id: 'p-text-2',
+          author_id: 'u-2',
+          content: '第二条无图帖子',
+          image_url: 'data:image/png;base64,abc',
+          tags_json: JSON.stringify([tag]),
+          likes_count: 0,
+          comments_count: 0,
+          created_at: '2026-04-12T06:00:00.000Z',
+          author_nickname: '作者2',
+        },
+      ],
+    });
+
+    const doc = await buildTopicSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      tag,
+    );
+
+    assert.equal(mock.fallbackImageCalls(), 0);
+    assert.equal(doc.ogImage, null);
+    assert.equal(doc.twitterCard, 'summary');
+    const headHtml = buildHeadTagsHtml(doc);
+    assert.equal(headHtml.includes('og:image'), false);
+    assert.equal(headHtml.includes('twitter:image'), false);
+    assert.ok(
+      headHtml.includes('<meta name="twitter:card" content="summary" />'),
+    );
+  });
+
+  it('falls back to latest page 1 for invalid topic sort and page query params', async () => {
+    const tag = 'Rust';
+    for (const query of ['sort=invalid&page=0', 'sort=following&page=abc']) {
+      const mock = createTopicMockD1({
+        siteName: 'dev社区',
+        totalPosts: 5,
+        posts: [
+          {
+            id: 'p-rust-1',
+            author_id: 'u-1',
+            content: 'Rust 实践分享',
+            image_url: '',
+            tags_json: JSON.stringify([tag]),
+            likes_count: 2,
+            comments_count: 0,
+            created_at: '2026-04-12T07:00:00.000Z',
+            author_nickname: 'Rust作者',
+          },
+        ],
+      });
+
+      const doc = await buildTopicSeoDocument(
+        mock.db,
+        'https://dev.example.com',
+        tag,
+        new URLSearchParams(query),
+      );
+
+      assert.deepEqual(mock.statements[2].params, [tag, FEED_PAGE_SIZE, 0]);
+      assert.equal(doc.title, `#${tag} - dev社区`);
+      assert.equal(doc.canonicalUrl, `https://dev.example.com/topics/${tag}`);
+      assert.equal(doc.prevUrl, undefined);
+      assert.equal(doc.nextUrl, undefined);
+      assert.equal(doc.robots, undefined);
+    }
   });
 
   it('identifies search engine and social sharing crawlers case-insensitively without false positives on browsers', () => {
