@@ -3,6 +3,10 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import {
+  isValidDmReactionEmoji,
+  isWithinDmRecallWindow,
+} from '../../shared/dm';
 import { runInBackground } from '../lib/background';
 import {
   checkDmPermission,
@@ -10,9 +14,18 @@ import {
   isValidDmPolicy,
   normalizeDmPolicy,
 } from '../lib/dm-privacy';
-import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
+import {
+  type DmReactionItem,
+  pushUserEvent,
+  type SharedPostSummary,
+} from '../lib/realtime';
 import { getBlockStateBetween } from '../lib/safety';
-import { escapeSqlLike, makeContentPreview } from '../lib/validation';
+import {
+  escapeSqlLike,
+  isValidUploadPath,
+  makeContentPreview,
+  sanitizeDmImages,
+} from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -25,6 +38,8 @@ export function buildMessagesUnreadCountStatement(
       `SELECT COUNT(*) AS cnt
        FROM direct_messages
        WHERE receiver_id = ? AND is_read = 0
+         AND deleted_by_receiver = 0
+         AND recalled_at IS NULL
          AND NOT EXISTS (
            SELECT 1 FROM user_blocks ub
            WHERE ub.blocker_id = ? AND ub.blocked_id = direct_messages.sender_id
@@ -74,15 +89,15 @@ export const DM_CONVERSATIONS_QUERY = `WITH per_direction AS (
     MAX(created_at || '|' || id) AS max_sort_key,
     0 AS unread_count
   FROM direct_messages
-  WHERE sender_id = ?
+  WHERE sender_id = ? AND deleted_by_sender = 0
   GROUP BY conversation_key
   UNION ALL
   SELECT
     conversation_key,
     MAX(created_at || '|' || id) AS max_sort_key,
-    SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_count
+    SUM(CASE WHEN is_read = 0 AND recalled_at IS NULL THEN 1 ELSE 0 END) AS unread_count
   FROM direct_messages
-  WHERE receiver_id = ?
+  WHERE receiver_id = ? AND deleted_by_receiver = 0
   GROUP BY conversation_key
 ),
 conv_agg AS (
@@ -97,6 +112,8 @@ SELECT
   dm.id,
   dm.sender_id,
   dm.content,
+  dm.images_json,
+  dm.recalled_at,
   dmps.post_id AS shared_post_id,
   dm.created_at,
   ca.unread_count,
@@ -120,6 +137,8 @@ interface DmConversationRow {
   id: string;
   sender_id: string;
   content: string;
+  images_json: string | null;
+  recalled_at: string | null;
   shared_post_id: string | null;
   created_at: string;
   unread_count: number;
@@ -136,6 +155,8 @@ interface DmThreadRow {
   sender_id: string;
   receiver_id: string;
   content: string;
+  images_json: string | null;
+  recalled_at: string | null;
   is_read: number;
   created_at: string;
   shared_post_id: string | null;
@@ -149,6 +170,46 @@ interface DmThreadRow {
   post_author_avatar_url: string | null;
   post_author_is_official: number | null;
   post_author_official_badge: string | null;
+}
+
+function parseDmImagesJson(raw: string | null | undefined): string[] {
+  if (!raw || raw === '[]') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is string =>
+        typeof item === 'string' && isValidUploadPath(item),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function aggregateReactionsForUser(
+  rows: ReadonlyArray<{ emoji: string; user_id: string }>,
+  viewerUserId: string,
+): DmReactionItem[] {
+  const byEmoji = new Map<string, { count: number; reactedByMe: boolean }>();
+  for (const row of rows) {
+    const existing = byEmoji.get(row.emoji);
+    if (existing) {
+      existing.count += 1;
+      if (row.user_id === viewerUserId) {
+        existing.reactedByMe = true;
+      }
+    } else {
+      byEmoji.set(row.emoji, {
+        count: 1,
+        reactedByMe: row.user_id === viewerUserId,
+      });
+    }
+  }
+  return Array.from(byEmoji.entries()).map(([emoji, info]) => ({
+    emoji,
+    count: info.count,
+    reactedByMe: info.reactedByMe,
+  }));
 }
 
 export function buildConversationKey(userA: string, userB: string): string {
@@ -440,23 +501,31 @@ messageRoutes.get('/conversations', async (c) => {
     getMessagesUnreadCount(c.env.DB, user.id),
   ]);
 
-  const conversations = (convRows.results ?? []).map((row) => ({
-    peer: {
-      id: row.peer_id,
-      nickname: row.peer_nickname,
-      avatarSeed: row.peer_avatar_seed,
-      avatarUrl: row.peer_avatar_url ?? '',
-      bio: row.peer_bio ?? '',
-    },
-    lastMessage: {
-      id: row.id,
-      senderId: row.sender_id,
-      content: row.content,
-      sharedPostId: row.shared_post_id ?? null,
-      createdAt: row.created_at,
-    },
-    unreadCount: Number(row.unread_count ?? 0),
-  }));
+  const conversations = (convRows.results ?? []).map((row) => {
+    const isRecalled = Boolean(row.recalled_at);
+    const imagesCount = isRecalled
+      ? 0
+      : parseDmImagesJson(row.images_json).length;
+    return {
+      peer: {
+        id: row.peer_id,
+        nickname: row.peer_nickname,
+        avatarSeed: row.peer_avatar_seed,
+        avatarUrl: row.peer_avatar_url ?? '',
+        bio: row.peer_bio ?? '',
+      },
+      lastMessage: {
+        id: row.id,
+        senderId: row.sender_id,
+        content: isRecalled ? '' : row.content,
+        imagesCount,
+        sharedPostId: isRecalled ? null : (row.shared_post_id ?? null),
+        recalledAt: row.recalled_at ?? null,
+        createdAt: row.created_at,
+      },
+      unreadCount: Number(row.unread_count ?? 0),
+    };
+  });
 
   return c.json({
     conversations,
@@ -522,35 +591,48 @@ messageRoutes.get('/with/:peerId', async (c) => {
 
   // Mark incoming messages from peer as read
   const readRes = await c.env.DB.prepare(
-    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0',
+    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
   )
     .bind(convKey, user.id)
     .run();
 
   if (readRes.meta.changes && readRes.meta.changes > 0) {
+    const readAt = new Date().toISOString();
     runInBackground(
       c,
       async () => {
         const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
-        await pushUserEvent(c.env, user.id, {
-          type: 'dm:read',
-          peerId,
-          totalUnread,
-        });
+        await Promise.all([
+          pushUserEvent(c.env, user.id, {
+            type: 'dm:read',
+            peerId,
+            totalUnread,
+          }),
+          pushUserEvent(c.env, peerId, {
+            type: 'dm:peer_read',
+            peerId: user.id,
+            readAt,
+          }),
+        ]);
       },
       'dm-open-read-sync',
     );
   }
 
   const countRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS total FROM direct_messages WHERE conversation_key = ?',
+    `SELECT COUNT(*) AS total
+     FROM direct_messages
+     WHERE conversation_key = ?
+       AND NOT (sender_id = ? AND deleted_by_sender = 1)
+       AND NOT (receiver_id = ? AND deleted_by_receiver = 1)`,
   )
-    .bind(convKey)
+    .bind(convKey, user.id, user.id)
     .first<{ total: number }>();
   const total = Number(countRow?.total ?? 0);
 
   const rows = await c.env.DB.prepare(
-    `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content, dm.is_read, dm.created_at,
+    `SELECT dm.id, dm.conversation_key, dm.sender_id, dm.receiver_id, dm.content,
+            dm.images_json, dm.recalled_at, dm.is_read, dm.created_at,
             dmps.post_id AS shared_post_id,
             p.id AS post_exists_id,
             p.content AS post_content,
@@ -569,15 +651,45 @@ messageRoutes.get('/with/:peerId', async (c) => {
      LEFT JOIN user_profiles pup ON pup.user_id = pu.id
      LEFT JOIN official_accounts poa ON poa.user_id = pu.id
      WHERE dm.conversation_key = ?
+       AND NOT (dm.sender_id = ? AND dm.deleted_by_sender = 1)
+       AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
      ORDER BY dm.created_at DESC, dm.id DESC
      LIMIT ? OFFSET ?`,
   )
-    .bind(convKey, limit, offset)
+    .bind(convKey, user.id, user.id, limit, offset)
     .all<DmThreadRow>();
 
   const fetchedRows = rows.results ?? [];
   const chronologicalRows = [...fetchedRows].reverse();
   const hasMore = offset + fetchedRows.length < total;
+
+  const reactionsByMessageId = new Map<
+    string,
+    Array<{ emoji: string; user_id: string }>
+  >();
+  const activeMsgIds = fetchedRows
+    .filter((m) => !m.recalled_at)
+    .map((m) => m.id);
+  if (activeMsgIds.length > 0) {
+    const placeholders = activeMsgIds.map(() => '?').join(', ');
+    const reactionRows = await c.env.DB.prepare(
+      `SELECT message_id, emoji, user_id
+       FROM direct_message_reactions
+       WHERE message_id IN (${placeholders})
+       ORDER BY created_at ASC`,
+    )
+      .bind(...activeMsgIds)
+      .all<{ message_id: string; emoji: string; user_id: string }>();
+
+    for (const r of reactionRows.results ?? []) {
+      const list = reactionsByMessageId.get(r.message_id);
+      if (list) {
+        list.push(r);
+      } else {
+        reactionsByMessageId.set(r.message_id, [r]);
+      }
+    }
+  }
 
   const peerIsOfficial = Boolean(peer.is_official);
   const dmPermission = evaluateDmPermission({
@@ -601,15 +713,26 @@ messageRoutes.get('/with/:peerId', async (c) => {
     canMessage: dmPermission.canMessage,
     dmBlockedReason: dmPermission.reason,
     peerDmPolicy: dmPermission.dmPolicy,
-    messages: chronologicalRows.map((m) => ({
-      id: m.id,
-      senderId: m.sender_id,
-      receiverId: m.receiver_id,
-      content: m.content,
-      sharedPost: serializeSharedPost(m),
-      isRead: Boolean(m.is_read),
-      createdAt: m.created_at,
-    })),
+    messages: chronologicalRows.map((m) => {
+      const isRecalled = Boolean(m.recalled_at);
+      return {
+        id: m.id,
+        senderId: m.sender_id,
+        receiverId: m.receiver_id,
+        content: isRecalled ? '' : m.content,
+        images: isRecalled ? [] : parseDmImagesJson(m.images_json),
+        sharedPost: isRecalled ? null : serializeSharedPost(m),
+        recalledAt: m.recalled_at ?? null,
+        reactions: isRecalled
+          ? []
+          : aggregateReactionsForUser(
+              reactionsByMessageId.get(m.id) ?? [],
+              user.id,
+            ),
+        isRead: Boolean(m.is_read),
+        createdAt: m.created_at,
+      };
+    }),
     total,
     hasMore,
   });
@@ -636,21 +759,38 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
   }
 
   const convKey = buildConversationKey(user.id, peerId);
-  await c.env.DB.prepare(
-    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0',
+  const readRes = await c.env.DB.prepare(
+    'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
   )
     .bind(convKey, user.id)
     .run();
 
   const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
+  const readAt = new Date().toISOString();
+  const hasNewlyRead = Boolean(
+    readRes.meta.changes && readRes.meta.changes > 0,
+  );
   runInBackground(
     c,
-    () =>
-      pushUserEvent(c.env, user.id, {
-        type: 'dm:read',
-        peerId,
-        totalUnread,
-      }),
+    async () => {
+      const tasks: Array<Promise<void>> = [
+        pushUserEvent(c.env, user.id, {
+          type: 'dm:read',
+          peerId,
+          totalUnread,
+        }),
+      ];
+      if (hasNewlyRead) {
+        tasks.push(
+          pushUserEvent(c.env, peerId, {
+            type: 'dm:peer_read',
+            peerId: user.id,
+            readAt,
+          }),
+        );
+      }
+      await Promise.all(tasks);
+    },
     'dm-mark-read-push',
   );
 
@@ -688,10 +828,22 @@ messageRoutes.post('/with/:peerId', async (c) => {
     );
   }
 
-  const body = await c.req.json<{ content?: unknown }>().catch(() => null);
+  const body = await c.req
+    .json<{ content?: unknown; images?: unknown }>()
+    .catch(() => null);
   const content = typeof body?.content === 'string' ? body.content.trim() : '';
-  if (content.length < 1 || content.length > 2000) {
-    return c.json({ error: '私信内容长度需在 1 到 2000 个字符之间' }, 400);
+  if (content.length > 2000) {
+    return c.json({ error: '私信内容长度不能超过 2000 个字符' }, 400);
+  }
+
+  const imagesResult = sanitizeDmImages(body?.images);
+  if (!imagesResult.ok) {
+    return c.json({ error: imagesResult.error }, 400);
+  }
+  const images = imagesResult.images;
+
+  if (content.length === 0 && images.length === 0) {
+    return c.json({ error: '请输入私信内容或选择至少一张图片' }, 400);
   }
 
   const convKey = buildConversationKey(user.id, peerId);
@@ -699,10 +851,18 @@ messageRoutes.post('/with/:peerId', async (c) => {
   const nowIso = new Date().toISOString();
 
   await c.env.DB.prepare(
-    `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, is_read, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?)`,
+    `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, images_json, is_read, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
   )
-    .bind(msgId, convKey, user.id, peerId, content, nowIso)
+    .bind(
+      msgId,
+      convKey,
+      user.id,
+      peerId,
+      content,
+      JSON.stringify(images),
+      nowIso,
+    )
     .run();
 
   const messagePayload = {
@@ -711,7 +871,10 @@ messageRoutes.post('/with/:peerId', async (c) => {
     senderId: user.id,
     receiverId: peerId,
     content,
+    images,
     sharedPost: null,
+    recalledAt: null,
+    reactions: [] as DmReactionItem[],
     isRead: false,
     createdAt: nowIso,
   };
@@ -759,4 +922,348 @@ messageRoutes.post('/with/:peerId', async (c) => {
     },
     201,
   );
+});
+
+messageRoutes.put('/:messageId/reactions', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const messageId = c.req.param('messageId');
+  const body = await c.req.json<{ emoji?: unknown }>().catch(() => null);
+  if (!body || !isValidDmReactionEmoji(body.emoji)) {
+    return c.json({ error: '不支持的表情回应类型' }, 400);
+  }
+  const emoji = body.emoji;
+
+  const msg = await c.env.DB.prepare(
+    `SELECT id, sender_id, receiver_id, recalled_at, deleted_by_sender, deleted_by_receiver
+     FROM direct_messages
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(messageId)
+    .first<{
+      id: string;
+      sender_id: string;
+      receiver_id: string;
+      recalled_at: string | null;
+      deleted_by_sender: number;
+      deleted_by_receiver: number;
+    }>();
+
+  if (!msg || (msg.sender_id !== user.id && msg.receiver_id !== user.id)) {
+    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  }
+
+  const isDeletedForMe =
+    (msg.sender_id === user.id && Boolean(msg.deleted_by_sender)) ||
+    (msg.receiver_id === user.id && Boolean(msg.deleted_by_receiver));
+  if (isDeletedForMe) {
+    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  }
+
+  if (msg.recalled_at) {
+    return c.json({ error: '已撤回的消息不支持表情回应' }, 400);
+  }
+
+  const peerId = msg.sender_id === user.id ? msg.receiver_id : msg.sender_id;
+  const permission = await checkDmPermission(c.env.DB, user.id, peerId);
+  if (!permission.canMessage) {
+    return c.json(
+      {
+        error: permission.reason ?? '由于隐私或安全限制，暂时无法添加表情回应',
+      },
+      403,
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO direct_message_reactions (message_id, user_id, emoji, created_at)
+     VALUES (?, ?, ?, ?)`,
+  )
+    .bind(messageId, user.id, emoji, nowIso)
+    .run();
+
+  const reactionRows = await c.env.DB.prepare(
+    `SELECT emoji, user_id
+     FROM direct_message_reactions
+     WHERE message_id = ?
+     ORDER BY created_at ASC`,
+  )
+    .bind(messageId)
+    .all<{ emoji: string; user_id: string }>();
+
+  const rowsList = reactionRows.results ?? [];
+  const reactionsForUser = aggregateReactionsForUser(rowsList, user.id);
+  const reactionsForPeer = aggregateReactionsForUser(rowsList, peerId);
+
+  runInBackground(
+    c,
+    async () => {
+      await Promise.all([
+        pushUserEvent(c.env, user.id, {
+          type: 'dm:reaction',
+          peerId,
+          messageId,
+          reactions: reactionsForUser,
+        }),
+        pushUserEvent(c.env, peerId, {
+          type: 'dm:reaction',
+          peerId: user.id,
+          messageId,
+          reactions: reactionsForPeer,
+        }),
+      ]);
+    },
+    'dm-reaction-add-push',
+  );
+
+  return c.json({
+    ok: true,
+    messageId,
+    reactions: reactionsForUser,
+  });
+});
+
+messageRoutes.delete('/:messageId/reactions', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const messageId = c.req.param('messageId');
+  const queryEmoji = c.req.query('emoji');
+  const body = await c.req.json<{ emoji?: unknown }>().catch(() => null);
+  const rawEmoji = queryEmoji ?? body?.emoji;
+  if (!isValidDmReactionEmoji(rawEmoji)) {
+    return c.json({ error: '不支持的表情回应类型' }, 400);
+  }
+  const emoji = rawEmoji;
+
+  const msg = await c.env.DB.prepare(
+    `SELECT id, sender_id, receiver_id, recalled_at, deleted_by_sender, deleted_by_receiver
+     FROM direct_messages
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(messageId)
+    .first<{
+      id: string;
+      sender_id: string;
+      receiver_id: string;
+      recalled_at: string | null;
+      deleted_by_sender: number;
+      deleted_by_receiver: number;
+    }>();
+
+  if (!msg || (msg.sender_id !== user.id && msg.receiver_id !== user.id)) {
+    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  }
+
+  const isDeletedForMe =
+    (msg.sender_id === user.id && Boolean(msg.deleted_by_sender)) ||
+    (msg.receiver_id === user.id && Boolean(msg.deleted_by_receiver));
+  if (isDeletedForMe) {
+    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  }
+
+  if (msg.recalled_at) {
+    return c.json({ error: '已撤回的消息不支持表情回应' }, 400);
+  }
+
+  const peerId = msg.sender_id === user.id ? msg.receiver_id : msg.sender_id;
+  const blockState = await getBlockStateBetween(c.env.DB, user.id, peerId);
+  if (blockState.isBlockedByMe || blockState.hasBlockedMe) {
+    return c.json({ error: '由于安全限制，暂时无法修改表情回应' }, 403);
+  }
+
+  await c.env.DB.prepare(
+    `DELETE FROM direct_message_reactions
+     WHERE message_id = ? AND user_id = ? AND emoji = ?`,
+  )
+    .bind(messageId, user.id, emoji)
+    .run();
+
+  const reactionRows = await c.env.DB.prepare(
+    `SELECT emoji, user_id
+     FROM direct_message_reactions
+     WHERE message_id = ?
+     ORDER BY created_at ASC`,
+  )
+    .bind(messageId)
+    .all<{ emoji: string; user_id: string }>();
+
+  const rowsList = reactionRows.results ?? [];
+  const reactionsForUser = aggregateReactionsForUser(rowsList, user.id);
+  const reactionsForPeer = aggregateReactionsForUser(rowsList, peerId);
+
+  runInBackground(
+    c,
+    async () => {
+      await Promise.all([
+        pushUserEvent(c.env, user.id, {
+          type: 'dm:reaction',
+          peerId,
+          messageId,
+          reactions: reactionsForUser,
+        }),
+        pushUserEvent(c.env, peerId, {
+          type: 'dm:reaction',
+          peerId: user.id,
+          messageId,
+          reactions: reactionsForPeer,
+        }),
+      ]);
+    },
+    'dm-reaction-remove-push',
+  );
+
+  return c.json({
+    ok: true,
+    messageId,
+    reactions: reactionsForUser,
+  });
+});
+
+messageRoutes.post('/:messageId/recall', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const messageId = c.req.param('messageId');
+  const msg = await c.env.DB.prepare(
+    `SELECT id, sender_id, receiver_id, recalled_at, deleted_by_sender, created_at
+     FROM direct_messages
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(messageId)
+    .first<{
+      id: string;
+      sender_id: string;
+      receiver_id: string;
+      recalled_at: string | null;
+      deleted_by_sender: number;
+      created_at: string;
+    }>();
+
+  if (!msg || (msg.sender_id !== user.id && msg.receiver_id !== user.id)) {
+    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  }
+
+  if (msg.sender_id !== user.id) {
+    return c.json({ error: '只能撤回自己发送的消息' }, 403);
+  }
+
+  if (msg.deleted_by_sender) {
+    return c.json({ error: '私信消息不存在' }, 404);
+  }
+
+  if (msg.recalled_at) {
+    return c.json({ error: '该消息已撤回' }, 400);
+  }
+
+  if (!isWithinDmRecallWindow(msg.created_at)) {
+    return c.json({ error: '发送超过 2 分钟的消息无法撤回' }, 400);
+  }
+
+  const recalledAt = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE direct_messages
+       SET content = '', images_json = '[]', recalled_at = ?, is_read = 1
+       WHERE id = ? AND sender_id = ? AND recalled_at IS NULL`,
+    ).bind(recalledAt, messageId, user.id),
+    c.env.DB.prepare(
+      'DELETE FROM direct_message_reactions WHERE message_id = ?',
+    ).bind(messageId),
+    c.env.DB.prepare(
+      'DELETE FROM direct_message_post_shares WHERE message_id = ?',
+    ).bind(messageId),
+  ]);
+
+  const peerId = msg.receiver_id;
+  runInBackground(
+    c,
+    async () => {
+      const [senderUnread, receiverUnread] = await Promise.all([
+        getMessagesUnreadCount(c.env.DB, user.id),
+        getMessagesUnreadCount(c.env.DB, peerId),
+      ]);
+      await Promise.all([
+        pushUserEvent(c.env, user.id, {
+          type: 'dm:recalled',
+          peerId,
+          messageId,
+          recalledAt,
+          totalUnread: senderUnread,
+        }),
+        pushUserEvent(c.env, peerId, {
+          type: 'dm:recalled',
+          peerId: user.id,
+          messageId,
+          recalledAt,
+          totalUnread: receiverUnread,
+        }),
+      ]);
+    },
+    'dm-recall-push',
+  );
+
+  return c.json({
+    ok: true,
+    messageId,
+    recalledAt,
+  });
+});
+
+messageRoutes.delete('/:messageId', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const messageId = c.req.param('messageId');
+  const msg = await c.env.DB.prepare(
+    `SELECT id, sender_id, receiver_id
+     FROM direct_messages
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(messageId)
+    .first<{
+      id: string;
+      sender_id: string;
+      receiver_id: string;
+    }>();
+
+  if (!msg || (msg.sender_id !== user.id && msg.receiver_id !== user.id)) {
+    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  }
+
+  if (msg.sender_id === user.id) {
+    await c.env.DB.prepare(
+      'UPDATE direct_messages SET deleted_by_sender = 1 WHERE id = ?',
+    )
+      .bind(messageId)
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      'UPDATE direct_messages SET deleted_by_receiver = 1, is_read = 1 WHERE id = ?',
+    )
+      .bind(messageId)
+      .run();
+  }
+
+  const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
+
+  return c.json({
+    ok: true,
+    messageId,
+    totalUnread,
+  });
 });
