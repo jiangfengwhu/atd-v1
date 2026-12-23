@@ -189,6 +189,11 @@ const SafetyListsDialog = React.lazy(() =>
     default: m.SafetyListsDialog,
   })),
 );
+const DataExportDialog = React.lazy(() =>
+  import('@/components/DataExportDialog').then((m) => ({
+    default: m.DataExportDialog,
+  })),
+);
 const ShareViaDmDialog = React.lazy(() =>
   import('@/components/ShareViaDmDialog').then((m) => ({
     default: m.ShareViaDmDialog,
@@ -340,6 +345,7 @@ export function CommunityPage() {
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [dataExportOpen, setDataExportOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [onboardingInitialStep, setOnboardingInitialStep] = React.useState<
@@ -3494,6 +3500,7 @@ export function CommunityPage() {
                           onRequireAuth={() => requireAuthThen()}
                           onOpenEditProfile={() => setProfileOpen(true)}
                           onOpenSafetyLists={() => setSafetyListsOpen(true)}
+                          onOpenDataExport={() => setDataExportOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onStartMessage={(peerId) => goMessages(peerId)}
@@ -3890,6 +3897,7 @@ export function CommunityPage() {
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
               onOpenSafetyLists={() => setSafetyListsOpen(true)}
+              onOpenDataExport={() => setDataExportOpen(true)}
               onLogout={handleLogout}
             />
           </React.Suspense>
@@ -3907,6 +3915,7 @@ export function CommunityPage() {
               open={safetyListsOpen}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
+              onOpenDataExport={() => setDataExportOpen(true)}
               onChanged={(msg) => {
                 showToast(msg);
                 feedLoadedKeyRef.current = null;
@@ -3917,6 +3926,22 @@ export function CommunityPage() {
                 setBookmarksRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
               }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && dataExportOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[dataExportOpen, user.id]}
+          onClose={() => setDataExportOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <DataExportDialog
+              open={dataExportOpen}
+              onOpenChange={setDataExportOpen}
+              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
