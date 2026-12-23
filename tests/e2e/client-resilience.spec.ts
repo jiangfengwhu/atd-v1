@@ -227,4 +227,45 @@ test.describe
       await expect(dialogError).toBeHidden();
       await expect(page.getByTestId('feed-sort-bar')).toBeVisible();
     });
+
+    test('6. 懒加载兜底分包同时失效时仍通过内联零依赖兜底安全恢复，不白屏不二次崩溃', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto('/');
+      await expect(page.getByTestId('feed-sort-bar')).toBeVisible({
+        timeout: 10000,
+      });
+
+      // Abort both AuthDialog and ErrorBoundaryFallback chunks to simulate full offline/stale deploy
+      await page.route('**/assets/AuthDialog-*.js', async (route) => {
+        await route.abort('failed');
+      });
+      await page.route(
+        '**/assets/ErrorBoundaryFallback-*.js',
+        async (route) => {
+          await route.abort('failed');
+        },
+      );
+
+      await page.getByRole('button', { name: '登录' }).first().click();
+
+      const dialogError = page.getByTestId('error-boundary-dialog');
+      await expect(dialogError).toBeVisible({ timeout: 5000 });
+      await expect(dialogError).toHaveAttribute('role', 'alertdialog');
+      await expect(dialogError).toContainText('检测到页面资源更新');
+      await expect(
+        dialogError.getByRole('button', { name: '刷新页面' }),
+      ).toBeVisible();
+
+      await page.screenshot({
+        path: '/tmp/resilience-inline-fallback-recovery.png',
+      });
+
+      await dialogError
+        .getByRole('button', { name: '关闭', exact: true })
+        .click();
+      await expect(dialogError).toBeHidden();
+      await expect(page.getByTestId('feed-sort-bar')).toBeVisible();
+    });
   });
