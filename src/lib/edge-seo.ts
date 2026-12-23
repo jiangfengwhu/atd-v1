@@ -647,7 +647,9 @@ export async function buildHomeSeoDocument(
 
     const [siteResult, countResult, postsResult] = await db.batch([
       db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
+      db.prepare(
+        "SELECT COUNT(*) AS cnt FROM posts WHERE visibility = 'public'",
+      ),
       db
         .prepare(
           `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
@@ -655,6 +657,7 @@ export async function buildHomeSeoDocument(
                   u.nickname AS author_nickname
            FROM posts p
            JOIN users u ON u.id = p.author_id
+           WHERE p.visibility = 'public'
            ${orderByClause}
            LIMIT ? OFFSET ?`,
         )
@@ -675,7 +678,9 @@ export async function buildHomeSeoDocument(
   } else if (page > 1) {
     const [siteResult, countResult] = await db.batch([
       db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
+      db.prepare(
+        "SELECT COUNT(*) AS cnt FROM posts WHERE visibility = 'public'",
+      ),
     ]);
 
     siteName = normalizeSiteName(
@@ -851,9 +856,9 @@ export async function buildPostSeoDocument(
            JOIN users u ON u.id = p.author_id
            LEFT JOIN user_profiles up ON up.user_id = u.id
            LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+           LEFT JOIN posts qp ON qp.id = p.quoted_post_id AND qp.visibility != 'followers'
            LEFT JOIN users qu ON qu.id = qp.author_id
-           WHERE p.id = ?
+           WHERE p.id = ? AND p.visibility != 'followers'
            LIMIT 1`,
         )
         .bind(postId),
@@ -880,7 +885,7 @@ export async function buildPostSeoDocument(
                   u.nickname AS author_nickname
            FROM posts p
            JOIN users u ON u.id = p.author_id
-           WHERE p.id = ?
+           WHERE p.id = ? AND p.visibility != 'followers'
            LIMIT 1`,
         )
         .bind(postId),
@@ -1207,7 +1212,9 @@ export async function buildUserSeoDocument(
         )
         .bind(userId),
       db
-        .prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?')
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility IN ('public', 'unlisted')",
+        )
         .bind(userId),
       db
         .prepare(
@@ -1223,7 +1230,7 @@ export async function buildUserSeoDocument(
         .prepare(
           `SELECT id, content, tags_json, likes_count, comments_count, created_at
            FROM posts
-           WHERE author_id = ?
+           WHERE author_id = ? AND visibility IN ('public', 'unlisted')
            ORDER BY created_at DESC
            LIMIT 12`,
         )
