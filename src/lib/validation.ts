@@ -116,6 +116,42 @@ export function isValidFromEmail(value: string): boolean {
   return Boolean(bracketMatch && EMAIL_REGEX.test(bracketMatch[1].trim()));
 }
 
+export function isValidUploadPath(url: string): boolean {
+  return UPLOAD_PATH_REGEX.test(url.trim());
+}
+
+export type SanitizeDmImagesResult =
+  { ok: true; images: string[] } | { ok: false; error: string };
+
+export function sanitizeDmImages(rawImages: unknown): SanitizeDmImagesResult {
+  if (rawImages === undefined || rawImages === null) {
+    return { ok: true, images: [] };
+  }
+  if (!Array.isArray(rawImages)) {
+    return { ok: false, error: '图片参数格式无效' };
+  }
+  if (rawImages.length > MAX_POST_IMAGES) {
+    return {
+      ok: false,
+      error: `单条私信最多发送 ${MAX_POST_IMAGES} 张图片`,
+    };
+  }
+
+  const sanitized: string[] = [];
+  for (const item of rawImages) {
+    if (typeof item !== 'string') {
+      return { ok: false, error: '私信图片仅支持站内上传路径' };
+    }
+    const trimmed = item.trim();
+    if (!UPLOAD_PATH_REGEX.test(trimmed)) {
+      return { ok: false, error: '私信图片仅支持站内上传路径' };
+    }
+    sanitized.push(trimmed);
+  }
+
+  return { ok: true, images: sanitized };
+}
+
 export function isValidImageUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return true;

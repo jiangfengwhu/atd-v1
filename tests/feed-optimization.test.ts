@@ -552,7 +552,7 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
       false,
       'sort=following must not execute COUNT(*)',
     );
-    // No buildViewerRepostedStatementsForPostIds query
+    // No separate post_reposts enrichment query
     assert.equal(
       trace.queries.some((q) =>
         q.sql.includes('SELECT post_id FROM post_reposts'),
