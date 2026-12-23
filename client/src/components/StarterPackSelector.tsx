@@ -48,15 +48,14 @@ export function StarterPackSelector({
     () => new Set(),
   );
   const [submitting, setSubmitting] = React.useState(false);
-  const [submittingPackId, setSubmittingPackId] = React.useState<string | null>(
-    null,
-  );
   const [actionError, setActionError] = React.useState<string | null>(null);
+  const [actionNotice, setActionNotice] = React.useState<string | null>(null);
 
   const loadPacks = React.useCallback(async () => {
     setLoading(true);
     setError(null);
     setActionError(null);
+    setActionNotice(null);
     try {
       const res = await api.getStarterPacks({
         limit: 4,
@@ -100,6 +99,7 @@ export function StarterPackSelector({
 
   const toggleUser = (userId: string) => {
     setActionError(null);
+    setActionNotice(null);
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(userId)) {
@@ -117,6 +117,7 @@ export function StarterPackSelector({
 
   const togglePackSelection = (pack: StarterPackItem) => {
     setActionError(null);
+    setActionNotice(null);
     setSelectedIds((prev) => {
       const next = new Set(prev);
       const allSelected =
@@ -138,10 +139,7 @@ export function StarterPackSelector({
     });
   };
 
-  const submitBatchFollow = async (
-    targetIds: string[],
-    packId: string | null = null,
-  ) => {
+  const submitBatchFollow = async (targetIds: string[]) => {
     const uniqueIds = Array.from(new Set(targetIds)).slice(
       0,
       MAX_BATCH_SELECTION,
@@ -149,16 +147,28 @@ export function StarterPackSelector({
     if (uniqueIds.length === 0 || submitting) return;
 
     setSubmitting(true);
-    setSubmittingPackId(packId);
     setActionError(null);
+    setActionNotice(null);
     try {
       const res = await api.followUsersBatch(uniqueIds);
       const followedSet = new Set(res.followedUserIds);
+      const alreadyFollowingSet = new Set(res.alreadyFollowingUserIds ?? []);
+      const confirmedFollowingSet = new Set([
+        ...followedSet,
+        ...alreadyFollowingSet,
+      ]);
+      const skippedCount =
+        res.skippedUserIds?.length ??
+        Math.max(
+          0,
+          uniqueIds.length - followedSet.size - alreadyFollowingSet.size,
+        );
+
       setPacks((prev) =>
         prev
           .map((pack) => ({
             ...pack,
-            users: pack.users.filter((u) => !followedSet.has(u.id)),
+            users: pack.users.filter((u) => !confirmedFollowingSet.has(u.id)),
           }))
           .filter((pack) => pack.users.length > 0),
       );
@@ -169,6 +179,22 @@ export function StarterPackSelector({
         }
         return next;
       });
+
+      if (res.followedCount === 0) {
+        let notice: string;
+        if (skippedCount > 0 && alreadyFollowingSet.size > 0) {
+          notice = `未新增关注：${alreadyFollowingSet.size} 位作者已关注，${skippedCount} 位因拉黑或账号不可用被跳过。你可以继续调整勾选或手动关闭。`;
+        } else if (skippedCount > 0) {
+          notice = `未新增关注：所选 ${skippedCount} 位作者因拉黑或账号不可用无法关注，请调整勾选后重试。`;
+        } else if (alreadyFollowingSet.size > 0) {
+          notice = `所选 ${alreadyFollowingSet.size} 位作者均已关注，未新增关注，可继续选择其他创作者。`;
+        } else {
+          notice = '未新增关注，请调整勾选后重试或手动关闭。';
+        }
+        setActionNotice(notice);
+        onToast?.(notice);
+      }
+
       onFollowed?.(res);
     } catch (err) {
       const msg =
@@ -177,7 +203,6 @@ export function StarterPackSelector({
       onToast?.(msg);
     } finally {
       setSubmitting(false);
-      setSubmittingPackId(null);
     }
   };
 
@@ -230,14 +255,21 @@ export function StarterPackSelector({
 
   if (packs.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-line-strong bg-surface-subtle/60 px-4 py-8 text-center">
-        <Users className="mx-auto h-7 w-7 text-ink-muted" />
-        <p className="mt-2 text-xs font-semibold text-ink-primary">
-          暂无更多未关注的推荐创作者
-        </p>
-        <p className="mt-1 text-[11px] text-ink-secondary">
-          你可以先去「最新」动态广场探索社区内容
-        </p>
+      <div className="space-y-3">
+        {actionNotice && (
+          <Banner data-testid="starter-packs-feedback" variant="warning">
+            {actionNotice}
+          </Banner>
+        )}
+        <div className="rounded-xl border border-dashed border-line-strong bg-surface-subtle/60 px-4 py-8 text-center">
+          <Users className="mx-auto h-7 w-7 text-ink-muted" />
+          <p className="mt-2 text-xs font-semibold text-ink-primary">
+            暂无更多未关注的推荐创作者
+          </p>
+          <p className="mt-1 text-[11px] text-ink-secondary">
+            你可以先去「最新」动态广场探索社区内容
+          </p>
+        </div>
       </div>
     );
   }
@@ -329,27 +361,6 @@ export function StarterPackSelector({
                     全选本包
                   </>
                 )}
-              </Button>
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                data-testid="starter-pack-follow-pack-btn"
-                disabled={submitting || activePack.users.length === 0}
-                onClick={() =>
-                  submitBatchFollow(
-                    activePack.users.map((u) => u.id),
-                    activePack.id,
-                  )
-                }
-                className="h-7 rounded-full px-2.5 text-[11px] font-semibold"
-              >
-                {submittingPackId === activePack.id ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <UserPlus className="h-3 w-3" />
-                )}
-                一键关注本包 ({activePack.users.length})
               </Button>
             </div>
           </div>
@@ -443,6 +454,11 @@ export function StarterPackSelector({
       )}
 
       {actionError && <Banner variant="danger">{actionError}</Banner>}
+      {actionNotice && (
+        <Banner data-testid="starter-packs-feedback" variant="warning">
+          {actionNotice}
+        </Banner>
+      )}
 
       {/* Primary Batch Follow Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -459,10 +475,10 @@ export function StarterPackSelector({
           size={mode === 'inline' ? 'sm' : 'default'}
           data-testid={`starter-packs-submit-${mode}`}
           disabled={submitting || selectedIds.size === 0}
-          onClick={() => submitBatchFollow(Array.from(selectedIds), null)}
+          onClick={() => submitBatchFollow(Array.from(selectedIds))}
           className="rounded-xl"
         >
-          {submitting && submittingPackId === null ? (
+          {submitting ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
               正在关注...

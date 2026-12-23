@@ -62,7 +62,7 @@ export interface UsePostActionsOptions {
   currentUser: UserProfile | null;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
-  onRequireAuth?: () => void;
+  onRequireAuth?: (pendingAction?: () => void) => void;
   onUnauthorized?: () => void;
   onLikeOptimistic?: (postId: string) => (() => void) | undefined;
   onBookmarkOptimistic?: (postId: string) => (() => void) | undefined;
@@ -128,80 +128,90 @@ export function usePostActions(
     optionsRef.current.onPostSynced?.(postSync.postId, postSync.patch);
   }, [postSync]);
 
+  const executeToggleLike = React.useCallback(async (postId: string) => {
+    if (likeInFlightRef.current.has(postId)) {
+      return;
+    }
+    likeInFlightRef.current.add(postId);
+    const rollback = optionsRef.current.onLikeOptimistic?.(postId);
+    try {
+      const res = await api.toggleLike(postId);
+      optionsRef.current.onLikeToggled?.(postId, {
+        liked: res.liked,
+        likesCount: res.likesCount,
+      });
+    } catch (err) {
+      rollback?.();
+      if (err instanceof ApiError && err.status === 401) {
+        (
+          optionsRef.current.onUnauthorized ?? optionsRef.current.onRequireAuth
+        )?.();
+      } else {
+        const message =
+          err instanceof ApiError ? err.message : '点赞失败，请稍后重试';
+        optionsRef.current.onActionError?.(message);
+      }
+    } finally {
+      likeInFlightRef.current.delete(postId);
+    }
+  }, []);
+
   const handleToggleLike = React.useCallback(
     async (postId: string, e?: React.MouseEvent) => {
       e?.stopPropagation();
       const { currentUser, onRequireAuth } = optionsRef.current;
       if (!currentUser) {
-        onRequireAuth?.();
-        return;
-      }
-      if (likeInFlightRef.current.has(postId)) {
-        return;
-      }
-      likeInFlightRef.current.add(postId);
-      const rollback = optionsRef.current.onLikeOptimistic?.(postId);
-      try {
-        const res = await api.toggleLike(postId);
-        optionsRef.current.onLikeToggled?.(postId, {
-          liked: res.liked,
-          likesCount: res.likesCount,
+        onRequireAuth?.(() => {
+          void executeToggleLike(postId);
         });
-      } catch (err) {
-        rollback?.();
-        if (err instanceof ApiError && err.status === 401) {
-          (
-            optionsRef.current.onUnauthorized ??
-            optionsRef.current.onRequireAuth
-          )?.();
-        } else {
-          const message =
-            err instanceof ApiError ? err.message : '点赞失败，请稍后重试';
-          optionsRef.current.onActionError?.(message);
-        }
-      } finally {
-        likeInFlightRef.current.delete(postId);
+        return;
       }
+      await executeToggleLike(postId);
     },
-    [],
+    [executeToggleLike],
   );
+
+  const executeToggleBookmark = React.useCallback(async (postId: string) => {
+    if (bookmarkInFlightRef.current.has(postId)) {
+      return;
+    }
+    bookmarkInFlightRef.current.add(postId);
+    const rollback = optionsRef.current.onBookmarkOptimistic?.(postId);
+    try {
+      const res = await api.toggleBookmark(postId);
+      optionsRef.current.onBookmarkToggled?.(postId, {
+        bookmarked: res.bookmarked,
+        bookmarksCount: res.bookmarksCount,
+      });
+    } catch (err) {
+      rollback?.();
+      if (err instanceof ApiError && err.status === 401) {
+        (
+          optionsRef.current.onUnauthorized ?? optionsRef.current.onRequireAuth
+        )?.();
+      } else {
+        const message =
+          err instanceof ApiError ? err.message : '收藏失败，请稍后重试';
+        optionsRef.current.onActionError?.(message);
+      }
+    } finally {
+      bookmarkInFlightRef.current.delete(postId);
+    }
+  }, []);
 
   const handleToggleBookmark = React.useCallback(
     async (postId: string, e?: React.MouseEvent) => {
       e?.stopPropagation();
       const { currentUser, onRequireAuth } = optionsRef.current;
       if (!currentUser) {
-        onRequireAuth?.();
-        return;
-      }
-      if (bookmarkInFlightRef.current.has(postId)) {
-        return;
-      }
-      bookmarkInFlightRef.current.add(postId);
-      const rollback = optionsRef.current.onBookmarkOptimistic?.(postId);
-      try {
-        const res = await api.toggleBookmark(postId);
-        optionsRef.current.onBookmarkToggled?.(postId, {
-          bookmarked: res.bookmarked,
-          bookmarksCount: res.bookmarksCount,
+        onRequireAuth?.(() => {
+          void executeToggleBookmark(postId);
         });
-      } catch (err) {
-        rollback?.();
-        if (err instanceof ApiError && err.status === 401) {
-          (
-            optionsRef.current.onUnauthorized ??
-            optionsRef.current.onRequireAuth
-          )?.();
-        } else {
-          const message =
-            err instanceof ApiError ? err.message : '收藏失败，请稍后重试';
-          optionsRef.current.onActionError?.(message);
-        }
-      } finally {
-        bookmarkInFlightRef.current.delete(postId);
+        return;
       }
+      await executeToggleBookmark(postId);
     },
-    [],
+    [executeToggleBookmark],
   );
 
   const handleToggleRepost = React.useCallback(
