@@ -678,6 +678,9 @@ export const api = {
   listPosts: (params: {
     q?: string;
     tag?: string;
+    author?: string;
+    since?: string;
+    until?: string;
     sort?: 'latest' | 'hot' | 'following';
     limit?: number;
     offset?: number;
@@ -685,6 +688,9 @@ export const api = {
     const sp = new URLSearchParams();
     if (params.q) sp.set('q', params.q);
     if (params.tag) sp.set('tag', params.tag);
+    if (params.author) sp.set('author', params.author);
+    if (params.since) sp.set('since', params.since);
+    if (params.until) sp.set('until', params.until);
     if (params.sort) sp.set('sort', params.sort);
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
