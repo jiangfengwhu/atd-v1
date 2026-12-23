@@ -649,6 +649,12 @@ postRoutes.get('/', async (c) => {
   if (parsedSearch.requireCurrentUser && !user) {
     return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
   }
+  if (parsedSearch.inBookmarks && !user) {
+    return c.json(
+      { error: '请先登录后再使用 in:bookmarks 筛选个人收藏动态' },
+      401,
+    );
+  }
 
   if (listId && user) {
     const listRow = await c.env.DB.prepare(
@@ -850,6 +856,13 @@ postRoutes.get('/', async (c) => {
     filterParams.push(inlineTag);
   }
 
+  if (parsedSearch.inBookmarks && user) {
+    conditions.push(
+      'EXISTS (SELECT 1 FROM post_bookmarks pb_scope WHERE pb_scope.post_id = p.id AND pb_scope.user_id = ?)',
+    );
+    filterParams.push(user.id);
+  }
+
   const viewerSafety = user
     ? buildAuthorVisibilityFilter('p.author_id', user.id, nowIso)
     : null;
@@ -866,7 +879,8 @@ postRoutes.get('/', async (c) => {
 
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const useWindowCount = parsedSearch.keywords.length > 0;
+  const useWindowCount =
+    parsedSearch.keywords.length > 0 || parsedSearch.inBookmarks;
   const fetchLimit = limit + 1;
 
   let countQuery: string | null = null;
@@ -1216,7 +1230,8 @@ postRoutes.get('/', async (c) => {
     (sort === 'latest' || sort === 'hot') &&
     !tag &&
     !parsedSearch.hasFilters &&
-    !parsedSearch.requireCurrentUser;
+    !parsedSearch.requireCurrentUser &&
+    !parsedSearch.inBookmarks;
 
   c.header('Vary', 'Cookie');
   c.header(
@@ -2573,11 +2588,14 @@ postRoutes.post('/:id/bookmark', async (c) => {
   const nowIso = new Date().toISOString();
   let bookmarkDelta = 0;
   if (existing) {
-    const delRes = await c.env.DB.prepare(
-      'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
-    )
-      .bind(postId, user.id)
-      .run();
+    const [delRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
+      ).bind(postId, user.id),
+      c.env.DB.prepare(
+        'DELETE FROM bookmark_collection_items WHERE user_id = ? AND post_id = ?',
+      ).bind(user.id, postId),
+    ]);
     if (delRes.meta.changes && delRes.meta.changes > 0) {
       bookmarkDelta = -1;
     }
