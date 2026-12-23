@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   AtSign,
+  Ban,
   Bookmark,
   ChevronRight,
   CornerDownRight,
@@ -15,11 +16,14 @@ import {
   Loader2,
   MessageCircle,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Send,
   Sparkles,
   Trash2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -73,6 +77,7 @@ import {
   buildUserHref,
   handleClientNavigation,
 } from '@/lib/routes';
+import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
@@ -196,6 +201,7 @@ export function PostDetailView({
   const [replyText, setReplyText] = React.useState('');
   const [submittingReply, setSubmittingReply] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [togglingPin, setTogglingPin] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [isEditingPost, setIsEditingPost] = React.useState(false);
@@ -249,6 +255,9 @@ export function PostDetailView({
   } | null>(null);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
+  const [authorMuted, setAuthorMuted] = React.useState(false);
+  const [authorBlocked, setAuthorBlocked] = React.useState(false);
+  const [authorSafetyBusy, setAuthorSafetyBusy] = React.useState(false);
 
   const [relatedPosts, setRelatedPosts] = React.useState<PostItem[]>([]);
   const [relatedLabel, setRelatedLabel] = React.useState<string>('相关推荐');
@@ -369,6 +378,85 @@ export function PostDetailView({
       cancelled = true;
     };
   }, [postId, currentUserId, reloadKey]);
+
+  React.useEffect(() => {
+    void postId;
+    void currentUserId;
+    setAuthorMuted(false);
+    setAuthorBlocked(false);
+  }, [postId, currentUserId]);
+
+  useSafetySync((event) => {
+    if (event.action === 'block' || event.action === 'mute') {
+      setComments((prev) =>
+        prev
+          .filter((cm) => cm.author.id !== event.userId)
+          .map((cm) => ({
+            ...cm,
+            replies: (cm.replies ?? []).filter(
+              (rp) => rp.author.id !== event.userId,
+            ),
+          })),
+      );
+      if (post && post.author.id === event.userId) {
+        if (event.action === 'block') {
+          setAuthorBlocked(true);
+        } else {
+          setAuthorMuted(true);
+        }
+      }
+      return;
+    }
+
+    if (post && post.author.id === event.userId) {
+      if (event.action === 'unblock') {
+        setAuthorBlocked(false);
+      } else if (event.action === 'unmute') {
+        setAuthorMuted(false);
+      }
+      setReloadKey((k) => k + 1);
+    }
+  });
+
+  const handleUnmuteAuthor = React.useCallback(async () => {
+    if (!currentUser || !post || authorSafetyBusy) return;
+    setAuthorSafetyBusy(true);
+    try {
+      await api.unmuteUser(post.author.id);
+      emitSafetySync({
+        userId: post.author.id,
+        action: 'unmute',
+        nickname: post.author.nickname,
+      });
+      onToastRef.current?.(`已取消屏蔽 ${post.author.nickname}`);
+    } catch (err) {
+      onToastRef.current?.(
+        err instanceof ApiError ? err.message : '取消屏蔽失败',
+      );
+    } finally {
+      setAuthorSafetyBusy(false);
+    }
+  }, [currentUser, post, authorSafetyBusy]);
+
+  const handleUnblockAuthor = React.useCallback(async () => {
+    if (!currentUser || !post || authorSafetyBusy) return;
+    setAuthorSafetyBusy(true);
+    try {
+      await api.unblockUser(post.author.id);
+      emitSafetySync({
+        userId: post.author.id,
+        action: 'unblock',
+        nickname: post.author.nickname,
+      });
+      onToastRef.current?.(`已解除对 ${post.author.nickname} 的拉黑`);
+    } catch (err) {
+      onToastRef.current?.(
+        err instanceof ApiError ? err.message : '解除拉黑失败',
+      );
+    } finally {
+      setAuthorSafetyBusy(false);
+    }
+  }, [currentUser, post, authorSafetyBusy]);
 
   React.useEffect(() => {
     void postId;
@@ -630,6 +718,33 @@ export function PostDetailView({
         );
       };
     },
+    onRepostOptimistic: (targetPostId, currentlyReposted) => {
+      if (!post || post.id !== targetPostId) return undefined;
+      const prevReposted = Boolean(post.repostedByMe);
+      const prevCount = post.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      setPost((prev) =>
+        prev && prev.id === targetPostId
+          ? {
+              ...prev,
+              repostedByMe: nextReposted,
+              repostsCount: nextCount,
+            }
+          : prev,
+      );
+      return () => {
+        setPost((prev) =>
+          prev && prev.id === targetPostId
+            ? {
+                ...prev,
+                repostedByMe: prevReposted,
+                repostsCount: prevCount,
+              }
+            : prev,
+        );
+      };
+    },
     onLikeToggled: (targetPostId, res) => {
       if (!post || post.id !== targetPostId) return;
       const updated = {
@@ -691,10 +806,26 @@ export function PostDetailView({
     [post],
   );
 
+  const [failedImagesKey, setFailedImagesKey] = React.useState<string | null>(
+    null,
+  );
+  const imagesKey = React.useMemo(
+    () =>
+      post && postImages.length > 0
+        ? `${post.id}:${postImages.map((img) => img.url).join('|')}`
+        : '',
+    [post, postImages],
+  );
+  const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
+
   const primaryPreviewUrl = React.useMemo(() => {
-    if (!post || postImages.length > 0) return null;
+    if (!post) return null;
     return getPrimaryPreviewUrl(post.content);
-  }, [post, postImages.length]);
+  }, [post]);
+
+  const shouldFallbackToLinkPreview = Boolean(
+    allImagesFailed && primaryPreviewUrl,
+  );
 
   const headingTitle = React.useMemo(
     () => (post ? getPostSummaryTitle(post) : ''),
@@ -1213,6 +1344,15 @@ export function PostDetailView({
                     {post.author.isOfficial && (
                       <OfficialBadge label={post.author.officialBadge} />
                     )}
+                    {post.isPinned && (
+                      <span
+                        data-testid="post-detail-pinned-badge"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text"
+                      >
+                        <Pin className="h-2.5 w-2.5" />
+                        已置顶
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
                     <time dateTime={post.createdAt}>
@@ -1247,6 +1387,57 @@ export function PostDetailView({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    data-testid="pin-post-button"
+                    onClick={async () => {
+                      if (togglingPin) return;
+                      const nextPinned = !post.isPinned;
+                      setTogglingPin(true);
+                      try {
+                        if (nextPinned) {
+                          await api.pinMyPost(post.id);
+                        } else {
+                          await api.unpinMyPost();
+                        }
+                        const updatedPost: PostItem = {
+                          ...post,
+                          isPinned: nextPinned,
+                        };
+                        setPost(updatedPost);
+                        onPostUpdated(updatedPost);
+                        onToast?.(
+                          nextPinned ? '已置顶到个人主页' : '已取消置顶',
+                        );
+                      } catch (err) {
+                        onToast?.(
+                          err instanceof ApiError
+                            ? err.message
+                            : '置顶操作失败，请稍后重试',
+                        );
+                      } finally {
+                        setTogglingPin(false);
+                      }
+                    }}
+                    disabled={deleting || savingPost || togglingPin}
+                    className={cn(
+                      'shrink-0',
+                      post.isPinned
+                        ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                        : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                    )}
+                  >
+                    {togglingPin ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : post.isPinned ? (
+                      <PinOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Pin className="h-3.5 w-3.5" />
+                    )}
+                    {post.isPinned ? '取消置顶' : '置顶到主页'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
                     data-testid="edit-post-button"
                     onClick={() => {
                       if (isEditingPost) {
@@ -1256,7 +1447,7 @@ export function PostDetailView({
                         openEditMode(post);
                       }
                     }}
-                    disabled={deleting || savingPost}
+                    disabled={deleting || savingPost || togglingPin}
                     className={cn(
                       'shrink-0',
                       isEditingPost
@@ -1286,6 +1477,8 @@ export function PostDetailView({
                 <SafetyActionMenu
                   ariaLabel="更多动态操作"
                   triggerTestId="post-detail-more-menu"
+                  isMuted={authorMuted}
+                  isBlocked={authorBlocked}
                   hideBlock={Boolean(post.author.isOfficial)}
                   reportLabel="举报动态"
                   onMute={() => {
@@ -1298,6 +1491,9 @@ export function PostDetailView({
                       nickname: post.author.nickname,
                     });
                   }}
+                  onUnmute={() => {
+                    void handleUnmuteAuthor();
+                  }}
                   onBlock={() => {
                     if (!currentUser) {
                       onRequireAuth();
@@ -1308,6 +1504,9 @@ export function PostDetailView({
                       userId: post.author.id,
                       nickname: post.author.nickname,
                     });
+                  }}
+                  onUnblock={() => {
+                    void handleUnblockAuthor();
                   }}
                   onReport={() => {
                     if (!currentUser) {
@@ -1531,6 +1730,73 @@ export function PostDetailView({
                     </Button>
                   </div>
                 </form>
+              ) : authorBlocked || authorMuted ? (
+                <>
+                  <h1 className="sr-only">{headingTitle}</h1>
+                  <div
+                    data-testid="post-detail-hidden-card"
+                    className="rounded-xl border border-line-strong bg-surface-subtle p-5 text-center space-y-3"
+                  >
+                    <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-surface text-ink-secondary shadow-sm ring-1 ring-line-subtle">
+                      {authorBlocked ? (
+                        <Ban className="h-5 w-5 text-danger-fg" />
+                      ) : (
+                        <VolumeX className="h-5 w-5 text-warning-fg" />
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold text-ink-primary">
+                        {authorBlocked ? '已拉黑该作者' : '已屏蔽该作者'}
+                      </p>
+                      <p className="text-xs leading-relaxed text-ink-secondary">
+                        {authorBlocked
+                          ? `你已拉黑 ${post.author.nickname}，该动态正文与对方评论已折叠隐藏，主信息流与收藏夹也已同步隐藏其内容。`
+                          : `你已屏蔽 ${post.author.nickname}，该动态正文与对方评论已折叠隐藏，主信息流与收藏夹也已同步隐藏其内容。`}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {authorBlocked && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="post-detail-unblock-btn"
+                          disabled={authorSafetyBusy}
+                          onClick={() => void handleUnblockAuthor()}
+                        >
+                          {authorSafetyBusy && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          解除拉黑
+                        </Button>
+                      )}
+                      {authorMuted && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="post-detail-unmute-btn"
+                          disabled={authorSafetyBusy}
+                          onClick={() => void handleUnmuteAuthor()}
+                        >
+                          {authorSafetyBusy && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          取消屏蔽
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="post-detail-back-feed-btn"
+                        onClick={onGoFeed}
+                      >
+                        返回信息流
+                      </Button>
+                    </div>
+                  </div>
+                </>
               ) : (
                 <>
                   <h1 className="sr-only">
@@ -1568,13 +1834,14 @@ export function PostDetailView({
                         </p>
                       )}
 
-                      {postImages.length > 0 ? (
+                      {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
                         <PostImagesGrid
-                          key={post.id}
+                          key={imagesKey || post.id}
                           images={postImages}
                           fallbackAlt={headingTitle || '动态配图'}
                           variant="detail"
                           isSensitive={Boolean(post.isSensitive)}
+                          onAllImagesError={() => setFailedImagesKey(imagesKey)}
                         />
                       ) : primaryPreviewUrl ? (
                         <LinkPreview url={primaryPreviewUrl} />
@@ -2337,16 +2604,11 @@ export function PostDetailView({
             await api.blockUser(blockTarget.userId);
             const blockedId = blockTarget.userId;
             const nickname = blockTarget.nickname;
-            setComments((prev) =>
-              prev
-                .filter((cm) => cm.author.id !== blockedId)
-                .map((cm) => ({
-                  ...cm,
-                  replies: (cm.replies ?? []).filter(
-                    (rp) => rp.author.id !== blockedId,
-                  ),
-                })),
-            );
+            emitSafetySync({
+              userId: blockedId,
+              action: 'block',
+              nickname,
+            });
             setBlockTarget(null);
             onToast?.(`已拉黑 ${nickname}`);
           } catch (err) {
@@ -2363,17 +2625,7 @@ export function PostDetailView({
         onOpenChange={(open) => {
           if (!open) setMuteTarget(null);
         }}
-        onMuted={({ userId: mutedId, nickname }) => {
-          setComments((prev) =>
-            prev
-              .filter((cm) => cm.author.id !== mutedId)
-              .map((cm) => ({
-                ...cm,
-                replies: (cm.replies ?? []).filter(
-                  (rp) => rp.author.id !== mutedId,
-                ),
-              })),
-          );
+        onMuted={({ nickname }) => {
           onToast?.(`已屏蔽 ${nickname}`);
         }}
       />
@@ -2385,30 +2637,10 @@ export function PostDetailView({
           if (!open) setReportTarget(null);
         }}
         onSubmitted={(msg) => onToast?.(msg)}
-        onQuickMuted={(mutedId, nickname) => {
-          setComments((prev) =>
-            prev
-              .filter((cm) => cm.author.id !== mutedId)
-              .map((cm) => ({
-                ...cm,
-                replies: (cm.replies ?? []).filter(
-                  (rp) => rp.author.id !== mutedId,
-                ),
-              })),
-          );
+        onQuickMuted={(_mutedId, nickname) => {
           onToast?.(`已屏蔽 ${nickname || '该用户'}`);
         }}
-        onQuickBlocked={(blockedId, nickname) => {
-          setComments((prev) =>
-            prev
-              .filter((cm) => cm.author.id !== blockedId)
-              .map((cm) => ({
-                ...cm,
-                replies: (cm.replies ?? []).filter(
-                  (rp) => rp.author.id !== blockedId,
-                ),
-              })),
-          );
+        onQuickBlocked={(_blockedId, nickname) => {
           onToast?.(`已拉黑 ${nickname || '该用户'}`);
         }}
       />

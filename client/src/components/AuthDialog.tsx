@@ -12,6 +12,20 @@ import {
 import { Input } from '@/components/ui/input';
 import { ApiError, api, type UserProfile } from '@/lib/api';
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OTP_COOLDOWN_MS = 60 * 1000;
+
+function normalizeEmail(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+function isValidEmail(email: string): boolean {
+  const trimmed = email.trim();
+  return (
+    trimmed.length >= 3 && trimmed.length <= 254 && EMAIL_REGEX.test(trimmed)
+  );
+}
+
 interface AuthDialogProps {
   open: boolean;
   mode?: 'login' | 'add';
@@ -28,34 +42,94 @@ export function AuthDialog({
   const [email, setEmail] = React.useState('');
   const [code, setCode] = React.useState('');
   const [nickname, setNickname] = React.useState('');
-  const [countdown, setCountdown] = React.useState(0);
+  const [cooldownUntilByEmail, setCooldownUntilByEmail] = React.useState<
+    Record<string, number>
+  >({});
+  const [sentEmail, setSentEmail] = React.useState<string | null>(null);
+  const [nowMs, setNowMs] = React.useState(() => Date.now());
   const [sending, setSending] = React.useState(false);
   const [verifying, setVerifying] = React.useState(false);
   const [devCode, setDevCode] = React.useState<string | null>(null);
   const [deliveryHint, setDeliveryHint] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const codeInputRef = React.useRef<HTMLInputElement>(null);
+
+  const normalizedEmail = normalizeEmail(email);
+  const activeCooldownUntil = normalizedEmail
+    ? (cooldownUntilByEmail[normalizedEmail] ?? 0)
+    : 0;
+  const countdown =
+    activeCooldownUntil > nowMs
+      ? Math.ceil((activeCooldownUntil - nowMs) / 1000)
+      : 0;
+  const hasAnyActiveCooldown = Object.values(cooldownUntilByEmail).some(
+    (until) => until > nowMs,
+  );
 
   React.useEffect(() => {
-    if (countdown <= 0) return;
+    if (!hasAnyActiveCooldown) return;
     const timer = window.setInterval(() => {
-      setCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+      const now = Date.now();
+      setNowMs(now);
+      setCooldownUntilByEmail((prev) => {
+        let changed = false;
+        const next: Record<string, number> = {};
+        for (const [key, until] of Object.entries(prev)) {
+          if (until > now) {
+            next[key] = until;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [countdown]);
+  }, [hasAnyActiveCooldown]);
 
   React.useEffect(() => {
     if (!open) {
       setError(null);
     } else if (mode === 'add') {
+      const now = Date.now();
       setEmail('');
       setCode('');
       setNickname('');
       setDevCode(null);
       setDeliveryHint(null);
-      setCountdown(0);
+      setSentEmail(null);
+      setNowMs(now);
+      setCooldownUntilByEmail((prev) => {
+        let changed = false;
+        const next: Record<string, number> = {};
+        for (const [key, until] of Object.entries(prev)) {
+          if (until > now) {
+            next[key] = until;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
       setError(null);
     }
   }, [open, mode]);
+
+  const handleEmailChange = (nextEmail: string) => {
+    const prevNormalized = normalizeEmail(email);
+    const nextNormalized = normalizeEmail(nextEmail);
+    setEmail(nextEmail);
+    setNowMs(Date.now());
+    if (nextNormalized !== prevNormalized) {
+      if (sentEmail && nextNormalized !== sentEmail) {
+        setDeliveryHint(null);
+        setDevCode(null);
+        setError(null);
+      } else if (error) {
+        setError(null);
+      }
+    }
+  };
 
   const handleSendCode = async () => {
     setError(null);
@@ -65,18 +139,30 @@ export function AuthDialog({
       setError('请输入邮箱地址');
       return;
     }
+    if (!isValidEmail(trimmed)) {
+      setError('请输入有效的邮箱地址');
+      return;
+    }
 
+    const normalized = trimmed.toLowerCase();
     setSending(true);
     try {
       const res = await api.sendCode(trimmed);
-      setCountdown(60);
+      const now = Date.now();
+      setNowMs(now);
+      setSentEmail(normalized);
+      setCooldownUntilByEmail((prev) => ({
+        ...prev,
+        [normalized]: now + OTP_COOLDOWN_MS,
+      }));
       if (res.deliveryMode === 'dev_fallback' && res.devCode) {
         setDevCode(res.devCode);
         setDeliveryHint('本地开发模式已生成验证码，可直接填入或输入上方数字。');
       } else {
         setDevCode(null);
-        setDeliveryHint('验证码已通过 Resend 发送至你的邮箱，10 分钟内有效。');
+        setDeliveryHint('验证码已发送至你的邮箱，10 分钟内有效。');
       }
+      codeInputRef.current?.focus();
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : '发送验证码失败，请重试',
@@ -86,12 +172,21 @@ export function AuthDialog({
     }
   };
 
+  const handleEmailKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+    if (/^\d{6}$/.test(code.trim())) return;
+    e.preventDefault();
+    if (!sending && countdown <= 0) {
+      void handleSendCode();
+    }
+  };
+
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     const trimmedEmail = email.trim();
     const trimmedCode = code.trim();
-    if (!trimmedEmail || !/^\d{6}$/.test(trimmedCode)) {
+    if (!isValidEmail(trimmedEmail) || !/^\d{6}$/.test(trimmedCode)) {
       setError('请输入有效邮箱和 6 位数字验证码');
       return;
     }
@@ -106,6 +201,7 @@ export function AuthDialog({
       setCode('');
       setDevCode(null);
       setDeliveryHint(null);
+      setSentEmail(null);
       onSuccess(res.user, { isNewUser: Boolean(res.isNewUser) });
       onOpenChange(false);
     } catch (err) {
@@ -149,7 +245,8 @@ export function AuthDialog({
                   id="auth-email"
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => handleEmailChange(e.target.value)}
+                  onKeyDown={handleEmailKeyDown}
                   placeholder="输入你的邮箱地址"
                   className="pl-9"
                   autoComplete="email"
@@ -205,9 +302,11 @@ export function AuthDialog({
             <div className="relative">
               <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
               <Input
+                ref={codeInputRef}
                 id="auth-code"
                 type="text"
                 inputMode="numeric"
+                autoComplete="one-time-code"
                 maxLength={6}
                 value={code}
                 onChange={(e) =>

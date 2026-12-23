@@ -1,7 +1,8 @@
-import { Eye, EyeOff, X, ZoomIn } from 'lucide-react';
+import { Eye, EyeOff, ImageOff, RotateCw, X, ZoomIn } from 'lucide-react';
 import * as React from 'react';
 import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
 import type { PostImageItem } from '@/lib/api';
+import { buildRetryImageUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
 
 export function normalizePostImages(post: {
@@ -39,8 +40,18 @@ export function PostImagesGrid({
   isSensitive = false,
   onAllImagesError,
 }: PostImagesGridProps) {
-  const [failedUrls, setFailedUrls] = React.useState<Set<string>>(
+  const imagesKey = React.useMemo(
+    () => images.map((img) => img.url).join('|'),
+    [images],
+  );
+  const [failedIndices, setFailedIndices] = React.useState<Set<number>>(
     () => new Set(),
+  );
+  const [loadedIndices, setLoadedIndices] = React.useState<Set<number>>(
+    () => new Set(),
+  );
+  const [retryCounts, setRetryCounts] = React.useState<Record<number, number>>(
+    {},
   );
   const [lightboxOpen, setLightboxOpen] = React.useState(false);
   const [lightboxIndex, setLightboxIndex] = React.useState(0);
@@ -50,6 +61,8 @@ export function PostImagesGrid({
   const [sensitiveRevealed, setSensitiveRevealed] = React.useState(false);
   const activeTriggerRef = React.useRef<HTMLElement | null>(null);
   const altPopoverRef = React.useRef<HTMLDivElement | null>(null);
+  const onAllImagesErrorRef = React.useRef(onAllImagesError);
+  onAllImagesErrorRef.current = onAllImagesError;
 
   React.useEffect(() => {
     if (!isSensitive) {
@@ -59,16 +72,22 @@ export function PostImagesGrid({
 
   const isBlurred = Boolean(isSensitive) && !sensitiveRevealed;
 
-  const visibleImages = React.useMemo(
-    () => images.filter((img) => !failedUrls.has(img.url)),
-    [images, failedUrls],
-  );
+  // Reset per-image error/load/retry/alt state whenever the images list changes
+  React.useEffect(() => {
+    void imagesKey;
+    setFailedIndices(new Set());
+    setLoadedIndices(new Set());
+    setRetryCounts({});
+    setActiveAltIndex(null);
+    setLightboxOpen(false);
+    setSensitiveRevealed(false);
+  }, [imagesKey]);
 
   React.useEffect(() => {
-    if (images.length > 0 && visibleImages.length === 0) {
-      onAllImagesError?.();
+    if (images.length > 0 && failedIndices.size >= images.length) {
+      onAllImagesErrorRef.current?.();
     }
-  }, [images.length, visibleImages.length, onAllImagesError]);
+  }, [images.length, failedIndices.size]);
 
   React.useEffect(() => {
     if (activeAltIndex === null) return;
@@ -94,11 +113,11 @@ export function PostImagesGrid({
     };
   }, [activeAltIndex]);
 
-  if (visibleImages.length === 0) {
+  if (images.length === 0) {
     return null;
   }
 
-  const count = visibleImages.length;
+  const count = images.length;
 
   const openLightboxAt = (
     index: number,
@@ -111,13 +130,47 @@ export function PostImagesGrid({
     setLightboxOpen(true);
   };
 
-  const handleImageError = (url: string) => {
-    setFailedUrls((prev) => {
-      if (prev.has(url)) return prev;
+  const handleImageLoad = (index: number) => {
+    setLoadedIndices((prev) => {
+      if (prev.has(index)) return prev;
       const next = new Set(prev);
-      next.add(url);
+      next.add(index);
       return next;
     });
+    setFailedIndices((prev) => {
+      if (!prev.has(index)) return prev;
+      const next = new Set(prev);
+      next.delete(index);
+      return next;
+    });
+  };
+
+  const handleImageError = (index: number) => {
+    setFailedIndices((prev) => {
+      if (prev.has(index)) return prev;
+      const next = new Set(prev);
+      next.add(index);
+      return next;
+    });
+  };
+
+  const handleRetryImage = (index: number) => {
+    setFailedIndices((prev) => {
+      if (!prev.has(index)) return prev;
+      const next = new Set(prev);
+      next.delete(index);
+      return next;
+    });
+    setLoadedIndices((prev) => {
+      if (!prev.has(index)) return prev;
+      const next = new Set(prev);
+      next.delete(index);
+      return next;
+    });
+    setRetryCounts((prev) => ({
+      ...prev,
+      [index]: (prev[index] ?? 0) + 1,
+    }));
   };
 
   const renderTile = (
@@ -130,6 +183,10 @@ export function PostImagesGrid({
     const customAlt = img.alt.trim();
     const altAttr = customAlt || fallbackAlt || '动态配图';
     const isAltOpen = activeAltIndex === index;
+    const isFailed = failedIndices.has(index);
+    const isLoaded = loadedIndices.has(index);
+    const retryCount = retryCounts[index] ?? 0;
+    const effectiveSrc = buildRetryImageUrl(img.url, retryCount);
 
     return (
       <div
@@ -139,98 +196,159 @@ export function PostImagesGrid({
           tileClassName,
         )}
       >
-        <button
-          type="button"
-          tabIndex={isBlurred ? -1 : undefined}
-          aria-hidden={isBlurred || undefined}
-          data-testid={
-            index === 0
-              ? 'post-image-lightbox-trigger'
-              : `post-image-lightbox-trigger-${index}`
-          }
-          aria-label={
-            count > 1
-              ? `放大查看第 ${index + 1} 张配图（共 ${count} 张）`
-              : '放大查看配图'
-          }
-          onClick={(e) => {
-            e.stopPropagation();
-            if (isBlurred) return;
-            openLightboxAt(index, e.currentTarget);
-          }}
-          className={cn(
-            'group/img relative block h-full w-full text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-inset',
-            isBlurred ? 'pointer-events-none' : 'cursor-zoom-in',
-            isSingleDetail && 'bg-black/95',
-          )}
-        >
-          <img
-            src={img.url}
-            alt={altAttr}
-            loading="lazy"
-            onError={() => handleImageError(img.url)}
-            className={cn(
-              'block transition-transform duration-200',
-              isBlurred ? 'scale-105 blur-2xl' : 'group-hover/img:scale-[1.01]',
-              imgClassName,
-            )}
-          />
-          {isSingleDetail && !isBlurred && (
-            <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover/img:bg-black/90">
-              <ZoomIn className="h-3.5 w-3.5" />
-              <span>点击放大查看</span>
-            </span>
-          )}
-        </button>
-
-        {customAlt && !isBlurred && (
-          <div className="absolute bottom-2 left-2 z-10">
-            <button
-              type="button"
-              data-testid="image-alt-badge"
-              aria-label={`查看第 ${index + 1} 张图片的替代文本`}
-              aria-expanded={isAltOpen}
-              onClick={(e) => {
-                e.stopPropagation();
-                setActiveAltIndex((prev) => (prev === index ? null : index));
-              }}
-              className="inline-flex items-center rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-sm backdrop-blur-sm transition hover:bg-black focus:outline-none focus:ring-2 focus:ring-white/80"
-            >
-              ALT
-            </button>
-          </div>
-        )}
-
-        {customAlt && isAltOpen && (
+        {isFailed ? (
           <div
-            ref={altPopoverRef}
-            role="dialog"
-            aria-label="图片替代文本"
-            data-testid="image-alt-popover"
+            role="status"
+            aria-live="polite"
+            data-testid="post-image-error-tile"
+            data-image-index={index}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-2 bottom-9 z-20 max-h-40 overflow-y-auto rounded-xl border border-white/15 bg-black/90 p-3 text-xs leading-relaxed text-white shadow-xl backdrop-blur-md"
+            className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-surface-subtle/95 p-3 text-center text-ink-muted"
           >
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold tracking-wider text-white/75">
-                图片描述 (ALT)
-              </span>
-              <button
-                type="button"
-                aria-label="关闭图片描述"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setActiveAltIndex(null);
-                }}
-                className="rounded-full p-0.5 text-white/75 transition hover:bg-white/15 hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <p className="whitespace-pre-wrap break-words text-white/95">
-              {customAlt}
+            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-surface-muted text-ink-muted ring-1 ring-line-subtle">
+              <ImageOff className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <p className="text-xs font-medium text-ink-secondary">
+              图片加载失败
             </p>
+            {(customAlt || fallbackAlt) && (
+              <p
+                data-testid="post-image-error-alt"
+                className="line-clamp-2 max-w-[90%] break-words text-[11px] leading-snug text-ink-muted"
+              >
+                {customAlt || fallbackAlt}
+              </p>
+            )}
+            <button
+              type="button"
+              data-testid="post-image-retry-button"
+              aria-label={`重试加载第 ${index + 1} 张图片`}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleRetryImage(index);
+              }}
+              className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary shadow-sm transition-colors hover:border-accent/50 hover:bg-accent-soft/50 hover:text-accent-text focus:outline-none focus:ring-2 focus:ring-accent"
+            >
+              <RotateCw className="h-3 w-3" aria-hidden="true" />
+              <span>重试</span>
+            </button>
           </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              tabIndex={isBlurred ? -1 : undefined}
+              aria-hidden={isBlurred || undefined}
+              data-testid={
+                index === 0
+                  ? 'post-image-lightbox-trigger'
+                  : `post-image-lightbox-trigger-${index}`
+              }
+              aria-label={
+                count > 1
+                  ? `放大查看第 ${index + 1} 张配图（共 ${count} 张）`
+                  : '放大查看配图'
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isBlurred) return;
+                openLightboxAt(index, e.currentTarget);
+              }}
+              className={cn(
+                'group/img relative block h-full w-full text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-inset',
+                isBlurred ? 'pointer-events-none' : 'cursor-zoom-in',
+                isSingleDetail && isLoaded && 'bg-black/95',
+              )}
+            >
+              {!isLoaded && (
+                <div
+                  aria-hidden="true"
+                  data-testid="post-image-skeleton"
+                  className="pointer-events-none absolute inset-0 animate-pulse bg-surface-muted"
+                />
+              )}
+              <img
+                key={`${img.url}-${index}-${retryCount}`}
+                ref={(el) => {
+                  if (el?.complete && el.naturalWidth > 0 && !isLoaded) {
+                    handleImageLoad(index);
+                  }
+                }}
+                src={effectiveSrc}
+                alt={altAttr}
+                loading="lazy"
+                onLoad={() => handleImageLoad(index)}
+                onError={() => handleImageError(index)}
+                className={cn(
+                  'block transition-all duration-200',
+                  isBlurred
+                    ? 'scale-105 blur-2xl'
+                    : 'group-hover/img:scale-[1.01]',
+                  isLoaded ? 'opacity-100' : 'opacity-0',
+                  imgClassName,
+                )}
+              />
+              {isSingleDetail && isLoaded && !isBlurred && (
+                <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover/img:bg-black/90">
+                  <ZoomIn className="h-3.5 w-3.5" />
+                  <span>点击放大查看</span>
+                </span>
+              )}
+            </button>
+
+            {customAlt && !isBlurred && (
+              <div className="absolute bottom-2 left-2 z-10">
+                <button
+                  type="button"
+                  data-testid="image-alt-badge"
+                  aria-label={`查看第 ${index + 1} 张图片的替代文本`}
+                  aria-expanded={isAltOpen}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveAltIndex((prev) =>
+                      prev === index ? null : index,
+                    );
+                  }}
+                  className="inline-flex items-center rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-sm backdrop-blur-sm transition hover:bg-black focus:outline-none focus:ring-2 focus:ring-white/80"
+                >
+                  ALT
+                </button>
+              </div>
+            )}
+
+            {customAlt && isAltOpen && !isBlurred && (
+              <div
+                ref={altPopoverRef}
+                role="dialog"
+                aria-label="图片替代文本"
+                data-testid="image-alt-popover"
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                className="absolute inset-x-2 bottom-9 z-20 max-h-40 overflow-y-auto rounded-xl border border-white/15 bg-black/90 p-3 text-xs leading-relaxed text-white shadow-xl backdrop-blur-md"
+              >
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold tracking-wider text-white/75">
+                    图片描述 (ALT)
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="关闭图片描述"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setActiveAltIndex(null);
+                    }}
+                    className="rounded-full p-0.5 text-white/75 transition hover:bg-white/15 hover:text-white"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="whitespace-pre-wrap break-words text-white/95">
+                  {customAlt}
+                </p>
+              </div>
+            )}
+          </>
         )}
       </div>
     );
@@ -247,12 +365,14 @@ export function PostImagesGrid({
         )}
       >
         {renderTile(
-          visibleImages[0],
+          images[0],
           0,
-          'w-full',
           variant === 'detail'
-            ? 'mx-auto max-h-[560px] w-full object-contain'
-            : 'w-full max-h-[400px] object-cover',
+            ? 'w-full aspect-[16/10] max-h-[560px]'
+            : 'w-full aspect-[16/10] max-h-[400px]',
+          variant === 'detail'
+            ? 'h-full w-full object-contain'
+            : 'h-full w-full object-cover',
           variant === 'detail',
         )}
       </div>
@@ -265,7 +385,7 @@ export function PostImagesGrid({
           variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
         )}
       >
-        {visibleImages.map((img, idx) =>
+        {images.map((img, idx) =>
           renderTile(
             img,
             idx,
@@ -288,23 +408,13 @@ export function PostImagesGrid({
         )}
       >
         {renderTile(
-          visibleImages[0],
+          images[0],
           0,
           'row-span-2 h-full',
           'h-full w-full object-cover',
         )}
-        {renderTile(
-          visibleImages[1],
-          1,
-          'h-full',
-          'h-full w-full object-cover',
-        )}
-        {renderTile(
-          visibleImages[2],
-          2,
-          'h-full',
-          'h-full w-full object-cover',
-        )}
+        {renderTile(images[1], 1, 'h-full', 'h-full w-full object-cover')}
+        {renderTile(images[2], 2, 'h-full', 'h-full w-full object-cover')}
       </div>
     ) : (
       <div
@@ -315,7 +425,7 @@ export function PostImagesGrid({
           variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
         )}
       >
-        {visibleImages.map((img, idx) =>
+        {images.map((img, idx) =>
           renderTile(
             img,
             idx,
@@ -397,7 +507,7 @@ export function PostImagesGrid({
       <ImageLightboxDialog
         open={lightboxOpen}
         onOpenChange={setLightboxOpen}
-        images={visibleImages}
+        images={images}
         initialIndex={lightboxIndex}
         fallbackAlt={fallbackAlt}
         returnFocusRef={activeTriggerRef}

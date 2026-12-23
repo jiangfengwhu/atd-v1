@@ -1,7 +1,8 @@
-import { AlertCircle, AlertTriangle } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ImageOff } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { normalizePostImages } from '@/components/PostImagesGrid';
 import type { PostItem, QuotedPostSummary } from '@/lib/api';
 import {
   buildPostHref,
@@ -11,16 +12,19 @@ import {
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 export function toQuotedPostSummary(post: PostItem): QuotedPostSummary {
+  const images = normalizePostImages(post);
   return {
     id: post.id,
     unavailable: false,
     content: post.content,
-    imageUrl: post.imageUrl,
+    imageUrl: post.imageUrl || images[0]?.url || '',
+    images,
     tags: post.tags,
     contentWarning: post.contentWarning ?? '',
     isSensitive: Boolean(post.isSensitive),
     author: post.author,
     createdAt: post.createdAt,
+    editedAt: post.editedAt ?? null,
   };
 }
 
@@ -38,6 +42,20 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   className,
 }: QuotedPostCardProps) {
   const [imgError, setImgError] = React.useState(false);
+
+  const mediaImages = React.useMemo(
+    () => normalizePostImages(quotedPost),
+    [quotedPost],
+  );
+  const firstImage = mediaImages[0];
+  const firstImageUrl = firstImage?.url ?? '';
+  const extraImagesCount = Math.max(0, mediaImages.length - 1);
+
+  React.useEffect(() => {
+    void quotedPost.id;
+    void firstImageUrl;
+    setImgError(false);
+  }, [quotedPost.id, firstImageUrl]);
 
   if (quotedPost.unavailable || !quotedPost.author) {
     return (
@@ -57,6 +75,8 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const href = buildPostHref(quotedPost.id);
   const author = quotedPost.author;
   const quotedWarning = (quotedPost.contentWarning ?? '').trim();
+  const thumbnailAlt =
+    firstImage?.alt.trim() || quotedPost.content.slice(0, 30) || '引用配图';
 
   const content = (
     <div className="space-y-1.5">
@@ -100,18 +120,49 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
           <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
             {quotedPost.content}
           </p>
-          {quotedPost.imageUrl && !imgError && (
-            <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
-              <img
-                src={quotedPost.imageUrl}
-                alt={quotedPost.content.slice(0, 30) || '引用配图'}
-                loading="lazy"
-                onError={() => setImgError(true)}
-                className={cn(
-                  'h-full w-full object-cover',
-                  quotedPost.isSensitive && 'scale-110 blur-md',
-                )}
-              />
+          {firstImageUrl && (
+            <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
+              {!imgError ? (
+                <img
+                  src={firstImageUrl}
+                  alt={thumbnailAlt}
+                  loading="lazy"
+                  onError={() => setImgError(true)}
+                  className={cn(
+                    'h-full w-full object-cover',
+                    quotedPost.isSensitive && 'scale-110 blur-md',
+                  )}
+                />
+              ) : (
+                <div
+                  data-testid="quoted-post-image-fallback"
+                  role="img"
+                  aria-label={
+                    mediaImages.length > 1
+                      ? `图片加载失败（共 ${mediaImages.length} 张图片）`
+                      : '图片加载失败'
+                  }
+                  className={cn(
+                    'flex h-full w-full flex-col items-center justify-center gap-0.5 bg-surface-muted px-1 text-ink-muted',
+                    extraImagesCount > 0 && 'pb-3',
+                  )}
+                >
+                  <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="text-[10px] leading-none">图片失效</span>
+                </div>
+              )}
+              {extraImagesCount > 0 && (
+                <span
+                  data-testid="quoted-post-image-count"
+                  title={`共 ${mediaImages.length} 张图片`}
+                  className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+                >
+                  <span aria-hidden="true">+{extraImagesCount}</span>
+                  <span className="sr-only">
+                    共 {mediaImages.length} 张图片
+                  </span>
+                </span>
+              )}
             </div>
           )}
         </div>

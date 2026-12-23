@@ -66,17 +66,32 @@ describe('RealtimeClient connection status and reconnect tracking', () => {
     [];
   let nextTimerId = 1;
   let visibilityListeners: Array<() => void> = [];
+  let windowListeners: Record<string, Array<() => void>> = {};
   let visibilityState: 'visible' | 'hidden' = 'visible';
+  let navigatorOnline = true;
+  const originalNavigator = globalThis.navigator;
 
   beforeEach(() => {
     FakeWebSocket.instances = [];
     scheduledTimeouts = [];
     nextTimerId = 1;
     visibilityListeners = [];
+    windowListeners = {};
     visibilityState = 'visible';
+    navigatorOnline = true;
 
     Object.defineProperty(globalThis, 'WebSocket', {
       value: FakeWebSocket,
+      configurable: true,
+      writable: true,
+    });
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        get onLine() {
+          return navigatorOnline;
+        },
+      },
       configurable: true,
       writable: true,
     });
@@ -86,6 +101,16 @@ describe('RealtimeClient connection status and reconnect tracking', () => {
         location: {
           protocol: 'http:',
           host: '127.0.0.1:8787',
+        },
+        addEventListener: (event: string, listener: () => void) => {
+          windowListeners[event] ??= [];
+          windowListeners[event].push(listener);
+        },
+        removeEventListener: (event: string, listener: () => void) => {
+          if (!windowListeners[event]) return;
+          windowListeners[event] = windowListeners[event].filter(
+            (l) => l !== listener,
+          );
         },
         setTimeout: (fn: () => void, delay: number) => {
           const id = nextTimerId++;
@@ -138,6 +163,11 @@ describe('RealtimeClient connection status and reconnect tracking', () => {
     });
     Object.defineProperty(globalThis, 'WebSocket', {
       value: originalWebSocket,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: originalNavigator,
       configurable: true,
       writable: true,
     });
@@ -271,5 +301,55 @@ describe('RealtimeClient connection status and reconnect tracking', () => {
     }
 
     client.disconnect();
+  });
+
+  it('pauses reconnect timers when offline and immediately reconnects with reconnected flag on online', () => {
+    const client = new RealtimeClient();
+    const events: RealtimeEvent[] = [];
+    client.subscribe((event) => events.push(event));
+
+    client.connect();
+    const firstSocket = FakeWebSocket.instances[0];
+    firstSocket.emitOpen();
+    firstSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-3',
+      timestamp: '2026-12-22T00:00:00.000Z',
+    });
+
+    // Drop once to schedule a backoff timer, then go offline
+    firstSocket.emitUnexpectedClose();
+    assert.equal(scheduledTimeouts.length, 1);
+
+    navigatorOnline = false;
+    for (const listener of windowListeners.offline ?? []) {
+      listener();
+    }
+    // Reconnect timer should be paused/cleared while offline
+    assert.equal(scheduledTimeouts.length, 0);
+    assert.equal(client.getStatus(), 'reconnecting');
+
+    // Coming back online should immediately open a new socket without waiting for timer
+    navigatorOnline = true;
+    for (const listener of windowListeners.online ?? []) {
+      listener();
+    }
+    assert.equal(FakeWebSocket.instances.length, 2);
+
+    const secondSocket = FakeWebSocket.instances[1];
+    secondSocket.emitOpen();
+    secondSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-3',
+      timestamp: '2026-12-22T00:01:00.000Z',
+    });
+    assert.equal(events.length, 2);
+    if (events[1].type === 'connected') {
+      assert.equal(events[1].reconnected, true);
+    }
+
+    client.disconnect();
+    assert.equal((windowListeners.online ?? []).length, 0);
+    assert.equal((windowListeners.offline ?? []).length, 0);
   });
 });
