@@ -1,16 +1,21 @@
 import {
   AlertCircle,
+  Check,
   ChevronLeft,
   ExternalLink,
   Flag,
   Loader2,
+  Lock,
   MessageSquare,
+  MessageSquarePlus,
   RefreshCw,
   Send,
+  Shield,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { NewDmDialog } from '@/components/NewDmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
@@ -21,10 +26,11 @@ import {
   api,
   type ConversationItem,
   type DirectMessageItem,
+  type DmPolicy,
   type MessageBlockState,
   type UserProfile,
 } from '@/lib/api';
-import { realtimeClient } from '@/lib/realtime';
+import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 interface PeerSummary {
@@ -44,6 +50,28 @@ interface MessagesViewProps {
   onOpenUserProfile: (userId: string) => void;
   onUnreadUpdated: (totalUnread: number) => void;
 }
+
+const DM_PRIVACY_OPTIONS: Array<{
+  value: DmPolicy;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'everyone',
+    label: '所有人',
+    description: '允许所有社区成员向你发起私信或分享动态',
+  },
+  {
+    value: 'following',
+    label: '仅我关注的人',
+    description: '仅允许你已关注的用户向你发送私信或分享动态',
+  },
+  {
+    value: 'none',
+    label: '不允许任何人',
+    description: '暂停接收所有新的私信与动态分享，历史记录保留可读',
+  },
+];
 
 function formatConversationPreview(
   lastMessage: ConversationItem['lastMessage'],
@@ -82,12 +110,30 @@ export function MessagesView({
     null,
   );
 
-  const [draft, setDraft] = React.useState('');
+  const [draftsByPeer, setDraftsByPeer] = React.useState<
+    Record<string, string>
+  >({});
   const [sending, setSending] = React.useState(false);
+  const [connectionStatus, setConnectionStatus] =
+    React.useState<RealtimeConnectionStatus>(() => realtimeClient.getStatus());
   const [blockState, setBlockState] = React.useState<MessageBlockState>({
     isBlockedByMe: false,
     hasBlockedMe: false,
   });
+  const [canMessagePeer, setCanMessagePeer] = React.useState(true);
+  const [dmBlockedReason, setDmBlockedReason] = React.useState<string | null>(
+    null,
+  );
+  const [newDmOpen, setNewDmOpen] = React.useState(false);
+  const [privacyOpen, setPrivacyOpen] = React.useState(false);
+  const [dmPolicy, setDmPolicy] = React.useState<DmPolicy>(
+    currentUser.dmPolicy ?? 'everyone',
+  );
+  const [privacyLoading, setPrivacyLoading] = React.useState(false);
+  const [privacySaving, setPrivacySaving] = React.useState(false);
+  const [privacyStatus, setPrivacyStatus] = React.useState<string | null>(null);
+  const [privacyError, setPrivacyError] = React.useState<string | null>(null);
+  const privacyMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
@@ -97,6 +143,11 @@ export function MessagesView({
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const messagesRef = React.useRef<DirectMessageItem[]>([]);
   messagesRef.current = messages;
+  const activePeerIdRef = React.useRef<string | null>(activePeerId);
+  activePeerIdRef.current = activePeerId;
+  const activePeerRef = React.useRef<PeerSummary | null>(activePeer);
+  activePeerRef.current = activePeer;
+  const conversationsSeqRef = React.useRef(0);
   const threadSeqRef = React.useRef(0);
   const loadingOlderRef = React.useRef(false);
   const scrollActionRef = React.useRef<
@@ -105,30 +156,121 @@ export function MessagesView({
   const prevScrollHeightRef = React.useRef(0);
   const prevScrollTopRef = React.useRef(0);
 
+  const draft = activePeerId ? (draftsByPeer[activePeerId] ?? '') : '';
+
+  const setPeerDraft = React.useCallback((peerId: string, value: string) => {
+    setDraftsByPeer((prev) => {
+      if (!value) {
+        if (!(peerId in prev)) return prev;
+        const { [peerId]: _, ...rest } = prev;
+        return rest;
+      }
+      if (prev[peerId] === value) return prev;
+      return { ...prev, [peerId]: value };
+    });
+  }, []);
+
+  React.useEffect(() => {
+    void currentUser.id;
+    setDraftsByPeer({});
+  }, [currentUser.id]);
+
+  React.useEffect(() => {
+    return realtimeClient.subscribeStatus(setConnectionStatus);
+  }, []);
+
   React.useEffect(() => {
     if (initialPeerId) {
       setActivePeerId(initialPeerId);
     }
   }, [initialPeerId]);
 
+  React.useEffect(() => {
+    void currentUser.id;
+    let active = true;
+    setPrivacyLoading(true);
+    api
+      .getDmPrivacy()
+      .then((res) => {
+        if (active) setDmPolicy(res.dmPolicy);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setPrivacyLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser.id]);
+
+  React.useEffect(() => {
+    if (!privacyOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        privacyMenuRef.current &&
+        !privacyMenuRef.current.contains(event.target as Node)
+      ) {
+        setPrivacyOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPrivacyOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [privacyOpen]);
+
+  const handleSelectDmPolicy = async (nextPolicy: DmPolicy) => {
+    if (privacySaving || nextPolicy === dmPolicy) return;
+    const previousPolicy = dmPolicy;
+    setDmPolicy(nextPolicy);
+    setPrivacySaving(true);
+    setPrivacyError(null);
+    setPrivacyStatus(null);
+    try {
+      const res = await api.updateDmPrivacy(nextPolicy);
+      setDmPolicy(res.dmPolicy);
+      setPrivacyStatus('已保存');
+    } catch (err) {
+      setDmPolicy(previousPolicy);
+      setPrivacyError(
+        err instanceof ApiError ? err.message : '保存隐私设置失败，请重试',
+      );
+    } finally {
+      setPrivacySaving(false);
+    }
+  };
+
   const loadConversations = React.useCallback(
     async (silent = false) => {
+      const seq = ++conversationsSeqRef.current;
       if (!silent) {
         setLoadingList(true);
         setListError(null);
       }
       try {
         const res = await api.listConversations();
+        if (seq !== conversationsSeqRef.current) return;
         setConversations(res.conversations);
+        setListError(null);
         onUnreadUpdated(res.totalUnread);
       } catch (err) {
+        if (seq !== conversationsSeqRef.current) return;
         if (!silent) {
           setListError(
             err instanceof ApiError ? err.message : '加载私信列表失败',
           );
         }
       } finally {
-        if (!silent) setLoadingList(false);
+        if (!silent && seq === conversationsSeqRef.current) {
+          setLoadingList(false);
+        }
       }
     },
     [onUnreadUpdated],
@@ -137,10 +279,10 @@ export function MessagesView({
   const loadThread = React.useCallback(
     async (peerId: string, silent = false) => {
       const seq = ++threadSeqRef.current;
-      loadingOlderRef.current = false;
-      setLoadingOlder(false);
-      setLoadOlderError(null);
       if (!silent) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+        setLoadOlderError(null);
         setLoadingThread(true);
         setThreadError(null);
         setHasMoreMessages(false);
@@ -153,10 +295,54 @@ export function MessagesView({
         setBlockState(
           res.blockState ?? { isBlockedByMe: false, hasBlockedMe: false },
         );
-        scrollActionRef.current = 'bottom-instant';
-        setMessages(res.messages);
+        setCanMessagePeer(res.canMessage !== false);
+        setDmBlockedReason(res.dmBlockedReason ?? null);
+        if (silent) {
+          const prevMessages = messagesRef.current;
+          const prevIds = new Set(prevMessages.map((m) => m.id));
+          const hasNewIncoming = res.messages.some((m) => !prevIds.has(m.id));
+          if (hasNewIncoming) {
+            const container = scrollContainerRef.current;
+            const nearBottom =
+              !container ||
+              container.scrollHeight -
+                container.scrollTop -
+                container.clientHeight <
+                120;
+            scrollActionRef.current = nearBottom ? 'bottom-smooth' : 'none';
+          }
+          setMessages((prev) => {
+            if (prev.length === 0) {
+              messagesRef.current = res.messages;
+              return res.messages;
+            }
+            const freshIds = new Set(res.messages.map((m) => m.id));
+            const preserved = prev.filter((m) => !freshIds.has(m.id));
+            const firstFreshTime = res.messages[0]?.createdAt ?? '';
+            const olderOnly = preserved.filter(
+              (m) => !firstFreshTime || m.createdAt <= firstFreshTime,
+            );
+            const newerOnly = preserved.filter(
+              (m) => Boolean(firstFreshTime) && m.createdAt > firstFreshTime,
+            );
+            const next = [...olderOnly, ...res.messages, ...newerOnly];
+            messagesRef.current = next;
+            return next;
+          });
+          setThreadError(null);
+        } else {
+          scrollActionRef.current = 'bottom-instant';
+          messagesRef.current = res.messages;
+          setMessages(res.messages);
+        }
         setTotalMessages(res.total);
-        setHasMoreMessages(Boolean(res.hasMore && res.messages.length > 0));
+        setHasMoreMessages(
+          Boolean(
+            res.hasMore &&
+              res.messages.length > 0 &&
+              messagesRef.current.length < res.total,
+          ),
+        );
         // Clear unread badge for this conversation and refresh global unread count
         setConversations((prev) =>
           prev.map((conv) =>
@@ -242,15 +428,25 @@ export function MessagesView({
   }, [loadConversations]);
 
   React.useEffect(() => {
+    threadSeqRef.current += 1;
+    loadingOlderRef.current = false;
+    messagesRef.current = [];
+    setActivePeer(null);
+    setMessages([]);
+    setTotalMessages(0);
+    setHasMoreMessages(false);
+    setLoadingOlder(false);
+    setLoadOlderError(null);
+    setThreadError(null);
+    setBlockState({ isBlockedByMe: false, hasBlockedMe: false });
+    setCanMessagePeer(true);
+    setDmBlockedReason(null);
+    setConfirmBlockOpen(false);
+    setBlockError(null);
+    setReportTarget(null);
+
     if (!activePeerId) {
-      threadSeqRef.current += 1;
-      loadingOlderRef.current = false;
-      setActivePeer(null);
-      setMessages([]);
-      setTotalMessages(0);
-      setHasMoreMessages(false);
-      setLoadingOlder(false);
-      setLoadOlderError(null);
+      setLoadingThread(false);
       return;
     }
     loadThread(activePeerId, false);
@@ -258,14 +454,23 @@ export function MessagesView({
 
   React.useEffect(() => {
     return realtimeClient.subscribe((event) => {
-      if (event.type === 'dm:new') {
+      if (event.type === 'connected') {
+        if (event.reconnected) {
+          void loadConversations(true);
+          if (activePeerId) {
+            void loadThread(activePeerId, true);
+          }
+        }
+      } else if (event.type === 'dm:new') {
         const msg = event.message;
         const peerId =
           msg.senderId === currentUser.id ? event.receiverId : msg.senderId;
         const isIncoming = msg.senderId === peerId;
         const isViewingThread = activePeerId === peerId;
+        const isLoadedThread =
+          isViewingThread && activePeerRef.current?.id === peerId;
 
-        if (isViewingThread) {
+        if (isLoadedThread) {
           const alreadyExists = messagesRef.current.some(
             (m) => m.id === msg.id,
           );
@@ -300,7 +505,7 @@ export function MessagesView({
                     sharedPostId: msg.sharedPost?.id ?? null,
                     createdAt: msg.createdAt,
                   },
-                  unreadCount: isViewingThread ? 0 : 1,
+                  unreadCount: isLoadedThread ? 0 : 1,
                 },
                 ...prev,
               ];
@@ -319,9 +524,9 @@ export function MessagesView({
               createdAt: msg.createdAt,
             },
             unreadCount:
-              isIncoming && !isViewingThread
+              isIncoming && !isLoadedThread
                 ? existing.unreadCount + 1
-                : isViewingThread
+                : isLoadedThread
                   ? 0
                   : existing.unreadCount,
           };
@@ -333,7 +538,7 @@ export function MessagesView({
           loadConversations(true);
         }
 
-        if (!(isIncoming && isViewingThread)) {
+        if (!(isIncoming && isLoadedThread)) {
           onUnreadUpdated(event.totalUnread);
         }
       } else if (event.type === 'dm:read') {
@@ -342,17 +547,16 @@ export function MessagesView({
             conv.peer.id === event.peerId ? { ...conv, unreadCount: 0 } : conv,
           ),
         );
-        if (activePeerId === event.peerId) {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.senderId === currentUser.id ? { ...m, isRead: true } : m,
-            ),
-          );
-        }
         onUnreadUpdated(event.totalUnread);
       }
     });
-  }, [activePeerId, currentUser.id, loadConversations, onUnreadUpdated]);
+  }, [
+    activePeerId,
+    currentUser.id,
+    loadConversations,
+    loadThread,
+    onUnreadUpdated,
+  ]);
 
   React.useLayoutEffect(() => {
     void messages;
@@ -375,33 +579,57 @@ export function MessagesView({
     }
   }, [messages]);
 
+  const isThreadReady = Boolean(
+    activePeerId &&
+      activePeer &&
+      activePeer.id === activePeerId &&
+      !loadingThread,
+  );
+  const isComposerDisabled =
+    !isThreadReady ||
+    sending ||
+    blockState.isBlockedByMe ||
+    blockState.hasBlockedMe ||
+    !canMessagePeer;
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activePeerId) return;
-    const text = draft.trim();
+    if (!isThreadReady || !activePeerId || !canMessagePeer) return;
+    const targetPeerId = activePeerId;
+    const text = (draftsByPeer[targetPeerId] ?? '').trim();
     if (!text) return;
 
     setSending(true);
     setThreadError(null);
     try {
-      const res = await api.sendMessage(activePeerId, text);
-      const alreadyExists = messagesRef.current.some(
-        (m) => m.id === res.message.id,
-      );
-      if (!alreadyExists) {
-        scrollActionRef.current = 'bottom-smooth';
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === res.message.id)) return prev;
-          const next = [...prev, res.message];
-          messagesRef.current = next;
-          return next;
-        });
-        setTotalMessages((t) => t + 1);
+      const res = await api.sendMessage(targetPeerId, text);
+      if (activePeerIdRef.current === targetPeerId) {
+        const alreadyExists = messagesRef.current.some(
+          (m) => m.id === res.message.id,
+        );
+        if (!alreadyExists) {
+          scrollActionRef.current = 'bottom-smooth';
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === res.message.id)) return prev;
+            const next = [...prev, res.message];
+            messagesRef.current = next;
+            return next;
+          });
+          setTotalMessages((t) => t + 1);
+        }
       }
-      setDraft('');
+      setPeerDraft(targetPeerId, '');
       loadConversations(true);
     } catch (err) {
-      setThreadError(err instanceof ApiError ? err.message : '发送失败');
+      if (activePeerIdRef.current === targetPeerId) {
+        if (err instanceof ApiError && err.status === 403) {
+          setCanMessagePeer(false);
+          setDmBlockedReason(err.message);
+          setThreadError(null);
+        } else {
+          setThreadError(err instanceof ApiError ? err.message : '发送失败');
+        }
+      }
     } finally {
       setSending(false);
     }
@@ -431,29 +659,165 @@ export function MessagesView({
     <div className={cn('space-y-4', hasActivePeer && 'space-y-0 md:space-y-4')}>
       <div
         className={cn(
-          'flex items-center justify-between',
+          'flex items-center justify-between gap-2',
           hasActivePeer && 'hidden md:flex',
         )}
       >
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
+        <div className="min-w-0">
+          <h1 className="truncate text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
             站内私信
           </h1>
-          <p className="text-xs text-ink-secondary">
+          <p className="hidden text-xs text-ink-secondary sm:block">
             与社区创作者一对一交流灵感与故事
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => loadConversations(false)}
-          className="h-8 text-xs"
+        <div
+          ref={privacyMenuRef}
+          className="relative flex shrink-0 items-center gap-1.5 sm:gap-2"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
-          刷新
-        </Button>
+          <Button
+            type="button"
+            variant="gradient"
+            size="sm"
+            data-testid="messages-new-dm-button"
+            onClick={() => setNewDmOpen(true)}
+            className="h-8 gap-1 px-2.5 text-xs sm:px-3"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+            <span>发起私信</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="messages-privacy-button"
+            aria-expanded={privacyOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setPrivacyOpen((prev) => !prev);
+              setPrivacyError(null);
+              setPrivacyStatus(null);
+            }}
+            className={cn(
+              'h-8 gap-1 px-2.5 text-xs sm:px-3',
+              privacyOpen && 'border-accent bg-accent-soft/60 text-accent-text',
+            )}
+          >
+            <Shield className="h-3.5 w-3.5 shrink-0" />
+            <span>隐私设置</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label="刷新私信列表"
+            onClick={() => loadConversations(false)}
+            className="h-8 gap-1 px-2 text-xs sm:px-3"
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">刷新</span>
+          </Button>
+
+          {privacyOpen && (
+            <div
+              role="dialog"
+              aria-label="私信隐私设置"
+              data-testid="dm-privacy-popover"
+              className="absolute right-0 top-full z-40 mt-2 w-[min(320px,calc(100vw-2rem))] rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-xl"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2">
+                <div>
+                  <p className="text-xs font-bold text-ink-primary">
+                    谁可以给我发私信
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-ink-muted">
+                    同时适用于新私信与动态私信分享
+                  </p>
+                </div>
+                {privacySaving ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    保存中
+                  </span>
+                ) : privacyStatus ? (
+                  <span
+                    data-testid="dm-privacy-saved-status"
+                    className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-text"
+                  >
+                    <Check className="h-3 w-3" />
+                    {privacyStatus}
+                  </span>
+                ) : null}
+              </div>
+
+              {privacyLoading ? (
+                <div className="flex h-28 items-center justify-center">
+                  <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {DM_PRIVACY_OPTIONS.map((option) => {
+                    const selected = dmPolicy === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        data-testid={`dm-privacy-option-${option.value}`}
+                        aria-pressed={selected}
+                        disabled={privacySaving}
+                        onClick={() => void handleSelectDmPolicy(option.value)}
+                        className={cn(
+                          'flex w-full items-start justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition',
+                          selected
+                            ? 'border-accent bg-accent-soft/60'
+                            : 'border-line-subtle bg-surface-subtle/50 hover:border-line-strong hover:bg-surface-muted/60',
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-ink-primary">
+                            {option.label}
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
+                            {option.description}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition',
+                            selected
+                              ? 'border-accent bg-accent text-accent-foreground'
+                              : 'border-line-strong bg-surface',
+                          )}
+                        >
+                          {selected && <Check className="h-2.5 w-2.5" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {privacyError && (
+                <p className="mt-2 rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger-fg">
+                  {privacyError}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       </div>
+
+      {connectionStatus === 'reconnecting' && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="messages-reconnecting-banner"
+          className="flex items-center gap-2 rounded-xl border border-warning-border bg-warning-bg px-3.5 py-2 text-xs font-medium text-warning-fg"
+        >
+          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          <span>实时连接已断开，正在尝试重新连接...</span>
+        </div>
+      )}
 
       <div
         className={cn(
@@ -480,8 +844,27 @@ export function MessagesView({
               <Loader2 className="h-5 w-5 animate-spin text-accent" />
             </div>
           ) : listError ? (
-            <div className="p-6 text-center text-xs text-danger-fg">
-              {listError}
+            <div className="p-4">
+              <div
+                data-testid="messages-list-error"
+                className="flex flex-col items-center gap-2 rounded-xl border border-danger-border bg-danger-bg px-4 py-4 text-center"
+              >
+                <p className="text-xs font-medium text-danger-fg">
+                  {listError}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loadingList}
+                  onClick={() => loadConversations(false)}
+                  data-testid="messages-list-retry"
+                  className="h-7 px-3 text-xs"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  重新加载
+                </Button>
+              </div>
             </div>
           ) : displayConversations.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
@@ -490,8 +873,19 @@ export function MessagesView({
                 还没有私信会话
               </p>
               <p className="mt-1 text-xs text-ink-muted">
-                去动态流点击感兴趣的用户头像进入主页，即可发起私信
+                搜索社区成员昵称，直接发起第一条私信对话
               </p>
+              <Button
+                type="button"
+                variant="gradient"
+                size="sm"
+                data-testid="messages-empty-new-dm-button"
+                onClick={() => setNewDmOpen(true)}
+                className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                发起私信
+              </Button>
             </div>
           ) : (
             <ul className="max-h-[calc(100dvh-14.5rem)] divide-y divide-line-subtle overflow-y-auto md:max-h-[490px]">
@@ -555,6 +949,20 @@ export function MessagesView({
               <p className="mt-3 text-sm font-medium text-ink-secondary">
                 选择一个会话开始聊天
               </p>
+              <p className="mt-1 text-xs text-ink-muted">
+                或者直接搜索站内成员，开启新的私信对话
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="messages-placeholder-new-dm-button"
+                onClick={() => setNewDmOpen(true)}
+                className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                发起私信
+              </Button>
             </div>
           ) : loadingThread && !activePeer ? (
             <div className="flex flex-1 flex-col">
@@ -658,189 +1066,222 @@ export function MessagesView({
                 data-testid="messages-scroll-container"
                 className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-surface-subtle p-4 sm:p-5 md:max-h-[400px]"
               >
-                {messages.length > 0 && (
-                  <div className="flex flex-col items-center justify-center pb-1">
-                    {loadOlderError ? (
-                      <div className="flex flex-col items-center gap-1.5 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-center">
-                        <p className="text-xs font-medium text-danger-fg">
-                          {loadOlderError}
-                        </p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={loadingOlder}
-                          onClick={handleLoadOlder}
-                          className="h-7 px-3 text-xs"
-                        >
-                          {loadingOlder ? (
-                            <>
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                              加载中...
-                            </>
-                          ) : (
-                            <>
-                              <RefreshCw className="h-3 w-3" />
-                              重新加载
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    ) : hasMoreMessages ? (
+                {!activePeer && threadError ? (
+                  <div className="flex h-full min-h-[220px] flex-col items-center justify-center px-4 py-10">
+                    <div
+                      data-testid="messages-thread-error"
+                      className="flex max-w-xs flex-col items-center gap-2 rounded-xl border border-danger-border bg-danger-bg px-5 py-4 text-center"
+                    >
+                      <AlertCircle className="h-5 w-5 text-danger-fg" />
+                      <p className="text-xs font-medium text-danger-fg">
+                        {threadError}
+                      </p>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={loadingOlder}
-                        onClick={handleLoadOlder}
-                        className="h-8 rounded-full px-4 text-xs font-semibold"
+                        disabled={loadingThread}
+                        onClick={() => loadThread(activePeerId, false)}
+                        data-testid="messages-thread-retry"
+                        className="h-7 px-3 text-xs"
                       >
-                        {loadingOlder ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            加载中...
-                          </>
-                        ) : (
-                          '加载更早消息'
-                        )}
+                        <RefreshCw className="h-3 w-3" />
+                        重新加载
                       </Button>
-                    ) : (
-                      <span className="text-[11px] text-ink-muted">
-                        已显示全部内容
-                      </span>
-                    )}
-                    {totalMessages > 0 && hasMoreMessages && (
-                      <span className="mt-1 text-[11px] text-ink-muted tabular-nums">
-                        已加载 {messages.length} /{' '}
-                        {Math.max(totalMessages, messages.length)}
-                      </span>
-                    )}
+                    </div>
                   </div>
-                )}
-                {messages.length === 0 ? (
-                  <p className="py-12 text-center text-xs text-ink-muted">
-                    还没有消息记录，发送第一句问候吧 👋
-                  </p>
                 ) : (
-                  messages.map((msg) => {
-                    const isMine = msg.senderId === currentUser.id;
-                    const hasText = Boolean(
-                      msg.content && msg.content.trim().length > 0,
-                    );
-                    return (
-                      <div
-                        key={msg.id}
-                        className={cn(
-                          'flex flex-col gap-1.5',
-                          isMine ? 'items-end' : 'items-start',
+                  <>
+                    {messages.length > 0 && (
+                      <div className="flex flex-col items-center justify-center pb-1">
+                        {loadOlderError ? (
+                          <div className="flex flex-col items-center gap-1.5 rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-center">
+                            <p className="text-xs font-medium text-danger-fg">
+                              {loadOlderError}
+                            </p>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={loadingOlder}
+                              onClick={handleLoadOlder}
+                              className="h-7 px-3 text-xs"
+                            >
+                              {loadingOlder ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  加载中...
+                                </>
+                              ) : (
+                                <>
+                                  <RefreshCw className="h-3 w-3" />
+                                  重新加载
+                                </>
+                              )}
+                            </Button>
+                          </div>
+                        ) : hasMoreMessages ? (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={loadingOlder}
+                            onClick={handleLoadOlder}
+                            className="h-8 rounded-full px-4 text-xs font-semibold"
+                          >
+                            {loadingOlder ? (
+                              <>
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                加载中...
+                              </>
+                            ) : (
+                              '加载更早消息'
+                            )}
+                          </Button>
+                        ) : (
+                          <span className="text-[11px] text-ink-muted">
+                            已显示全部内容
+                          </span>
                         )}
-                      >
-                        {hasText && (
+                        {totalMessages > 0 && hasMoreMessages && (
+                          <span className="mt-1 text-[11px] text-ink-muted tabular-nums">
+                            已加载 {messages.length} /{' '}
+                            {Math.max(totalMessages, messages.length)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {messages.length === 0 ? (
+                      <p className="py-12 text-center text-xs text-ink-muted">
+                        还没有消息记录，发送第一句问候吧 👋
+                      </p>
+                    ) : (
+                      messages.map((msg) => {
+                        const isMine = msg.senderId === currentUser.id;
+                        const hasText = Boolean(
+                          msg.content && msg.content.trim().length > 0,
+                        );
+                        return (
                           <div
+                            key={msg.id}
                             className={cn(
-                              'max-w-[78%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm',
-                              isMine
-                                ? 'bg-accent text-accent-foreground'
-                                : 'border border-line-subtle bg-surface-elevated text-ink-primary',
+                              'flex flex-col gap-1.5',
+                              isMine ? 'items-end' : 'items-start',
                             )}
                           >
-                            {msg.content}
-                          </div>
-                        )}
-
-                        {msg.sharedPost &&
-                          (msg.sharedPost.unavailable ? (
-                            <div className="flex max-w-[320px] items-center gap-2 rounded-2xl border border-dashed border-line-strong bg-surface-muted/80 px-3.5 py-2.5 text-xs text-ink-secondary">
-                              <AlertCircle className="h-4 w-4 shrink-0 text-ink-muted" />
-                              <span>该动态已被删除或不可查看</span>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => onOpenPost(msg.sharedPost!.id)}
-                              className="group w-full max-w-[300px] sm:max-w-[340px] rounded-2xl border border-line-subtle bg-surface-elevated p-3 text-left shadow-sm transition hover:border-accent/50 hover:shadow-md"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 items-center gap-2">
-                                  {msg.sharedPost.author && (
-                                    <AvatarBadge
-                                      nickname={msg.sharedPost.author.nickname}
-                                      seed={msg.sharedPost.author.avatarSeed}
-                                      avatarUrl={
-                                        msg.sharedPost.author.avatarUrl
-                                      }
-                                      size="sm"
-                                    />
-                                  )}
-                                  <span className="truncate text-xs font-bold text-ink-primary">
-                                    {msg.sharedPost.author?.nickname ||
-                                      '社区用户'}
-                                  </span>
-                                  {msg.sharedPost.author?.isOfficial && (
-                                    <OfficialBadge
-                                      label={
-                                        msg.sharedPost.author.officialBadge
-                                      }
-                                    />
-                                  )}
-                                </div>
-                                <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent-text opacity-80 group-hover:opacity-100">
-                                  查看动态
-                                  <ExternalLink className="h-3 w-3" />
-                                </span>
+                            {hasText && (
+                              <div
+                                className={cn(
+                                  'max-w-[78%] rounded-2xl px-4 py-2.5 text-sm whitespace-pre-wrap shadow-sm',
+                                  isMine
+                                    ? 'bg-accent text-accent-foreground'
+                                    : 'border border-line-subtle bg-surface-elevated text-ink-primary',
+                                )}
+                              >
+                                {msg.content}
                               </div>
-                              <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
-                                {msg.sharedPost.contentPreview}
-                              </p>
-                              {msg.sharedPost.imageUrl && (
-                                <div className="mt-2 overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
-                                  <img
-                                    src={msg.sharedPost.imageUrl}
-                                    alt="分享动态配图"
-                                    loading="lazy"
-                                    className="max-h-36 w-full object-cover"
-                                  />
-                                </div>
-                              )}
-                            </button>
-                          ))}
+                            )}
 
-                        <div className="flex items-center gap-2 px-1">
-                          <span className="text-[10px] text-ink-muted">
-                            {formatRelativeTime(msg.createdAt)}
-                          </span>
-                          {!isMine && activePeer && (
-                            <button
-                              type="button"
-                              data-testid={`dm-report-msg-${msg.id}`}
-                              onClick={() =>
-                                setReportTarget({
-                                  targetType: 'message',
-                                  targetId: msg.id,
-                                  targetAuthorId: activePeer.id,
-                                  targetAuthorNickname: activePeer.nickname,
-                                  targetAuthorIsOfficial: activePeer.isOfficial,
-                                  previewText:
-                                    msg.content ||
-                                    msg.sharedPost?.contentPreview ||
-                                    '私信消息',
-                                })
-                              }
-                              className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
-                              aria-label="举报该私信"
-                            >
-                              <Flag className="h-2.5 w-2.5" />
-                              <span>举报</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
+                            {msg.sharedPost &&
+                              (msg.sharedPost.unavailable ? (
+                                <div className="flex max-w-[320px] items-center gap-2 rounded-2xl border border-dashed border-line-strong bg-surface-muted/80 px-3.5 py-2.5 text-xs text-ink-secondary">
+                                  <AlertCircle className="h-4 w-4 shrink-0 text-ink-muted" />
+                                  <span>该动态已被删除或不可查看</span>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenPost(msg.sharedPost!.id)}
+                                  className="group w-full max-w-[300px] sm:max-w-[340px] rounded-2xl border border-line-subtle bg-surface-elevated p-3 text-left shadow-sm transition hover:border-accent/50 hover:shadow-md"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex min-w-0 items-center gap-2">
+                                      {msg.sharedPost.author && (
+                                        <AvatarBadge
+                                          nickname={
+                                            msg.sharedPost.author.nickname
+                                          }
+                                          seed={
+                                            msg.sharedPost.author.avatarSeed
+                                          }
+                                          avatarUrl={
+                                            msg.sharedPost.author.avatarUrl
+                                          }
+                                          size="sm"
+                                        />
+                                      )}
+                                      <span className="truncate text-xs font-bold text-ink-primary">
+                                        {msg.sharedPost.author?.nickname ||
+                                          '社区用户'}
+                                      </span>
+                                      {msg.sharedPost.author?.isOfficial && (
+                                        <OfficialBadge
+                                          label={
+                                            msg.sharedPost.author.officialBadge
+                                          }
+                                        />
+                                      )}
+                                    </div>
+                                    <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-accent-text opacity-80 group-hover:opacity-100">
+                                      查看动态
+                                      <ExternalLink className="h-3 w-3" />
+                                    </span>
+                                  </div>
+                                  <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
+                                    {msg.sharedPost.contentPreview}
+                                  </p>
+                                  {msg.sharedPost.imageUrl && (
+                                    <div className="mt-2 overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
+                                      <img
+                                        src={msg.sharedPost.imageUrl}
+                                        alt="分享动态配图"
+                                        loading="lazy"
+                                        className="max-h-36 w-full object-cover"
+                                      />
+                                    </div>
+                                  )}
+                                </button>
+                              ))}
+
+                            <div className="flex items-center gap-2 px-1">
+                              <span className="text-[10px] text-ink-muted">
+                                {formatRelativeTime(msg.createdAt)}
+                              </span>
+                              {!isMine && activePeer && (
+                                <button
+                                  type="button"
+                                  data-testid={`dm-report-msg-${msg.id}`}
+                                  onClick={() =>
+                                    setReportTarget({
+                                      targetType: 'message',
+                                      targetId: msg.id,
+                                      targetAuthorId: activePeer.id,
+                                      targetAuthorNickname: activePeer.nickname,
+                                      targetAuthorIsOfficial:
+                                        activePeer.isOfficial,
+                                      previewText:
+                                        msg.content ||
+                                        msg.sharedPost?.contentPreview ||
+                                        '私信消息',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg"
+                                  aria-label="举报该私信"
+                                >
+                                  <Flag className="h-2.5 w-2.5" />
+                                  <span>举报</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </>
                 )}
               </div>
 
-              {threadError && (
+              {threadError && activePeer && (
                 <div className="border-t border-danger-border bg-danger-bg px-4 py-2 text-xs text-danger-fg">
                   {threadError}
                 </div>
@@ -892,36 +1333,51 @@ export function MessagesView({
                 </div>
               )}
 
+              {!blockState.isBlockedByMe &&
+                !blockState.hasBlockedMe &&
+                !canMessagePeer && (
+                  <div
+                    data-testid="dm-policy-blocked-banner"
+                    className="flex items-center gap-2 border-t border-warning-border bg-warning-bg px-4 py-2.5 text-xs text-warning-fg"
+                  >
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {dmBlockedReason ||
+                        '对方暂不接收私信，无法继续发送消息。'}
+                    </span>
+                  </div>
+                )}
+
               <form
                 onSubmit={handleSend}
                 className="flex items-center gap-2 border-t border-line-subtle bg-surface p-3.5"
               >
                 <Input
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => {
+                    if (!activePeerId) return;
+                    setPeerDraft(activePeerId, e.target.value);
+                  }}
                   placeholder={
-                    blockState.isBlockedByMe
-                      ? '已拉黑对方，无法发送私信'
-                      : blockState.hasBlockedMe
-                        ? '暂时无法向该用户发送私信'
-                        : '输入私信内容，按回车发送...'
+                    !isThreadReady
+                      ? threadError
+                        ? '会话加载失败，请重试后再发送'
+                        : '会话加载中...'
+                      : blockState.isBlockedByMe
+                        ? '已拉黑对方，无法发送私信'
+                        : blockState.hasBlockedMe
+                          ? '暂时无法向该用户发送私信'
+                          : !canMessagePeer
+                            ? dmBlockedReason || '对方暂不接收私信'
+                            : '输入私信内容，按回车发送...'
                   }
                   maxLength={2000}
-                  disabled={
-                    sending ||
-                    blockState.isBlockedByMe ||
-                    blockState.hasBlockedMe
-                  }
+                  disabled={isComposerDisabled}
                 />
                 <Button
                   type="submit"
                   variant="gradient"
-                  disabled={
-                    sending ||
-                    !draft.trim() ||
-                    blockState.isBlockedByMe ||
-                    blockState.hasBlockedMe
-                  }
+                  disabled={isComposerDisabled || !draft.trim()}
                   className="shrink-0 rounded-xl px-4"
                 >
                   {sending ? (
@@ -936,6 +1392,14 @@ export function MessagesView({
           )}
         </div>
       </div>
+
+      <NewDmDialog
+        open={newDmOpen}
+        onOpenChange={setNewDmOpen}
+        onSelectUser={(userId) => {
+          setActivePeerId(userId);
+        }}
+      />
 
       <ConfirmDialog
         open={confirmBlockOpen}

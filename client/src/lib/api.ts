@@ -1,3 +1,5 @@
+export type DmPolicy = 'everyone' | 'following' | 'none';
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -5,6 +7,7 @@ export interface UserProfile {
   avatarSeed: string;
   avatarUrl?: string;
   bio?: string;
+  dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
@@ -141,6 +144,27 @@ export interface RecommendedUserItem {
   isFollowing: boolean;
 }
 
+export interface StarterPackCreatorItem extends RecommendedUserItem {
+  topicPostsCount: number;
+}
+
+export interface StarterPackItem {
+  id: string;
+  tag: string;
+  title: string;
+  description: string;
+  postsCount: number;
+  heatScore: number;
+  users: StarterPackCreatorItem[];
+}
+
+export interface BatchFollowResponse {
+  ok: true;
+  followedCount: number;
+  followedUserIds: string[];
+  followingCount: number;
+}
+
 export interface AccountSummary extends UserProfile {
   isActive: boolean;
 }
@@ -196,6 +220,9 @@ export interface PublicUserProfile {
   isMutedByMe?: boolean;
   muteNotifications?: boolean;
   muteExpiresAt?: string | null;
+  canMessage?: boolean;
+  dmBlockedReason?: string | null;
+  dmPolicy?: DmPolicy;
   isSelf: boolean;
 }
 
@@ -313,6 +340,8 @@ export interface ShareRecipientItem {
   isFollower: boolean;
   isMutualFollow: boolean;
   hasConversation: boolean;
+  canMessage?: boolean;
+  dmBlockedReason?: string | null;
 }
 
 export interface SharedPostSummary {
@@ -527,10 +556,13 @@ export const api = {
     }),
 
   verifyCode: (payload: { email: string; code: string; nickname?: string }) =>
-    requestJson<{ ok: true; user: UserProfile }>('/api/auth/verify-code', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    requestJson<{ ok: true; isNewUser: boolean; user: UserProfile }>(
+      '/api/auth/verify-code',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   logout: (payload?: { userId?: string; all?: boolean }) =>
     requestJson<{
@@ -591,6 +623,12 @@ export const api = {
       method: 'POST',
     }),
 
+  followUsersBatch: (userIds: string[]) =>
+    requestJson<BatchFollowResponse>('/api/users/follow-batch', {
+      method: 'POST',
+      body: JSON.stringify({ userIds }),
+    }),
+
   getFollows: (
     userId: string,
     type: 'following' | 'followers',
@@ -630,10 +668,25 @@ export const api = {
       `/api/discover/recommended-users?limit=${limit}`,
     ),
 
+  getStarterPacks: (params?: { limit?: number; usersPerPack?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.usersPerPack !== undefined) {
+      sp.set('usersPerPack', String(params.usersPerPack));
+    }
+    const qs = sp.toString();
+    return requestJson<{ packs: StarterPackItem[] }>(
+      `/api/discover/starter-packs${qs ? `?${qs}` : ''}`,
+    );
+  },
+
   // Posts
   listPosts: (params: {
     q?: string;
     tag?: string;
+    author?: string;
+    since?: string;
+    until?: string;
     sort?: 'latest' | 'hot' | 'following';
     limit?: number;
     offset?: number;
@@ -641,6 +694,9 @@ export const api = {
     const sp = new URLSearchParams();
     if (params.q) sp.set('q', params.q);
     if (params.tag) sp.set('tag', params.tag);
+    if (params.author) sp.set('author', params.author);
+    if (params.since) sp.set('since', params.since);
+    if (params.until) sp.set('until', params.until);
     if (params.sort) sp.set('sort', params.sort);
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
@@ -866,6 +922,15 @@ export const api = {
   },
 
   // Direct Messages
+  getDmPrivacy: () =>
+    requestJson<{ dmPolicy: DmPolicy }>('/api/messages/privacy'),
+
+  updateDmPrivacy: (dmPolicy: DmPolicy) =>
+    requestJson<{ ok: true; dmPolicy: DmPolicy }>('/api/messages/privacy', {
+      method: 'PUT',
+      body: JSON.stringify({ dmPolicy }),
+    }),
+
   listShareRecipients: (q = '', limit = 15) => {
     const sp = new URLSearchParams();
     if (q) sp.set('q', q);
@@ -892,6 +957,9 @@ export const api = {
         officialBadge?: string;
       };
       blockState?: MessageBlockState;
+      canMessage?: boolean;
+      dmBlockedReason?: string | null;
+      peerDmPolicy?: DmPolicy;
       messages: DirectMessageItem[];
       total: number;
       hasMore: boolean;
@@ -998,8 +1066,22 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  adminListPosts: () =>
-    requestJson<{ posts: AdminPostItem[] }>('/api/admin/posts'),
+  adminListPosts: (params?: {
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q?.trim()) sp.set('q', params.q.trim());
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.offset !== undefined) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return requestJson<{
+      posts: AdminPostItem[];
+      total: number;
+      hasMore: boolean;
+    }>(`/api/admin/posts${qs ? `?${qs}` : ''}`);
+  },
 
   adminDeletePost: (id: string) =>
     requestJson<{ ok: true }>(`/api/admin/posts/${encodeURIComponent(id)}`, {

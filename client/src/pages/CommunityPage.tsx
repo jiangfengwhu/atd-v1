@@ -39,6 +39,7 @@ import { PostCard } from '@/components/PostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   type PostSyncPatch,
@@ -59,9 +60,12 @@ import {
 import { realtimeClient } from '@/lib/realtime';
 import {
   type ActiveNav,
+  buildFeedBrowserUrl,
   buildFeedHref,
   buildPostHref,
   buildUserHref,
+  type FeedBrowserUrlOptions,
+  type FeedHrefOptions,
   type FeedSort,
   handleClientNavigation,
   parseRouteLocation,
@@ -109,6 +113,16 @@ const MobileAccountDialog = React.lazy(() =>
 const NotificationsView = React.lazy(() =>
   import('@/components/NotificationsView').then((m) => ({
     default: m.NotificationsView,
+  })),
+);
+const OnboardingWizardDialog = React.lazy(() =>
+  import('@/components/OnboardingWizardDialog').then((m) => ({
+    default: m.OnboardingWizardDialog,
+  })),
+);
+const StarterPackSelector = React.lazy(() =>
+  import('@/components/StarterPackSelector').then((m) => ({
+    default: m.StarterPackSelector,
   })),
 );
 const PostComposer = React.lazy(() =>
@@ -200,8 +214,11 @@ export function CommunityPage() {
   const [bookmarksRefreshKey, setBookmarksRefreshKey] = React.useState(0);
   const [discoverRefreshKey, setDiscoverRefreshKey] = React.useState(0);
 
-  const [searchInput, setSearchInput] = React.useState('');
-  const [activeQuery, setActiveQuery] = React.useState('');
+  const [searchInput, setSearchInput] = React.useState(initialRoute.query);
+  const [activeQuery, setActiveQuery] = React.useState(initialRoute.query);
+  const [authorFilter, setAuthorFilter] = React.useState(initialRoute.author);
+  const [sinceFilter, setSinceFilter] = React.useState(initialRoute.since);
+  const [untilFilter, setUntilFilter] = React.useState(initialRoute.until);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
   const [page, setPage] = React.useState(initialRoute.page);
@@ -225,6 +242,9 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
+  const [detailCommentId, setDetailCommentId] = React.useState<string | null>(
+    initialRoute.detailCommentId,
+  );
   const [detailInitialEditMode, setDetailInitialEditMode] =
     React.useState(false);
   const [detailPostMeta, setDetailPostMeta] = React.useState<{
@@ -247,9 +267,20 @@ export function CommunityPage() {
   }>({ view: 'feed', profileUserId: null });
   const feedLoadedKeyRef = React.useRef<string | null>(null);
   const mainRef = React.useRef<HTMLElement | null>(null);
+  const scrollSnapshotRef = React.useRef<{
+    view: Exclude<ActiveNav, 'post'>;
+    profileUserId: string | null;
+    mainTop: number;
+    windowY: number;
+  } | null>(null);
+  const pendingScrollRestoreRef = React.useRef<{
+    mainTop: number;
+    windowY: number;
+  } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
+  const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
   >(null);
@@ -272,6 +303,8 @@ export function CommunityPage() {
   const [shareSync, setShareSync] = React.useState<ShareSyncState | null>(null);
   const [postSync, setPostSync] = React.useState<PostSyncState | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const accountMenuListRef = React.useRef<HTMLDivElement | null>(null);
+  const accountMenuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const userRef = React.useRef<UserProfile | null>(user);
   userRef.current = user;
   const activeNavRef = React.useRef<ActiveNav>(activeNav);
@@ -280,6 +313,14 @@ export function CommunityPage() {
   viewingUserIdRef.current = viewingUserId;
   const sortRef = React.useRef<FeedSort>(sort);
   sortRef.current = sort;
+  const activeQueryRef = React.useRef<string>(activeQuery);
+  activeQueryRef.current = activeQuery;
+  const authorFilterRef = React.useRef<string>(authorFilter);
+  authorFilterRef.current = authorFilter;
+  const sinceFilterRef = React.useRef<string>(sinceFilter);
+  sinceFilterRef.current = sinceFilter;
+  const untilFilterRef = React.useRef<string>(untilFilter);
+  untilFilterRef.current = untilFilter;
 
   const emitPostSync = React.useCallback(
     (postId: string, patch: PostSyncPatch) => {
@@ -311,7 +352,7 @@ export function CommunityPage() {
       nav: ActiveNav,
       profileId: string | null,
       currentUserId?: string,
-      feedOpts?: { tag?: string; sort?: FeedSort; page?: number },
+      feedOpts?: FeedHrefOptions,
     ) => {
       if (nav === 'bookmarks') return '/bookmarks';
       if (nav === 'notifications') return '/notifications';
@@ -326,10 +367,63 @@ export function CommunityPage() {
         tag: feedOpts?.tag,
         sort: feedOpts?.sort,
         page: feedOpts?.page,
+        q: feedOpts?.q,
+        author: feedOpts?.author,
+        since: feedOpts?.since,
+        until: feedOpts?.until,
       });
     },
     [],
   );
+
+  const getBrowserUrlForView = React.useCallback(
+    (
+      nav: ActiveNav,
+      profileId: string | null,
+      currentUserId?: string,
+      feedOpts?: FeedBrowserUrlOptions,
+    ) => {
+      if (nav === 'bookmarks') return '/bookmarks';
+      if (nav === 'notifications') return '/notifications';
+      if (nav === 'messages') return '/messages';
+      if (nav === 'profile') {
+        if (!profileId || profileId === 'me' || profileId === currentUserId) {
+          return '/profile';
+        }
+        return buildUserHref(profileId);
+      }
+      return buildFeedBrowserUrl({
+        tag: feedOpts?.tag,
+        sort: feedOpts?.sort,
+        query: feedOpts?.query,
+        author: feedOpts?.author,
+        since: feedOpts?.since,
+        until: feedOpts?.until,
+        page: feedOpts?.page,
+      });
+    },
+    [],
+  );
+
+  const normalizeProfileId = React.useCallback((profileId: string | null) => {
+    if (profileId === 'me') {
+      return userRef.current?.id ?? 'me';
+    }
+    return profileId;
+  }, []);
+
+  const clearScrollSnapshot = React.useCallback(() => {
+    scrollSnapshotRef.current = null;
+    pendingScrollRestoreRef.current = null;
+  }, []);
+
+  const resetScrollPositionAndSnapshot = React.useCallback(() => {
+    clearScrollSnapshot();
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0 });
+    }
+    window.scrollTo({ top: 0 });
+  }, [clearScrollSnapshot]);
 
   React.useEffect(() => {
     const onPopState = () => {
@@ -337,10 +431,58 @@ export function CommunityPage() {
         window.location.pathname,
         window.location.search,
       );
+      const prevNav = activeNavRef.current;
+      const prevProfileId = viewingUserIdRef.current;
+
+      if (prevNav !== 'post' && parsed.view === 'post' && parsed.detailPostId) {
+        const nextReturn = {
+          view: prevNav,
+          profileUserId: prevProfileId,
+        };
+        returnRouteRef.current = nextReturn;
+        setReturnRoute(nextReturn);
+        scrollSnapshotRef.current = {
+          view: prevNav,
+          profileUserId: prevProfileId,
+          mainTop: mainRef.current?.scrollTop ?? 0,
+          windowY: window.scrollY ?? 0,
+        };
+        pendingScrollRestoreRef.current = null;
+        if (mainRef.current) {
+          mainRef.current.scrollTo({ top: 0 });
+        }
+        window.scrollTo({ top: 0 });
+      } else if (prevNav === 'post' && parsed.view !== 'post') {
+        const snapshot = scrollSnapshotRef.current;
+        if (
+          snapshot &&
+          snapshot.view === parsed.view &&
+          (parsed.view !== 'profile' ||
+            normalizeProfileId(snapshot.profileUserId) ===
+              normalizeProfileId(parsed.profileUserId))
+        ) {
+          pendingScrollRestoreRef.current = {
+            mainTop: snapshot.mainTop,
+            windowY: snapshot.windowY,
+          };
+          scrollSnapshotRef.current = null;
+        } else {
+          pendingScrollRestoreRef.current = null;
+        }
+      } else {
+        clearScrollSnapshot();
+      }
+
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setDetailPostId(parsed.detailPostId);
+      setDetailCommentId(parsed.detailCommentId);
       if (parsed.view === 'feed' && !parsed.detailPostId) {
+        setSearchInput(parsed.query);
+        setActiveQuery(parsed.query);
+        setAuthorFilter(parsed.author);
+        setSinceFilter(parsed.since);
+        setUntilFilter(parsed.until);
         setActiveTag(parsed.activeTag);
         setSort(parsed.sort);
         setPage(parsed.page);
@@ -348,7 +490,21 @@ export function CommunityPage() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [clearScrollSnapshot, normalizeProfileId]);
+
+  React.useEffect(() => {
+    if (activeNav === 'post' || detailPostId) return;
+    const pending = pendingScrollRestoreRef.current;
+    if (!pending) return;
+    pendingScrollRestoreRef.current = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (mainRef.current) {
+        mainRef.current.scrollTop = pending.mainTop;
+      }
+      window.scrollTo({ top: pending.windowY });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeNav, detailPostId]);
 
   const loadDiscoverTopics = React.useCallback(async () => {
     setDiscoverTopicsLoading(true);
@@ -370,18 +526,17 @@ export function CommunityPage() {
     loadDiscoverTopics();
   }, [loadDiscoverTopics, discoverRefreshKey]);
 
-  React.useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (
-        accountMenuRef.current &&
-        !accountMenuRef.current.contains(e.target as Node)
-      ) {
-        setAccountMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  const closeAccountMenu = React.useCallback(() => {
+    setAccountMenuOpen(false);
   }, []);
+
+  const { handleMenuKeyDown: handleAccountMenuKeyDown } = useMenuKeyboard({
+    open: accountMenuOpen,
+    onClose: closeAccountMenu,
+    containerRef: accountMenuRef,
+    menuRef: accountMenuListRef,
+    triggerRef: accountMenuTriggerRef,
+  });
 
   const loadUnreadSummary = React.useCallback(
     async (loggedInUser: UserProfile | null) => {
@@ -457,6 +612,9 @@ export function CommunityPage() {
       const res = await api.listPosts({
         q: activeQuery || undefined,
         tag: activeTag || undefined,
+        author: authorFilter || undefined,
+        since: sinceFilter || undefined,
+        until: untilFilter || undefined,
         sort,
         limit,
         offset,
@@ -478,7 +636,7 @@ export function CommunityPage() {
         : 'loading'
       : '';
 
-  const currentFeedKey = `${sort}|${activeQuery}|${activeTag}|${page}|${authRevision}|${followingAuthKey}`;
+  const currentFeedKey = `${sort}|${activeQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${activeTag}|${page}|${authRevision}|${followingAuthKey}`;
 
   const loadPosts = React.useCallback(async () => {
     if (sort === 'following') {
@@ -633,13 +791,15 @@ export function CommunityPage() {
         setNotificationsUnread(event.unreadCount);
       } else if (event.type === 'dm:new' || event.type === 'dm:read') {
         setMessagesUnread(event.totalUnread);
+      } else if (event.type === 'connected' && event.reconnected) {
+        void loadUnreadSummary(userRef.current);
       }
     });
     return () => {
       unsubscribe();
       realtimeClient.disconnect();
     };
-  }, [user?.id]);
+  }, [user?.id, loadUnreadSummary]);
 
   React.useEffect(() => {
     return () => {
@@ -656,7 +816,10 @@ export function CommunityPage() {
   }, []);
 
   const openPostDetail = React.useCallback(
-    (postId: string, options?: { editMode?: boolean }) => {
+    (
+      postId: string,
+      options?: { editMode?: boolean; commentId?: string | null },
+    ) => {
       if (activeNavRef.current !== 'post') {
         const nextReturn = {
           view: activeNavRef.current,
@@ -664,16 +827,27 @@ export function CommunityPage() {
         };
         returnRouteRef.current = nextReturn;
         setReturnRoute(nextReturn);
+        scrollSnapshotRef.current = {
+          view: nextReturn.view,
+          profileUserId: nextReturn.profileUserId,
+          mainTop: mainRef.current?.scrollTop ?? 0,
+          windowY: window.scrollY ?? 0,
+        };
       }
+      const normalizedCommentId = options?.commentId?.trim() || null;
+      pendingScrollRestoreRef.current = null;
       setDetailInitialEditMode(Boolean(options?.editMode));
       setDetailPostId(postId);
+      setDetailCommentId(normalizedCommentId);
       setActiveNav('post');
       setAccountMenuOpen(false);
-      syncUrl(buildPostHref(postId));
-      if (mainRef.current) {
-        mainRef.current.scrollTo({ top: 0 });
+      syncUrl(buildPostHref(postId, { commentId: normalizedCommentId }));
+      if (!normalizedCommentId) {
+        if (mainRef.current) {
+          mainRef.current.scrollTo({ top: 0 });
+        }
+        window.scrollTo({ top: 0 });
       }
-      window.scrollTo({ top: 0 });
     },
     [syncUrl],
   );
@@ -687,14 +861,35 @@ export function CommunityPage() {
 
   const closePostDetail = () => {
     const target = returnRouteRef.current;
+    const snapshot = scrollSnapshotRef.current;
+    if (
+      snapshot &&
+      snapshot.view === target.view &&
+      (target.view !== 'profile' ||
+        normalizeProfileId(snapshot.profileUserId) ===
+          normalizeProfileId(target.profileUserId))
+    ) {
+      pendingScrollRestoreRef.current = {
+        mainTop: snapshot.mainTop,
+        windowY: snapshot.windowY,
+      };
+      scrollSnapshotRef.current = null;
+    } else {
+      pendingScrollRestoreRef.current = null;
+    }
     setDetailPostId(null);
+    setDetailCommentId(null);
     setActiveNav(target.view);
     setViewingUserId(target.profileUserId);
     if (window.location.pathname.startsWith('/posts/')) {
       syncUrl(
-        getBasePathForView(target.view, target.profileUserId, user?.id, {
+        getBrowserUrlForView(target.view, target.profileUserId, user?.id, {
           tag: activeTag,
           sort,
+          query: activeQuery,
+          author: authorFilter,
+          since: sinceFilter,
+          until: untilFilter,
           page,
         }),
       );
@@ -709,13 +904,28 @@ export function CommunityPage() {
     if (options?.resetFilters) {
       setSearchInput('');
       setActiveQuery('');
+      setAuthorFilter('');
+      setSinceFilter('');
+      setUntilFilter('');
       setActiveTag('');
       setSort('latest');
       setPage(1);
+      resetScrollPositionAndSnapshot();
       syncUrl('/');
       return;
     }
-    syncUrl(buildFeedHref({ tag: activeTag, sort, page }));
+    clearScrollSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: activeQuery,
+        author: authorFilter,
+        since: sinceFilter,
+        until: untilFilter,
+        page,
+      }),
+    );
   };
 
   const selectTopicTag = React.useCallback(
@@ -726,16 +936,35 @@ export function CommunityPage() {
       setViewingUserId(null);
       setDetailPostId(null);
       setAccountMenuOpen(false);
-      syncUrl(buildFeedHref({ tag: nextTag, sort: sortRef.current }));
+      resetScrollPositionAndSnapshot();
+      syncUrl(
+        buildFeedBrowserUrl({
+          tag: nextTag,
+          sort: sortRef.current,
+          query: activeQueryRef.current,
+          author: authorFilterRef.current,
+          since: sinceFilterRef.current,
+          until: untilFilterRef.current,
+        }),
+      );
     },
-    [syncUrl],
+    [resetScrollPositionAndSnapshot, syncUrl],
   );
 
   const handleToggleTopicTag = React.useCallback(
     (tag: string) => {
       setActiveTag((prevTag) => {
         const nextTag = prevTag === tag ? '' : tag;
-        syncUrl(buildFeedHref({ tag: nextTag, sort: sortRef.current }));
+        syncUrl(
+          buildFeedBrowserUrl({
+            tag: nextTag,
+            sort: sortRef.current,
+            query: activeQueryRef.current,
+            author: authorFilterRef.current,
+            since: sinceFilterRef.current,
+            until: untilFilterRef.current,
+          }),
+        );
         return nextTag;
       });
       setPage(1);
@@ -743,22 +972,37 @@ export function CommunityPage() {
       setViewingUserId(null);
       setDetailPostId(null);
       setAccountMenuOpen(false);
+      resetScrollPositionAndSnapshot();
     },
-    [syncUrl],
+    [resetScrollPositionAndSnapshot, syncUrl],
   );
 
   const changeFeedSort = (nextSort: FeedSort) => {
     setSort(nextSort);
     setPage(1);
-    syncUrl(buildFeedHref({ tag: activeTag, sort: nextSort }));
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort: nextSort,
+        query: activeQuery,
+        author: authorFilter,
+        since: sinceFilter,
+        until: untilFilter,
+      }),
+    );
   };
 
   const resetAllFilters = () => {
     setSearchInput('');
     setActiveQuery('');
+    setAuthorFilter('');
+    setSinceFilter('');
+    setUntilFilter('');
     setActiveTag('');
     setPage(1);
-    syncUrl(buildFeedHref({ sort }));
+    resetScrollPositionAndSnapshot();
+    syncUrl(buildFeedBrowserUrl({ sort }));
   };
 
   const goBookmarks = () => {
@@ -838,22 +1082,105 @@ export function CommunityPage() {
     setSearchInput(val);
     if (!val.trim() && activeQuery) {
       setActiveQuery('');
+      setPage(1);
+      resetScrollPositionAndSnapshot();
+      if (activeNav === 'feed') {
+        syncUrl(
+          buildFeedBrowserUrl({
+            tag: activeTag,
+            sort,
+            query: '',
+            author: authorFilter,
+            since: sinceFilter,
+            until: untilFilter,
+          }),
+        );
+      }
     }
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setActiveQuery(searchInput.trim());
+    const nextQuery = searchInput.trim();
+    setActiveQuery(nextQuery);
     setPage(1);
-    if (activeNav !== 'feed') {
-      goFeed();
-    }
+    setDetailPostId(null);
+    setActiveNav('feed');
+    setViewingUserId(null);
+    setAccountMenuOpen(false);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: nextQuery,
+        author: authorFilter,
+        since: sinceFilter,
+        until: untilFilter,
+      }),
+    );
   };
 
   const handleClearSearch = () => {
     setSearchInput('');
     setActiveQuery('');
     setPage(1);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: '',
+        author: authorFilter,
+        since: sinceFilter,
+        until: untilFilter,
+      }),
+    );
+  };
+
+  const handleClearAuthorFilter = () => {
+    setAuthorFilter('');
+    setPage(1);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: activeQuery,
+        since: sinceFilter,
+        until: untilFilter,
+      }),
+    );
+  };
+
+  const handleClearSinceFilter = () => {
+    setSinceFilter('');
+    setPage(1);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: activeQuery,
+        author: authorFilter,
+        until: untilFilter,
+      }),
+    );
+  };
+
+  const handleClearUntilFilter = () => {
+    setUntilFilter('');
+    setPage(1);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: activeQuery,
+        author: authorFilter,
+        since: sinceFilter,
+      }),
+    );
   };
 
   const handleSelectTagFromAnyView = (tag: string) => {
@@ -1083,6 +1410,9 @@ export function CommunityPage() {
   const resolvedProfileId =
     viewingUserId === 'me' ? (user?.id ?? null) : viewingUserId;
 
+  const isFeedMounted =
+    activeNav === 'feed' ||
+    (activeNav === 'post' && returnRoute.view === 'feed');
   const isProfileMounted =
     activeNav === 'profile' ||
     (activeNav === 'post' && returnRoute.view === 'profile');
@@ -1098,6 +1428,9 @@ export function CommunityPage() {
       activeNav !== 'feed' ||
       sort === 'following' ||
       activeQuery ||
+      authorFilter ||
+      sinceFilter ||
+      untilFilter ||
       !hasMore
     ) {
       return null;
@@ -1113,6 +1446,9 @@ export function CommunityPage() {
     activeNav,
     sort,
     activeQuery,
+    authorFilter,
+    sinceFilter,
+    untilFilter,
     hasMore,
     baseOffset,
     posts.length,
@@ -1303,8 +1639,10 @@ export function CommunityPage() {
               <>
                 {accountMenuOpen && (
                   <div
+                    ref={accountMenuListRef}
                     role="menu"
                     aria-label="个人资料选项"
+                    onKeyDown={handleAccountMenuKeyDown}
                     className="absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-line-subtle bg-surface-elevated p-1.5 shadow-xl"
                   >
                     {accounts.length > 0 && (
@@ -1422,6 +1760,7 @@ export function CommunityPage() {
                 )}
 
                 <button
+                  ref={accountMenuTriggerRef}
                   type="button"
                   aria-haspopup="menu"
                   aria-expanded={accountMenuOpen}
@@ -1570,8 +1909,8 @@ export function CommunityPage() {
                     : 'max-w-4xl',
               )}
             >
-              {activeNav === 'feed' && (
-                <>
+              {isFeedMounted && (
+                <div className={cn(activeNav !== 'feed' && 'hidden')}>
                   {/* Sticky Full-Width X.com Style Tab Bar */}
                   <div
                     data-testid="feed-sort-bar"
@@ -1603,7 +1942,10 @@ export function CommunityPage() {
                         <span>最新</span>
                       </a>
                       <a
-                        href={buildFeedHref({ tag: activeTag, sort: 'hot' })}
+                        href={buildFeedHref({
+                          tag: activeTag,
+                          sort: 'hot',
+                        })}
                         aria-current={sort === 'hot' ? 'page' : undefined}
                         onClick={(e) =>
                           handleClientNavigation(e, () => changeFeedSort('hot'))
@@ -1675,6 +2017,7 @@ export function CommunityPage() {
                       <React.Suspense fallback={null}>
                         <PostComposer
                           currentUser={user}
+                          initialTag={activeTag || undefined}
                           compact
                           onCreated={handlePostCreated}
                         />
@@ -1683,7 +2026,11 @@ export function CommunityPage() {
                   )}
 
                   {/* Active Filter Indicator */}
-                  {(activeTag || activeQuery) && (
+                  {(activeTag ||
+                    activeQuery ||
+                    authorFilter ||
+                    sinceFilter ||
+                    untilFilter) && (
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs">
                       <div className="flex flex-wrap items-center gap-2 text-ink-primary">
                         <span className="font-semibold">当前筛选：</span>
@@ -1706,6 +2053,39 @@ export function CommunityPage() {
                           >
                             <Search className="h-3 w-3" />
                             {activeQuery}
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                        {authorFilter && (
+                          <button
+                            type="button"
+                            onClick={handleClearAuthorFilter}
+                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                          >
+                            <UserIcon className="h-3 w-3" />
+                            作者:{authorFilter}
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                        {sinceFilter && (
+                          <button
+                            type="button"
+                            onClick={handleClearSinceFilter}
+                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                          >
+                            <Clock className="h-3 w-3" />
+                            起始:{sinceFilter}
+                            <X className="h-3 w-3" />
+                          </button>
+                        )}
+                        {untilFilter && (
+                          <button
+                            type="button"
+                            onClick={handleClearUntilFilter}
+                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                          >
+                            <Clock className="h-3 w-3" />
+                            截止:{untilFilter}
                             <X className="h-3 w-3" />
                           </button>
                         )}
@@ -1776,49 +2156,103 @@ export function CommunityPage() {
                       </Button>
                     </div>
                   ) : posts.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                      <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
-                        <ImageIcon className="h-6 w-6" />
-                      </div>
-                      <h2 className="mt-4 text-base font-bold text-ink-primary">
-                        {sort === 'following'
-                          ? '关注的作者暂未发布动态'
-                          : activeQuery || activeTag
-                            ? '没有找到匹配的动态'
-                            : '这里还是一片空白'}
-                      </h2>
-                      <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
-                        {sort === 'following'
-                          ? '去「最新」或「推荐关注」发现更多值得关注的创作者吧。'
-                          : activeQuery || activeTag
-                            ? '换个关键词或标签试试看，或者发布一条相关动态。'
-                            : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
-                      </p>
-                      <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                        {(activeQuery || activeTag) && (
-                          <Button variant="outline" onClick={resetAllFilters}>
-                            清除筛选
-                          </Button>
-                        )}
-                        {sort === 'following' ? (
-                          <>
-                            <Button
-                              variant="gradient"
-                              data-testid="empty-following-discover-btn"
-                              onClick={() => setDiscoverDrawerOpen(true)}
-                              className="lg:hidden"
-                            >
-                              <Users className="h-4 w-4" />
-                              查看推荐关注
-                            </Button>
+                    sort === 'following' ? (
+                      <div
+                        data-testid="empty-following-starter-packs"
+                        className="rounded-2xl border border-dashed border-line-strong bg-surface/90 p-5 sm:p-6 shadow-card"
+                      >
+                        <div className="mb-4 flex flex-col items-center text-center">
+                          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+                            <Users className="h-5 w-5" />
+                          </div>
+                          <h2 className="mt-3 text-base font-bold text-ink-primary">
+                            关注的作者暂未发布动态
+                          </h2>
+                          <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
+                            直接挑选感兴趣的话题入门包，一键批量关注活跃创作者，马上填充你的关注时间线。
+                          </p>
+                        </div>
+
+                        <React.Suspense
+                          fallback={
+                            <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
+                          }
+                        >
+                          <StarterPackSelector
+                            mode="inline"
+                            refreshKey={discoverRefreshKey}
+                            onOpenUserProfile={goUserProfile}
+                            onToast={showToast}
+                            onFollowed={(res) => {
+                              setDiscoverRefreshKey((k) => k + 1);
+                              setProfileRefreshKey((k) => k + 1);
+                              feedLoadedKeyRef.current = null;
+                              void loadPosts();
+                              if (res.followedCount > 0) {
+                                showToast(
+                                  `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
+                                );
+                              }
+                            }}
+                          />
+                        </React.Suspense>
+
+                        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 border-t border-line-subtle pt-4">
+                          {(activeQuery ||
+                            activeTag ||
+                            authorFilter ||
+                            sinceFilter ||
+                            untilFilter) && (
                             <Button
                               variant="outline"
-                              onClick={() => changeFeedSort('latest')}
+                              size="sm"
+                              onClick={resetAllFilters}
                             >
-                              浏览最新动态
+                              清除筛选
                             </Button>
-                          </>
-                        ) : (
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => changeFeedSort('latest')}
+                          >
+                            浏览最新动态
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
+                          <ImageIcon className="h-6 w-6" />
+                        </div>
+                        <h2 className="mt-4 text-base font-bold text-ink-primary">
+                          {activeQuery ||
+                          activeTag ||
+                          authorFilter ||
+                          sinceFilter ||
+                          untilFilter
+                            ? '没有找到匹配的动态'
+                            : '这里还是一片空白'}
+                        </h2>
+                        <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
+                          {activeQuery ||
+                          activeTag ||
+                          authorFilter ||
+                          sinceFilter ||
+                          untilFilter
+                            ? '换个关键词或筛选条件试试看，或者发布一条相关动态。'
+                            : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
+                        </p>
+                        <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+                          {(activeQuery ||
+                            activeTag ||
+                            authorFilter ||
+                            sinceFilter ||
+                            untilFilter) && (
+                            <Button variant="outline" onClick={resetAllFilters}>
+                              清除筛选
+                            </Button>
+                          )}
                           <Button
                             variant="gradient"
                             onClick={handleOpenCompose}
@@ -1826,9 +2260,9 @@ export function CommunityPage() {
                             <Plus className="h-4 w-4" />
                             发布第一条动态
                           </Button>
-                        )}
+                        </div>
                       </div>
-                    </div>
+                    )
                   ) : (
                     <div className="space-y-2.5">
                       {posts.map((post) => (
@@ -1915,13 +2349,14 @@ export function CommunityPage() {
                       />
                     </div>
                   )}
-                </>
+                </div>
               )}
 
               {activeNav === 'post' && detailPostId && (
                 <React.Suspense fallback={<ViewFallback />}>
                   <PostDetailView
                     postId={detailPostId}
+                    targetCommentId={detailCommentId}
                     currentUser={user}
                     initialEditMode={detailInitialEditMode}
                     onEditModeConsumed={() => setDetailInitialEditMode(false)}
@@ -2059,6 +2494,7 @@ export function CommunityPage() {
                         onUnreadUpdated={setNotificationsUnread}
                         onOpenPost={openPostDetail}
                         onOpenUserProfile={goUserProfile}
+                        onToast={showToast}
                       />
                     </React.Suspense>
                   ) : authLoaded ? (
@@ -2310,7 +2746,7 @@ export function CommunityPage() {
               setAuthOpen(v);
               if (!v) setPendingAction(null);
             }}
-            onSuccess={(loggedUser) => {
+            onSuccess={(loggedUser, meta) => {
               const previousUserId = user?.id;
               realtimeClient.disconnect();
               setUser(loggedUser);
@@ -2331,8 +2767,42 @@ export function CommunityPage() {
                 const act = pendingAction;
                 setPendingAction(null);
                 act();
+              } else if (meta?.isNewUser && authMode === 'login') {
+                setOnboardingOpen(true);
               }
             }}
+          />
+        </React.Suspense>
+      )}
+
+      {onboardingOpen && user && (
+        <React.Suspense fallback={null}>
+          <OnboardingWizardDialog
+            open={onboardingOpen}
+            user={user}
+            onOpenChange={setOnboardingOpen}
+            onProfileUpdated={(updated) => {
+              setUser(updated);
+              refreshAccounts();
+              setProfileRefreshKey((k) => k + 1);
+              setDiscoverRefreshKey((k) => k + 1);
+            }}
+            onCompleted={({ followedCount, switchToFollowing }) => {
+              setDiscoverRefreshKey((k) => k + 1);
+              setProfileRefreshKey((k) => k + 1);
+              if (switchToFollowing) {
+                feedLoadedKeyRef.current = null;
+                if (activeNav !== 'feed' || sort !== 'following') {
+                  changeFeedSort('following');
+                } else {
+                  void loadPosts();
+                }
+              }
+              if (followedCount > 0) {
+                showToast(`已关注 ${followedCount} 位创作者，欢迎来到社区！`);
+              }
+            }}
+            onToast={showToast}
           />
         </React.Suspense>
       )}
@@ -2343,6 +2813,7 @@ export function CommunityPage() {
             open={composeOpen}
             currentUser={user}
             quotedPost={quotingPost}
+            initialTag={quotingPost ? undefined : activeTag || undefined}
             onOpenChange={(open) => {
               setComposeOpen(open);
               if (!open) setQuotingPost(null);

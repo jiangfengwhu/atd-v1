@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { ensureAdminConfig } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
 import { sha256Hex } from '../lib/crypto';
+import { checkDmPermissionsBatch } from '../lib/dm-privacy';
 import {
   buildFeedbackTicketsStatementsForPostIds,
   buildTicketEventsStatementsForCommentIds,
@@ -61,6 +62,7 @@ import {
 } from '../lib/posts-query';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import { buildAuthorVisibilityFilter, hasBlockBetween } from '../lib/safety';
+import { parsePostSearchQuery } from '../lib/search-query';
 import {
   escapeSqlLike,
   isValidImageUrl,
@@ -346,8 +348,11 @@ async function hydrateCommentPage(
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
-  const q = (c.req.query('q') || '').trim();
-  const tag = (c.req.query('tag') || '').trim().replace(/^#+/, '');
+  const q = c.req.query('q') || '';
+  const tagRaw = c.req.query('tag') || '';
+  const authorRaw = c.req.query('author') || '';
+  const sinceRaw = c.req.query('since') || '';
+  const untilRaw = c.req.query('until') || '';
   const sort = c.req.query('sort') || 'latest';
   const limitRaw = c.req.query('limit');
   const offsetRaw = c.req.query('offset');
@@ -366,16 +371,51 @@ postRoutes.get('/', async (c) => {
     return c.json({ error: '分页或排序参数无效' }, 400);
   }
 
+  const parsedSearch = parsePostSearchQuery({
+    q,
+    tag: tagRaw,
+    author: authorRaw,
+    since: sinceRaw,
+    until: untilRaw,
+  });
+  if (!parsedSearch.ok) {
+    return c.json({ error: parsedSearch.error }, 400);
+  }
+
   const user = await getSessionUser(c);
   if (sort === 'following' && !user) {
     return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
   }
+  if (parsedSearch.requireCurrentUser && !user) {
+    return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
+  }
 
+  const tag = parsedSearch.explicitTag;
   const conditions: string[] = [];
   const filterParams: (string | number)[] = [];
 
-  if (q) {
-    const pattern = `%${escapeSqlLike(q)}%`;
+  if (parsedSearch.requireCurrentUser && user) {
+    conditions.push('p.author_id = ?');
+    filterParams.push(user.id);
+  }
+
+  for (const authorVal of parsedSearch.authors) {
+    conditions.push('(p.author_id = ? OR LOWER(u.nickname) = LOWER(?))');
+    filterParams.push(authorVal, authorVal);
+  }
+
+  if (parsedSearch.sinceIso) {
+    conditions.push('p.created_at >= ?');
+    filterParams.push(parsedSearch.sinceIso);
+  }
+
+  if (parsedSearch.untilIso) {
+    conditions.push('p.created_at <= ?');
+    filterParams.push(parsedSearch.untilIso);
+  }
+
+  for (const keyword of parsedSearch.keywords) {
+    const pattern = `%${escapeSqlLike(keyword)}%`;
     conditions.push(
       "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
     );
@@ -387,6 +427,13 @@ postRoutes.get('/', async (c) => {
     filterParams.push(tag);
   }
 
+  for (const inlineTag of parsedSearch.inlineTags) {
+    conditions.push(
+      'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
+    );
+    filterParams.push(inlineTag);
+  }
+
   if (user) {
     const safety = buildAuthorVisibilityFilter('p.author_id', user.id);
     conditions.push(...safety.clauses);
@@ -395,6 +442,7 @@ postRoutes.get('/', async (c) => {
 
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const needsAuthorJoin = parsedSearch.authors.length > 0;
 
   let countQuery: string;
   let countBindings: (string | number)[];
@@ -426,8 +474,11 @@ postRoutes.get('/', async (c) => {
     const followingFromSql = tag
       ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
       : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+    const followingCountFromSql = needsAuthorJoin
+      ? `${followingFromSql} JOIN users u ON u.id = p.author_id`
+      : followingFromSql;
 
-    countQuery = `${followingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${whereSql}`;
+    countQuery = `${followingCte}\nSELECT COUNT(*) AS total ${followingCountFromSql} ${whereSql}`;
     countBindings = [user.id, user.id, ...filterParams];
 
     listQuery = `${followingCte}\n${buildPostSelectQuery({
@@ -461,6 +512,9 @@ postRoutes.get('/', async (c) => {
     const fromPostsSql = tag
       ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
       : 'FROM posts p';
+    const countFromPostsSql = needsAuthorJoin
+      ? `${fromPostsSql} JOIN users u ON u.id = p.author_id`
+      : fromPostsSql;
     const orderSql =
       sort === 'hot'
         ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
@@ -469,9 +523,9 @@ postRoutes.get('/', async (c) => {
           : 'ORDER BY p.created_at DESC';
 
     countQuery =
-      tag && !q && !user
+      tag && !parsedSearch.hasFilters && !user
         ? 'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?'
-        : `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
+        : `SELECT COUNT(*) AS total ${countFromPostsSql} ${whereSql}`;
     countBindings = [...filterParams];
 
     listQuery = buildPostSelectQuery({
@@ -1911,33 +1965,49 @@ postRoutes.post('/:id/share-dm', async (c) => {
         author_official_badge: string;
       }>(),
     c.env.DB.prepare(
-      `SELECT id FROM users WHERE id IN (${recipientPlaceholders})`,
+      `SELECT id, nickname FROM users WHERE id IN (${recipientPlaceholders})`,
     )
       .bind(...uniqueRecipients)
-      .all<{ id: string }>(),
+      .all<{ id: string; nickname: string }>(),
   ]);
 
   if (!postRow) {
     return c.json({ error: '动态不存在或已被删除' }, 404);
   }
 
-  const foundIds = new Set((recipientRows.results ?? []).map((r) => r.id));
-  if (foundIds.size !== uniqueRecipients.length) {
+  const recipientNameMap = new Map<string, string>();
+  for (const r of recipientRows.results ?? []) {
+    recipientNameMap.set(r.id, r.nickname);
+  }
+  if (recipientNameMap.size !== uniqueRecipients.length) {
     return c.json({ error: '部分接收好友不存在' }, 404);
   }
 
-  const blockHit = await c.env.DB.prepare(
-    `SELECT 1 AS ok FROM user_blocks
-     WHERE (blocker_id = ? AND blocked_id IN (${recipientPlaceholders}))
-        OR (blocked_id = ? AND blocker_id IN (${recipientPlaceholders}))
-     LIMIT 1`,
-  )
-    .bind(user.id, ...uniqueRecipients, user.id, ...uniqueRecipients)
-    .first<{ ok: number }>();
+  const permissionMap = await checkDmPermissionsBatch(
+    c.env.DB,
+    user.id,
+    uniqueRecipients,
+  );
+  const disallowed = uniqueRecipients
+    .map((id) => ({
+      id,
+      nickname: recipientNameMap.get(id) ?? id,
+      permission: permissionMap.get(id),
+    }))
+    .filter((entry) => entry.permission && !entry.permission.canMessage);
 
-  if (blockHit?.ok) {
+  if (disallowed.length > 0) {
+    const blockedRecipientIds = disallowed.map((d) => d.id);
+    const errorMessage =
+      disallowed.length === 1
+        ? (disallowed[0].permission?.reason ??
+          '由于隐私或安全限制，暂时无法向该用户发送私信')
+        : `以下用户暂不接收私信，无法分享：${disallowed.map((d) => d.nickname).join('、')}`;
     return c.json(
-      { error: '由于隐私或安全限制，暂时无法向所选用户发送私信' },
+      {
+        error: errorMessage,
+        blockedRecipientIds,
+      },
       403,
     );
   }

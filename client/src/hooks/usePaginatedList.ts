@@ -36,6 +36,13 @@ export interface UsePaginatedListReturn<T> {
     ) => Promise<PaginatedPageResult<T>>,
     initialOffset?: number,
   ) => Promise<void>;
+  refreshSilent: (
+    overrideFetch?: (
+      offset: number,
+      limit: number,
+      isCurrent: () => boolean,
+    ) => Promise<PaginatedPageResult<T>>,
+  ) => Promise<void>;
   loadMore: () => Promise<void>;
   reset: () => void;
   setItems: React.Dispatch<React.SetStateAction<T[]>>;
@@ -198,6 +205,49 @@ export function usePaginatedList<T>({
     [pageSize],
   );
 
+  const refreshSilent = React.useCallback(
+    async (
+      overrideFetch?: (
+        offset: number,
+        limit: number,
+        isCurrent: () => boolean,
+      ) => Promise<PaginatedPageResult<T>>,
+    ) => {
+      if (loadingRef.current) return;
+      const seq = ++requestSeqRef.current;
+      const isCurrent = () => seq === requestSeqRef.current;
+      const safeOffset = baseOffsetRef.current;
+
+      try {
+        const fetcher = overrideFetch ?? fetchPageRef.current;
+        const res = await fetcher(safeOffset, pageSize, isCurrent);
+        if (!isCurrent()) return;
+
+        const fresh = deduplicateItems([], res.items, getIdRef.current);
+        const merged =
+          itemsRef.current.length > pageSize
+            ? deduplicateItems(fresh, itemsRef.current, getIdRef.current)
+            : fresh;
+        const nextTotal = Math.max(res.total, safeOffset + merged.length);
+        const nextHasMore =
+          res.hasMore !== undefined
+            ? res.hasMore && res.items.length > 0
+            : res.items.length > 0 && safeOffset + merged.length < nextTotal;
+
+        itemsRef.current = merged;
+        totalRef.current = nextTotal;
+        hasMoreRef.current = nextHasMore;
+        setItemsState(merged);
+        setTotalState(nextTotal);
+        setHasMore(nextHasMore);
+        setError(null);
+      } catch {
+        // Silent refresh ignores transient network failures without clearing existing items
+      }
+    },
+    [pageSize],
+  );
+
   const loadMore = React.useCallback(async () => {
     if (loadingRef.current || loadingMoreRef.current || !hasMoreRef.current) {
       return;
@@ -297,6 +347,7 @@ export function usePaginatedList<T>({
     error,
     loadMoreError,
     loadInitial,
+    refreshSilent,
     loadMore,
     reset,
     setItems,
