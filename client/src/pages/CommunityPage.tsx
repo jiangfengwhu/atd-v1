@@ -59,6 +59,7 @@ import {
 import { realtimeClient } from '@/lib/realtime';
 import {
   type ActiveNav,
+  buildFeedBrowserUrl,
   buildFeedHref,
   buildPostHref,
   buildUserHref,
@@ -200,8 +201,8 @@ export function CommunityPage() {
   const [bookmarksRefreshKey, setBookmarksRefreshKey] = React.useState(0);
   const [discoverRefreshKey, setDiscoverRefreshKey] = React.useState(0);
 
-  const [searchInput, setSearchInput] = React.useState('');
-  const [activeQuery, setActiveQuery] = React.useState('');
+  const [searchInput, setSearchInput] = React.useState(initialRoute.query);
+  const [activeQuery, setActiveQuery] = React.useState(initialRoute.query);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
   const [page, setPage] = React.useState(initialRoute.page);
@@ -247,6 +248,16 @@ export function CommunityPage() {
   }>({ view: 'feed', profileUserId: null });
   const feedLoadedKeyRef = React.useRef<string | null>(null);
   const mainRef = React.useRef<HTMLElement | null>(null);
+  const scrollSnapshotRef = React.useRef<{
+    view: Exclude<ActiveNav, 'post'>;
+    profileUserId: string | null;
+    mainTop: number;
+    windowY: number;
+  } | null>(null);
+  const pendingScrollRestoreRef = React.useRef<{
+    mainTop: number;
+    windowY: number;
+  } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
@@ -280,6 +291,8 @@ export function CommunityPage() {
   viewingUserIdRef.current = viewingUserId;
   const sortRef = React.useRef<FeedSort>(sort);
   sortRef.current = sort;
+  const activeQueryRef = React.useRef<string>(activeQuery);
+  activeQueryRef.current = activeQuery;
 
   const emitPostSync = React.useCallback(
     (postId: string, patch: PostSyncPatch) => {
@@ -331,12 +344,105 @@ export function CommunityPage() {
     [],
   );
 
+  const getBrowserUrlForView = React.useCallback(
+    (
+      nav: ActiveNav,
+      profileId: string | null,
+      currentUserId?: string,
+      feedOpts?: {
+        tag?: string;
+        sort?: FeedSort;
+        query?: string;
+        page?: number;
+      },
+    ) => {
+      if (nav === 'bookmarks') return '/bookmarks';
+      if (nav === 'notifications') return '/notifications';
+      if (nav === 'messages') return '/messages';
+      if (nav === 'profile') {
+        if (!profileId || profileId === 'me' || profileId === currentUserId) {
+          return '/profile';
+        }
+        return buildUserHref(profileId);
+      }
+      return buildFeedBrowserUrl({
+        tag: feedOpts?.tag,
+        sort: feedOpts?.sort,
+        query: feedOpts?.query,
+        page: feedOpts?.page,
+      });
+    },
+    [],
+  );
+
+  const normalizeProfileId = React.useCallback((profileId: string | null) => {
+    if (profileId === 'me') {
+      return userRef.current?.id ?? 'me';
+    }
+    return profileId;
+  }, []);
+
+  const clearScrollSnapshot = React.useCallback(() => {
+    scrollSnapshotRef.current = null;
+    pendingScrollRestoreRef.current = null;
+  }, []);
+
+  const resetScrollPositionAndSnapshot = React.useCallback(() => {
+    clearScrollSnapshot();
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0 });
+    }
+    window.scrollTo({ top: 0 });
+  }, [clearScrollSnapshot]);
+
   React.useEffect(() => {
     const onPopState = () => {
       const parsed = parseRouteLocation(
         window.location.pathname,
         window.location.search,
       );
+      const prevNav = activeNavRef.current;
+      const prevProfileId = viewingUserIdRef.current;
+
+      if (prevNav !== 'post' && parsed.view === 'post' && parsed.detailPostId) {
+        const nextReturn = {
+          view: prevNav,
+          profileUserId: prevProfileId,
+        };
+        returnRouteRef.current = nextReturn;
+        setReturnRoute(nextReturn);
+        scrollSnapshotRef.current = {
+          view: prevNav,
+          profileUserId: prevProfileId,
+          mainTop: mainRef.current?.scrollTop ?? 0,
+          windowY: window.scrollY ?? 0,
+        };
+        pendingScrollRestoreRef.current = null;
+        if (mainRef.current) {
+          mainRef.current.scrollTo({ top: 0 });
+        }
+        window.scrollTo({ top: 0 });
+      } else if (prevNav === 'post' && parsed.view !== 'post') {
+        const snapshot = scrollSnapshotRef.current;
+        if (
+          snapshot &&
+          snapshot.view === parsed.view &&
+          (parsed.view !== 'profile' ||
+            normalizeProfileId(snapshot.profileUserId) ===
+              normalizeProfileId(parsed.profileUserId))
+        ) {
+          pendingScrollRestoreRef.current = {
+            mainTop: snapshot.mainTop,
+            windowY: snapshot.windowY,
+          };
+          scrollSnapshotRef.current = null;
+        } else {
+          pendingScrollRestoreRef.current = null;
+        }
+      } else {
+        clearScrollSnapshot();
+      }
+
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setDetailPostId(parsed.detailPostId);
@@ -344,11 +450,27 @@ export function CommunityPage() {
         setActiveTag(parsed.activeTag);
         setSort(parsed.sort);
         setPage(parsed.page);
+        setSearchInput(parsed.query);
+        setActiveQuery(parsed.query);
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [clearScrollSnapshot, normalizeProfileId]);
+
+  React.useEffect(() => {
+    if (activeNav === 'post' || detailPostId) return;
+    const pending = pendingScrollRestoreRef.current;
+    if (!pending) return;
+    pendingScrollRestoreRef.current = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (mainRef.current) {
+        mainRef.current.scrollTop = pending.mainTop;
+      }
+      window.scrollTo({ top: pending.windowY });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeNav, detailPostId]);
 
   const loadDiscoverTopics = React.useCallback(async () => {
     setDiscoverTopicsLoading(true);
@@ -664,7 +786,14 @@ export function CommunityPage() {
         };
         returnRouteRef.current = nextReturn;
         setReturnRoute(nextReturn);
+        scrollSnapshotRef.current = {
+          view: nextReturn.view,
+          profileUserId: nextReturn.profileUserId,
+          mainTop: mainRef.current?.scrollTop ?? 0,
+          windowY: window.scrollY ?? 0,
+        };
       }
+      pendingScrollRestoreRef.current = null;
       setDetailInitialEditMode(Boolean(options?.editMode));
       setDetailPostId(postId);
       setActiveNav('post');
@@ -687,14 +816,31 @@ export function CommunityPage() {
 
   const closePostDetail = () => {
     const target = returnRouteRef.current;
+    const snapshot = scrollSnapshotRef.current;
+    if (
+      snapshot &&
+      snapshot.view === target.view &&
+      (target.view !== 'profile' ||
+        normalizeProfileId(snapshot.profileUserId) ===
+          normalizeProfileId(target.profileUserId))
+    ) {
+      pendingScrollRestoreRef.current = {
+        mainTop: snapshot.mainTop,
+        windowY: snapshot.windowY,
+      };
+      scrollSnapshotRef.current = null;
+    } else {
+      pendingScrollRestoreRef.current = null;
+    }
     setDetailPostId(null);
     setActiveNav(target.view);
     setViewingUserId(target.profileUserId);
     if (window.location.pathname.startsWith('/posts/')) {
       syncUrl(
-        getBasePathForView(target.view, target.profileUserId, user?.id, {
+        getBrowserUrlForView(target.view, target.profileUserId, user?.id, {
           tag: activeTag,
           sort,
+          query: activeQuery,
           page,
         }),
       );
@@ -712,10 +858,19 @@ export function CommunityPage() {
       setActiveTag('');
       setSort('latest');
       setPage(1);
+      resetScrollPositionAndSnapshot();
       syncUrl('/');
       return;
     }
-    syncUrl(buildFeedHref({ tag: activeTag, sort, page }));
+    clearScrollSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: activeQuery,
+        page,
+      }),
+    );
   };
 
   const selectTopicTag = React.useCallback(
@@ -726,16 +881,29 @@ export function CommunityPage() {
       setViewingUserId(null);
       setDetailPostId(null);
       setAccountMenuOpen(false);
-      syncUrl(buildFeedHref({ tag: nextTag, sort: sortRef.current }));
+      resetScrollPositionAndSnapshot();
+      syncUrl(
+        buildFeedBrowserUrl({
+          tag: nextTag,
+          sort: sortRef.current,
+          query: activeQueryRef.current,
+        }),
+      );
     },
-    [syncUrl],
+    [resetScrollPositionAndSnapshot, syncUrl],
   );
 
   const handleToggleTopicTag = React.useCallback(
     (tag: string) => {
       setActiveTag((prevTag) => {
         const nextTag = prevTag === tag ? '' : tag;
-        syncUrl(buildFeedHref({ tag: nextTag, sort: sortRef.current }));
+        syncUrl(
+          buildFeedBrowserUrl({
+            tag: nextTag,
+            sort: sortRef.current,
+            query: activeQueryRef.current,
+          }),
+        );
         return nextTag;
       });
       setPage(1);
@@ -743,14 +911,22 @@ export function CommunityPage() {
       setViewingUserId(null);
       setDetailPostId(null);
       setAccountMenuOpen(false);
+      resetScrollPositionAndSnapshot();
     },
-    [syncUrl],
+    [resetScrollPositionAndSnapshot, syncUrl],
   );
 
   const changeFeedSort = (nextSort: FeedSort) => {
     setSort(nextSort);
     setPage(1);
-    syncUrl(buildFeedHref({ tag: activeTag, sort: nextSort }));
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort: nextSort,
+        query: activeQuery,
+      }),
+    );
   };
 
   const resetAllFilters = () => {
@@ -758,7 +934,8 @@ export function CommunityPage() {
     setActiveQuery('');
     setActiveTag('');
     setPage(1);
-    syncUrl(buildFeedHref({ sort }));
+    resetScrollPositionAndSnapshot();
+    syncUrl(buildFeedBrowserUrl({ sort }));
   };
 
   const goBookmarks = () => {
@@ -838,22 +1015,49 @@ export function CommunityPage() {
     setSearchInput(val);
     if (!val.trim() && activeQuery) {
       setActiveQuery('');
+      setPage(1);
+      resetScrollPositionAndSnapshot();
+      syncUrl(
+        buildFeedBrowserUrl({
+          tag: activeTag,
+          sort,
+          query: '',
+        }),
+      );
     }
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    setActiveQuery(searchInput.trim());
+    const nextQuery = searchInput.trim();
+    setActiveQuery(nextQuery);
     setPage(1);
-    if (activeNav !== 'feed') {
-      goFeed();
-    }
+    setDetailPostId(null);
+    setActiveNav('feed');
+    setViewingUserId(null);
+    setAccountMenuOpen(false);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: nextQuery,
+      }),
+    );
   };
 
   const handleClearSearch = () => {
     setSearchInput('');
     setActiveQuery('');
     setPage(1);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: '',
+      }),
+    );
   };
 
   const handleSelectTagFromAnyView = (tag: string) => {
@@ -1083,6 +1287,9 @@ export function CommunityPage() {
   const resolvedProfileId =
     viewingUserId === 'me' ? (user?.id ?? null) : viewingUserId;
 
+  const isFeedMounted =
+    activeNav === 'feed' ||
+    (activeNav === 'post' && returnRoute.view === 'feed');
   const isProfileMounted =
     activeNav === 'profile' ||
     (activeNav === 'post' && returnRoute.view === 'profile');
@@ -1570,8 +1777,8 @@ export function CommunityPage() {
                     : 'max-w-4xl',
               )}
             >
-              {activeNav === 'feed' && (
-                <>
+              {isFeedMounted && (
+                <div className={cn(activeNav !== 'feed' && 'hidden')}>
                   {/* Sticky Full-Width X.com Style Tab Bar */}
                   <div
                     data-testid="feed-sort-bar"
@@ -1915,7 +2122,7 @@ export function CommunityPage() {
                       />
                     </div>
                   )}
-                </>
+                </div>
               )}
 
               {activeNav === 'post' && detailPostId && (
