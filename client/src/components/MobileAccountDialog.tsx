@@ -1,4 +1,5 @@
 import {
+  Bell,
   Check,
   Download,
   LogOut,
@@ -29,6 +30,7 @@ interface MobileAccountDialogProps {
   onAddAccount: () => void;
   onViewProfile: () => void;
   onEditProfile: () => void;
+  onOpenNotificationSettings: () => void;
   onOpenSafetyLists: () => void;
   onOpenAccountSecurity?: () => void;
   onOpenDataExport: () => void;
@@ -45,6 +47,7 @@ export function MobileAccountDialog({
   onAddAccount,
   onViewProfile,
   onEditProfile,
+  onOpenNotificationSettings,
   onOpenSafetyLists,
   onOpenAccountSecurity,
   onOpenDataExport,
@@ -161,6 +164,19 @@ export function MobileAccountDialog({
           >
             <Settings className="h-4 w-4 text-ink-secondary" />
             <span>编辑资料</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mobile-account-notification-settings-btn"
+            onClick={() => {
+              onOpenChange(false);
+              onOpenNotificationSettings();
+            }}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+          >
+            <Bell className="h-4 w-4 text-ink-secondary" />
+            <span>通知设置</span>
           </button>
 
           <button

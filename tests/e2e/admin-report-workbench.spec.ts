@@ -519,17 +519,7 @@ test.describe('Admin Report Moderation Workbench & Dashboard Resilience', () => 
 
       await page.goto('/admin');
 
-      // 仅热榜与工单模块展示局部错误横幅与重试按钮
-      await expect(page.getByTestId('admin-trends-error-banner')).toContainText(
-        '热榜服务临时异常',
-      );
-      await expect(page.getByTestId('admin-trends-retry-btn')).toBeVisible();
-      await expect(
-        page.getByTestId('admin-tickets-error-banner'),
-      ).toContainText('反馈工单服务临时异常');
-      await expect(page.getByTestId('admin-tickets-retry-btn')).toBeVisible();
-
-      // 概览设置与举报队列无报错，正常渲染
+      // 概览设置与举报队列无报错，正常渲染（默认首屏即展示审核队列）
       await expect(
         page.getByTestId('admin-dashboard-error-banner'),
       ).toHaveCount(0);
@@ -540,12 +530,25 @@ test.describe('Admin Report Moderation Workbench & Dashboard Resilience', () => 
       const reportCard = page.getByTestId(`admin-report-card-${reportId}`);
       await expect(reportCard).toBeVisible({ timeout: 10000 });
 
-      await page.getByTestId('admin-trends-section').scrollIntoViewIfNeeded();
+      // 切换至热榜与工单分栏，验证仅对应模块展示局部错误横幅与重试按钮
+      await page.getByTestId('admin-tab-trends').click();
+      await expect(page.getByTestId('admin-trends-error-banner')).toContainText(
+        '热榜服务临时异常',
+      );
+      await expect(page.getByTestId('admin-trends-retry-btn')).toBeVisible();
       await page.screenshot({
         path: '/tmp/admin-dashboard-fault-isolation.png',
       });
 
-      // 在故障期间完成删帖并结案
+      await page.getByTestId('admin-tab-tickets').click();
+      await expect(
+        page.getByTestId('admin-tickets-error-banner'),
+      ).toContainText('反馈工单服务临时异常');
+      await expect(page.getByTestId('admin-tickets-retry-btn')).toBeVisible();
+
+      // 切回审核队列，在故障期间完成删帖并结案
+      await page.getByTestId('admin-tab-reports').click();
+      await expect(reportCard).toBeVisible({ timeout: 10000 });
       await reportCard
         .getByTestId(`report-delete-resolve-btn-${reportId}`)
         .click();

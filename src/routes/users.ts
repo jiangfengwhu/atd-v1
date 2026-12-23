@@ -25,7 +25,11 @@ import {
   serializeMutedWordRow,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
-import { escapeSqlLike, makeContentPreview } from '../lib/validation';
+import {
+  escapeSqlLike,
+  makeContentPreview,
+  parseProfileLinksJson,
+} from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -198,6 +202,8 @@ interface UserProfileRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  banner_url: string;
+  links_json: string;
   dm_policy: string | null;
   pinned_post_id: string | null;
   is_official: number;
@@ -1005,6 +1011,8 @@ userRoutes.get('/:id', async (c) => {
       `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.banner_url, '') AS banner_url,
+              COALESCE(up.links_json, '[]') AS links_json,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               pp.id AS pinned_post_id,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
@@ -1175,6 +1183,8 @@ userRoutes.get('/:id', async (c) => {
     avatarSeed: row.avatar_seed,
     avatarUrl: row.avatar_url ?? '',
     bio: row.bio ?? '',
+    bannerUrl: row.banner_url ?? '',
+    links: parseProfileLinksJson(row.links_json),
     pinnedPostId: row.pinned_post_id ?? null,
     isOfficial,
     ...(isOfficial

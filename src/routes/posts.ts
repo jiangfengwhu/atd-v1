@@ -2599,7 +2599,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -2614,6 +2614,7 @@ postRoutes.patch('/:id', async (c) => {
       tags_json: string;
       content_warning?: string | null;
       is_sensitive?: number | null;
+      reply_policy?: string | null;
       created_at: string;
       updated_at: string;
       edited_at: string | null;
@@ -2634,6 +2635,7 @@ postRoutes.patch('/:id', async (c) => {
       tags?: unknown;
       contentWarning?: unknown;
       isSensitive?: unknown;
+      replyPolicy?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2714,6 +2716,19 @@ postRoutes.patch('/:id', async (c) => {
     isSensitive = sensitiveResult.value;
   }
 
+  const existingReplyPolicy = normalizeReplyPolicy(existing.reply_policy);
+  let replyPolicy: ReplyPolicy = existingReplyPolicy;
+  if (
+    body.replyPolicy !== undefined &&
+    body.replyPolicy !== null &&
+    body.replyPolicy !== ''
+  ) {
+    if (!isValidReplyPolicy(body.replyPolicy)) {
+      return c.json({ error: '评论权限参数无效' }, 400);
+    }
+    replyPolicy = body.replyPolicy;
+  }
+
   const nextTags = mergePostTags(content, extraTags);
   let previousTags: string[] = [];
   try {
@@ -2728,15 +2743,16 @@ postRoutes.patch('/:id', async (c) => {
   const existingImagesJson = JSON.stringify(existingImages);
   const nextImagesJson = JSON.stringify(nextImages);
 
-  const hasChanged =
+  const hasContentChanged =
     content !== existing.content ||
     imageUrl !== existing.image_url ||
     nextImagesJson !== existingImagesJson ||
     contentWarning !== (existing.content_warning ?? '') ||
     isSensitive !== Boolean(existing.is_sensitive) ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
+  const hasReplyPolicyChanged = replyPolicy !== existingReplyPolicy;
 
-  if (hasChanged) {
+  if (hasContentChanged) {
     const mentionTokens = extractMentionTokens(content);
     const [mentions, existingTagRows, existingMentionRows] = await Promise.all([
       resolveMentionedUsers(c.env.DB, mentionTokens),
@@ -2782,7 +2798,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, reply_policy = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -2791,6 +2807,7 @@ postRoutes.patch('/:id', async (c) => {
         JSON.stringify(nextTags),
         contentWarning,
         isSensitive ? 1 : 0,
+        replyPolicy,
         updatedAtIso,
         updatedAtIso,
         postId,
@@ -2842,6 +2859,20 @@ postRoutes.patch('/:id', async (c) => {
         'post-edit-mention-notifications',
       );
     }
+  } else if (hasReplyPolicyChanged) {
+    const createdAtMs = Date.parse(existing.created_at);
+    const nowMs = Date.now();
+    const updatedAtIso = Number.isFinite(createdAtMs)
+      ? new Date(Math.max(nowMs, createdAtMs + 1)).toISOString()
+      : new Date(nowMs).toISOString();
+
+    await c.env.DB.prepare(
+      `UPDATE posts
+       SET reply_policy = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+      .bind(replyPolicy, updatedAtIso, postId)
+      .run();
   }
 
   const postQuery = buildPostSelectQuery({

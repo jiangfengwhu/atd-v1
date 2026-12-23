@@ -1,4 +1,4 @@
-import { Flame, Hash } from 'lucide-react';
+import { Flame, Hash, RefreshCw } from 'lucide-react';
 import * as React from 'react';
 import type { TrendingTopicItem } from '@/lib/api';
 import {
@@ -12,6 +12,8 @@ import { cn } from '@/lib/utils';
 interface MobileTopicsBarProps {
   topics: TrendingTopicItem[];
   loading: boolean;
+  error?: string | null;
+  onReload?: () => void;
   activeTag: string;
   sort: FeedSort;
   onSelectTag: (tag: string) => void;
@@ -21,6 +23,8 @@ interface MobileTopicsBarProps {
 export function MobileTopicsBar({
   topics,
   loading,
+  error,
+  onReload,
   activeTag,
   sort,
   onSelectTag,
@@ -76,6 +80,26 @@ export function MobileTopicsBar({
               </a>
             );
           })
+        ) : error ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              data-testid="mobile-topics-error"
+              className="min-w-0 truncate text-xs text-danger-fg"
+            >
+              {error}
+            </span>
+            {onReload && (
+              <button
+                type="button"
+                data-testid="mobile-topics-retry"
+                onClick={onReload}
+                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-xs font-semibold text-ink-secondary shadow-sm transition hover:border-accent/50 hover:text-accent-text"
+              >
+                <RefreshCw className="h-3 w-3 shrink-0" />
+                <span>重试</span>
+              </button>
+            )}
+          </div>
         ) : (
           <span className="truncate text-xs text-ink-muted">
             探索热门话题与推荐创作者
