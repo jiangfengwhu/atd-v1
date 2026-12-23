@@ -255,4 +255,93 @@ test.describe('Semantic Toast/Banner, Three-State Theme Switcher & Subtle Scroll
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('AC-4: Desktop wheel scrolling from outer margins and sidebars scrolls the center feed container', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const suffix = `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    const email = `wheel-scroll-${suffix}@example.com`;
+    await registerAndSignIn(page, email, `滚轮测试_${suffix.slice(-4)}`);
+
+    // Seed enough posts so <main> overflows vertically on a 1600x900 desktop viewport
+    for (let i = 0; i < 12; i += 1) {
+      const res = await page.request.post('/api/posts', {
+        data: {
+          content: `全区域滚轮滚动测试动态 #${i + 1} (${suffix})\n用于确保桌面端中间动态流具备充足的纵向滚动高度。`,
+        },
+      });
+      expect(res.status()).toBe(201);
+    }
+
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await expect(page.locator('article').first()).toBeVisible({
+      timeout: 10000,
+    });
+
+    const mainMetrics = await page.evaluate(() => {
+      const main = document.querySelector('main');
+      return {
+        scrollHeight: main?.scrollHeight ?? 0,
+        clientHeight: main?.clientHeight ?? 0,
+        scrollTop: main?.scrollTop ?? 0,
+      };
+    });
+    expect(mainMetrics.scrollHeight).toBeGreaterThan(
+      mainMetrics.clientHeight + 200,
+    );
+
+    const leftAside = page.locator('aside').first();
+    const rightAside = page.locator('aside').nth(1);
+    await expect(leftAside).toBeVisible();
+    await expect(rightAside).toBeVisible();
+    const leftBoxBefore = await leftAside.boundingBox();
+    const rightBoxBefore = await rightAside.boundingBox();
+    expect(leftBoxBefore).not.toBeNull();
+    expect(rightBoxBefore).not.toBeNull();
+
+    // 1. Wheel over left outer margin (outside max-w-[1320px]) scrolls <main> down
+    await page.mouse.move(20, 420);
+    await page.mouse.wheel(0, 320);
+    const afterLeftMargin = await page.evaluate(
+      () => document.querySelector('main')?.scrollTop ?? 0,
+    );
+    expect(afterLeftMargin).toBeGreaterThan(200);
+
+    // 2. Wheel over right outer margin scrolls <main> further down
+    await page.mouse.move(1580, 420);
+    await page.mouse.wheel(0, 320);
+    const afterRightMargin = await page.evaluate(
+      () => document.querySelector('main')?.scrollTop ?? 0,
+    );
+    expect(afterRightMargin).toBeGreaterThan(afterLeftMargin + 150);
+
+    // 3. Wheel over left sidebar (non-overflowing) scrolls <main> back up
+    if (leftBoxBefore) {
+      await page.mouse.move(
+        leftBoxBefore.x + leftBoxBefore.width / 2,
+        leftBoxBefore.y + 180,
+      );
+      await page.mouse.wheel(0, -260);
+      const afterLeftSidebarUp = await page.evaluate(
+        () => document.querySelector('main')?.scrollTop ?? 0,
+      );
+      expect(afterLeftSidebarUp).toBeLessThan(afterRightMargin - 120);
+    }
+
+    // Sidebars remain anchored at their top Y position (independent scroll shell preserved)
+    const leftBoxAfter = await leftAside.boundingBox();
+    const rightBoxAfter = await rightAside.boundingBox();
+    if (leftBoxBefore && leftBoxAfter && rightBoxBefore && rightBoxAfter) {
+      expect(Math.abs(leftBoxAfter.y - leftBoxBefore.y)).toBeLessThanOrEqual(2);
+      expect(Math.abs(rightBoxAfter.y - rightBoxBefore.y)).toBeLessThanOrEqual(
+        2,
+      );
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
 });

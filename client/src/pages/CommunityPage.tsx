@@ -309,6 +309,7 @@ export function CommunityPage() {
     profileUserId: string | null;
   }>({ view: 'feed', profileUserId: null });
   const feedLoadedKeyRef = React.useRef<string | null>(null);
+  const shellRef = React.useRef<HTMLDivElement | null>(null);
   const mainRef = React.useRef<HTMLElement | null>(null);
   const scrollSnapshotRef = React.useRef<{
     view: Exclude<ActiveNav, 'post'>;
@@ -1777,8 +1778,91 @@ export function CommunityPage() {
     activeTag,
   ]);
 
+  // On desktop three-column layout (md+), forward vertical wheel events from
+  // outer margins, column gaps, and non-scrollable/at-boundary sidebars to the
+  // center <main> scroll container so users can scroll the feed from anywhere.
+  React.useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      if (event.deltaY === 0) return;
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+
+      const main = mainRef.current;
+      if (!main) return;
+
+      const mainStyle = window.getComputedStyle(main);
+      if (mainStyle.overflowY !== 'auto' && mainStyle.overflowY !== 'scroll') {
+        return;
+      }
+      if (main.scrollHeight <= main.clientHeight + 1) return;
+
+      const target =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
+      if (!target) return;
+
+      if (main.contains(target)) return;
+
+      if (
+        target.closest(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      ) {
+        return;
+      }
+
+      let deltaY = event.deltaY;
+      if (event.deltaMode === 1) {
+        deltaY *= 16;
+      } else if (event.deltaMode === 2) {
+        deltaY *= main.clientHeight;
+      }
+
+      let node: Element | null = target;
+      while (node && node !== shell) {
+        const style = window.getComputedStyle(node);
+        const isScrollableY =
+          (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+          node.scrollHeight > node.clientHeight + 1;
+        if (isScrollableY) {
+          const canScrollDown =
+            deltaY > 0 &&
+            node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+          const canScrollUp = deltaY < 0 && node.scrollTop > 1;
+          if (canScrollDown || canScrollUp) {
+            return;
+          }
+        }
+        node = node.parentElement;
+      }
+
+      const canMainScrollDown =
+        deltaY > 0 &&
+        main.scrollTop + main.clientHeight < main.scrollHeight - 1;
+      const canMainScrollUp = deltaY < 0 && main.scrollTop > 0;
+      if (!canMainScrollDown && !canMainScrollUp) return;
+
+      event.preventDefault();
+      main.scrollTop += deltaY;
+    };
+
+    shell.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      shell.removeEventListener('wheel', handleWheel);
+    };
+  }, []);
+
   return (
-    <div className="min-h-screen md:h-screen md:overflow-hidden bg-canvas text-ink-primary">
+    <div
+      ref={shellRef}
+      className="min-h-screen md:h-screen md:overflow-hidden bg-canvas text-ink-primary"
+    >
       {/* Three-Column Independent Scroll Shell */}
       <div className="mx-auto flex min-h-screen md:h-full w-full max-w-[1320px] flex-col md:flex-row md:gap-5 md:px-6 lg:gap-7 lg:px-8">
         {/* Desktop Left Sidebar — Zero /admin links */}
