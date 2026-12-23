@@ -20,6 +20,7 @@ import {
   escapeHtml,
   extractPostHeadline,
   HOME_SEO_PAGE_SIZE,
+  hasNonIndexableFeedQuery,
   isCrawlerUserAgent,
   parseHomeSeoQuery,
   renderTagsHtml,
@@ -624,25 +625,43 @@ describe('edge-seo helpers', () => {
     assert.equal(doc.fallbackHtml.includes('rel="next"'), false);
   });
 
-  it('falls back to latest page 1 for invalid sort and page query params', async () => {
-    for (const query of ['sort=invalid&page=0', 'sort=following&page=abc']) {
-      const mock = createMockHomeDb({
-        siteName: 'dev社区',
-        totalPosts: 5,
-        posts: [],
-      });
-      const doc = await buildHomeSeoDocument(
-        mock.db,
-        'https://dev.example.com',
-        new URLSearchParams(query),
-      );
-      assert.deepEqual(mock.statements[2].params, [HOME_SEO_PAGE_SIZE, 0]);
-      assert.equal(doc.title, 'dev社区');
-      assert.equal(doc.canonicalUrl, 'https://dev.example.com/');
-      assert.equal(doc.prevUrl, undefined);
-      assert.equal(doc.nextUrl, undefined);
-      assert.equal(doc.robots, undefined);
-    }
+  it('falls back to latest page 1 for invalid sort and page query params, while setting noindex for sort=following', async () => {
+    const invalidMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 5,
+      posts: [],
+    });
+    const invalidDoc = await buildHomeSeoDocument(
+      invalidMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=invalid&page=0'),
+    );
+    assert.deepEqual(invalidMock.statements[2].params, [HOME_SEO_PAGE_SIZE, 0]);
+    assert.equal(invalidDoc.title, 'dev社区');
+    assert.equal(invalidDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(invalidDoc.prevUrl, undefined);
+    assert.equal(invalidDoc.nextUrl, undefined);
+    assert.equal(invalidDoc.robots, undefined);
+
+    const followingMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: HOME_SEO_PAGE_SIZE * 2 + 5,
+      posts: [],
+    });
+    const followingDoc = await buildHomeSeoDocument(
+      followingMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=following&page=abc'),
+    );
+    assert.deepEqual(followingMock.statements[2].params, [
+      HOME_SEO_PAGE_SIZE,
+      0,
+    ]);
+    assert.equal(followingDoc.title, 'dev社区');
+    assert.equal(followingDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(followingDoc.prevUrl, undefined);
+    assert.equal(followingDoc.nextUrl, undefined);
+    assert.equal(followingDoc.robots, 'noindex, follow');
   });
 
   it('returns empty list with noindex, follow and recovery links for out-of-range page', async () => {
@@ -1215,10 +1234,10 @@ describe('edge-seo helpers', () => {
     );
   });
 
-  it('falls back to latest page 1 for invalid topic sort and page query params', async () => {
+  it('falls back to latest page 1 for invalid topic sort and page query params, while setting noindex for sort=following', async () => {
     const tag = 'Rust';
-    for (const query of ['sort=invalid&page=0', 'sort=following&page=abc']) {
-      const mock = createTopicMockD1({
+    const makeMock = () =>
+      createTopicMockD1({
         siteName: 'dev社区',
         totalPosts: 5,
         posts: [
@@ -1236,20 +1255,255 @@ describe('edge-seo helpers', () => {
         ],
       });
 
+    const invalidMock = makeMock();
+    const invalidDoc = await buildTopicSeoDocument(
+      invalidMock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=invalid&page=0'),
+    );
+    assert.deepEqual(invalidMock.statements[2].params, [
+      tag,
+      FEED_PAGE_SIZE,
+      0,
+    ]);
+    assert.equal(invalidDoc.title, `#${tag} - dev社区`);
+    assert.equal(
+      invalidDoc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}`,
+    );
+    assert.equal(invalidDoc.prevUrl, undefined);
+    assert.equal(invalidDoc.nextUrl, undefined);
+    assert.equal(invalidDoc.robots, undefined);
+
+    const followingMock = makeMock();
+    const followingDoc = await buildTopicSeoDocument(
+      followingMock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=following&page=abc'),
+    );
+    assert.deepEqual(followingMock.statements[2].params, [
+      tag,
+      FEED_PAGE_SIZE,
+      0,
+    ]);
+    assert.equal(followingDoc.title, `#${tag} - dev社区`);
+    assert.equal(
+      followingDoc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}`,
+    );
+    assert.equal(followingDoc.prevUrl, undefined);
+    assert.equal(followingDoc.nextUrl, undefined);
+    assert.equal(followingDoc.robots, 'noindex, follow');
+  });
+
+  it('detects non-indexable structured feed filter queries and ignores whitespace-only or clean sort/page params', () => {
+    for (const query of [
+      'q=Cloudflare',
+      'author=alice',
+      'since=2026-05-01',
+      'until=2026-05-31',
+      'since=not-a-date',
+      'until=2026-02-30',
+      'sort=following',
+      'sort=hot&author=alice&page=2',
+      'author=&author=alice',
+    ]) {
+      assert.equal(
+        hasNonIndexableFeedQuery(new URLSearchParams(query)),
+        true,
+        `Expected non-indexable query: ${query}`,
+      );
+    }
+
+    for (const query of [
+      '',
+      'sort=latest',
+      'sort=hot',
+      'sort=hot&page=2',
+      'page=2',
+      'q=%20%20',
+      'author=%20%20',
+      'since=',
+      'until=%20',
+      'sort=invalid&page=0',
+    ]) {
+      assert.equal(
+        hasNonIndexableFeedQuery(new URLSearchParams(query)),
+        false,
+        `Expected indexable query: ${query}`,
+      );
+    }
+  });
+
+  it('sets noindex, follow, clean base canonical, and omits prev/next for home structured filter and following queries', async () => {
+    const makeHomeMock = () =>
+      createMockHomeDb({
+        siteName: 'dev社区',
+        totalPosts: HOME_SEO_PAGE_SIZE * 2 + 5,
+        posts: [
+          {
+            id: 'p-home-filter-1',
+            author_id: 'u-1',
+            content: '首页筛选测试帖子',
+            image_url: '',
+            tags_json: '[]',
+            likes_count: 3,
+            comments_count: 1,
+            created_at: '2026-05-01T01:00:00.000Z',
+            author_nickname: '作者A',
+          },
+        ],
+      });
+
+    for (const query of [
+      'q=Cloudflare',
+      'author=alice',
+      'since=2026-05-01',
+      'until=2026-05-31',
+      'sort=following',
+      'sort=following&page=2',
+      'sort=hot&author=alice&page=2',
+      'since=invalid-date&page=2',
+      'until=2026-02-30',
+    ]) {
+      const mock = makeHomeMock();
+      const doc = await buildHomeSeoDocument(
+        mock.db,
+        'https://dev.example.com',
+        new URLSearchParams(query),
+      );
+      assert.equal(doc.status, 200, `status for ?${query}`);
+      assert.equal(doc.robots, 'noindex, follow', `robots for ?${query}`);
+      assert.equal(
+        doc.canonicalUrl,
+        'https://dev.example.com/',
+        `canonicalUrl for ?${query}`,
+      );
+      assert.equal(doc.prevUrl, undefined, `prevUrl for ?${query}`);
+      assert.equal(doc.nextUrl, undefined, `nextUrl for ?${query}`);
+
+      const headHtml = buildHeadTagsHtml(doc);
+      assert.equal(
+        headHtml.includes('<meta name="robots" content="noindex, follow" />'),
+        true,
+        `meta robots for ?${query}`,
+      );
+      assert.equal(
+        headHtml.includes(
+          '<link rel="canonical" href="https://dev.example.com/" />',
+        ),
+        true,
+        `canonical link for ?${query}`,
+      );
+      assert.equal(headHtml.includes('<link rel="prev"'), false);
+      assert.equal(headHtml.includes('<link rel="next"'), false);
+    }
+
+    // Whitespace-only filter params with valid sort=hot&page=2 remain indexable
+    const cleanMock = makeHomeMock();
+    const cleanDoc = await buildHomeSeoDocument(
+      cleanMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
+    );
+    assert.equal(cleanDoc.robots, undefined);
+    assert.equal(
+      cleanDoc.canonicalUrl,
+      'https://dev.example.com/?sort=hot&page=2',
+    );
+    assert.equal(cleanDoc.prevUrl, 'https://dev.example.com/?sort=hot');
+    assert.equal(cleanDoc.nextUrl, 'https://dev.example.com/?sort=hot&page=3');
+  });
+
+  it('sets noindex, follow, clean base canonical, and omits prev/next for topic structured filter and following queries', async () => {
+    const tag = 'Cloudflare';
+    const makeTopicMock = () =>
+      createTopicMockD1({
+        siteName: 'dev社区',
+        totalPosts: FEED_PAGE_SIZE * 2 + 5,
+        posts: [
+          {
+            id: 'p-topic-filter-1',
+            author_id: 'u-1',
+            content: '话题筛选测试帖子',
+            image_url: '',
+            tags_json: JSON.stringify([tag]),
+            likes_count: 5,
+            comments_count: 2,
+            created_at: '2026-05-01T01:00:00.000Z',
+            author_nickname: '作者A',
+          },
+        ],
+      });
+
+    for (const query of [
+      'q=Workers',
+      'author=alice',
+      'since=2026-05-01',
+      'until=2026-05-31',
+      'sort=following',
+      'sort=following&page=2',
+      'sort=hot&author=alice&page=2',
+      'since=not-a-date&page=2',
+      'until=2026-02-30',
+    ]) {
+      const mock = makeTopicMock();
       const doc = await buildTopicSeoDocument(
         mock.db,
         'https://dev.example.com',
         tag,
         new URLSearchParams(query),
       );
+      assert.equal(doc.status, 200, `status for ?${query}`);
+      assert.equal(doc.robots, 'noindex, follow', `robots for ?${query}`);
+      assert.equal(
+        doc.canonicalUrl,
+        `https://dev.example.com/topics/${tag}`,
+        `canonicalUrl for ?${query}`,
+      );
+      assert.equal(doc.prevUrl, undefined, `prevUrl for ?${query}`);
+      assert.equal(doc.nextUrl, undefined, `nextUrl for ?${query}`);
 
-      assert.deepEqual(mock.statements[2].params, [tag, FEED_PAGE_SIZE, 0]);
-      assert.equal(doc.title, `#${tag} - dev社区`);
-      assert.equal(doc.canonicalUrl, `https://dev.example.com/topics/${tag}`);
-      assert.equal(doc.prevUrl, undefined);
-      assert.equal(doc.nextUrl, undefined);
-      assert.equal(doc.robots, undefined);
+      const headHtml = buildHeadTagsHtml(doc);
+      assert.equal(
+        headHtml.includes('<meta name="robots" content="noindex, follow" />'),
+        true,
+        `meta robots for ?${query}`,
+      );
+      assert.equal(
+        headHtml.includes(
+          `<link rel="canonical" href="https://dev.example.com/topics/${tag}" />`,
+        ),
+        true,
+        `canonical link for ?${query}`,
+      );
+      assert.equal(headHtml.includes('<link rel="prev"'), false);
+      assert.equal(headHtml.includes('<link rel="next"'), false);
     }
+
+    // Whitespace-only filter params with valid sort=hot&page=2 remain indexable
+    const cleanMock = makeTopicMock();
+    const cleanDoc = await buildTopicSeoDocument(
+      cleanMock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
+    );
+    assert.equal(cleanDoc.robots, undefined);
+    assert.equal(
+      cleanDoc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot&page=2`,
+    );
+    assert.equal(
+      cleanDoc.prevUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot`,
+    );
+    assert.equal(
+      cleanDoc.nextUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot&page=3`,
+    );
   });
 
   it('identifies search engine and social sharing crawlers case-insensitively without false positives on browsers', () => {

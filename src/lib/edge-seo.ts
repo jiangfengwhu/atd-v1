@@ -314,6 +314,26 @@ export function parseHomeSeoQuery(searchParams: URLSearchParams): HomeSeoQuery {
   return { sort, page };
 }
 
+const NON_INDEXABLE_FEED_FILTER_PARAMS = [
+  'q',
+  'author',
+  'since',
+  'until',
+] as const;
+
+export function hasNonIndexableFeedQuery(
+  searchParams: URLSearchParams,
+): boolean {
+  for (const key of NON_INDEXABLE_FEED_FILTER_PARAMS) {
+    if (searchParams.getAll(key).some((value) => value.trim().length > 0)) {
+      return true;
+    }
+  }
+  return searchParams
+    .getAll('sort')
+    .some((value) => value.trim() === 'following');
+}
+
 function buildHomeSeoPath(sort: HomeSeoSort, page: number): string {
   const params = new URLSearchParams();
   if (sort === 'hot') {
@@ -369,7 +389,7 @@ export async function buildHomeSeoDocument(
 ): Promise<SeoDocument> {
   const effectiveParams = searchParams ?? new URLSearchParams();
   const { sort, page } = parseHomeSeoQuery(effectiveParams);
-  const hasSearchQuery = (effectiveParams.get('q')?.trim() ?? '').length > 0;
+  const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
   const offset = (page - 1) * HOME_SEO_PAGE_SIZE;
   const orderByClause =
     sort === 'hot'
@@ -404,13 +424,15 @@ export async function buildHomeSeoDocument(
     ? []
     : ((postsResult?.results ?? []) as SeoHomePostRow[]);
 
-  const canonicalUrl = buildHomeSeoUrl(origin, sort, page);
+  const canonicalUrl = hasFilterQuery
+    ? buildHomeSeoUrl(origin, 'latest', 1)
+    : buildHomeSeoUrl(origin, sort, page);
   const prevUrl =
-    !isOutOfRange && page > 1
+    !isOutOfRange && !hasFilterQuery && page > 1
       ? buildHomeSeoUrl(origin, sort, page - 1)
       : undefined;
   const nextUrl =
-    !isOutOfRange && page < totalPages
+    !isOutOfRange && !hasFilterQuery && page < totalPages
       ? buildHomeSeoUrl(origin, sort, page + 1)
       : undefined;
 
@@ -515,7 +537,7 @@ export async function buildHomeSeoDocument(
     canonicalUrl,
     prevUrl,
     nextUrl,
-    robots: isOutOfRange || hasSearchQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage: homeOgImage,
@@ -1042,9 +1064,9 @@ export async function buildTopicSeoDocument(
     );
   }
 
-  const { sort, page } = parseHomeSeoQuery(
-    searchParams ?? new URLSearchParams(),
-  );
+  const effectiveParams = searchParams ?? new URLSearchParams();
+  const { sort, page } = parseHomeSeoQuery(effectiveParams);
+  const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
   const offset = (page - 1) * FEED_PAGE_SIZE;
   const orderByClause =
     sort === 'hot'
@@ -1118,13 +1140,15 @@ export async function buildTopicSeoDocument(
     }
   }
 
-  const canonicalUrl = buildTopicSeoUrl(origin, normalizedTag, sort, page);
+  const canonicalUrl = hasFilterQuery
+    ? buildTopicSeoUrl(origin, normalizedTag, 'latest', 1)
+    : buildTopicSeoUrl(origin, normalizedTag, sort, page);
   const prevUrl =
-    !isOutOfRange && page > 1
+    !isOutOfRange && !hasFilterQuery && page > 1
       ? buildTopicSeoUrl(origin, normalizedTag, sort, page - 1)
       : undefined;
   const nextUrl =
-    !isOutOfRange && page < totalPages
+    !isOutOfRange && !hasFilterQuery && page < totalPages
       ? buildTopicSeoUrl(origin, normalizedTag, sort, page + 1)
       : undefined;
 
@@ -1242,7 +1266,7 @@ export async function buildTopicSeoDocument(
     canonicalUrl,
     prevUrl,
     nextUrl,
-    robots: isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage,
