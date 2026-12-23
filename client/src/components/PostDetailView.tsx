@@ -120,6 +120,7 @@ export function getPostSummaryTitle(post: PostItem): string {
 
 interface PostDetailViewProps {
   postId: string;
+  targetCommentId?: string | null;
   currentUser: UserProfile | null;
   initialEditMode?: boolean;
   onEditModeConsumed?: () => void;
@@ -151,6 +152,7 @@ interface PostDetailViewProps {
 
 export function PostDetailView({
   postId,
+  targetCommentId,
   currentUser,
   initialEditMode = false,
   onEditModeConsumed,
@@ -245,6 +247,9 @@ export function PostDetailView({
   const [relatedTopics, setRelatedTopics] = React.useState<TrendingTopicItem[]>(
     [],
   );
+  const [highlightedCommentId, setHighlightedCommentId] = React.useState<
+    string | null
+  >(null);
 
   const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const imageTriggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -254,7 +259,12 @@ export function PostDetailView({
   onPostUpdatedRef.current = onPostUpdated;
   const onPostLoadedRef = React.useRef(onPostLoaded);
   onPostLoadedRef.current = onPostLoaded;
+  const onToastRef = React.useRef(onToast);
+  onToastRef.current = onToast;
   const viewedPostIdRef = React.useRef<string | null>(null);
+  const handledTargetCommentKeyRef = React.useRef<string | null>(null);
+  const targetCommentAutoLoadCountRef = React.useRef(0);
+  const highlightTimerRef = React.useRef<number | null>(null);
 
   const currentUserId = currentUser?.id ?? null;
 
@@ -353,6 +363,124 @@ export function PostDetailView({
       cancelled = true;
     };
   }, [postId, currentUserId, reloadKey]);
+
+  React.useEffect(() => {
+    void postId;
+    void targetCommentId;
+    handledTargetCommentKeyRef.current = null;
+    targetCommentAutoLoadCountRef.current = 0;
+    setHighlightedCommentId(null);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, [postId, targetCommentId]);
+
+  React.useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!targetCommentId || loading || !post || post.id !== postId) {
+      return;
+    }
+
+    const targetKey = `${postId}:${targetCommentId}`;
+    if (handledTargetCommentKeyRef.current === targetKey) {
+      return;
+    }
+
+    const existsInComments = comments.some(
+      (cm) =>
+        cm.id === targetCommentId ||
+        (cm.replies ?? []).some((rp) => rp.id === targetCommentId),
+    );
+
+    if (existsInComments) {
+      handledTargetCommentKeyRef.current = targetKey;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById(`comment-${targetCommentId}`);
+        if (el) {
+          el.scrollIntoView({
+            behavior: prefersReducedMotion ? 'auto' : 'smooth',
+            block: 'center',
+          });
+        }
+      });
+
+      setHighlightedCommentId(targetCommentId);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedCommentId((curr) =>
+          curr === targetCommentId ? null : curr,
+        );
+        highlightTimerRef.current = null;
+      }, 3600);
+      return;
+    }
+
+    if (
+      commentPagination.hasMore &&
+      commentPagination.nextCursor &&
+      !loadingMoreComments &&
+      targetCommentAutoLoadCountRef.current < 5
+    ) {
+      targetCommentAutoLoadCountRef.current += 1;
+      const requestPostId = post.id;
+      const nextCursor = commentPagination.nextCursor;
+      setLoadingMoreComments(true);
+      setLoadMoreCommentsError(null);
+      api
+        .getPostComments(requestPostId, {
+          cursor: nextCursor,
+          limit: COMMENT_PAGE_SIZE,
+        })
+        .then((res) => {
+          if (activePostIdRef.current !== requestPostId) return;
+          setComments((prev) =>
+            mergeCommentsChronologically(prev, res.comments),
+          );
+          setCommentPagination(res.commentPagination);
+        })
+        .catch(() => {
+          if (activePostIdRef.current !== requestPostId) return;
+          handledTargetCommentKeyRef.current = targetKey;
+          onToastRef.current?.('目标评论可能已被删除');
+        })
+        .finally(() => {
+          if (activePostIdRef.current === requestPostId) {
+            setLoadingMoreComments(false);
+          }
+        });
+      return;
+    }
+
+    if (!loadingMoreComments) {
+      handledTargetCommentKeyRef.current = targetKey;
+      onToastRef.current?.('目标评论可能已被删除');
+    }
+  }, [
+    targetCommentId,
+    loading,
+    post,
+    postId,
+    comments,
+    commentPagination.hasMore,
+    commentPagination.nextCursor,
+    loadingMoreComments,
+  ]);
 
   const loadedPostId = post?.id ?? null;
   const loadedAuthorId = post?.author.id ?? null;
@@ -1415,7 +1543,8 @@ export function PostDetailView({
                   size="sm"
                   variant="outline"
                   onClick={() => handleToggleLike(post.id)}
-                  aria-label="点赞"
+                  aria-pressed={post.likedByMe}
+                  aria-label={post.likedByMe ? '取消点赞' : '点赞'}
                   className={cn(
                     'h-8 rounded-full gap-1.5 px-3 text-xs',
                     post.likedByMe &&
@@ -1508,7 +1637,7 @@ export function PostDetailView({
                       e.target.value as '' | FeedbackTicketStatus,
                     )
                   }
-                  className="rounded-lg border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none"
+                  className="rounded-lg border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <option value="">仅回复（不变更状态）</option>
                   {(
@@ -1600,7 +1729,15 @@ export function PostDetailView({
                   return (
                     <li
                       key={cm.id}
-                      className="rounded-2xl bg-surface-subtle p-3.5 text-sm space-y-2"
+                      id={`comment-${cm.id}`}
+                      data-highlighted={
+                        highlightedCommentId === cm.id ? 'true' : undefined
+                      }
+                      className={cn(
+                        'rounded-2xl bg-surface-subtle p-3.5 text-sm space-y-2 motion-safe:transition-colors duration-300',
+                        highlightedCommentId === cm.id &&
+                          'ring-2 ring-accent bg-accent-soft/50',
+                      )}
                     >
                       <div className="flex gap-2.5">
                         <a
@@ -1729,7 +1866,20 @@ export function PostDetailView({
                       {replies.length > 0 && (
                         <ul className="ml-6 sm:ml-8 space-y-2 border-l-2 border-line-subtle pl-3">
                           {replies.map((rp) => (
-                            <li key={rp.id} className="flex gap-2 text-xs">
+                            <li
+                              key={rp.id}
+                              id={`comment-${rp.id}`}
+                              data-highlighted={
+                                highlightedCommentId === rp.id
+                                  ? 'true'
+                                  : undefined
+                              }
+                              className={cn(
+                                'flex gap-2 rounded-xl px-2 py-1.5 -mx-2 text-xs motion-safe:transition-colors duration-300',
+                                highlightedCommentId === rp.id &&
+                                  'ring-2 ring-accent bg-accent-soft/50',
+                              )}
+                            >
                               <a
                                 href={buildUserHref(rp.author.id)}
                                 onClick={(e) =>

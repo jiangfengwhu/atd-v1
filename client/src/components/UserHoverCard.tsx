@@ -36,6 +36,7 @@ export function UserHoverCard({
 }: UserHoverCardProps) {
   const instanceKeyRef = React.useRef<symbol>(Symbol('UserHoverCard'));
   const triggerRef = React.useRef<HTMLSpanElement | null>(null);
+  const cardRef = React.useRef<HTMLDivElement | null>(null);
   const closeTimerRef = React.useRef<number | null>(null);
   const [open, setOpen] = React.useState(false);
   const [coords, setCoords] = React.useState<{
@@ -147,20 +148,62 @@ export function UserHoverCard({
     }, 160);
   }, [clearCloseTimer]);
 
+  const handleFocusOut = React.useCallback(
+    (e: FocusEvent) => {
+      const nextTarget = e.relatedTarget as Node | null;
+      if (
+        nextTarget &&
+        (triggerRef.current?.contains(nextTarget) ||
+          cardRef.current?.contains(nextTarget))
+      ) {
+        return;
+      }
+      scheduleClose();
+    },
+    [scheduleClose],
+  );
+
   React.useEffect(() => {
     const el = triggerRef.current;
     if (!el) return;
     el.addEventListener('mouseenter', handleOpen);
     el.addEventListener('mouseleave', scheduleClose);
     el.addEventListener('focusin', handleOpen);
-    el.addEventListener('focusout', scheduleClose);
+    el.addEventListener('focusout', handleFocusOut);
     return () => {
       el.removeEventListener('mouseenter', handleOpen);
       el.removeEventListener('mouseleave', scheduleClose);
       el.removeEventListener('focusin', handleOpen);
-      el.removeEventListener('focusout', scheduleClose);
+      el.removeEventListener('focusout', handleFocusOut);
     };
-  }, [handleOpen, scheduleClose]);
+  }, [handleOpen, scheduleClose, handleFocusOut]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        const wasFocusedInsideCard = Boolean(
+          cardRef.current &&
+            document.activeElement &&
+            cardRef.current.contains(document.activeElement),
+        );
+        clearCloseTimer();
+        setOpen(false);
+        if (wasFocusedInsideCard) {
+          const focusable = triggerRef.current?.querySelector<HTMLElement>(
+            'a, button, [tabindex]:not([tabindex="-1"])',
+          );
+          focusable?.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', handleEscape, true);
+    return () => {
+      document.removeEventListener('keydown', handleEscape, true);
+    };
+  }, [open, clearCloseTimer]);
 
   const displayNickname =
     profile?.nickname ?? initialUser?.nickname ?? '社区用户';
@@ -184,12 +227,25 @@ export function UserHoverCard({
       {open &&
         typeof document !== 'undefined' &&
         createPortal(
-          <div
-            role="tooltip"
+          <section
+            ref={cardRef}
+            aria-label={`${displayNickname} 的用户资料名片`}
             data-testid="user-hover-card"
             data-user-id={userId}
             onMouseEnter={clearCloseTimer}
             onMouseLeave={scheduleClose}
+            onFocus={clearCloseTimer}
+            onBlur={(e) => {
+              const nextTarget = e.relatedTarget as Node | null;
+              if (
+                nextTarget &&
+                (cardRef.current?.contains(nextTarget) ||
+                  triggerRef.current?.contains(nextTarget))
+              ) {
+                return;
+              }
+              scheduleClose();
+            }}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => e.stopPropagation()}
             style={{
@@ -276,7 +332,7 @@ export function UserHoverCard({
                 </>
               ) : null}
             </div>
-          </div>,
+          </section>,
           document.body,
         )}
     </>

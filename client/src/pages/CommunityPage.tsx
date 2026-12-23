@@ -39,6 +39,7 @@ import { PostCard } from '@/components/PostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   type PostSyncPatch,
@@ -225,6 +226,9 @@ export function CommunityPage() {
   const [detailPostId, setDetailPostId] = React.useState<string | null>(
     initialRoute.detailPostId,
   );
+  const [detailCommentId, setDetailCommentId] = React.useState<string | null>(
+    initialRoute.detailCommentId,
+  );
   const [detailInitialEditMode, setDetailInitialEditMode] =
     React.useState(false);
   const [detailPostMeta, setDetailPostMeta] = React.useState<{
@@ -272,6 +276,8 @@ export function CommunityPage() {
   const [shareSync, setShareSync] = React.useState<ShareSyncState | null>(null);
   const [postSync, setPostSync] = React.useState<PostSyncState | null>(null);
   const accountMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const accountMenuListRef = React.useRef<HTMLDivElement | null>(null);
+  const accountMenuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const userRef = React.useRef<UserProfile | null>(user);
   userRef.current = user;
   const activeNavRef = React.useRef<ActiveNav>(activeNav);
@@ -340,6 +346,7 @@ export function CommunityPage() {
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
       setDetailPostId(parsed.detailPostId);
+      setDetailCommentId(parsed.detailCommentId);
       if (parsed.view === 'feed' && !parsed.detailPostId) {
         setActiveTag(parsed.activeTag);
         setSort(parsed.sort);
@@ -370,18 +377,17 @@ export function CommunityPage() {
     loadDiscoverTopics();
   }, [loadDiscoverTopics, discoverRefreshKey]);
 
-  React.useEffect(() => {
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (
-        accountMenuRef.current &&
-        !accountMenuRef.current.contains(e.target as Node)
-      ) {
-        setAccountMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  const closeAccountMenu = React.useCallback(() => {
+    setAccountMenuOpen(false);
   }, []);
+
+  const { handleMenuKeyDown: handleAccountMenuKeyDown } = useMenuKeyboard({
+    open: accountMenuOpen,
+    onClose: closeAccountMenu,
+    containerRef: accountMenuRef,
+    menuRef: accountMenuListRef,
+    triggerRef: accountMenuTriggerRef,
+  });
 
   const loadUnreadSummary = React.useCallback(
     async (loggedInUser: UserProfile | null) => {
@@ -656,7 +662,10 @@ export function CommunityPage() {
   }, []);
 
   const openPostDetail = React.useCallback(
-    (postId: string, options?: { editMode?: boolean }) => {
+    (
+      postId: string,
+      options?: { editMode?: boolean; commentId?: string | null },
+    ) => {
       if (activeNavRef.current !== 'post') {
         const nextReturn = {
           view: activeNavRef.current,
@@ -665,15 +674,19 @@ export function CommunityPage() {
         returnRouteRef.current = nextReturn;
         setReturnRoute(nextReturn);
       }
+      const normalizedCommentId = options?.commentId?.trim() || null;
       setDetailInitialEditMode(Boolean(options?.editMode));
       setDetailPostId(postId);
+      setDetailCommentId(normalizedCommentId);
       setActiveNav('post');
       setAccountMenuOpen(false);
-      syncUrl(buildPostHref(postId));
-      if (mainRef.current) {
-        mainRef.current.scrollTo({ top: 0 });
+      syncUrl(buildPostHref(postId, { commentId: normalizedCommentId }));
+      if (!normalizedCommentId) {
+        if (mainRef.current) {
+          mainRef.current.scrollTo({ top: 0 });
+        }
+        window.scrollTo({ top: 0 });
       }
-      window.scrollTo({ top: 0 });
     },
     [syncUrl],
   );
@@ -688,6 +701,7 @@ export function CommunityPage() {
   const closePostDetail = () => {
     const target = returnRouteRef.current;
     setDetailPostId(null);
+    setDetailCommentId(null);
     setActiveNav(target.view);
     setViewingUserId(target.profileUserId);
     if (window.location.pathname.startsWith('/posts/')) {
@@ -1303,8 +1317,10 @@ export function CommunityPage() {
               <>
                 {accountMenuOpen && (
                   <div
+                    ref={accountMenuListRef}
                     role="menu"
                     aria-label="个人资料选项"
+                    onKeyDown={handleAccountMenuKeyDown}
                     className="absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-line-subtle bg-surface-elevated p-1.5 shadow-xl"
                   >
                     {accounts.length > 0 && (
@@ -1422,6 +1438,7 @@ export function CommunityPage() {
                 )}
 
                 <button
+                  ref={accountMenuTriggerRef}
                   type="button"
                   aria-haspopup="menu"
                   aria-expanded={accountMenuOpen}
@@ -1922,6 +1939,7 @@ export function CommunityPage() {
                 <React.Suspense fallback={<ViewFallback />}>
                   <PostDetailView
                     postId={detailPostId}
+                    targetCommentId={detailCommentId}
                     currentUser={user}
                     initialEditMode={detailInitialEditMode}
                     onEditModeConsumed={() => setDetailInitialEditMode(false)}
@@ -2059,6 +2077,7 @@ export function CommunityPage() {
                         onUnreadUpdated={setNotificationsUnread}
                         onOpenPost={openPostDetail}
                         onOpenUserProfile={goUserProfile}
+                        onToast={showToast}
                       />
                     </React.Suspense>
                   ) : authLoaded ? (
