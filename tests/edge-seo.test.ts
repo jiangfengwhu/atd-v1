@@ -27,9 +27,12 @@ import {
   handleEdgeSeoRequest,
   hasNonIndexableFeedQuery,
   isCrawlerUserAgent,
+  isStaticAssetPath,
   MIN_INDEXABLE_TOPIC_POSTS,
   parseHomeSeoQuery,
+  renderParagraphsHtml,
   renderTagsHtml,
+  resolveLegacyHomeTagRedirectUrl,
   resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
   resolvePublicPostImages,
@@ -3785,6 +3788,525 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(postRes.status, 200);
       assert.equal(await postRes.text(), 'POST passthrough');
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+      if (originalCaches === undefined) {
+        delete globalObj.caches;
+      } else {
+        globalObj.caches = originalCaches;
+      }
+    }
+  });
+});
+
+describe('SEO soft-404, canonical, JSON-LD, and external link hardening', () => {
+  it('classifies bare collection paths, extra detail segments, and unknown paths as not_found while exempting static assets', () => {
+    for (const badPath of [
+      '/posts',
+      '/posts/',
+      '/users',
+      '/users/',
+      '/topics',
+      '/topics/',
+      '/posts/p1/extra',
+      '/posts/p1/extra/',
+      '/users/u1/extra',
+      '/topics/rust/extra',
+      '/does-not-exist',
+      '/foo/bar',
+    ]) {
+      assert.deepEqual(
+        classifySeoRoute(badPath),
+        { kind: 'not_found' },
+        `expected not_found for ${badPath}`,
+      );
+      assert.equal(
+        buildEdgeSeoCacheKey(
+          new URL(`https://dev.example.com${badPath}`),
+          { kind: 'not_found' },
+          'crawler',
+        ),
+        null,
+      );
+    }
+
+    for (const staticPath of [
+      '/assets/index-abc.js',
+      '/assets/style.css',
+      '/avatars/official-trends.svg',
+      '/googled7a1630d9561df79.html',
+      '/favicon.ico',
+    ]) {
+      assert.equal(isStaticAssetPath(staticPath), true);
+      assert.deepEqual(
+        classifySeoRoute(staticPath),
+        { kind: 'passthrough' },
+        `expected passthrough for ${staticPath}`,
+      );
+    }
+  });
+
+  it('handles listId as non-indexable filter and resolves legacy ?tag= redirects safely', () => {
+    assert.equal(
+      hasNonIndexableFeedQuery(
+        new URLSearchParams('listId=l1&sort=hot&page=2'),
+      ),
+      true,
+    );
+    assert.equal(
+      hasNonIndexableFeedQuery(new URLSearchParams('listId=   ')),
+      false,
+    );
+
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=rust'),
+      ),
+      'https://dev.example.com/topics/rust',
+    );
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=rust&sort=hot&page=2'),
+      ),
+      'https://dev.example.com/topics/rust?sort=hot&page=2',
+    );
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=C%2B%2B%20%26%20Rust'),
+      ),
+      'https://dev.example.com/topics/C%2B%2B%20%26%20Rust',
+    );
+    // Conflicting filters prevent 301 redirect and fall into noindex convergence
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=rust&q=cf'),
+      ),
+      null,
+    );
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=rust&listId=l1'),
+      ),
+      null,
+    );
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=rust&sort=following'),
+      ),
+      null,
+    );
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=%20%20'),
+      ),
+      null,
+    );
+
+    // Cache key never caches 301 redirect and isolates listId filtered views
+    assert.equal(
+      buildEdgeSeoCacheKey(
+        new URL('https://dev.example.com/?tag=rust'),
+        { kind: 'home' },
+        'crawler',
+      ),
+      null,
+    );
+    const listCacheKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/?listId=l1&sort=hot&page=2'),
+      { kind: 'home' },
+      'crawler',
+    );
+    assert.equal(
+      listCacheKey?.url,
+      'https://dev.example.com/?sort=hot&page=2&__filtered=1&__seo_visitor=crawler',
+    );
+  });
+
+  it('keeps home WebSite JSON-LD url anchored at root origin on paginated and hot views and converges listId canonical', async () => {
+    const mock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: 60,
+      posts: [],
+    });
+
+    const page2Doc = await buildHomeSeoDocument(
+      mock.db,
+      'https://dev.example.com/',
+      new URLSearchParams('page=2'),
+    );
+    assert.equal(page2Doc.canonicalUrl, 'https://dev.example.com/?page=2');
+    assert.equal(page2Doc.jsonLd?.['@type'], 'WebSite');
+    assert.equal(page2Doc.jsonLd?.url, 'https://dev.example.com/');
+
+    const hotDoc = await buildHomeSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=hot'),
+    );
+    assert.equal(hotDoc.canonicalUrl, 'https://dev.example.com/?sort=hot');
+    assert.equal(hotDoc.jsonLd?.url, 'https://dev.example.com/');
+
+    const listDoc = await buildHomeSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      new URLSearchParams('listId=l1&sort=hot&page=2'),
+    );
+    assert.equal(listDoc.robots, 'noindex, follow');
+    assert.equal(listDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(listDoc.prevUrl, undefined);
+    assert.equal(listDoc.nextUrl, undefined);
+    assert.equal(listDoc.jsonLd?.url, 'https://dev.example.com/');
+  });
+
+  it('emits BreadcrumbList extraJsonLd on user profile and topic pages', async () => {
+    const userDb = {
+      prepare(sql: string) {
+        const stmt = {
+          sql,
+          bind() {
+            return stmt;
+          },
+        };
+        return stmt;
+      },
+      async batch(stmts: Array<{ sql: string }>) {
+        return stmts.map((s) => {
+          if (s.sql.includes('FROM admin_config')) {
+            return { results: [{ site_name: '极客社区' }] };
+          }
+          if (s.sql.includes('FROM users u')) {
+            return {
+              results: [
+                {
+                  id: 'u-1',
+                  nickname: 'Alice',
+                  bio: '全栈开发者',
+                  avatar_url: '',
+                  created_at: '2026-01-01T00:00:00.000Z',
+                  is_official: 0,
+                  official_badge: '',
+                },
+              ],
+            };
+          }
+          if (s.sql.includes('COUNT(*)')) {
+            return { results: [{ cnt: 5 }] };
+          }
+          return { results: [] };
+        });
+      },
+    } as unknown as D1Database;
+
+    const userDoc = await buildUserSeoDocument(
+      userDb,
+      'https://dev.example.com',
+      'u-1',
+    );
+    assert.equal(userDoc.status, 200);
+    assert.equal(userDoc.extraJsonLd?.length, 1);
+    assert.deepEqual(userDoc.extraJsonLd?.[0], {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '首页',
+          item: 'https://dev.example.com/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: 'Alice',
+          item: 'https://dev.example.com/users/u-1',
+        },
+      ],
+    });
+
+    const topicMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 3,
+      posts: [
+        {
+          id: 'p-1',
+          author_id: 'u-1',
+          content: 'Rust 异步编程实践',
+          tags_json: JSON.stringify(['Rust']),
+          likes_count: 5,
+          comments_count: 1,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: 'Alice',
+        },
+      ],
+    });
+    const topicDoc = await buildTopicSeoDocument(
+      topicMock.db,
+      'https://dev.example.com',
+      'Rust',
+      new URLSearchParams('page=1'),
+    );
+    assert.equal(topicDoc.status, 200);
+    assert.equal(topicDoc.extraJsonLd?.length, 1);
+    assert.deepEqual(topicDoc.extraJsonLd?.[0], {
+      '@context': 'https://schema.org',
+      '@type': 'BreadcrumbList',
+      itemListElement: [
+        {
+          '@type': 'ListItem',
+          position: 1,
+          name: '首页',
+          item: 'https://dev.example.com/',
+        },
+        {
+          '@type': 'ListItem',
+          position: 2,
+          name: '#Rust',
+          item: 'https://dev.example.com/topics/Rust',
+        },
+      ],
+    });
+  });
+
+  it('linkifies safe http/https URLs in renderParagraphsHtml with ugc nofollow rel and escapes XSS/unsafe schemes', () => {
+    const html = renderParagraphsHtml(
+      [
+        '参考文档 https://example.com/docs?a=1&b=2，以及 http://rust-lang.org/learn。',
+        '不要链接 javascript:alert(1) 或 data:text/html,<script>alert(1)</script>',
+        '属性注入测试 https://example.com/ok" onclick="alert(1) <script>xss()</script>',
+      ].join('\n\n'),
+    );
+
+    assert.equal(
+      html.includes(
+        '<a href="https://example.com/docs?a=1&amp;b=2" target="_blank" rel="ugc nofollow noopener noreferrer">https://example.com/docs?a=1&amp;b=2</a>，以及 <a href="http://rust-lang.org/learn" target="_blank" rel="ugc nofollow noopener noreferrer">http://rust-lang.org/learn</a>。',
+      ),
+      true,
+    );
+    assert.equal(html.includes('href="javascript:'), false);
+    assert.equal(html.includes('href="data:'), false);
+    assert.equal(html.includes('<script>'), false);
+    assert.equal(html.includes('&lt;script&gt;xss()&lt;/script&gt;'), true);
+    assert.equal(
+      html.includes(
+        '<a href="https://example.com/ok" target="_blank" rel="ugc nofollow noopener noreferrer">https://example.com/ok</a>&quot; onclick=&quot;alert(1)',
+      ),
+      true,
+    );
+  });
+
+  it('returns real HTTP 404 for invalid paths, 301 for legacy ?tag=, and passes through static files in handleEdgeSeoRequest', async () => {
+    const globalObj = globalThis as Record<string, unknown>;
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    const originalCaches = globalObj.caches;
+    const cacheMap = new Map<string, Response>();
+    const cachePutKeys: string[] = [];
+
+    class SimpleHtmlRewriter {
+      private handlers: Array<{
+        selector: string;
+        handler: { element(el: unknown): void };
+      }> = [];
+
+      on(selector: string, handler: { element(el: unknown): void }) {
+        this.handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        const handlers = this.handlers;
+        const nextBody = response.text().then((rawHtml) => {
+          let html = rawHtml;
+          for (const { selector, handler } of handlers) {
+            if (selector === 'title') {
+              handler.element({
+                setInnerContent(text: string) {
+                  html = html.replace(
+                    /<title>[\s\S]*?<\/title>/,
+                    `<title>${text}</title>`,
+                  );
+                },
+              });
+            } else if (selector === 'head') {
+              handler.element({
+                append(content: string) {
+                  html = html.replace('</head>', `${content}</head>`);
+                },
+              });
+            } else if (selector === '#root') {
+              handler.element({
+                setInnerContent(content: string) {
+                  html = html.replace(
+                    '<div id="root"></div>',
+                    `<div id="root">${content}</div>`,
+                  );
+                },
+              });
+            }
+          }
+          return html;
+        });
+
+        const stream = new ReadableStream({
+          async start(controller) {
+            const text = await nextBody;
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+    }
+
+    globalObj.HTMLRewriter = SimpleHtmlRewriter;
+    globalObj.caches = {
+      default: {
+        async match(req: Request | string) {
+          const key = typeof req === 'string' ? req : req.url;
+          const hit = cacheMap.get(key);
+          return hit ? hit.clone() : undefined;
+        },
+        async put(req: Request | string, res: Response) {
+          const key = typeof req === 'string' ? req : req.url;
+          cachePutKeys.push(key);
+          cacheMap.set(key, res.clone());
+        },
+      },
+    };
+
+    try {
+      const mockDb = {
+        prepare(sql: string) {
+          const stmt = {
+            sql,
+            bind() {
+              return stmt;
+            },
+            async first() {
+              if (sql.includes('FROM admin_config')) {
+                return { site_name: '极客社区' };
+              }
+              return null;
+            },
+          };
+          return stmt;
+        },
+        async batch(stmts: Array<{ sql: string }>) {
+          return stmts.map((s) => {
+            if (s.sql.includes('FROM admin_config')) {
+              return { results: [{ site_name: '极客社区' }] };
+            }
+            if (s.sql.includes('COUNT(*)')) {
+              return { results: [{ cnt: 1 }] };
+            }
+            return { results: [] };
+          });
+        },
+      } as unknown as D1Database;
+
+      const mockAssets = {
+        async fetch(input: Request | string) {
+          const req = typeof input === 'string' ? new Request(input) : input;
+          const url = new URL(req.url);
+          if (url.pathname === '/googled7a1630d9561df79.html') {
+            return new Response(
+              'google-site-verification: googled7a1630d9561df79.html',
+              {
+                status: 200,
+                headers: { 'Content-Type': 'text/html; charset=utf-8' },
+              },
+            );
+          }
+          if (url.pathname === '/assets/app.js') {
+            return new Response('console.log("ok")', {
+              status: 200,
+              headers: { 'Content-Type': 'application/javascript' },
+            });
+          }
+          return new Response(
+            '<!doctype html><html><head><title>Base</title></head><body><div id="root"></div></body></html>',
+            {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            },
+          );
+        },
+      } as unknown as Fetcher;
+
+      const testApp = new Hono<AppEnv>();
+      testApp.all('*', (c) => handleEdgeSeoRequest(c));
+      const execCtx = {
+        waitUntil(p: Promise<unknown>) {
+          void p;
+        },
+      };
+
+      // 1. Invalid, bare, and extra-segment paths return HTTP 404 with noindex, nofollow and no-store
+      for (const badPath of [
+        '/posts',
+        '/users',
+        '/topics',
+        '/posts/p1/extra',
+        '/users/u1/extra',
+        '/topics/rust/extra',
+        '/does-not-exist',
+      ]) {
+        const res = await testApp.fetch(
+          new Request(`https://dev.example.com${badPath}`, {
+            headers: { 'User-Agent': 'Googlebot/2.1' },
+          }),
+          { DB: mockDb, ASSETS: mockAssets } as never,
+          execCtx as never,
+        );
+        assert.equal(res.status, 404, `expected 404 for ${badPath}`);
+        assert.equal(res.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+        assert.equal(res.headers.get('Cache-Control'), 'no-store');
+        assert.equal(res.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+        const body = await res.text();
+        assert.ok(body.includes('noindex, nofollow'));
+        assert.ok(body.includes('data-edge-seo="not-found"'));
+      }
+
+      // 2. Legacy ?tag= returns 301 redirect and is never cached
+      const redirectRes = await testApp.fetch(
+        new Request('https://dev.example.com/?tag=rust&sort=hot&page=2', {
+          headers: { 'User-Agent': 'Googlebot/2.1' },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(redirectRes.status, 301);
+      assert.equal(
+        redirectRes.headers.get('Location'),
+        'https://dev.example.com/topics/rust?sort=hot&page=2',
+      );
+      assert.equal(redirectRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+
+      // 3. Static files pass through untouched
+      const verifyRes = await testApp.fetch(
+        new Request('https://dev.example.com/googled7a1630d9561df79.html'),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(verifyRes.status, 200);
+      assert.ok((await verifyRes.text()).includes('google-site-verification'));
+
+      const assetRes = await testApp.fetch(
+        new Request('https://dev.example.com/assets/app.js'),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(assetRes.status, 200);
+      assert.equal(await assetRes.text(), 'console.log("ok")');
+
+      // None of the 404, 301, or passthrough requests should have populated edge cache
+      assert.equal(cachePutKeys.length, 0);
     } finally {
       if (originalHtmlRewriter === undefined) {
         delete globalObj.HTMLRewriter;

@@ -961,4 +961,143 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
       fullPage: false,
     });
   });
+
+  test('enforces real 404s, legacy ?tag= 301, listId/private canonical alignment, BreadcrumbList JSON-LD, and ugc nofollow links', async ({
+    request,
+    page,
+  }) => {
+    const suffix = Date.now().toString(36);
+    const email = `seo-harden-${suffix}@example.com`;
+    const sendRes = await request.post('/api/auth/send-code', {
+      data: { email },
+    });
+    expect(sendRes.status()).toBe(200);
+    const { devCode } = (await sendRes.json()) as { devCode: string };
+    const verifyRes = await request.post('/api/auth/verify-code', {
+      data: { email, code: devCode, nickname: `SeoHarden_${suffix}` },
+    });
+    expect(verifyRes.status()).toBe(200);
+    const verifyJson = (await verifyRes.json()) as {
+      user: { id: string; nickname: string };
+    };
+
+    const topicTag = `rust_${suffix}`;
+    const postRes = await request.post('/api/posts', {
+      data: {
+        content: `检查外链属性 https://example.com/docs?ref=1 #${topicTag}`,
+      },
+    });
+    expect(postRes.status()).toBe(201);
+    const { post } = (await postRes.json()) as { post: { id: string } };
+
+    // 1. Bare, extra-segment, and unknown paths return real HTTP 404 + noindex, nofollow + no-store
+    for (const badPath of [
+      '/posts',
+      '/users',
+      '/topics',
+      `/posts/${post.id}/extra`,
+      `/users/${verifyJson.user.id}/extra`,
+      `/topics/${topicTag}/extra`,
+      '/does-not-exist',
+    ]) {
+      const res = await request.get(badPath, {
+        headers: { 'User-Agent': CRAWLER_UA },
+        maxRedirects: 0,
+      });
+      expect(res.status(), `expected 404 for ${badPath}`).toBe(404);
+      expect(res.headers()['x-robots-tag']).toBe('noindex, nofollow');
+      expect(res.headers()['cache-control']).toBe('no-store');
+    }
+
+    // 2. Topic RSS and Google verification file remain HTTP 200
+    const topicRssRes = await request.get(`/topics/${topicTag}/rss.xml`);
+    expect(topicRssRes.status()).toBe(200);
+    const googleVerifyRes = await request.get('/googled7a1630d9561df79.html');
+    expect(googleVerifyRes.status()).toBe(200);
+
+    // 3. Legacy /?tag= returns HTTP 301 to /topics/:tag
+    const legacyTagRes = await request.get(`/?tag=${topicTag}`, {
+      headers: { 'User-Agent': CRAWLER_UA },
+      maxRedirects: 0,
+    });
+    expect(legacyTagRes.status()).toBe(301);
+    expect(legacyTagRes.headers().location).toBe(
+      `http://127.0.0.1:8787/topics/${encodeURIComponent(topicTag)}`,
+    );
+
+    // 4. listId filter returns noindex, follow and converges canonical to /
+    const listFeedRes = await request.get('/?listId=l1&sort=hot&page=2', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(listFeedRes.status()).toBe(200);
+    expect(listFeedRes.headers()['x-robots-tag']).toBe('noindex, follow');
+    const listFeedHtml = await listFeedRes.text();
+    expect(listFeedHtml).toContain(
+      '<link rel="canonical" href="http://127.0.0.1:8787/" />',
+    );
+
+    // 5. Home /?page=2 keeps WebSite JSON-LD url at root origin
+    const homePage2Res = await request.get('/?page=2', {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(homePage2Res.status()).toBe(200);
+    const homePage2Ld = extractJsonLd(await homePage2Res.text());
+    expect(homePage2Ld['@type']).toBe('WebSite');
+    expect(homePage2Ld.url).toBe('http://127.0.0.1:8787/');
+
+    // 6. User and Topic pages emit BreadcrumbList JSON-LD
+    const userRes = await request.get(`/users/${verifyJson.user.id}`, {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(userRes.status()).toBe(200);
+    expect(await userRes.text()).toContain('"@type":"BreadcrumbList"');
+
+    const topicRes = await request.get(`/topics/${topicTag}`, {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(topicRes.status()).toBe(200);
+    expect(await topicRes.text()).toContain('"@type":"BreadcrumbList"');
+
+    // 7. Post detail crawler HTML linkifies external URL with ugc nofollow noopener noreferrer
+    const postCrawlerRes = await request.get(`/posts/${post.id}`, {
+      headers: { 'User-Agent': CRAWLER_UA },
+    });
+    expect(postCrawlerRes.status()).toBe(200);
+    expect(await postCrawlerRes.text()).toContain(
+      '<a href="https://example.com/docs?ref=1" target="_blank" rel="ugc nofollow noopener noreferrer">https://example.com/docs?ref=1</a>',
+    );
+
+    // 8. Client SPA removes canonical on private routes and converges filtered feed canonical
+    for (const privPath of [
+      '/bookmarks',
+      '/notifications',
+      '/messages',
+      '/profile',
+    ]) {
+      await page.goto(privPath, { waitUntil: 'networkidle' });
+      const canonicalCount = await page
+        .locator('link[rel="canonical"]')
+        .count();
+      expect(canonicalCount, `expected no canonical on ${privPath}`).toBe(0);
+    }
+
+    await page.goto('/?listId=l1&sort=hot&page=2', {
+      waitUntil: 'networkidle',
+    });
+    const listCanonicalHref = await page
+      .locator('link[rel="canonical"]')
+      .getAttribute('href');
+    expect(listCanonicalHref).toBe('http://127.0.0.1:8787/');
+
+    // 9. Client SPA HashtagText renders external link with ugc nofollow noopener noreferrer
+    await page.goto(`/posts/${post.id}`, { waitUntil: 'networkidle' });
+    const externalLink = page.getByRole('link', {
+      name: 'https://example.com/docs?ref=1',
+    });
+    await expect(externalLink).toBeVisible();
+    await expect(externalLink).toHaveAttribute(
+      'rel',
+      'ugc nofollow noopener noreferrer',
+    );
+  });
 });
