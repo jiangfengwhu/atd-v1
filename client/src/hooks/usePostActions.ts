@@ -18,6 +18,7 @@ export type PostSyncPatch = Partial<
     PostItem,
     | 'content'
     | 'imageUrl'
+    | 'images'
     | 'tags'
     | 'mentions'
     | 'updatedAt'

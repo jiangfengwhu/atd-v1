@@ -27,6 +27,7 @@ export interface UsePaginatedListReturn<T> {
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
+  errorStatus: number | null;
   loadMoreError: string | null;
   loadInitial: (
     overrideFetch?: (
@@ -84,6 +85,7 @@ export function usePaginatedList<T>({
   const [loading, setLoading] = React.useState(initialLoading);
   const [loadingMore, setLoadingMore] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = React.useState<number | null>(null);
   const [loadMoreError, setLoadMoreError] = React.useState<string | null>(null);
 
   const itemsRef = React.useRef<T[]>([]);
@@ -148,6 +150,7 @@ export function usePaginatedList<T>({
     setLoading(false);
     setLoadingMore(false);
     setError(null);
+    setErrorStatus(null);
     setLoadMoreError(null);
   }, []);
 
@@ -176,6 +179,7 @@ export function usePaginatedList<T>({
       setLoading(true);
       setLoadingMore(false);
       setError(null);
+      setErrorStatus(null);
       setLoadMoreError(null);
 
       try {
@@ -201,6 +205,7 @@ export function usePaginatedList<T>({
         setError(
           err instanceof ApiError ? err.message : defaultErrorRef.current,
         );
+        setErrorStatus(err instanceof ApiError ? err.status : null);
       } finally {
         if (seq === requestSeqRef.current) {
           loadingRef.current = false;
@@ -247,6 +252,7 @@ export function usePaginatedList<T>({
         setTotalState(nextTotal);
         setHasMore(nextHasMore);
         setError(null);
+        setErrorStatus(null);
       } catch {
         // Silent refresh ignores transient network failures without clearing existing items
       }
@@ -351,6 +357,7 @@ export function usePaginatedList<T>({
     loading,
     loadingMore,
     error,
+    errorStatus,
     loadMoreError,
     loadInitial,
     refreshSilent,

@@ -267,8 +267,7 @@ export function parsePostSearchQuery(
     if (!parsed) {
       return {
         ok: false,
-        error:
-          'since 日期格式无效，请使用 YYYY-MM-DD 或 ISO-8601 UTC 时间戳（例如 2026-05-01 或 2026-05-01T00:00:00Z）',
+        error: '起始日期格式不正确，请使用 年-月-日，例如 2026-05-01',
       };
     }
     if (!sinceIso || parsed > sinceIso) {
@@ -282,8 +281,7 @@ export function parsePostSearchQuery(
     if (!parsed) {
       return {
         ok: false,
-        error:
-          'until 日期格式无效，请使用 YYYY-MM-DD 或 ISO-8601 UTC 时间戳（例如 2026-05-31 或 2026-05-31T23:59:59Z）',
+        error: '截止日期格式不正确，请使用 年-月-日，例如 2026-05-31',
       };
     }
     if (!untilIso || parsed < untilIso) {

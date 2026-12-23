@@ -691,4 +691,205 @@ describe('Post in-place edit, edit history, and comment/reply deletion', () => {
     };
     assert.equal(adminTicketJson.commentsCount, 0);
   });
+
+  it('PATCH /api/posts/:id & GET /api/posts/:id/history preserve multi-image arrays, Alt text, reorder/Alt-only edits, and legacy fallback', async () => {
+    const env = { DB: db };
+    const postId = `${prefix}_multi_img_post`;
+    const initialImages = [
+      { url: 'https://example.com/img-1.png', alt: '第一张图描述' },
+      { url: 'https://example.com/img-2.png', alt: '第二张图描述' },
+      { url: 'https://example.com/img-3.png', alt: '' },
+    ];
+
+    await db
+      .prepare(
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, '[]', 0, 0, ?, ?)`,
+      )
+      .bind(
+        postId,
+        authorId,
+        '多图动态初始正文',
+        initialImages[0].url,
+        JSON.stringify(initialImages),
+        now,
+        now,
+      )
+      .run();
+
+    // 1. Validation: >4 images rejected
+    const tooManyRes = await app.request(
+      `/api/posts/${postId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `session_token=${authorToken}`,
+        },
+        body: JSON.stringify({
+          content: '多图动态初始正文',
+          images: [
+            { url: 'https://example.com/1.png', alt: '' },
+            { url: 'https://example.com/2.png', alt: '' },
+            { url: 'https://example.com/3.png', alt: '' },
+            { url: 'https://example.com/4.png', alt: '' },
+            { url: 'https://example.com/5.png', alt: '' },
+          ],
+        }),
+      },
+      env,
+    );
+    assert.equal(tooManyRes.status, 400);
+
+    // 2. Content-only edit without images/imageUrl preserves all 3 images + Alt text
+    const textOnlyRes = await app.request(
+      `/api/posts/${postId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `session_token=${authorToken}`,
+        },
+        body: JSON.stringify({
+          content: '多图动态仅修改正文',
+        }),
+      },
+      env,
+    );
+    assert.equal(textOnlyRes.status, 200);
+    const textOnlyJson = (await textOnlyRes.json()) as {
+      ok: true;
+      post: {
+        imageUrl: string;
+        images: Array<{ url: string; alt: string }>;
+        editedAt: string | null;
+      };
+    };
+    assert.deepEqual(textOnlyJson.post.images, initialImages);
+    assert.equal(textOnlyJson.post.imageUrl, initialImages[0].url);
+    assert.ok(textOnlyJson.post.editedAt);
+
+    // 3. Alt-only & reorder edit (same content, reordered images + modified Alt + 4th image)
+    const reorderedImages = [
+      { url: 'https://example.com/img-2.png', alt: '第二张图更新后的描述' },
+      { url: 'https://example.com/img-1.png', alt: '第一张图描述' },
+      { url: 'https://example.com/img-3.png', alt: '第三张图新增描述' },
+      { url: 'https://example.com/img-4.png', alt: '第四张图描述' },
+    ];
+    const reorderRes = await app.request(
+      `/api/posts/${postId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `session_token=${authorToken}`,
+        },
+        body: JSON.stringify({
+          content: '多图动态仅修改正文',
+          images: reorderedImages,
+        }),
+      },
+      env,
+    );
+    assert.equal(reorderRes.status, 200);
+    const reorderJson = (await reorderRes.json()) as {
+      ok: true;
+      post: {
+        imageUrl: string;
+        images: Array<{ url: string; alt: string }>;
+        editedAt: string | null;
+      };
+    };
+    assert.deepEqual(reorderJson.post.images, reorderedImages);
+    assert.equal(reorderJson.post.imageUrl, reorderedImages[0].url);
+    assert.ok(reorderJson.post.editedAt);
+
+    // 4. Alt-only change (no URL/order/content change) still records history & updates images
+    const altOnlyImages = reorderedImages.map((img, idx) =>
+      idx === 1 ? { ...img, alt: '第一张图全新Alt' } : img,
+    );
+    const altOnlyRes = await app.request(
+      `/api/posts/${postId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `session_token=${authorToken}`,
+        },
+        body: JSON.stringify({
+          content: '多图动态仅修改正文',
+          images: altOnlyImages,
+        }),
+      },
+      env,
+    );
+    assert.equal(altOnlyRes.status, 200);
+    const altOnlyJson = (await altOnlyRes.json()) as {
+      ok: true;
+      post: { images: Array<{ url: string; alt: string }> };
+    };
+    assert.deepEqual(altOnlyJson.post.images, altOnlyImages);
+
+    // 5. Explicit empty images: [] clears all images
+    const clearRes = await app.request(
+      `/api/posts/${postId}`,
+      {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: `session_token=${authorToken}`,
+        },
+        body: JSON.stringify({
+          content: '多图动态仅修改正文',
+          images: [],
+        }),
+      },
+      env,
+    );
+    assert.equal(clearRes.status, 200);
+    const clearJson = (await clearRes.json()) as {
+      ok: true;
+      post: { imageUrl: string; images: Array<{ url: string; alt: string }> };
+    };
+    assert.deepEqual(clearJson.post.images, []);
+    assert.equal(clearJson.post.imageUrl, '');
+
+    // 6. Insert a legacy history row (previous_images_json = '[]', previous_image_url = 'https://example.com/legacy.png')
+    await db
+      .prepare(
+        `INSERT INTO post_edit_history
+           (id, post_id, editor_id, previous_content, previous_image_url, previous_images_json, previous_tags_json, edited_at)
+         VALUES (?, ?, ?, '更早的旧版记录', 'https://example.com/legacy.png', '[]', '[]', '2026-05-01T00:00:00.000Z')`,
+      )
+      .bind(`${prefix}_legacy_hist`, postId, authorId)
+      .run();
+
+    // 7. GET /api/posts/:id/history returns full previousImages snapshots & legacy fallback
+    const historyRes = await app.request(
+      `/api/posts/${postId}/history`,
+      { method: 'GET' },
+      env,
+    );
+    assert.equal(historyRes.status, 200);
+    const historyJson = (await historyRes.json()) as {
+      postId: string;
+      history: Array<{
+        id: string;
+        previousImageUrl: string;
+        previousImages: Array<{ url: string; alt: string }>;
+      }>;
+    };
+    // 4 edits + 1 legacy row = 5 history records
+    assert.equal(historyJson.history.length, 5);
+    // Most recent snapshot before clearRes had altOnlyImages (4 images)
+    assert.deepEqual(historyJson.history[0].previousImages, altOnlyImages);
+    // Snapshot before altOnlyRes had reorderedImages
+    assert.deepEqual(historyJson.history[1].previousImages, reorderedImages);
+    // Oldest legacy row falls back to previousImageUrl
+    const legacyEntry = historyJson.history[historyJson.history.length - 1];
+    assert.equal(legacyEntry.id, `${prefix}_legacy_hist`);
+    assert.deepEqual(legacyEntry.previousImages, [
+      { url: 'https://example.com/legacy.png', alt: '' },
+    ]);
+  });
 });

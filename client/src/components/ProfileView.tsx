@@ -29,7 +29,6 @@ import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
-import { SafetyListsDialog } from '@/components/SafetyListsDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -61,6 +60,7 @@ import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
 } from '@/lib/dm-state';
+import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const ImageCropDialog = React.lazy(() =>
@@ -79,6 +79,7 @@ interface ProfileViewProps {
   postSync?: PostSyncState | null;
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
+  onOpenSafetyLists?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onStartMessage: (peerId: string) => void;
@@ -111,6 +112,7 @@ export function ProfileView({
   postSync,
   onRequireAuth,
   onOpenEditProfile,
+  onOpenSafetyLists,
   onOpenPost,
   onOpenUserProfile,
   onStartMessage,
@@ -154,7 +156,6 @@ export function ProfileView({
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
 
-  const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
     null,
   );
@@ -162,6 +163,42 @@ export function ProfileView({
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [safetyBusy, setSafetyBusy] = React.useState(false);
   const [safetyError, setSafetyError] = React.useState<string | null>(null);
+
+  useSafetySync((event) => {
+    setProfile((prev) => {
+      if (!prev || prev.isSelf || prev.id !== event.userId) return prev;
+      if (event.action === 'block') {
+        return {
+          ...prev,
+          isBlockedByMe: true,
+          isFollowing: false,
+        };
+      }
+      if (event.action === 'unblock') {
+        return {
+          ...prev,
+          isBlockedByMe: false,
+        };
+      }
+      if (event.action === 'mute') {
+        return {
+          ...prev,
+          isMutedByMe: true,
+          muteNotifications: event.muteNotifications ?? prev.muteNotifications,
+          muteExpiresAt:
+            event.expiresAt !== undefined
+              ? event.expiresAt
+              : prev.muteExpiresAt,
+        };
+      }
+      return {
+        ...prev,
+        isMutedByMe: false,
+        muteNotifications: false,
+        muteExpiresAt: null,
+      };
+    });
+  });
 
   const activity = usePaginatedList<
     PostItem | CommentActivityItem | ReplyActivityItem
@@ -280,7 +317,15 @@ export function ProfileView({
     try {
       await executeUnblockAndRefreshProfile({
         userId: targetId,
-        unblockUser: (id) => api.unblockUser(id),
+        unblockUser: async (id) => {
+          const res = await api.unblockUser(id);
+          emitSafetySync({
+            userId: id,
+            action: 'unblock',
+            nickname: targetNickname,
+          });
+          return res;
+        },
         fetchUserProfile: (id) => api.getUserProfile(id),
         isStillViewingUser: (id) =>
           isMountedRef.current && activeUserIdRef.current === id,
@@ -1018,7 +1063,7 @@ export function ProfileView({
                     variant="outline"
                     size="sm"
                     data-testid="profile-safety-lists-btn"
-                    onClick={() => setSafetyListsOpen(true)}
+                    onClick={() => onOpenSafetyLists?.()}
                     className="h-9 px-3.5"
                   >
                     <Shield className="h-3.5 w-3.5" />
@@ -1103,16 +1148,11 @@ export function ProfileView({
                       setSafetyBusy(true);
                       try {
                         await api.unmuteUser(profile.id);
-                        setProfile((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                isMutedByMe: false,
-                                muteNotifications: false,
-                                muteExpiresAt: null,
-                              }
-                            : prev,
-                        );
+                        emitSafetySync({
+                          userId: profile.id,
+                          action: 'unmute',
+                          nickname: profile.nickname,
+                        });
                         onToast?.(`已取消屏蔽 ${profile.nickname}`);
                       } catch (err) {
                         onToast?.(
@@ -1220,16 +1260,11 @@ export function ProfileView({
                   setSafetyBusy(true);
                   try {
                     await api.unmuteUser(profile.id);
-                    setProfile((prev) =>
-                      prev
-                        ? {
-                            ...prev,
-                            isMutedByMe: false,
-                            muteNotifications: false,
-                            muteExpiresAt: null,
-                          }
-                        : prev,
-                    );
+                    emitSafetySync({
+                      userId: profile.id,
+                      action: 'unmute',
+                      nickname: profile.nickname,
+                    });
                     onToast?.(`已取消屏蔽 ${profile.nickname}`);
                   } catch (err) {
                     onToast?.(
@@ -1383,6 +1418,7 @@ export function ProfileView({
                       onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
+                      onRequireAuth={onRequireAuth}
                       onToast={onToast}
                       onOpenAuthor={onOpenUserProfile}
                     />
@@ -1410,6 +1446,7 @@ export function ProfileView({
                     <PostCard
                       key={post.id}
                       post={post}
+                      currentUserId={currentUser?.id ?? null}
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
@@ -1417,6 +1454,7 @@ export function ProfileView({
                       onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
+                      onRequireAuth={onRequireAuth}
                       onToast={onToast}
                       onOpenAuthor={onOpenUserProfile}
                     />
@@ -1445,6 +1483,7 @@ export function ProfileView({
                       <PostCard
                         key={post.id}
                         post={post}
+                        currentUserId={currentUser?.id ?? null}
                         onOpen={onOpenPost}
                         onToggleLike={handleTogglePostLike}
                         onToggleBookmark={handleTogglePostBookmark}
@@ -1452,6 +1491,7 @@ export function ProfileView({
                         onQuotePost={onQuotePost}
                         onShareViaDm={onShareViaDm}
                         onPostShared={handlePostSharedLocal}
+                        onRequireAuth={onRequireAuth}
                         onToast={onToast}
                         onOpenAuthor={onOpenUserProfile}
                       />
@@ -1766,13 +1806,6 @@ export function ProfileView({
         </React.Suspense>
       )}
 
-      <SafetyListsDialog
-        open={safetyListsOpen}
-        onOpenChange={setSafetyListsOpen}
-        onOpenUser={onOpenUserProfile}
-        onChanged={(msg) => onToast?.(msg)}
-      />
-
       <ConfirmDialog
         open={confirmBlockOpen}
         onOpenChange={(open) => {
@@ -1802,6 +1835,11 @@ export function ProfileView({
                   }
                 : prev,
             );
+            emitSafetySync({
+              userId: profile.id,
+              action: 'block',
+              nickname: profile.nickname,
+            });
             setConfirmBlockOpen(false);
             onToast?.(`已拉黑 ${profile.nickname}`);
           } catch (err) {

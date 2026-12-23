@@ -904,6 +904,9 @@ adminRoutes.get('/reports', async (c) => {
 
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const orderBySql = hasStatusFilter
+    ? 'ORDER BY cr.created_at DESC'
+    : "ORDER BY CASE WHEN cr.status = 'pending' THEN 0 ELSE 1 END, cr.created_at DESC";
 
   const [countRes, statusCountsRes, rowsRes] = await c.env.DB.batch([
     c.env.DB.prepare(
@@ -929,7 +932,7 @@ adminRoutes.get('/reports', async (c) => {
        LEFT JOIN comments cm ON cr.target_type = 'comment' AND cm.id = cr.target_id
        LEFT JOIN comment_replies rp ON cr.target_type = 'comment' AND rp.id = cr.target_id
        ${whereSql}
-       ORDER BY cr.created_at DESC
+       ${orderBySql}
        LIMIT ? OFFSET ?`,
     ).bind(...bindings, limit, offset),
   ]);
