@@ -120,7 +120,7 @@ test.describe
         await expect(trigger).toHaveAttribute('aria-label', '转发');
         await page.unroute(`**/api/posts/${postId}/repost`);
 
-        // 2) Network abort failure: verify fallback message & rollback
+        // 2) Network abort failure: verify network error message & rollback
         await page.route(`**/api/posts/${postId}/repost`, async (route) => {
           await new Promise((r) => setTimeout(r, 120));
           await route.abort('failed');
@@ -129,7 +129,7 @@ test.describe
         await trigger.click();
         await page.getByRole('menuitem', { name: '一键转发' }).click();
         await expect(trigger).toContainText('1');
-        await expect(toast).toContainText('转发失败，请稍后重试', {
+        await expect(toast).toContainText('网络连接异常，请稍后重试', {
           timeout: 5000,
         });
         await expect(trigger).toContainText('0');

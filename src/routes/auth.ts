@@ -268,10 +268,7 @@ authRoutes.post('/send-code', async (c) => {
         await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?')
           .bind(otpId)
           .run();
-        return c.json(
-          { error: 'Resend 邮件发送失败，请检查后台 Resend 配置' },
-          502,
-        );
+        return c.json({ error: '验证码发送失败，请稍后重试' }, 502);
       }
 
       return c.json({
@@ -283,7 +280,7 @@ authRoutes.post('/send-code', async (c) => {
       await c.env.DB.prepare('DELETE FROM email_otps WHERE id = ?')
         .bind(otpId)
         .run();
-      return c.json({ error: '无法连接 Resend 邮件服务，请稍后重试' }, 502);
+      return c.json({ error: '邮件服务暂时不可用，请稍后重试' }, 502);
     }
   }
 
@@ -305,7 +302,7 @@ authRoutes.post('/send-code', async (c) => {
       .run();
     return c.json(
       {
-        error: '邮件服务尚未配置，请联系管理员前往 /admin 配置 Resend API Key',
+        error: '登录邮件服务暂不可用，请稍后重试或联系站点管理员',
       },
       503,
     );
