@@ -312,13 +312,12 @@ export function ProfileView({
             }
           : prev,
       );
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(
-          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        );
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(
+        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+      );
     } finally {
       followInFlightRef.current.delete(targetId);
       setFollowPendingIds((prev) => {
@@ -413,13 +412,12 @@ export function ProfileView({
             : prev,
         );
       }
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(
-          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        );
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(
+        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+      );
     } finally {
       followInFlightRef.current.delete(targetId);
       setFollowPendingIds((prev) => {
@@ -463,11 +461,10 @@ export function ProfileView({
       );
       onCurrentUserUpdated(updated.user);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(err instanceof ApiError ? err.message : '头像更新失败');
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(err instanceof ApiError ? err.message : '头像更新失败');
     } finally {
       setUploadingAvatar(false);
     }
