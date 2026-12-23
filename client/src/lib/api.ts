@@ -1,5 +1,10 @@
+import type { ProfileLink } from '@shared/profile-links';
+
+export type { ProfileLink };
+
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
+export type PostVisibility = 'public' | 'unlisted' | 'followers';
 
 export interface UserProfile {
   id: string;
@@ -8,10 +13,37 @@ export interface UserProfile {
   avatarSeed: string;
   avatarUrl?: string;
   bio?: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
   dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
+}
+
+export type SessionClientType = 'desktop' | 'mobile' | 'tablet' | 'web';
+
+export interface ActiveSessionItem {
+  id: string;
+  deviceLabel: string;
+  clientType: SessionClientType;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface OtpSendResponse {
+  ok: true;
+  expiresInSeconds: number;
+  deliveryMode: 'resend' | 'dev_fallback';
+  devCode?: string;
+}
+
+export interface AccountClosedResponse {
+  ok: true;
+  activeUser: UserProfile | null;
+  accounts: AccountSummary[];
 }
 
 export interface PostAuthor {
@@ -75,6 +107,7 @@ export interface QuotedPostSummary {
   tags: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  visibility?: PostVisibility;
   author: PostAuthor | null;
   createdAt: string | null;
   editedAt?: string | null;
@@ -143,8 +176,13 @@ export interface PostItem {
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   replyPolicy?: ReplyPolicy;
+  visibility?: PostVisibility;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  threadRootId?: string | null;
+  parentPostId?: string | null;
+  threadPosition?: number;
+  threadCount?: number;
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
@@ -242,6 +280,8 @@ export interface PublicUserProfile {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
   pinnedPostId?: string | null;
   email?: string;
   isOfficial?: boolean;
@@ -730,13 +770,15 @@ export const api = {
     }),
 
   verifyCode: (payload: { email: string; code: string; nickname?: string }) =>
-    requestJson<{ ok: true; isNewUser: boolean; user: UserProfile }>(
-      '/api/auth/verify-code',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
+    requestJson<{
+      ok: true;
+      isNewUser: boolean;
+      reactivated?: boolean;
+      user: UserProfile;
+    }>('/api/auth/verify-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   logout: (payload?: { userId?: string; all?: boolean }) =>
     requestJson<{
@@ -763,13 +805,84 @@ export const api = {
     ),
 
   updateProfile: (
-    payload: string | { nickname?: string; bio?: string; avatarUrl?: string },
+    payload:
+      | string
+      | {
+          nickname?: string;
+          bio?: string;
+          avatarUrl?: string;
+          bannerUrl?: string;
+          links?: ProfileLink[];
+        },
   ) =>
     requestJson<{ ok: true; user: UserProfile }>('/api/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(
         typeof payload === 'string' ? { nickname: payload } : payload,
       ),
+    }),
+
+  // Account Security Center
+  listSessions: () =>
+    requestJson<{ sessions: ActiveSessionItem[] }>('/api/auth/sessions'),
+
+  revokeSession: (sessionId: string) =>
+    requestJson<{ ok: true; revokedSessionId: string }>(
+      `/api/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    ),
+
+  revokeOtherSessions: () =>
+    requestJson<{ ok: true; revokedCount: number }>(
+      '/api/auth/sessions/revoke-others',
+      { method: 'POST' },
+    ),
+
+  sendChangeEmailCurrentCode: () =>
+    requestJson<OtpSendResponse>('/api/auth/email/send-current-code', {
+      method: 'POST',
+    }),
+
+  sendChangeEmailNewCode: (payload: {
+    newEmail: string;
+    currentCode: string;
+  }) =>
+    requestJson<OtpSendResponse>('/api/auth/email/send-new-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  confirmChangeEmail: (payload: {
+    newEmail: string;
+    currentCode: string;
+    newCode: string;
+  }) =>
+    requestJson<{
+      ok: true;
+      user: UserProfile;
+      revokedOtherSessionsCount: number;
+    }>('/api/auth/email/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deactivateAccount: () =>
+    requestJson<AccountClosedResponse>('/api/auth/deactivate', {
+      method: 'POST',
+    }),
+
+  sendDeleteAccountCode: () =>
+    requestJson<OtpSendResponse>('/api/auth/delete/send-code', {
+      method: 'POST',
+    }),
+
+  confirmDeleteAccount: (payload: {
+    code: string;
+    confirmAcknowledge: boolean;
+  }) =>
+    requestJson<AccountClosedResponse>('/api/auth/delete/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // Users & Social
@@ -913,6 +1026,7 @@ export const api = {
       post: PostItem;
       comments: CommentItem[];
       commentPagination?: CommentPagination;
+      threadPosts?: PostItem[];
     }>(`/api/posts/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
   },
 
@@ -939,9 +1053,34 @@ export const api = {
     isSensitive?: boolean;
     quotedPostId?: string;
     replyPolicy?: ReplyPolicy;
+    visibility?: PostVisibility;
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createThread: (payload: {
+    posts: Array<{
+      content: string;
+      imageUrl?: string;
+      images?: Array<{ url: string; alt?: string }>;
+      tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
+      quotedPostId?: string;
+      poll?: CreatePollPayload;
+    }>;
+    replyPolicy?: ReplyPolicy;
+    visibility?: PostVisibility;
+  }) =>
+    requestJson<{
+      ok: true;
+      threadRootId: string;
+      post: PostItem;
+      posts: PostItem[];
+    }>('/api/posts/threads', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -964,6 +1103,7 @@ export const api = {
       tags?: string[];
       contentWarning?: string;
       isSensitive?: boolean;
+      replyPolicy?: ReplyPolicy;
     },
   ) =>
     requestJson<{ ok: true; post: PostItem }>(

@@ -389,7 +389,7 @@ test.describe
       const adminPage = await adminCtx.newPage();
       try {
         await adminPage.setViewportSize({ width: 1440, height: 900 });
-        await adminPage.goto('/admin');
+        await adminPage.goto('/admin?tab=tickets');
         await adminPage.locator('#admin-password').fill('admin');
         await adminPage.getByRole('button', { name: '进入后台' }).click();
 

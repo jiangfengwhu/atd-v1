@@ -2,10 +2,12 @@ import {
   AtSign,
   Bookmark,
   Eye,
+  EyeOff,
   FolderPlus,
   Hash,
   Heart,
   History,
+  Layers,
   Lock,
   MessageCircle,
   MoreHorizontal,
@@ -15,6 +17,7 @@ import {
   Repeat2,
   Trash2,
   UserCheck,
+  Users,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -42,6 +45,7 @@ import type {
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
+import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
@@ -136,16 +140,15 @@ export const PostCard = React.memo(function PostCard({
   }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
-    null,
-  );
+  const [cwExpandedKey, setCwExpandedKey] = React.useState<string | null>(null);
   const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
-  const cwExpanded = cwExpandedPostId === post.id;
+  const cwKey = `${post.id}:${contentWarning}`;
+  const cwExpanded = cwExpandedKey === cwKey;
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
@@ -188,6 +191,8 @@ export const PostCard = React.memo(function PostCard({
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
   const edited = isPostEdited(post);
+  const threadCount = post.threadCount ?? 1;
+  const hasThread = threadCount > 1;
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: Interactive post card contains nested links and buttons
@@ -258,23 +263,31 @@ export const PostCard = React.memo(function PostCard({
       )}
       <div className="flex gap-3">
         {/* Left Avatar Gutter (X.com timeline style) */}
-        <a
-          href={authorHref}
-          onClick={(e) => {
-            if (!onOpenAuthor) return;
-            e.stopPropagation();
-            handleClientNavigation(e, () => onOpenAuthor(post.author.id));
-          }}
-          className="shrink-0 self-start transition-opacity hover:opacity-80"
-          aria-label={`查看 ${post.author.nickname} 的主页`}
-        >
-          <AvatarBadge
-            nickname={post.author.nickname}
-            seed={post.author.avatarSeed}
-            avatarUrl={post.author.avatarUrl}
-            size="md"
-          />
-        </a>
+        <div className="flex shrink-0 flex-col items-center">
+          <a
+            href={authorHref}
+            onClick={(e) => {
+              if (!onOpenAuthor) return;
+              e.stopPropagation();
+              handleClientNavigation(e, () => onOpenAuthor(post.author.id));
+            }}
+            className="shrink-0 transition-opacity hover:opacity-80"
+            aria-label={`查看 ${post.author.nickname} 的主页`}
+          >
+            <AvatarBadge
+              nickname={post.author.nickname}
+              seed={post.author.avatarSeed}
+              avatarUrl={post.author.avatarUrl}
+              size="md"
+            />
+          </a>
+          {hasThread && (
+            <div
+              aria-hidden="true"
+              className="mt-1.5 w-0.5 flex-1 rounded-full bg-accent/35"
+            />
+          )}
+        </div>
 
         {/* Right Timeline Content Column */}
         <div className="min-w-0 flex-1 space-y-2">
@@ -336,6 +349,15 @@ export const PostCard = React.memo(function PostCard({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
+              {hasThread && (
+                <span
+                  data-testid="post-card-thread-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-accent/25 bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-text"
+                >
+                  <Layers className="h-3 w-3 shrink-0" />
+                  <span>串联 · 共 {threadCount} 条</span>
+                </span>
+              )}
               {post.feedbackTicket && (
                 <TicketStatusBadge status={post.feedbackTicket.status} />
               )}
@@ -434,9 +456,7 @@ export const PostCard = React.memo(function PostCard({
               warning={contentWarning}
               expanded={cwExpanded}
               onToggle={() =>
-                setCwExpandedPostId((prev) =>
-                  prev === post.id ? null : post.id,
-                )
+                setCwExpandedKey((prev) => (prev === cwKey ? null : cwKey))
               }
             />
           )}
@@ -510,6 +530,23 @@ export const PostCard = React.memo(function PostCard({
             <QuotedPostCard quotedPost={post.quotedPost} onOpenPost={onOpen} />
           )}
 
+          {hasThread && (
+            <div className="pt-0.5">
+              <a
+                href={postHref}
+                data-testid="post-card-view-thread-link"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleClientNavigation(e, () => onOpen(post.id));
+                }}
+                className="relative z-[1] inline-flex items-center gap-1.5 rounded-full bg-accent-soft/70 px-2.5 py-1 text-xs font-semibold text-accent-text transition-colors hover:bg-accent-soft"
+              >
+                <Layers className="h-3.5 w-3.5 shrink-0" />
+                <span>查看完整串联（共 {threadCount} 条）</span>
+              </a>
+            </div>
+          )}
+
           {/* X.com Style Bottom Action Bar */}
           <div className="flex items-center justify-between pt-0.5 text-xs text-ink-muted">
             <div className="flex items-center gap-1">
@@ -525,6 +562,27 @@ export const PostCard = React.memo(function PostCard({
                 <MessageCircle className="h-4 w-4" />
                 <span className="tabular-nums">{post.commentsCount}</span>
               </button>
+              {post.visibility && post.visibility !== 'public' && (
+                <span
+                  data-testid="post-visibility-badge"
+                  title={getPostVisibilityOption(post.visibility).description}
+                  className={cn(
+                    'relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                    post.visibility === 'followers'
+                      ? 'bg-accent-soft text-accent-text'
+                      : 'bg-surface-muted text-ink-secondary',
+                  )}
+                >
+                  {post.visibility === 'followers' ? (
+                    <Users className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <EyeOff className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>
+                    {getPostVisibilityOption(post.visibility).badgeLabel}
+                  </span>
+                </span>
+              )}
               {post.replyPolicy && post.replyPolicy !== 'everyone' && (
                 <span
                   data-testid="post-reply-policy-badge"

@@ -1,26 +1,32 @@
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
   ArrowUpRight,
   AtSign,
   BarChart3,
   Check,
+  ChevronDown,
   Crop,
+  EyeOff,
   FileText,
+  FolderOpen,
   Globe,
   Hash,
   ImagePlus,
   Loader2,
   Lock,
   Plus,
+  Save,
   Trash2,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { PostImageAltEditor } from '@/components/PostImageAltEditor';
+import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
+import { PostImageQueueGrid } from '@/components/PostImageQueueGrid';
 import {
   QuotedPostCard,
   toQuotedPostSummary,
@@ -36,19 +42,30 @@ import {
   type CreatePollPayload,
   type MentionCandidateItem,
   type PostItem,
+  type PostVisibility,
   type ReplyPolicy,
   type UserProfile,
 } from '@/lib/api';
 import {
   clearPostDraft,
   contentContainsTag,
+  deletePostDraftFromList,
   formatInitialTagPrefix,
   getPostDraftStorageKey,
+  hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
+  MAX_SAVED_DRAFTS,
+  MAX_THREAD_POSTS,
   normalizeInitialTag,
   POST_DRAFT_SYNC_EVENT,
+  type PostDraft,
+  type PostDraftInput,
   type PostDraftSyncDetail,
   readPostDraft,
+  readPostDraftList,
+  type SavedPostDraft,
+  savePostDraftToList,
+  switchActivePostDraft,
   writePostDraft,
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
@@ -62,7 +79,15 @@ import {
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
-import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
+import {
+  isGifImageFile,
+  isSupportedImageFile,
+  MAX_POST_IMAGES,
+  movePostImageById,
+  updatePostImageAltById,
+} from '@/lib/post-image-utils';
+import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
+import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -77,8 +102,6 @@ const ImageCropDialog = React.lazy(() =>
   })),
 );
 
-const MAX_POST_IMAGES = 4;
-const MAX_IMAGE_ALT_LENGTH = 1000;
 const MIN_POLL_OPTIONS = 2;
 const MAX_POLL_OPTIONS = 4;
 const MAX_POLL_OPTION_LENGTH = 50;
@@ -117,6 +140,79 @@ interface ComposerImageItem {
   oversizedGif: boolean;
 }
 
+interface ComposerPostItem {
+  id: string;
+  content: string;
+  images: ComposerImageItem[];
+  pollEnabled: boolean;
+  pollOptions: ComposerPollOptionItem[];
+  pollMultiple: boolean;
+  pollDurationSeconds: CreatePollPayload['durationSeconds'];
+  autoImageAlt: string;
+  editingAltId: string | null;
+  dismissedImageUrls: string[];
+  failedImageUrls: string[];
+  cwEnabled: boolean;
+  contentWarning: string;
+  isSensitive: boolean;
+  sensitiveManualOverride: boolean;
+}
+
+let composerPostSeq = 0;
+function createComposerPostItem(
+  content = '',
+  dismissedImageUrls: string[] = [],
+  draftConfig?: PostDraft | null,
+): ComposerPostItem {
+  composerPostSeq += 1;
+  return {
+    id: `composer_post_${composerPostSeq}`,
+    content,
+    images: [],
+    pollEnabled: Boolean(draftConfig?.poll?.enabled),
+    pollOptions: draftConfig
+      ? createPollOptionsFromDraft(draftConfig)
+      : createInitialPollOptions(),
+    pollMultiple: Boolean(draftConfig?.poll?.multiple),
+    pollDurationSeconds: draftConfig?.poll?.durationSeconds ?? 86400,
+    autoImageAlt: '',
+    editingAltId: null,
+    dismissedImageUrls,
+    failedImageUrls: [],
+    cwEnabled: Boolean(draftConfig?.cwEnabled),
+    contentWarning: draftConfig?.contentWarning ?? '',
+    isSensitive: Boolean(draftConfig?.isSensitive),
+    sensitiveManualOverride: Boolean(draftConfig),
+  };
+}
+
+function createComposerPostsFromDraft(draft: PostDraft): {
+  posts: ComposerPostItem[];
+  activeIndex: number;
+} {
+  const posts =
+    draft.posts && draft.posts.length > 0
+      ? draft.posts.map((p, idx) =>
+          createComposerPostItem(
+            p.content,
+            p.dismissedImageUrls,
+            idx === 0 ? draft : null,
+          ),
+        )
+      : [
+          createComposerPostItem(
+            draft.content,
+            draft.dismissedImageUrls,
+            draft,
+          ),
+        ];
+  const activeIndex = Math.max(
+    0,
+    Math.min(draft.activeIndex ?? 0, posts.length - 1),
+  );
+  return { posts, activeIndex };
+}
+
 const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
   id: 'official_feedback',
   nickname: '官方反馈',
@@ -134,28 +230,6 @@ function createInitialMentionLookup(): Map<string, MentionCandidateItem> {
     map.set(alias, OFFICIAL_FEEDBACK_SEED);
   }
   return map;
-}
-
-const ALLOWED_IMAGE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'image/gif',
-]);
-
-function isSupportedImageFile(file: File): boolean {
-  const mime = (file.type || '').trim().toLowerCase();
-  if (mime) {
-    return ALLOWED_IMAGE_TYPES.has(mime);
-  }
-  return /\.(png|jpe?g|webp|gif)$/i.test(file.name || '');
-}
-
-function isGifImageFile(file: File): boolean {
-  const mime = (file.type || '').trim().toLowerCase();
-  if (mime === 'image/gif') return true;
-  return !mime && /\.gif$/i.test(file.name || '');
 }
 
 function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
@@ -186,10 +260,48 @@ function makeImageItemId(): string {
   return `img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function formatDraftTimestamp(ts: number): string {
+  const diffMs = Date.now() - ts;
+  if (diffMs < 60_000) return '刚刚';
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
+  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)} 小时前`;
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${min}`;
+}
+
+function createPollOptionsFromDraft(
+  draft: PostDraft | null | undefined,
+): ComposerPollOptionItem[] {
+  if (draft?.poll?.enabled && draft.poll.options.length >= MIN_POLL_OPTIONS) {
+    return draft.poll.options
+      .slice(0, MAX_POLL_OPTIONS)
+      .map((label) => createPollOption(label));
+  }
+  return createInitialPollOptions();
+}
+
 export interface ComposerUnsavedMediaState {
   hasLocalImage: boolean;
   compressingImage: boolean;
   cropOpen: boolean;
+  hasDraftChanges: boolean;
+  hasTextContent: boolean;
+  hasPollConfig: boolean;
+  hasContentWarning: boolean;
+  hasSensitiveFlag: boolean;
+  hasNonDefaultReplyPolicy: boolean;
+  draftSaveFailed: boolean;
+}
+
+export type ComposerCloseGuardState = ComposerUnsavedMediaState;
+
+export interface ComposerDraftActions {
+  flushDraft: () => boolean;
+  discardDraft: () => void;
 }
 
 interface PostComposerProps {
@@ -203,6 +315,7 @@ interface PostComposerProps {
   onCreated: (post: PostItem) => void;
   onCancel?: () => void;
   onUnsavedMediaChange?: (state: ComposerUnsavedMediaState) => void;
+  draftActionsRef?: React.MutableRefObject<ComposerDraftActions | null>;
 }
 
 const DRAFT_SAVE_DEBOUNCE_MS = 250;
@@ -218,8 +331,11 @@ export function PostComposer({
   onCreated,
   onCancel,
   onUnsavedMediaChange,
+  draftActionsRef,
 }: PostComposerProps) {
   const instanceId = React.useId();
+  const userId = currentUser?.id ?? null;
+  const isMultiDraftMode = Boolean(userId && !quotedPost);
   const draftKey = React.useMemo(
     () => getPostDraftStorageKey(currentUser?.id, quotedPost?.id),
     [currentUser?.id, quotedPost?.id],
@@ -234,60 +350,286 @@ export function PostComposer({
   );
 
   const [initialDraftBootstrap] = React.useState(() => {
-    const saved = readPostDraft(draftKey);
+    let saved: PostDraft | null = null;
+    let activeDraftId: string | null = null;
+    let savedDrafts: SavedPostDraft[] = [];
+
+    if (isMultiDraftMode && userId) {
+      const store = readPostDraftList(userId);
+      savedDrafts = store.drafts;
+      const active = store.activeDraftId
+        ? (store.drafts.find((d) => d.id === store.activeDraftId) ?? null)
+        : null;
+      saved = active;
+      activeDraftId = active?.id ?? null;
+    } else {
+      saved = readPostDraft(draftKey);
+    }
+
     if (saved) {
+      const { posts: savedPosts, activeIndex: savedActiveIdx } =
+        createComposerPostsFromDraft(saved);
       return {
-        content: saved.content,
-        dismissedImageUrls: saved.dismissedImageUrls,
+        posts: savedPosts,
+        activeIndex: savedActiveIdx,
+        replyPolicy: saved.replyPolicy ?? ('everyone' as ReplyPolicy),
         restored: true,
         autoPrefilledText: null as string | null,
+        activeDraftId,
+        savedDrafts,
       };
     }
     if (initialTagPrefix) {
       return {
-        content: initialTagPrefix,
-        dismissedImageUrls: [] as string[],
+        posts: [createComposerPostItem(initialTagPrefix, [])],
+        activeIndex: 0,
+        replyPolicy: 'everyone' as ReplyPolicy,
         restored: false,
         autoPrefilledText: initialTagPrefix,
+        activeDraftId: null as string | null,
+        savedDrafts,
       };
     }
     return {
-      content: '',
-      dismissedImageUrls: [] as string[],
+      posts: [createComposerPostItem('', [])],
+      activeIndex: 0,
+      replyPolicy: 'everyone' as ReplyPolicy,
       restored: false,
       autoPrefilledText: null as string | null,
+      activeDraftId: null as string | null,
+      savedDrafts,
     };
   });
 
-  const [content, setContent] = React.useState(initialDraftBootstrap.content);
-  const [images, setImages] = React.useState<ComposerImageItem[]>([]);
-  const [pollEnabled, setPollEnabled] = React.useState(false);
-  const [pollOptions, setPollOptions] = React.useState<
-    ComposerPollOptionItem[]
-  >(() => createInitialPollOptions());
-  const [pollMultiple, setPollMultiple] = React.useState(false);
-  const [pollDurationSeconds, setPollDurationSeconds] =
-    React.useState<CreatePollPayload['durationSeconds']>(86400);
-  const [autoImageAlt, setAutoImageAlt] = React.useState('');
-  const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
+  const [threadPosts, setThreadPosts] = React.useState<ComposerPostItem[]>(
+    initialDraftBootstrap.posts,
+  );
+  const [activePostIndex, setActivePostIndex] = React.useState<number>(
+    initialDraftBootstrap.activeIndex,
+  );
+  const threadPostsRef = React.useRef<ComposerPostItem[]>(threadPosts);
+  threadPostsRef.current = threadPosts;
+  const activePostIndexRef = React.useRef<number>(activePostIndex);
+  activePostIndexRef.current = activePostIndex;
+
+  const safeActiveIndex = Math.max(
+    0,
+    Math.min(activePostIndex, threadPosts.length - 1),
+  );
+  const activePost = threadPosts[safeActiveIndex] ?? threadPosts[0];
+  const isThreadMode = threadPosts.length > 1;
+
+  const updatePostAtIndex = React.useCallback(
+    (index: number, updater: (prev: ComposerPostItem) => ComposerPostItem) => {
+      setThreadPosts((prev) =>
+        prev.map((item, idx) => (idx === index ? updater(item) : item)),
+      );
+    },
+    [],
+  );
+
+  const updatePostById = React.useCallback(
+    (postId: string, updater: (prev: ComposerPostItem) => ComposerPostItem) => {
+      setThreadPosts((prev) =>
+        prev.map((item) => (item.id === postId ? updater(item) : item)),
+      );
+    },
+    [],
+  );
+
+  const updateActivePost = React.useCallback(
+    (updater: (prev: ComposerPostItem) => ComposerPostItem) => {
+      setThreadPosts((prev) => {
+        const idx = Math.max(
+          0,
+          Math.min(activePostIndexRef.current, prev.length - 1),
+        );
+        return prev.map((item, i) => (i === idx ? updater(item) : item));
+      });
+    },
+    [],
+  );
+
+  const content = activePost.content;
+  const images = activePost.images;
+  const pollEnabled = activePost.pollEnabled;
+  const pollOptions = activePost.pollOptions;
+  const pollMultiple = activePost.pollMultiple;
+  const pollDurationSeconds = activePost.pollDurationSeconds;
+  const autoImageAlt = activePost.autoImageAlt;
+  const editingAltId = activePost.editingAltId;
+  const dismissedImageUrls = activePost.dismissedImageUrls;
+  const failedImageUrls = activePost.failedImageUrls;
+  const cwEnabled = activePost.cwEnabled;
+  const contentWarning = activePost.contentWarning;
+  const isSensitive = activePost.isSensitive;
+
+  const setContent = React.useCallback(
+    (next: React.SetStateAction<string>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        content: typeof next === 'function' ? next(prev.content) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setImages = React.useCallback(
+    (next: React.SetStateAction<ComposerImageItem[]>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        images: typeof next === 'function' ? next(prev.images) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setPollEnabled = React.useCallback(
+    (next: React.SetStateAction<boolean>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        pollEnabled: typeof next === 'function' ? next(prev.pollEnabled) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setPollOptions = React.useCallback(
+    (next: React.SetStateAction<ComposerPollOptionItem[]>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        pollOptions: typeof next === 'function' ? next(prev.pollOptions) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setPollMultiple = React.useCallback(
+    (next: React.SetStateAction<boolean>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        pollMultiple:
+          typeof next === 'function' ? next(prev.pollMultiple) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setPollDurationSeconds = React.useCallback(
+    (next: React.SetStateAction<CreatePollPayload['durationSeconds']>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        pollDurationSeconds:
+          typeof next === 'function' ? next(prev.pollDurationSeconds) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setAutoImageAlt = React.useCallback(
+    (next: React.SetStateAction<string>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        autoImageAlt:
+          typeof next === 'function' ? next(prev.autoImageAlt) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setEditingAltId = React.useCallback(
+    (next: React.SetStateAction<string | null>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        editingAltId:
+          typeof next === 'function' ? next(prev.editingAltId) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setDismissedImageUrls = React.useCallback(
+    (next: React.SetStateAction<string[]>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        dismissedImageUrls:
+          typeof next === 'function' ? next(prev.dismissedImageUrls) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setFailedImageUrls = React.useCallback(
+    (next: React.SetStateAction<string[]>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        failedImageUrls:
+          typeof next === 'function' ? next(prev.failedImageUrls) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setCwEnabled = React.useCallback(
+    (next: React.SetStateAction<boolean>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        cwEnabled: typeof next === 'function' ? next(prev.cwEnabled) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setContentWarning = React.useCallback(
+    (next: React.SetStateAction<string>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        contentWarning:
+          typeof next === 'function' ? next(prev.contentWarning) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setIsSensitive = React.useCallback(
+    (next: React.SetStateAction<boolean>) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        isSensitive: typeof next === 'function' ? next(prev.isSensitive) : next,
+      }));
+    },
+    [updateActivePost],
+  );
+  const setSensitiveManualOverride = React.useCallback(
+    (value: boolean) => {
+      updateActivePost((prev) => ({
+        ...prev,
+        sensitiveManualOverride: value,
+      }));
+    },
+    [updateActivePost],
+  );
+
   const [compressingImage, setCompressingImage] = React.useState(false);
   const [imageNotice, setImageNotice] = React.useState<string | null>(null);
-  const [dismissedImageUrls, setDismissedImageUrls] = React.useState<string[]>(
-    initialDraftBootstrap.dismissedImageUrls,
-  );
   const [restoredDraft, setRestoredDraft] = React.useState(
     initialDraftBootstrap.restored,
   );
-  const [failedImageUrls, setFailedImageUrls] = React.useState<string[]>([]);
+  const [activeDraftId, setActiveDraftId] = React.useState<string | null>(
+    initialDraftBootstrap.activeDraftId,
+  );
+  const [savedDrafts, setSavedDrafts] = React.useState<SavedPostDraft[]>(
+    initialDraftBootstrap.savedDrafts,
+  );
+  const [draftsPanelOpen, setDraftsPanelOpen] = React.useState(false);
+  const [draftSaveFailed, setDraftSaveFailed] = React.useState(false);
+  const [draftActionNotice, setDraftActionNotice] = React.useState<
+    string | null
+  >(null);
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
-  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>('everyone');
+  const isQuotingFollowersOnly = quotedPost?.visibility === 'followers';
+  const [visibility, setVisibility] = React.useState<PostVisibility>(() =>
+    quotedPost?.visibility === 'followers' ? 'followers' : 'public',
+  );
+  React.useEffect(() => {
+    if (isQuotingFollowersOnly) {
+      setVisibility('followers');
+    }
+  }, [isQuotingFollowersOnly]);
+  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
+    initialDraftBootstrap.replyPolicy,
+  );
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [cwEnabled, setCwEnabled] = React.useState(false);
-  const [contentWarning, setContentWarning] = React.useState('');
-  const [isSensitive, setIsSensitive] = React.useState(false);
-  const sensitiveManualOverrideRef = React.useRef(false);
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
     Map<string, MentionCandidateItem>
   >(() => createInitialMentionLookup());
@@ -318,15 +660,62 @@ export function PostComposer({
   const skipNextPersistRef = React.useRef(false);
   const saveTimerRef = React.useRef<number | null>(null);
   const draftStateRef = React.useRef({
+    userId,
+    isMultiDraftMode,
     draftKey,
-    content,
-    dismissedImageUrls,
+    activeDraftId,
+    threadPosts,
+    activePostIndex: safeActiveIndex,
+    replyPolicy,
   });
   draftStateRef.current = {
+    userId,
+    isMultiDraftMode,
     draftKey,
-    content,
-    dismissedImageUrls,
+    activeDraftId,
+    threadPosts,
+    activePostIndex: safeActiveIndex,
+    replyPolicy,
   };
+
+  const applyDraftFields = React.useCallback((draft: PostDraft | null) => {
+    if (!draft) {
+      setThreadPosts([createComposerPostItem('', [])]);
+      setActivePostIndex(0);
+      setReplyPolicy('everyone');
+      return;
+    }
+    const { posts, activeIndex } = createComposerPostsFromDraft(draft);
+    setThreadPosts(posts);
+    setActivePostIndex(activeIndex);
+    setReplyPolicy(draft.replyPolicy ?? 'everyone');
+  }, []);
+
+  const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
+    const s = draftStateRef.current;
+    const primary = s.threadPosts[0] ?? createComposerPostItem();
+    return {
+      content: primary.content,
+      dismissedImageUrls: primary.dismissedImageUrls,
+      posts: s.threadPosts.map((p) => ({
+        content: p.content,
+        dismissedImageUrls: p.dismissedImageUrls,
+      })),
+      activeIndex: s.activePostIndex,
+      poll: primary.pollEnabled
+        ? {
+            enabled: true,
+            options: primary.pollOptions.map((o) => o.label),
+            multiple: primary.pollMultiple,
+            durationSeconds: primary.pollDurationSeconds,
+          }
+        : undefined,
+      cwEnabled: primary.cwEnabled,
+      contentWarning: primary.cwEnabled ? primary.contentWarning : '',
+      isSensitive: primary.isSensitive,
+      replyPolicy: s.replyPolicy,
+    };
+  }, []);
 
   const cancelPendingDraftSave = React.useCallback(() => {
     if (saveTimerRef.current !== null) {
@@ -335,36 +724,86 @@ export function PostComposer({
     }
   }, []);
 
-  const flushPendingDraftSave = React.useCallback(() => {
-    if (saveTimerRef.current === null) return;
-    window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = null;
+  const persistDraftNow = React.useCallback(
+    (forceEvenWithoutTimer = false): boolean => {
+      if (!forceEvenWithoutTimer && saveTimerRef.current === null) {
+        return true;
+      }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
 
-    const {
-      draftKey: key,
-      content: latestContent,
-      dismissedImageUrls: latestDismissed,
-    } = draftStateRef.current;
-    if (!key) return;
-    if (
-      autoPrefilledTextRef.current &&
-      latestContent === autoPrefilledTextRef.current
-    ) {
-      return;
-    }
-    if (latestContent.trim().length === 0) {
-      clearPostDraft(key, instanceId);
-      return;
-    }
-    writePostDraft(
-      key,
-      {
-        content: latestContent,
-        dismissedImageUrls: latestDismissed,
-      },
-      instanceId,
-    );
-  }, [instanceId]);
+      const s = draftStateRef.current;
+      const payload = buildDraftPayloadFromRef();
+      const primary = s.threadPosts[0];
+      const hasExtraConfig =
+        Boolean(primary?.pollEnabled) ||
+        Boolean(primary?.cwEnabled) ||
+        Boolean(primary?.contentWarning.trim().length) ||
+        Boolean(primary?.isSensitive) ||
+        s.replyPolicy !== 'everyone';
+
+      if (
+        s.threadPosts.length === 1 &&
+        autoPrefilledTextRef.current !== null &&
+        primary?.content === autoPrefilledTextRef.current &&
+        !hasExtraConfig
+      ) {
+        return true;
+      }
+
+      if (!s.draftKey) {
+        return !hasPostDraftContent(payload);
+      }
+
+      if (!hasPostDraftContent(payload)) {
+        if (s.isMultiDraftMode && s.userId) {
+          if (s.activeDraftId) {
+            const res = deletePostDraftFromList(
+              s.userId,
+              s.activeDraftId,
+              instanceId,
+            );
+            draftStateRef.current.activeDraftId = null;
+            setActiveDraftId(null);
+            setSavedDrafts(res.store.drafts);
+            setDraftSaveFailed(false);
+            return res.ok;
+          }
+          clearPostDraft(s.draftKey, instanceId);
+          setDraftSaveFailed(false);
+          return true;
+        }
+        const cleared = clearPostDraft(s.draftKey, instanceId);
+        setDraftSaveFailed(false);
+        return cleared;
+      }
+
+      if (s.isMultiDraftMode && s.userId) {
+        const res = savePostDraftToList(s.userId, payload, {
+          draftId: s.activeDraftId,
+          sourceId: instanceId,
+        });
+        if (res.draft) {
+          draftStateRef.current.activeDraftId = res.draft.id;
+          setActiveDraftId(res.draft.id);
+        }
+        setSavedDrafts(res.store.drafts);
+        setDraftSaveFailed(!res.ok);
+        return res.ok;
+      }
+
+      const ok = writePostDraft(s.draftKey, payload, instanceId);
+      setDraftSaveFailed(!ok);
+      return ok;
+    },
+    [instanceId, buildDraftPayloadFromRef],
+  );
+
+  const flushPendingDraftSave = React.useCallback(() => {
+    void persistDraftNow(false);
+  }, [persistDraftNow]);
 
   imagesRef.current = images;
 
@@ -393,13 +832,14 @@ export function PostComposer({
 
   React.useLayoutEffect(() => {
     void content;
+    void safeActiveIndex;
     if (pendingCaretRef.current !== null && textareaRef.current) {
       const pos = pendingCaretRef.current;
       pendingCaretRef.current = null;
       textareaRef.current.focus();
       textareaRef.current.setSelectionRange(pos, pos);
     }
-  }, [content]);
+  }, [content, safeActiveIndex]);
 
   // Reload draft cleanly when user changes (login/logout/switch) or quote target changes
   React.useEffect(() => {
@@ -407,47 +847,80 @@ export function PostComposer({
     flushPendingDraftSave();
     prevDraftKeyRef.current = draftKey;
     skipNextPersistRef.current = true;
+    setDraftsPanelOpen(false);
+    setDraftSaveFailed(false);
+    setDraftActionNotice(null);
 
-    const saved = readPostDraft(draftKey);
+    let saved: PostDraft | null = null;
+    if (isMultiDraftMode && userId) {
+      const store = readPostDraftList(userId);
+      setSavedDrafts(store.drafts);
+      const active = store.activeDraftId
+        ? (store.drafts.find((d) => d.id === store.activeDraftId) ?? null)
+        : null;
+      saved = active;
+      setActiveDraftId(active?.id ?? null);
+    } else {
+      setSavedDrafts([]);
+      setActiveDraftId(null);
+      saved = readPostDraft(draftKey);
+    }
+
     if (saved) {
       autoPrefilledTextRef.current = null;
-      setContent(saved.content);
-      setDismissedImageUrls(saved.dismissedImageUrls);
+      applyDraftFields(saved);
       setRestoredDraft(true);
     } else if (draftKey && initialTagPrefix) {
       autoPrefilledTextRef.current = initialTagPrefix;
-      setContent(initialTagPrefix);
-      setDismissedImageUrls([]);
+      setThreadPosts([createComposerPostItem(initialTagPrefix, [])]);
+      setActivePostIndex(0);
+      setReplyPolicy('everyone');
       setRestoredDraft(false);
       if (autoFocus) {
         pendingCaretRef.current = initialTagPrefix.length;
       }
     } else {
       autoPrefilledTextRef.current = null;
-      setContent('');
-      setDismissedImageUrls([]);
+      applyDraftFields(null);
       setRestoredDraft(false);
     }
-    setFailedImageUrls([]);
     setError(null);
-  }, [draftKey, initialTagPrefix, autoFocus, flushPendingDraftSave]);
+  }, [
+    draftKey,
+    userId,
+    isMultiDraftMode,
+    initialTagPrefix,
+    autoFocus,
+    flushPendingDraftSave,
+    applyDraftFields,
+  ]);
 
   // Update auto-prefilled topic tag when active topic changes and user has not typed custom text
   React.useEffect(() => {
     if (prevInitialTagPrefixRef.current === initialTagPrefix) return;
     prevInitialTagPrefixRef.current = initialTagPrefix;
 
+    const currentPosts = threadPostsRef.current;
+    const primary = currentPosts[0];
+    const hasExtraConfig =
+      Boolean(primary?.pollEnabled) ||
+      Boolean(primary?.cwEnabled) ||
+      Boolean(primary?.contentWarning.trim().length) ||
+      Boolean(primary?.isSensitive) ||
+      replyPolicy !== 'everyone';
     const isEmptyOrUnmodifiedPrefill =
-      content.trim().length === 0 ||
-      (autoPrefilledTextRef.current !== null &&
-        content === autoPrefilledTextRef.current);
+      !hasExtraConfig &&
+      currentPosts.length === 1 &&
+      (currentPosts[0].content.trim().length === 0 ||
+        (autoPrefilledTextRef.current !== null &&
+          currentPosts[0].content === autoPrefilledTextRef.current));
 
     if (!isEmptyOrUnmodifiedPrefill) return;
 
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = initialTagPrefix || null;
-    setContent(initialTagPrefix);
+    updatePostAtIndex(0, (prev) => ({ ...prev, content: initialTagPrefix }));
     setRestoredDraft(false);
     if (
       initialTagPrefix &&
@@ -456,10 +929,41 @@ export function PostComposer({
     ) {
       pendingCaretRef.current = initialTagPrefix.length;
     }
-  }, [initialTagPrefix, content, autoFocus, cancelPendingDraftSave]);
+  }, [
+    initialTagPrefix,
+    replyPolicy,
+    autoFocus,
+    cancelPendingDraftSave,
+    updatePostAtIndex,
+  ]);
+
+  const draftSignature = React.useMemo(
+    () =>
+      JSON.stringify({
+        activeIndex: safeActiveIndex,
+        replyPolicy,
+        posts: threadPosts.map((p, idx) => ({
+          content: p.content,
+          dismissedImageUrls: p.dismissedImageUrls,
+          ...(idx === 0
+            ? {
+                pollEnabled: p.pollEnabled,
+                pollOptions: p.pollOptions.map((o) => o.label),
+                pollMultiple: p.pollMultiple,
+                pollDurationSeconds: p.pollDurationSeconds,
+                cwEnabled: p.cwEnabled,
+                contentWarning: p.cwEnabled ? p.contentWarning : '',
+                isSensitive: p.isSensitive,
+              }
+            : {}),
+        })),
+      }),
+    [threadPosts, safeActiveIndex, replyPolicy],
+  );
 
   // Debounced autosave to localStorage
   React.useEffect(() => {
+    void draftSignature;
     if (isFirstPersistRenderRef.current) {
       isFirstPersistRenderRef.current = false;
       return;
@@ -470,33 +974,68 @@ export function PostComposer({
     }
     if (!draftKey) return;
 
+    const latestPosts = threadPostsRef.current;
+    const primary = latestPosts[0];
+    const hasExtraConfig =
+      Boolean(primary?.pollEnabled) ||
+      Boolean(primary?.cwEnabled) ||
+      Boolean(primary?.contentWarning.trim().length) ||
+      Boolean(primary?.isSensitive) ||
+      replyPolicy !== 'everyone';
+
     if (
+      latestPosts.length === 1 &&
       autoPrefilledTextRef.current !== null &&
-      content === autoPrefilledTextRef.current
+      latestPosts[0].content === autoPrefilledTextRef.current &&
+      !hasExtraConfig
     ) {
       return;
     }
 
     autoPrefilledTextRef.current = null;
 
-    if (content.trim().length === 0) {
+    const currentPayload = buildDraftPayloadFromRef();
+    if (!hasPostDraftContent(currentPayload)) {
       cancelPendingDraftSave();
       setRestoredDraft(false);
-      clearPostDraft(draftKey, instanceId);
+      setDraftSaveFailed(false);
+      if (isMultiDraftMode && userId) {
+        if (activeDraftId) {
+          const res = deletePostDraftFromList(
+            userId,
+            activeDraftId,
+            instanceId,
+          );
+          setActiveDraftId(null);
+          setSavedDrafts(res.store.drafts);
+        } else {
+          clearPostDraft(draftKey, instanceId);
+        }
+      } else {
+        clearPostDraft(draftKey, instanceId);
+      }
       return;
     }
 
     cancelPendingDraftSave();
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      writePostDraft(
-        draftKey,
-        {
-          content,
-          dismissedImageUrls,
-        },
-        instanceId,
-      );
+      const latestPayload = buildDraftPayloadFromRef();
+      if (isMultiDraftMode && userId) {
+        const res = savePostDraftToList(userId, latestPayload, {
+          draftId: draftStateRef.current.activeDraftId,
+          sourceId: instanceId,
+        });
+        if (res.draft) {
+          draftStateRef.current.activeDraftId = res.draft.id;
+          setActiveDraftId(res.draft.id);
+        }
+        setSavedDrafts(res.store.drafts);
+        setDraftSaveFailed(!res.ok);
+      } else {
+        const ok = writePostDraft(draftKey, latestPayload, instanceId);
+        setDraftSaveFailed(!ok);
+      }
     }, DRAFT_SAVE_DEBOUNCE_MS);
 
     return () => {
@@ -504,10 +1043,14 @@ export function PostComposer({
     };
   }, [
     draftKey,
-    content,
-    dismissedImageUrls,
+    userId,
+    isMultiDraftMode,
+    activeDraftId,
+    replyPolicy,
+    draftSignature,
     instanceId,
     cancelPendingDraftSave,
+    buildDraftPayloadFromRef,
   ]);
 
   // Flush any pending debounced draft on pagehide and component unmount
@@ -538,28 +1081,103 @@ export function PostComposer({
       cancelPendingDraftSave();
       skipNextPersistRef.current = true;
       autoPrefilledTextRef.current = null;
+      if (Array.isArray(detail.drafts)) {
+        setSavedDrafts(detail.drafts);
+      }
+      if (detail.draftId !== undefined) {
+        draftStateRef.current.activeDraftId = detail.draftId;
+        setActiveDraftId(detail.draftId);
+      }
       if (!detail.draft) {
-        setContent('');
-        setDismissedImageUrls([]);
-        setFailedImageUrls([]);
+        applyDraftFields(null);
         setRestoredDraft(false);
+        setDraftSaveFailed(false);
       } else {
-        setContent(detail.draft.content);
-        setDismissedImageUrls(detail.draft.dismissedImageUrls);
+        const draft = detail.draft;
+        const syncedPosts =
+          draft.posts && draft.posts.length > 0
+            ? draft.posts.map((p, idx) => {
+                const existing = threadPostsRef.current[idx];
+                const base = existing
+                  ? {
+                      ...existing,
+                      content: p.content,
+                      dismissedImageUrls: p.dismissedImageUrls,
+                    }
+                  : createComposerPostItem(p.content, p.dismissedImageUrls);
+                if (idx === 0) {
+                  return {
+                    ...base,
+                    pollEnabled: Boolean(draft.poll?.enabled),
+                    pollOptions: createPollOptionsFromDraft(draft),
+                    pollMultiple: Boolean(draft.poll?.multiple),
+                    pollDurationSeconds: draft.poll?.durationSeconds ?? 86400,
+                    cwEnabled: Boolean(draft.cwEnabled),
+                    contentWarning: draft.contentWarning ?? '',
+                    isSensitive: Boolean(draft.isSensitive),
+                    sensitiveManualOverride: true,
+                  };
+                }
+                return base;
+              })
+            : [
+                {
+                  ...(threadPostsRef.current[0] ?? createComposerPostItem()),
+                  content: draft.content,
+                  dismissedImageUrls: draft.dismissedImageUrls,
+                  pollEnabled: Boolean(draft.poll?.enabled),
+                  pollOptions: createPollOptionsFromDraft(draft),
+                  pollMultiple: Boolean(draft.poll?.multiple),
+                  pollDurationSeconds: draft.poll?.durationSeconds ?? 86400,
+                  cwEnabled: Boolean(draft.cwEnabled),
+                  contentWarning: draft.contentWarning ?? '',
+                  isSensitive: Boolean(draft.isSensitive),
+                  sensitiveManualOverride: true,
+                },
+              ];
+        setThreadPosts(syncedPosts);
+        if (typeof draft.activeIndex === 'number') {
+          setActivePostIndex(
+            Math.max(0, Math.min(draft.activeIndex, syncedPosts.length - 1)),
+          );
+        }
+        setReplyPolicy(draft.replyPolicy ?? 'everyone');
       }
     };
     window.addEventListener(POST_DRAFT_SYNC_EVENT, handleDraftSync);
     return () => {
       window.removeEventListener(POST_DRAFT_SYNC_EVENT, handleDraftSync);
     };
-  }, [draftKey, instanceId, cancelPendingDraftSave]);
+  }, [draftKey, instanceId, cancelPendingDraftSave, applyDraftFields]);
 
-  // Warn before unloading tab when an unsaved local image is attached or compressing
-  const hasLocalImage = images.length > 0;
+  // Compute dirty state for close guard and beforeunload protection
+  const hasLocalImage = threadPosts.some((p) => p.images.length > 0);
   const cropOpen = Boolean(cropTargetId);
   const hasUnsavedLocalMedia = Boolean(hasLocalImage || compressingImage);
+  const isUnmodifiedTopicPrefill =
+    threadPosts.length === 1 &&
+    autoPrefilledTextRef.current !== null &&
+    threadPosts[0].content === autoPrefilledTextRef.current;
+  const hasTextContent =
+    threadPosts.some((p) => p.content.trim().length > 0) &&
+    !isUnmodifiedTopicPrefill;
+  const hasPollConfig = threadPosts.some((p) => p.pollEnabled);
+  const hasContentWarning = threadPosts.some(
+    (p) => p.cwEnabled || p.contentWarning.trim().length > 0,
+  );
+  const hasSensitiveFlag = threadPosts.some((p) => p.isSensitive);
+  const hasNonDefaultReplyPolicy = replyPolicy !== 'everyone';
+  const hasDraftChanges =
+    hasTextContent ||
+    hasPollConfig ||
+    hasContentWarning ||
+    hasSensitiveFlag ||
+    hasNonDefaultReplyPolicy;
+
+  const shouldGuardUnload =
+    hasUnsavedLocalMedia || (draftSaveFailed && hasDraftChanges);
   React.useEffect(() => {
-    if (!hasUnsavedLocalMedia) return;
+    if (!shouldGuardUnload) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
@@ -568,16 +1186,35 @@ export function PostComposer({
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [hasUnsavedLocalMedia]);
+  }, [shouldGuardUnload]);
 
-  // Notify parent dialog about unsaved local media state for close-interception guard
+  // Notify parent dialog about unsaved media & draft state for close-interception guard
   React.useEffect(() => {
     onUnsavedMediaChange?.({
       hasLocalImage,
       compressingImage,
       cropOpen,
+      hasDraftChanges,
+      hasTextContent,
+      hasPollConfig,
+      hasContentWarning,
+      hasSensitiveFlag,
+      hasNonDefaultReplyPolicy,
+      draftSaveFailed,
     });
-  }, [onUnsavedMediaChange, hasLocalImage, compressingImage, cropOpen]);
+  }, [
+    onUnsavedMediaChange,
+    hasLocalImage,
+    compressingImage,
+    cropOpen,
+    hasDraftChanges,
+    hasTextContent,
+    hasPollConfig,
+    hasContentWarning,
+    hasSensitiveFlag,
+    hasNonDefaultReplyPolicy,
+    draftSaveFailed,
+  ]);
 
   React.useEffect(() => {
     return () => {
@@ -585,6 +1222,13 @@ export function PostComposer({
         hasLocalImage: false,
         compressingImage: false,
         cropOpen: false,
+        hasDraftChanges: false,
+        hasTextContent: false,
+        hasPollConfig: false,
+        hasContentWarning: false,
+        hasSensitiveFlag: false,
+        hasNonDefaultReplyPolicy: false,
+        draftSaveFailed: false,
       });
     };
   }, [onUnsavedMediaChange]);
@@ -774,67 +1418,279 @@ export function PostComposer({
     [images, editingAltItem],
   );
 
-  const hasComposerImages = images.length > 0 || Boolean(autoImageUrl);
+  const effectiveAutoImageUrl = pollEnabled ? '' : autoImageUrl;
+  const hasComposerImages = images.length > 0 || Boolean(effectiveAutoImageUrl);
 
   React.useEffect(() => {
     if (!hasComposerImages) {
-      setIsSensitive(false);
-      sensitiveManualOverrideRef.current = false;
+      if (activePost.isSensitive || activePost.sensitiveManualOverride) {
+        updateActivePost((prev) => ({
+          ...prev,
+          isSensitive: false,
+          sensitiveManualOverride: false,
+        }));
+      }
       return;
     }
-    if (sensitiveManualOverrideRef.current) {
+    if (activePost.sensitiveManualOverride) {
       return;
     }
     const hasNonEmptyCw = cwEnabled && contentWarning.trim().length > 0;
-    setIsSensitive(hasNonEmptyCw);
-  }, [hasComposerImages, cwEnabled, contentWarning]);
+    if (activePost.isSensitive !== hasNonEmptyCw) {
+      setIsSensitive(hasNonEmptyCw);
+    }
+  }, [
+    hasComposerImages,
+    cwEnabled,
+    contentWarning,
+    activePost.isSensitive,
+    activePost.sensitiveManualOverride,
+    updateActivePost,
+    setIsSensitive,
+  ]);
 
   const resetForm = () => {
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
     compressionSeqRef.current += 1;
-    setContent('');
-    setCwEnabled(false);
-    setContentWarning('');
-    setIsSensitive(false);
-    sensitiveManualOverrideRef.current = false;
-    setRestoredDraft(false);
-    for (const item of imagesRef.current) {
-      revokeTrackedObjectUrl(item.previewUrl);
+    for (const postItem of threadPostsRef.current) {
+      for (const img of postItem.images) {
+        revokeTrackedObjectUrl(img.previewUrl);
+      }
     }
-    setImages([]);
-    setPollEnabled(false);
-    setPollOptions(createInitialPollOptions());
-    setPollMultiple(false);
-    setPollDurationSeconds(86400);
-    setAutoImageAlt('');
-    setEditingAltId(null);
+    applyDraftFields(null);
+    setRestoredDraft(false);
+    setDraftSaveFailed(false);
+    setDraftActionNotice(null);
+    setDraftsPanelOpen(false);
     setCompressingImage(false);
     setImageNotice(null);
-    setDismissedImageUrls([]);
-    setFailedImageUrls([]);
     setCropTargetId(null);
-    setReplyPolicy('everyone');
+    setVisibility(isQuotingFollowersOnly ? 'followers' : 'public');
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
     resetMentionState();
-    clearPostDraft(draftKey, instanceId);
+    if (isMultiDraftMode && userId) {
+      const currentActiveId = draftStateRef.current.activeDraftId;
+      if (currentActiveId) {
+        const res = deletePostDraftFromList(
+          userId,
+          currentActiveId,
+          instanceId,
+        );
+        setActiveDraftId(null);
+        setSavedDrafts(res.store.drafts);
+      } else {
+        clearPostDraft(draftKey, instanceId);
+      }
+    } else {
+      clearPostDraft(draftKey, instanceId);
+    }
   };
 
-  const handleClearDraft = () => {
+  const handleClearDraft = React.useCallback(() => {
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
-    setContent('');
+    for (const postItem of threadPostsRef.current) {
+      for (const img of postItem.images) {
+        revokeTrackedObjectUrl(img.previewUrl);
+      }
+    }
+    applyDraftFields(null);
     setRestoredDraft(false);
-    setDismissedImageUrls([]);
-    setFailedImageUrls([]);
+    setDraftSaveFailed(false);
+    setDraftActionNotice(null);
     setError(null);
     resetMentionState();
-    clearPostDraft(draftKey, instanceId);
+    if (isMultiDraftMode && userId) {
+      const currentActiveId = draftStateRef.current.activeDraftId;
+      if (currentActiveId) {
+        const res = deletePostDraftFromList(
+          userId,
+          currentActiveId,
+          instanceId,
+        );
+        setActiveDraftId(null);
+        setSavedDrafts(res.store.drafts);
+      } else {
+        clearPostDraft(draftKey, instanceId);
+      }
+    } else {
+      clearPostDraft(draftKey, instanceId);
+    }
+    pendingCaretRef.current = 0;
     textareaRef.current?.focus();
+  }, [
+    cancelPendingDraftSave,
+    revokeTrackedObjectUrl,
+    applyDraftFields,
+    resetMentionState,
+    isMultiDraftMode,
+    userId,
+    instanceId,
+    draftKey,
+  ]);
+
+  // Expose imperative flush/discard actions to parent ComposeDialog
+  React.useEffect(() => {
+    if (!draftActionsRef) return;
+    draftActionsRef.current = {
+      flushDraft: () => persistDraftNow(true),
+      discardDraft: () => handleClearDraft(),
+    };
+    return () => {
+      draftActionsRef.current = null;
+    };
+  }, [draftActionsRef, persistDraftNow, handleClearDraft]);
+
+  const handleSaveAsNewDraft = () => {
+    if (!isMultiDraftMode || !userId || !hasDraftChanges) return;
+    cancelPendingDraftSave();
+    const payload = buildDraftPayloadFromRef();
+    const res = savePostDraftToList(userId, payload, {
+      createNew: true,
+      sourceId: instanceId,
+    });
+    if (res.draft) {
+      draftStateRef.current.activeDraftId = res.draft.id;
+      setActiveDraftId(res.draft.id);
+    }
+    setSavedDrafts(res.store.drafts);
+    setDraftSaveFailed(!res.ok);
+    setRestoredDraft(false);
+    setDraftActionNotice(
+      res.ok ? '已另存为新草稿' : '保存失败：当前浏览器存储受限',
+    );
+  };
+
+  const handleSelectSavedDraft = (targetId: string) => {
+    if (!isMultiDraftMode || !userId) return;
+    if (targetId === activeDraftId) {
+      setDraftsPanelOpen(false);
+      return;
+    }
+    // Flush current draft before switching
+    if (hasDraftChanges) {
+      persistDraftNow(true);
+    } else {
+      cancelPendingDraftSave();
+    }
+    const res = switchActivePostDraft(userId, targetId, instanceId);
+    skipNextPersistRef.current = true;
+    autoPrefilledTextRef.current = null;
+    draftStateRef.current.activeDraftId = res.draft?.id ?? null;
+    setActiveDraftId(res.draft?.id ?? null);
+    setSavedDrafts(res.store.drafts);
+    applyDraftFields(res.draft);
+    setError(null);
+    setRestoredDraft(Boolean(res.draft));
+    setDraftSaveFailed(!res.ok);
+    setDraftActionNotice(null);
+    setDraftsPanelOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleCreateBlankDraft = () => {
+    if (!isMultiDraftMode || !userId) return;
+    if (hasDraftChanges) {
+      persistDraftNow(true);
+    } else {
+      cancelPendingDraftSave();
+    }
+    const res = switchActivePostDraft(userId, null, instanceId);
+    skipNextPersistRef.current = true;
+    autoPrefilledTextRef.current = null;
+    draftStateRef.current.activeDraftId = null;
+    setActiveDraftId(null);
+    setSavedDrafts(res.store.drafts);
+    applyDraftFields(null);
+    setError(null);
+    setRestoredDraft(false);
+    setDraftSaveFailed(!res.ok);
+    setDraftActionNotice(null);
+    setDraftsPanelOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleDeleteSavedDraft = (targetId: string) => {
+    if (!isMultiDraftMode || !userId) return;
+    const isTargetActive = targetId === activeDraftId;
+    if (isTargetActive) {
+      cancelPendingDraftSave();
+      skipNextPersistRef.current = true;
+      autoPrefilledTextRef.current = null;
+    }
+    const res = deletePostDraftFromList(userId, targetId, instanceId);
+    setSavedDrafts(res.store.drafts);
+    setDraftSaveFailed(!res.ok);
+    if (res.deletedActive || isTargetActive) {
+      setActiveDraftId(null);
+      applyDraftFields(null);
+      setRestoredDraft(false);
+    }
+    if (res.store.drafts.length === 0) {
+      setDraftsPanelOpen(false);
+    }
+  };
+
+  const handleFocusThreadPost = (index: number) => {
+    if (index < 0 || index >= threadPosts.length) return;
+    if (index === safeActiveIndex) {
+      textareaRef.current?.focus();
+      return;
+    }
+    resetMentionState();
+    setCropTargetId(null);
+    setImageNotice(null);
+    setActivePostIndex(index);
+    const targetLen = threadPosts[index]?.content.length ?? 0;
+    pendingCaretRef.current = targetLen;
+  };
+
+  const handleAddThreadPost = () => {
+    if (
+      threadPosts.length >= MAX_THREAD_POSTS ||
+      submitting ||
+      compressingImage
+    ) {
+      return;
+    }
+    resetMentionState();
+    setCropTargetId(null);
+    setImageNotice(null);
+    setError(null);
+    const nextIndex = threadPosts.length;
+    setThreadPosts((prev) => [...prev, createComposerPostItem('', [])]);
+    setActivePostIndex(nextIndex);
+    pendingCaretRef.current = 0;
+  };
+
+  const handleRemoveThreadPost = (index: number) => {
+    if (threadPosts.length <= 1 || index < 0 || index >= threadPosts.length) {
+      return;
+    }
+    const target = threadPosts[index];
+    if (target) {
+      for (const img of target.images) {
+        revokeTrackedObjectUrl(img.previewUrl);
+      }
+    }
+    resetMentionState();
+    setCropTargetId(null);
+    setImageNotice(null);
+    setError(null);
+    const nextPosts = threadPosts.filter((_, i) => i !== index);
+    const nextActiveIndex =
+      safeActiveIndex >= nextPosts.length
+        ? nextPosts.length - 1
+        : index < safeActiveIndex
+          ? safeActiveIndex - 1
+          : safeActiveIndex;
+    setThreadPosts(nextPosts);
+    setActivePostIndex(Math.max(0, nextActiveIndex));
   };
 
   const handleInsertInitialTag = () => {
@@ -913,6 +1769,7 @@ export function PostComposer({
         !isGifImageFile(file),
     );
 
+    const targetPostId = activePost.id;
     const seq = ++compressionSeqRef.current;
     if (needsCompression) {
       setCompressingImage(true);
@@ -994,14 +1851,17 @@ export function PostComposer({
       }
 
       if (addedItems.length > 0) {
-        setImages((prev) => {
-          const slots = Math.max(0, MAX_POST_IMAGES - prev.length);
+        updatePostById(targetPostId, (prevPost) => {
+          const slots = Math.max(0, MAX_POST_IMAGES - prevPost.images.length);
           const accepted = addedItems.slice(0, slots);
           const dropped = addedItems.slice(slots);
           for (const d of dropped) {
             revokeTrackedObjectUrl(d.previewUrl);
           }
-          return [...prev, ...accepted];
+          return {
+            ...prevPost,
+            images: [...prevPost.images, ...accepted],
+          };
         });
       }
 
@@ -1163,23 +2023,11 @@ export function PostComposer({
   };
 
   const moveImage = (id: string, direction: -1 | 1) => {
-    setImages((prev) => {
-      const idx = prev.findIndex((img) => img.id === id);
-      if (idx < 0) return prev;
-      const targetIdx = idx + direction;
-      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(targetIdx, 0, moved);
-      return copy;
-    });
+    setImages((prev) => movePostImageById(prev, id, direction));
   };
 
   const updateImageAlt = (id: string, nextAlt: string) => {
-    const clamped = nextAlt.slice(0, MAX_IMAGE_ALT_LENGTH);
-    setImages((prev) =>
-      prev.map((img) => (img.id === id ? { ...img, alt: clamped } : img)),
-    );
+    setImages((prev) => updatePostImageAltById(prev, id, nextAlt));
   };
 
   const clearAutoImage = () => {
@@ -1193,121 +2041,223 @@ export function PostComposer({
     }
   };
 
-  const submitPost = async () => {
-    if (compressingImage) return;
-    setError(null);
-    const trimmedContent = content.trim();
+  const getAutoImageUrlForPost = (postItem: ComposerPostItem): string => {
+    if (postItem.images.length > 0) return '';
+    const urls = extractUrlsFromContent(postItem.content);
+    const candidate = urls.find(
+      (url) =>
+        isLikelyImageUrl(url) &&
+        !postItem.dismissedImageUrls.includes(url) &&
+        !postItem.failedImageUrls.includes(url),
+    );
+    return candidate ?? '';
+  };
+
+  const validateAndBuildPostPayload = (
+    postItem: ComposerPostItem,
+    index: number,
+    totalCount: number,
+  ):
+    | {
+        ok: true;
+        trimmedContent: string;
+        trimmedCw: string;
+        pollPayload?: CreatePollPayload;
+        autoUrl: string;
+      }
+    | { ok: false; error: string } => {
+    const prefix = totalCount > 1 ? `第 ${index + 1} 条动态：` : '';
+    const trimmedContent = postItem.content.trim();
     if (!trimmedContent) {
-      setError('请填写动态正文内容');
-      return;
+      return { ok: false, error: `${prefix}请填写动态正文内容` };
     }
     if (trimmedContent.length > 5000) {
-      setError('正文内容不能超过 5000 个字符');
-      return;
+      return { ok: false, error: `${prefix}正文内容不能超过 5000 个字符` };
     }
 
-    const oversizedItem = images.find(
+    const oversizedItem = postItem.images.find(
       (img) => img.file.size > MAX_IMAGE_EXPORT_BYTES,
     );
     if (oversizedItem) {
-      setError(
-        oversizedItem.oversizedGif
-          ? `GIF 动图超过 2MB 限制（当前 ${formatImageSize(oversizedItem.file.size)}），请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`
-          : '图片大小不能超过 2MB，请先点击「裁剪编辑」进行压缩裁剪',
-      );
-      return;
+      return {
+        ok: false,
+        error: oversizedItem.oversizedGif
+          ? `${prefix}GIF 动图超过 2MB 限制（当前 ${formatImageSize(oversizedItem.file.size)}），请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`
+          : `${prefix}图片大小不能超过 2MB，请先点击「裁剪编辑」进行压缩裁剪`,
+      };
     }
 
     let pollPayload: CreatePollPayload | undefined;
-    if (pollEnabled) {
-      if (images.length > 0) {
-        setError('图片与投票不可同时添加，请仅选择其一');
-        return;
+    if (postItem.pollEnabled) {
+      if (postItem.images.length > 0) {
+        return {
+          ok: false,
+          error: `${prefix}图片与投票不可同时添加，请仅选择其一`,
+        };
       }
-      const trimmedOptions = pollOptions.map((opt) => opt.label.trim());
+      const trimmedOptions = postItem.pollOptions.map((opt) =>
+        opt.label.trim(),
+      );
       if (
         trimmedOptions.length < MIN_POLL_OPTIONS ||
         trimmedOptions.length > MAX_POLL_OPTIONS
       ) {
-        setError(
-          `投票选项数量需在 ${MIN_POLL_OPTIONS} 到 ${MAX_POLL_OPTIONS} 个之间`,
-        );
-        return;
+        return {
+          ok: false,
+          error: `${prefix}投票选项数量需在 ${MIN_POLL_OPTIONS} 到 ${MAX_POLL_OPTIONS} 个之间`,
+        };
       }
       if (trimmedOptions.some((opt) => !opt)) {
-        setError('请填写完整所有投票选项，或删除空白选项');
-        return;
+        return {
+          ok: false,
+          error: `${prefix}请填写完整所有投票选项，或删除空白选项`,
+        };
       }
       if (trimmedOptions.some((opt) => opt.length > MAX_POLL_OPTION_LENGTH)) {
-        setError(`每个投票选项长度不能超过 ${MAX_POLL_OPTION_LENGTH} 个字符`);
-        return;
+        return {
+          ok: false,
+          error: `${prefix}每个投票选项长度不能超过 ${MAX_POLL_OPTION_LENGTH} 个字符`,
+        };
       }
       if (new Set(trimmedOptions).size !== trimmedOptions.length) {
-        setError('投票选项不能重复');
-        return;
+        return { ok: false, error: `${prefix}投票选项不能重复` };
       }
       pollPayload = {
         options: trimmedOptions,
-        multiple: pollMultiple,
-        durationSeconds: pollDurationSeconds,
+        multiple: postItem.pollMultiple,
+        durationSeconds: postItem.pollDurationSeconds,
       };
+    }
+
+    const trimmedCw = postItem.cwEnabled ? postItem.contentWarning.trim() : '';
+    if (trimmedCw.length > 100) {
+      return {
+        ok: false,
+        error: `${prefix}内容警告长度不能超过 100 个字符`,
+      };
+    }
+
+    return {
+      ok: true,
+      trimmedContent,
+      trimmedCw,
+      pollPayload,
+      autoUrl: getAutoImageUrlForPost(postItem),
+    };
+  };
+
+  const submitPost = async () => {
+    if (compressingImage) return;
+    setError(null);
+
+    const snapshotPosts = [...threadPostsRef.current];
+    const validatedMeta: Array<{
+      postItem: ComposerPostItem;
+      trimmedContent: string;
+      trimmedCw: string;
+      pollPayload?: CreatePollPayload;
+      autoUrl: string;
+    }> = [];
+
+    for (let i = 0; i < snapshotPosts.length; i += 1) {
+      const check = validateAndBuildPostPayload(
+        snapshotPosts[i],
+        i,
+        snapshotPosts.length,
+      );
+      if (!check.ok) {
+        setActivePostIndex(i);
+        setError(check.error);
+        return;
+      }
+      validatedMeta.push({
+        postItem: snapshotPosts[i],
+        trimmedContent: check.trimmedContent,
+        trimmedCw: check.trimmedCw,
+        pollPayload: check.pollPayload,
+        autoUrl: check.autoUrl,
+      });
     }
 
     setSubmitting(true);
     try {
-      const payloadImages: Array<{ url: string; alt: string }> = [];
+      const builtPayloads: Array<{
+        content: string;
+        imageUrl?: string;
+        images?: Array<{ url: string; alt?: string }>;
+        contentWarning?: string;
+        isSensitive?: boolean;
+        quotedPostId?: string;
+        poll?: CreatePollPayload;
+      }> = [];
 
-      if (!pollPayload && images.length > 0) {
-        const snapshot = [...images];
-        for (const item of snapshot) {
-          let url = item.uploadedUrl;
-          if (!url) {
-            const uploaded = await api.uploadImage(item.file);
-            url = uploaded.url;
-            setImages((prev) =>
-              prev.map((curr) =>
-                curr.id === item.id ? { ...curr, uploadedUrl: url } : curr,
-              ),
-            );
+      for (let i = 0; i < validatedMeta.length; i += 1) {
+        const { postItem, trimmedContent, trimmedCw, pollPayload, autoUrl } =
+          validatedMeta[i];
+        const payloadImages: Array<{ url: string; alt: string }> = [];
+
+        if (!pollPayload && postItem.images.length > 0) {
+          for (const item of postItem.images) {
+            let url = item.uploadedUrl;
+            if (!url) {
+              const uploaded = await api.uploadImage(item.file);
+              url = uploaded.url;
+              updatePostById(postItem.id, (prevPost) => ({
+                ...prevPost,
+                images: prevPost.images.map((curr) =>
+                  curr.id === item.id ? { ...curr, uploadedUrl: url } : curr,
+                ),
+              }));
+            }
+            payloadImages.push({
+              url,
+              alt: item.alt.trim(),
+            });
           }
+        } else if (!pollPayload && autoUrl) {
           payloadImages.push({
-            url,
-            alt: item.alt.trim(),
+            url: autoUrl,
+            alt: postItem.autoImageAlt.trim(),
           });
         }
-      } else if (!pollPayload && autoImageUrl) {
-        payloadImages.push({
-          url: autoImageUrl,
-          alt: autoImageAlt.trim(),
+        builtPayloads.push({
+          content: trimmedContent,
+          ...(payloadImages.length > 0
+            ? {
+                images: payloadImages,
+                imageUrl: payloadImages[0].url,
+              }
+            : {}),
+          ...(trimmedCw ? { contentWarning: trimmedCw } : {}),
+          ...(payloadImages.length > 0 && postItem.isSensitive
+            ? { isSensitive: true }
+            : {}),
+          ...(pollPayload ? { poll: pollPayload } : {}),
+          ...(i === 0 && quotedPost ? { quotedPostId: quotedPost.id } : {}),
         });
       }
 
-      const trimmedCw = cwEnabled ? contentWarning.trim() : '';
-      if (trimmedCw.length > 100) {
-        setError('内容警告长度不能超过 100 个字符');
-        setSubmitting(false);
-        return;
+      const effectiveVisibility: PostVisibility = isQuotingFollowersOnly
+        ? 'followers'
+        : visibility;
+
+      if (builtPayloads.length === 1) {
+        const res = await api.createPost({
+          ...builtPayloads[0],
+          visibility: effectiveVisibility,
+          replyPolicy,
+        });
+        resetForm();
+        onCreated(res.post);
+      } else {
+        const res = await api.createThread({
+          posts: builtPayloads,
+          visibility: effectiveVisibility,
+          replyPolicy,
+        });
+        resetForm();
+        onCreated(res.post);
       }
-
-      const res = await api.createPost({
-        content: trimmedContent,
-        ...(payloadImages.length > 0
-          ? {
-              images: payloadImages,
-              imageUrl: payloadImages[0].url,
-            }
-          : {}),
-        ...(trimmedCw ? { contentWarning: trimmedCw } : {}),
-        ...(payloadImages.length > 0 && isSensitive
-          ? { isSensitive: true }
-          : {}),
-        ...(pollPayload ? { poll: pollPayload } : {}),
-        ...(quotedPost ? { quotedPostId: quotedPost.id } : {}),
-        replyPolicy,
-      });
-
-      resetForm();
-      onCreated(res.post);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '发布失败，请稍后重试');
     } finally {
@@ -1325,6 +2275,82 @@ export function PostComposer({
   };
 
   const isAtImageLimit = images.length >= MAX_POST_IMAGES;
+  const hasAnyEmptyThreadPost = threadPosts.some((p) => !p.content.trim());
+
+  const renderCollapsedThreadCard = (
+    item: ComposerPostItem,
+    index: number,
+    hasNext: boolean,
+  ) => (
+    <div
+      key={item.id}
+      data-testid={`composer-thread-item-${index}`}
+      className="flex gap-2.5"
+    >
+      <div className="flex flex-col items-center pt-1">
+        <button
+          type="button"
+          onClick={() => handleFocusThreadPost(index)}
+          aria-label={`切换到第 ${index + 1} 条串联`}
+          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-[11px] font-bold text-ink-secondary transition hover:border-accent hover:text-accent-text"
+        >
+          {index + 1}
+        </button>
+        {hasNext && <div className="mt-1 w-0.5 flex-1 bg-line-strong" />}
+      </div>
+      <div className="min-w-0 flex-1 pb-2.5">
+        <div className="group flex items-start justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-surface">
+          <button
+            type="button"
+            onClick={() => handleFocusThreadPost(index)}
+            className="min-w-0 flex-1 cursor-pointer space-y-1 text-left focus:outline-none"
+          >
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+              <span className="font-semibold text-ink-secondary">
+                串联 {index + 1}/{threadPosts.length}
+              </span>
+              {item.images.length > 0 && (
+                <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px]">
+                  {item.images.length} 张图
+                </span>
+              )}
+              {item.pollEnabled && (
+                <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent-text">
+                  含投票
+                </span>
+              )}
+              {item.cwEnabled && item.contentWarning.trim() && (
+                <span className="rounded-full bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning-fg">
+                  CW
+                </span>
+              )}
+              <span className="tabular-nums">{item.content.length}/5000</span>
+            </div>
+            <p
+              className={cn(
+                'line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed',
+                item.content.trim()
+                  ? 'text-ink-primary'
+                  : 'italic text-ink-muted',
+              )}
+            >
+              {item.content.trim() || '（待填写正文，点击编辑此条串联）'}
+            </p>
+          </button>
+          <button
+            type="button"
+            data-testid={`composer-remove-thread-post-${index}`}
+            aria-label={`删除第 ${index + 1} 条串联`}
+            disabled={submitting}
+            onClick={() => handleRemoveThreadPost(index)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <>
@@ -1364,57 +2390,256 @@ export function PostComposer({
           )}
 
           <div className="min-w-0 flex-1 space-y-2.5">
-            {(restoredDraft || showTopicInsertHint) && (
-              <div
-                data-testid={
-                  restoredDraft
-                    ? 'composer-draft-banner'
-                    : 'composer-topic-hint-banner'
-                }
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/90 px-3 py-1.5 text-xs"
-              >
-                <div className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
-                  {restoredDraft ? (
-                    <>
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      <span className="truncate font-medium">
-                        已恢复未发布草稿
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      <span className="truncate font-medium">
-                        当前专题 #{normalizedInitialTag}（已保留原有草稿）
-                      </span>
-                    </>
-                  )}
+            {(restoredDraft ||
+              showTopicInsertHint ||
+              (isMultiDraftMode &&
+                (savedDrafts.length > 0 || hasDraftChanges)) ||
+              (draftSaveFailed && hasDraftChanges)) && (
+              <div className="space-y-1.5">
+                <div
+                  data-testid={
+                    restoredDraft
+                      ? 'composer-draft-banner'
+                      : showTopicInsertHint
+                        ? 'composer-topic-hint-banner'
+                        : 'composer-drafts-bar'
+                  }
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/90 px-3 py-1.5 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
+                    {restoredDraft ? (
+                      <>
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <span className="truncate font-medium">
+                          {isThreadMode
+                            ? `已恢复未发布串联草稿（共 ${threadPosts.length} 条）`
+                            : '已恢复未发布草稿'}
+                        </span>
+                      </>
+                    ) : showTopicInsertHint ? (
+                      <>
+                        <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <span className="truncate font-medium">
+                          当前专题 #{normalizedInitialTag}（已保留原有草稿）
+                        </span>
+                      </>
+                    ) : draftSaveFailed && hasDraftChanges ? (
+                      <>
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-fg" />
+                        <span
+                          data-testid="composer-draft-save-failed-notice"
+                          className="truncate font-medium text-warning-fg"
+                        >
+                          本地存储受限，草稿未自动保存
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <span className="truncate font-medium">
+                          {draftActionNotice || '草稿已自动保存'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {showTopicInsertHint && (
+                      <button
+                        type="button"
+                        data-testid="composer-insert-topic-btn"
+                        onClick={handleInsertInitialTag}
+                        className="inline-flex items-center gap-0.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
+                      >
+                        <Hash className="h-2.5 w-2.5" />
+                        <span>插入 {normalizedInitialTag}</span>
+                      </button>
+                    )}
+                    {isMultiDraftMode && hasDraftChanges && (
+                      <button
+                        type="button"
+                        data-testid="composer-save-as-new-draft-btn"
+                        onClick={handleSaveAsNewDraft}
+                        disabled={submitting}
+                        className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text disabled:opacity-50"
+                      >
+                        <Save className="h-3 w-3" />
+                        <span>存为新草稿</span>
+                      </button>
+                    )}
+                    {isMultiDraftMode && savedDrafts.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="composer-drafts-toggle-btn"
+                        aria-expanded={draftsPanelOpen}
+                        onClick={() => setDraftsPanelOpen((prev) => !prev)}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition',
+                          draftsPanelOpen
+                            ? 'border-accent bg-accent-soft text-accent-text'
+                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-muted',
+                        )}
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        <span>草稿箱 ({savedDrafts.length})</span>
+                        <ChevronDown
+                          className={cn(
+                            'h-3 w-3 transition-transform',
+                            draftsPanelOpen && 'rotate-180',
+                          )}
+                        />
+                      </button>
+                    )}
+                    {restoredDraft && (
+                      <button
+                        type="button"
+                        data-testid="composer-clear-draft-btn"
+                        onClick={handleClearDraft}
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-surface-muted hover:text-danger-fg"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>清空草稿</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {showTopicInsertHint && (
-                    <button
-                      type="button"
-                      data-testid="composer-insert-topic-btn"
-                      onClick={handleInsertInitialTag}
-                      className="inline-flex items-center gap-0.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
+                {isMultiDraftMode &&
+                  draftsPanelOpen &&
+                  savedDrafts.length > 0 && (
+                    <div
+                      data-testid="composer-drafts-panel"
+                      className="rounded-xl border border-line-subtle bg-surface p-2.5 shadow-sm space-y-2"
                     >
-                      <Hash className="h-2.5 w-2.5" />
-                      <span>插入 {normalizedInitialTag}</span>
-                    </button>
+                      <div className="flex items-center justify-between gap-2 px-1">
+                        <span className="text-[11px] font-semibold text-ink-muted">
+                          已保存草稿 ({savedDrafts.length}/{MAX_SAVED_DRAFTS})
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="composer-new-draft-btn"
+                          onClick={handleCreateBlankDraft}
+                          className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>新建空白草稿</span>
+                        </button>
+                      </div>
+
+                      <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+                        {savedDrafts.map((item) => {
+                          const isCurrent = item.id === activeDraftId;
+                          const preview = item.content.trim();
+                          const policyBadge =
+                            item.replyPolicy && item.replyPolicy !== 'everyone'
+                              ? getReplyPolicyOption(item.replyPolicy)
+                                  .badgeLabel
+                              : null;
+
+                          return (
+                            <div
+                              key={item.id}
+                              data-testid="composer-draft-item"
+                              data-draft-id={item.id}
+                              data-draft-active={isCurrent ? 'true' : 'false'}
+                              className={cn(
+                                'flex items-start justify-between gap-2 rounded-xl border px-2.5 py-2 transition',
+                                isCurrent
+                                  ? 'border-accent/50 bg-accent-soft/50'
+                                  : 'border-line-subtle bg-surface-subtle/50 hover:border-line-strong hover:bg-surface-subtle',
+                              )}
+                            >
+                              <button
+                                type="button"
+                                data-testid="composer-draft-select-btn"
+                                onClick={() => handleSelectSavedDraft(item.id)}
+                                className="min-w-0 flex-1 text-left space-y-1"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {isCurrent && (
+                                    <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.2 text-[10px] font-semibold text-accent-foreground">
+                                      当前
+                                    </span>
+                                  )}
+                                  <span className="truncate text-xs font-medium text-ink-primary">
+                                    {preview || '（无正文内容）'}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
+                                  <span>
+                                    {formatDraftTimestamp(item.updatedAt)}
+                                  </span>
+                                  {item.poll?.enabled && (
+                                    <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">
+                                      投票 · {item.poll.options.length}项
+                                    </span>
+                                  )}
+                                  {item.cwEnabled && (
+                                    <span className="rounded-full bg-warning-bg px-1.5 py-0.5 font-medium text-warning-fg">
+                                      内容警告
+                                    </span>
+                                  )}
+                                  {item.isSensitive && (
+                                    <span className="rounded-full bg-danger-bg px-1.5 py-0.5 font-medium text-danger-fg">
+                                      敏感图
+                                    </span>
+                                  )}
+                                  {policyBadge && (
+                                    <span className="rounded-full bg-surface-muted px-1.5 py-0.5 font-medium text-ink-secondary">
+                                      {policyBadge}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="composer-draft-delete-btn"
+                                aria-label="删除草稿"
+                                onClick={() => handleDeleteSavedDraft(item.id)}
+                                className="mt-0.5 shrink-0 rounded-full p-1 text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
-                  {restoredDraft && (
-                    <button
-                      type="button"
-                      data-testid="composer-clear-draft-btn"
-                      onClick={handleClearDraft}
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-surface-muted hover:text-danger-fg"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>清空草稿</span>
-                    </button>
-                  )}
+              </div>
+            )}
+
+            {isThreadMode &&
+              threadPosts
+                .slice(0, safeActiveIndex)
+                .map((item, idx) => renderCollapsedThreadCard(item, idx, true))}
+
+            {isThreadMode && (
+              <div
+                data-testid={`composer-thread-item-${safeActiveIndex}`}
+                className="flex items-center justify-between gap-2 rounded-xl border border-accent/30 bg-accent-soft/40 px-3 py-1.5 text-xs"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="flex h-5 w-5 items-center justify-center rounded-full bg-accent text-[11px] font-bold text-accent-foreground">
+                    {safeActiveIndex + 1}
+                  </span>
+                  <span className="font-semibold text-accent-text">
+                    正在编辑第 {safeActiveIndex + 1} / {threadPosts.length}{' '}
+                    条串联
+                    {safeActiveIndex === 0 ? '（首帖）' : ''}
+                  </span>
                 </div>
+                <button
+                  type="button"
+                  data-testid={`composer-remove-thread-post-${safeActiveIndex}`}
+                  aria-label={`删除第 ${safeActiveIndex + 1} 条串联`}
+                  disabled={submitting}
+                  onClick={() => handleRemoveThreadPost(safeActiveIndex)}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>移除此条</span>
+                </button>
               </div>
             )}
 
@@ -1717,210 +2942,81 @@ export function PostComposer({
             )}
 
             {imageNotice && (
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="composer-image-limit-notice"
-                className="flex items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs font-medium text-warning-fg"
-              >
-                <span>{imageNotice}</span>
-                <button
-                  type="button"
-                  aria-label="关闭提示"
-                  onClick={() => setImageNotice(null)}
-                  className="rounded-full p-0.5 transition hover:bg-black/10"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              <PostImageNoticeBanner
+                notice={imageNotice}
+                onDismiss={() => setImageNotice(null)}
+                testId="composer-image-limit-notice"
+              />
             )}
 
             {/* Multi-Image Attachment Queue Preview */}
             {images.length > 0 && (
               <div className="space-y-2">
-                <div
-                  data-testid="composer-images-grid"
-                  className={cn(
-                    'grid gap-2',
-                    images.length === 1 ? 'grid-cols-1' : 'grid-cols-2',
-                  )}
-                >
-                  {images.map((item, idx) => {
-                    const hasAlt = item.alt.trim().length > 0;
-                    const isEditingThisAlt = editingAltId === item.id;
-                    return (
-                      <div
-                        key={item.id}
-                        data-testid={`composer-image-item-${idx}`}
-                        className={cn(
-                          'relative overflow-hidden rounded-2xl border bg-surface-subtle transition',
-                          isEditingThisAlt
-                            ? 'border-accent ring-2 ring-accent/25'
-                            : 'border-line-subtle',
-                        )}
+                <PostImageQueueGrid
+                  items={images}
+                  getImageSrc={(item) => item.previewUrl}
+                  editingAltId={editingAltId}
+                  testIdPrefix="composer"
+                  renderTopLeft={(item) =>
+                    item.autoCompressedSize ? (
+                      <span
+                        data-testid="image-compression-badge"
+                        className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
                       >
-                        <img
-                          src={item.previewUrl}
-                          alt={item.alt.trim() || '配图预览'}
-                          className={cn(
-                            'w-full object-cover',
-                            images.length === 1 ? 'max-h-56' : 'h-36 sm:h-40',
-                          )}
-                        />
-
-                        {item.autoCompressedSize && (
-                          <span
-                            data-testid="image-compression-badge"
-                            className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
-                          >
-                            已自动压缩至 {item.autoCompressedSize}
-                          </span>
-                        )}
-
-                        {/* Top-Right Controls: Crop & Remove */}
-                        <div className="absolute right-2 top-2 flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid={`composer-image-crop-btn-${idx}`}
-                            onClick={() => setCropTargetId(item.id)}
-                            className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
-                          >
-                            <Crop className="h-3 w-3" />
-                            <span>裁剪编辑</span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`composer-image-remove-btn-${idx}`}
-                            onClick={() => removeImageById(item.id)}
-                            aria-label="移除配图"
-                            className="rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black"
-                          >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-
-                        {/* Bottom Controls: ALT Button + Reorder Arrows */}
-                        <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
-                          <button
-                            type="button"
-                            data-testid={`composer-image-alt-btn-${idx}`}
-                            aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
-                            aria-expanded={isEditingThisAlt}
-                            onClick={() =>
-                              setEditingAltId((prev) =>
-                                prev === item.id ? null : item.id,
-                              )
-                            }
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                              hasAlt
-                                ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                                : 'bg-black/80 text-white hover:bg-black',
-                            )}
-                          >
-                            <span>ALT</span>
-                            {hasAlt && <Check className="h-3 w-3" />}
-                          </button>
-
-                          {images.length > 1 && (
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                data-testid={`composer-image-move-left-${idx}`}
-                                aria-label={`将第 ${idx + 1} 张图片前移`}
-                                disabled={idx === 0}
-                                onClick={() => moveImage(item.id, -1)}
-                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                              >
-                                <ArrowLeft className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`composer-image-move-right-${idx}`}
-                                aria-label={`将第 ${idx + 1} 张图片后移`}
-                                disabled={idx === images.length - 1}
-                                onClick={() => moveImage(item.id, 1)}
-                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                              >
-                                <ArrowRight className="h-3 w-3" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        已自动压缩至 {item.autoCompressedSize}
+                      </span>
+                    ) : null
+                  }
+                  renderTopRightExtra={(item, idx) => (
+                    <button
+                      type="button"
+                      data-testid={`composer-image-crop-btn-${idx}`}
+                      onClick={() => setCropTargetId(item.id)}
+                      className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
+                    >
+                      <Crop className="h-3 w-3" />
+                      <span>裁剪编辑</span>
+                    </button>
+                  )}
+                  onRemove={removeImageById}
+                  onToggleAlt={(id) =>
+                    setEditingAltId((prev) => (prev === id ? null : id))
+                  }
+                  onMove={moveImage}
+                />
 
                 {/* Inline Per-Image Alt Text Editor */}
                 {editingAltItem && (
-                  <div
-                    data-testid="composer-alt-editor"
-                    className="rounded-xl border border-line-strong bg-surface-subtle p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor={`composer-alt-input-${editingAltItem.id}`}
-                        className="text-xs font-semibold text-ink-primary"
-                      >
-                        图 {editingAltIndex + 1} / {images.length} 的 Alt 描述
-                      </label>
-                      <span
-                        data-testid="composer-alt-char-count"
-                        className="text-[11px] text-ink-muted tabular-nums"
-                      >
-                        {editingAltItem.alt.length}/{MAX_IMAGE_ALT_LENGTH}
-                      </span>
-                    </div>
-                    <Textarea
-                      id={`composer-alt-input-${editingAltItem.id}`}
-                      data-testid="composer-alt-textarea"
-                      value={editingAltItem.alt}
-                      onChange={(e) =>
-                        updateImageAlt(editingAltItem.id, e.target.value)
-                      }
-                      maxLength={MAX_IMAGE_ALT_LENGTH}
-                      rows={2}
-                      placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
-                      className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      {editingAltItem.alt.length > 0 && (
-                        <button
-                          type="button"
-                          data-testid="composer-alt-clear-btn"
-                          onClick={() => updateImageAlt(editingAltItem.id, '')}
-                          className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
-                        >
-                          清空
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        data-testid="composer-alt-done-btn"
-                        onClick={() => setEditingAltId(null)}
-                        className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
-                      >
-                        完成
-                      </button>
-                    </div>
-                  </div>
+                  <PostImageAltEditor
+                    inputId={`composer-alt-input-${editingAltItem.id}`}
+                    label={`图 ${editingAltIndex + 1} / ${images.length} 的 Alt 描述`}
+                    value={editingAltItem.alt}
+                    onChange={(nextAlt) =>
+                      updateImageAlt(editingAltItem.id, nextAlt)
+                    }
+                    onDone={() => setEditingAltId(null)}
+                    editorTestId="composer-alt-editor"
+                    charCountTestId="composer-alt-char-count"
+                    textareaTestId="composer-alt-textarea"
+                    clearButtonTestId="composer-alt-clear-btn"
+                    doneButtonTestId="composer-alt-done-btn"
+                  />
                 )}
               </div>
             )}
 
-            {/* Auto-Detected External Image URL Preview (when no uploaded files) */}
-            {images.length === 0 && autoImageUrl && (
+            {/* Auto-Detected External Image URL Preview (when no uploaded files and no poll) */}
+            {images.length === 0 && effectiveAutoImageUrl && (
               <div className="space-y-2">
                 <div className="relative overflow-hidden rounded-2xl border border-line-subtle bg-surface-subtle">
                   <img
-                    src={autoImageUrl}
+                    src={effectiveAutoImageUrl}
                     alt={autoImageAlt.trim() || '配图预览'}
                     onError={() => {
                       setFailedImageUrls((prev) =>
-                        prev.includes(autoImageUrl)
+                        prev.includes(effectiveAutoImageUrl)
                           ? prev
-                          : [...prev, autoImageUrl],
+                          : [...prev, effectiveAutoImageUrl],
                       );
                     }}
                     className="max-h-56 w-full object-cover"
@@ -1960,54 +3056,15 @@ export function PostComposer({
                 </div>
 
                 {editingAltId === '__auto__' && (
-                  <div
-                    data-testid="composer-alt-editor"
-                    className="rounded-xl border border-line-strong bg-surface-subtle p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="composer-alt-input-auto"
-                        className="text-xs font-semibold text-ink-primary"
-                      >
-                        配图 Alt 描述
-                      </label>
-                      <span className="text-[11px] text-ink-muted tabular-nums">
-                        {autoImageAlt.length}/{MAX_IMAGE_ALT_LENGTH}
-                      </span>
-                    </div>
-                    <Textarea
-                      id="composer-alt-input-auto"
-                      data-testid="composer-alt-textarea"
-                      value={autoImageAlt}
-                      onChange={(e) =>
-                        setAutoImageAlt(
-                          e.target.value.slice(0, MAX_IMAGE_ALT_LENGTH),
-                        )
-                      }
-                      maxLength={MAX_IMAGE_ALT_LENGTH}
-                      rows={2}
-                      placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
-                      className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      {autoImageAlt.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setAutoImageAlt('')}
-                          className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
-                        >
-                          清空
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setEditingAltId(null)}
-                        className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
-                      >
-                        完成
-                      </button>
-                    </div>
-                  </div>
+                  <PostImageAltEditor
+                    inputId="composer-alt-input-auto"
+                    label="配图 Alt 描述"
+                    value={autoImageAlt}
+                    onChange={setAutoImageAlt}
+                    onDone={() => setEditingAltId(null)}
+                    editorTestId="composer-alt-editor"
+                    textareaTestId="composer-alt-textarea"
+                  />
                 )}
               </div>
             )}
@@ -2042,6 +3099,31 @@ export function PostComposer({
                     <span>移除投票</span>
                   </button>
                 </div>
+
+                {autoImageUrl && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="composer-poll-auto-image-notice"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
+                  >
+                    <span className="leading-relaxed">
+                      自动识别的封面图片与投票互斥，已停用图片外链预览；发布时将仅创建投票，正文中的链接文本仍会保留。
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="composer-poll-restore-auto-image-btn"
+                      disabled={submitting}
+                      onClick={() => {
+                        setPollEnabled(false);
+                        setError(null);
+                      }}
+                      className="shrink-0 rounded-full border border-current/30 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg disabled:opacity-50"
+                    >
+                      改为保留图片
+                    </button>
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   {pollOptions.map((opt, idx) => (
@@ -2197,7 +3279,7 @@ export function PostComposer({
                     checked={isSensitive}
                     disabled={submitting}
                     onChange={(e) => {
-                      sensitiveManualOverrideRef.current = true;
+                      setSensitiveManualOverride(true);
                       setIsSensitive(e.target.checked);
                     }}
                     className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
@@ -2206,6 +3288,16 @@ export function PostComposer({
                 </label>
               </div>
             )}
+
+            {isThreadMode &&
+              threadPosts.slice(safeActiveIndex + 1).map((item, relIdx) => {
+                const realIdx = safeActiveIndex + 1 + relIdx;
+                return renderCollapsedThreadCard(
+                  item,
+                  realIdx,
+                  realIdx < threadPosts.length - 1,
+                );
+              })}
 
             <div className="space-y-2 pt-0.5">
               <p className="text-[11px] leading-relaxed text-ink-muted">
@@ -2296,13 +3388,23 @@ export function PostComposer({
                         return;
                       }
                       setError(null);
-                      setPollEnabled((prev) => !prev);
+                      setPollEnabled((prev) => {
+                        const next = !prev;
+                        if (next && editingAltId === '__auto__') {
+                          setEditingAltId(null);
+                        }
+                        return next;
+                      });
                     }}
                     disabled={
                       submitting || compressingImage || images.length > 0
                     }
                     title={
-                      images.length > 0 ? '图片与投票不可同时添加' : undefined
+                      images.length > 0
+                        ? '图片与投票不可同时添加'
+                        : !pollEnabled && autoImageUrl
+                          ? '自动识别的图片链接与投票互斥，开启投票将停用封面图预览'
+                          : undefined
                     }
                     data-testid="composer-poll-toggle-button"
                     aria-label={pollEnabled ? '收起投票' : '添加投票'}
@@ -2317,6 +3419,80 @@ export function PostComposer({
                     <BarChart3 className="h-3.5 w-3.5" />
                     <span>{pollEnabled ? '已添加投票' : '添加投票'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={handleAddThreadPost}
+                    disabled={
+                      submitting ||
+                      compressingImage ||
+                      threadPosts.length >= MAX_THREAD_POSTS
+                    }
+                    title={
+                      threadPosts.length >= MAX_THREAD_POSTS
+                        ? `单次串联最多支持 ${MAX_THREAD_POSTS} 条`
+                        : '添加下一条串联动态'
+                    }
+                    data-testid="composer-add-thread-post-button"
+                    aria-label="添加下一条串联"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent-text active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>
+                      添加下一条串联
+                      {isThreadMode
+                        ? ` (${threadPosts.length}/${MAX_THREAD_POSTS})`
+                        : ''}
+                    </span>
+                  </button>
+
+                  <label
+                    title={
+                      isQuotingFollowersOnly
+                        ? '引用仅关注者动态时，可见范围自动锁定为“仅关注者”'
+                        : POST_VISIBILITY_OPTIONS.find(
+                            (opt) => opt.value === visibility,
+                          )?.description
+                    }
+                    className={cn(
+                      'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
+                      visibility === 'followers'
+                        ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
+                        : visibility === 'unlisted'
+                          ? 'border-line-strong bg-surface-subtle text-ink-primary'
+                          : 'border-line-subtle',
+                    )}
+                  >
+                    {visibility === 'public' ? (
+                      <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : visibility === 'unlisted' ? (
+                      <EyeOff className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : (
+                      <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    )}
+                    <select
+                      aria-label="可见范围"
+                      data-testid="composer-visibility-select"
+                      value={isQuotingFollowersOnly ? 'followers' : visibility}
+                      onChange={(e) =>
+                        setVisibility(e.target.value as PostVisibility)
+                      }
+                      disabled={submitting || isQuotingFollowersOnly}
+                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      {POST_VISIBILITY_OPTIONS.map((opt) => (
+                        <option
+                          key={opt.value}
+                          value={opt.value}
+                          disabled={
+                            isQuotingFollowersOnly && opt.value !== 'followers'
+                          }
+                        >
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
                   <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
                     {replyPolicy === 'everyone' ? (
@@ -2366,7 +3542,9 @@ export function PostComposer({
                     type="submit"
                     variant="gradient"
                     size={compact ? 'sm' : 'default'}
-                    disabled={submitting || compressingImage || !content.trim()}
+                    disabled={
+                      submitting || compressingImage || hasAnyEmptyThreadPost
+                    }
                     className={cn(
                       compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm',
                     )}
@@ -2376,6 +3554,8 @@ export function PostComposer({
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         发布中...
                       </>
+                    ) : isThreadMode ? (
+                      `发布串联（${threadPosts.length} 条）`
                     ) : (
                       submitLabel
                     )}
