@@ -562,6 +562,134 @@ userRoutes.get('/me/mutes', async (c) => {
   });
 });
 
+const MAX_BATCH_FOLLOW_IDS = 30;
+
+userRoutes.post('/follow-batch', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再关注用户' }, 401);
+  }
+
+  const body = await c.req.json<{ userIds?: unknown }>().catch(() => null);
+  if (!body || !Array.isArray(body.userIds)) {
+    return c.json({ error: 'userIds 需为非空用户 ID 数组' }, 400);
+  }
+  if (body.userIds.length === 0) {
+    return c.json({ error: '请至少选择一位要关注的用户' }, 400);
+  }
+  if (body.userIds.length > MAX_BATCH_FOLLOW_IDS) {
+    return c.json(
+      { error: `单次最多批量关注 ${MAX_BATCH_FOLLOW_IDS} 位用户` },
+      400,
+    );
+  }
+
+  const seen = new Set<string>();
+  const candidateIds: string[] = [];
+  for (const rawId of body.userIds) {
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!trimmed || trimmed === sessionUser.id || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    candidateIds.push(trimmed);
+  }
+
+  if (candidateIds.length === 0) {
+    const myFollowingRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+    )
+      .bind(sessionUser.id)
+      .first<{ cnt: number }>();
+
+    return c.json({
+      ok: true,
+      followedCount: 0,
+      followedUserIds: [] as string[],
+      followingCount: Number(myFollowingRow?.cnt ?? 0),
+    });
+  }
+
+  const placeholders = candidateIds.map(() => '?').join(', ');
+  const validUsersRes = await c.env.DB.prepare(
+    `SELECT u.id
+     FROM users u
+     WHERE u.id IN (${placeholders})
+       AND NOT EXISTS (
+         SELECT 1 FROM user_blocks ub
+         WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+            OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+       )`,
+  )
+    .bind(...candidateIds, sessionUser.id, sessionUser.id)
+    .all<{ id: string }>();
+
+  const validIdSet = new Set((validUsersRes.results ?? []).map((r) => r.id));
+  const validOrderedIds = candidateIds.filter((id) => validIdSet.has(id));
+
+  const newlyFollowedIds: string[] = [];
+  if (validOrderedIds.length > 0) {
+    const nowIso = new Date().toISOString();
+    const insertResults = await c.env.DB.batch(
+      validOrderedIds.map((targetId) =>
+        c.env.DB.prepare(
+          'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+        ).bind(sessionUser.id, targetId, nowIso),
+      ),
+    );
+
+    for (let i = 0; i < validOrderedIds.length; i += 1) {
+      const changes = insertResults[i]?.meta?.changes ?? 0;
+      if (changes > 0) {
+        newlyFollowedIds.push(validOrderedIds[i]);
+      }
+    }
+
+    if (newlyFollowedIds.length > 0) {
+      const updatePlaceholders = newlyFollowedIds.map(() => '?').join(', ');
+      await c.env.DB.prepare(
+        `UPDATE users
+         SET followers_count = followers_count + 1
+         WHERE id IN (${updatePlaceholders})`,
+      )
+        .bind(...newlyFollowedIds)
+        .run();
+    }
+  }
+
+  const myFollowingRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+  )
+    .bind(sessionUser.id)
+    .first<{ cnt: number }>();
+
+  if (newlyFollowedIds.length > 0) {
+    const notifyIds = [...newlyFollowedIds];
+    runInBackground(
+      c,
+      async () => {
+        await Promise.allSettled(
+          notifyIds.map((recipientId) =>
+            createOrUpdateNotification(c.env, {
+              recipientId,
+              actorId: sessionUser.id,
+              type: 'follow',
+              contentPreview: '关注了你',
+            }),
+          ),
+        );
+      },
+      'user-follow-batch-notifications',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    followedCount: newlyFollowedIds.length,
+    followedUserIds: newlyFollowedIds,
+    followingCount: Number(myFollowingRow?.cnt ?? 0),
+  });
+});
+
 userRoutes.get('/:id', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');

@@ -224,11 +224,15 @@ test.describe('Mobile account dialog & discover drawer', () => {
 
     await expect(page.getByText('关注的作者暂未发布动态')).toBeVisible();
     await expect(page.getByText(/右侧/)).toHaveCount(0);
-    const emptyDiscoverBtn = page.getByTestId('empty-following-discover-btn');
-    await expect(emptyDiscoverBtn).toBeVisible();
+    await expect(
+      page.getByTestId('empty-following-starter-packs'),
+    ).toBeVisible();
+    await expect(page.getByTestId('empty-following-discover-btn')).toHaveCount(
+      0,
+    );
 
-    // Clicking 查看推荐关注 opens discover drawer and following toggles button state
-    await emptyDiscoverBtn.click();
+    // Opening discover drawer via top strip and following toggles button state
+    await discoverTrigger.click();
     await expect(drawer).toBeVisible();
     const creatorRow = drawer.locator('li', { hasText: creatorNickname });
     await expect(creatorRow).toBeVisible({ timeout: 10_000 });
