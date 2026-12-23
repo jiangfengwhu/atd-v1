@@ -13,6 +13,7 @@ const PRIVATE_CACHE_CONTROL = 'private, no-store';
 const NOT_FOUND_CACHE_CONTROL = 'no-store';
 const NOINDEX_ROBOTS = 'noindex, nofollow';
 const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
+export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
 
 export type HomeSeoSort = 'latest' | 'hot';
@@ -1060,8 +1061,8 @@ export async function buildPostSeoDocument(
 
     const imageHtml = postImages
       .map(
-        (img) =>
-          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" /></figure>`,
+        (img, index) =>
+          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" referrerpolicy="no-referrer"${index === 0 ? ' fetchpriority="high"' : ''} /></figure>`,
       )
       .join('');
 
@@ -1565,6 +1566,16 @@ function buildPrivateSeoDocument(
   };
 }
 
+function resolveEffectiveRobots(
+  doc: Pick<SeoDocument, 'robots' | 'status'>,
+): string | undefined {
+  const explicit = doc.robots?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  return doc.status === 200 ? DEFAULT_INDEX_ROBOTS : undefined;
+}
+
 export function buildHeadTagsHtml(doc: SeoDocument): string {
   const tags: string[] = [];
 
@@ -1572,8 +1583,9 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
     `<meta name="description" content="${escapeHtml(doc.description)}" />`,
   );
 
-  if (doc.robots) {
-    tags.push(`<meta name="robots" content="${escapeHtml(doc.robots)}" />`);
+  const robots = resolveEffectiveRobots(doc);
+  if (robots) {
+    tags.push(`<meta name="robots" content="${escapeHtml(robots)}" />`);
   }
 
   if (doc.canonicalUrl) {
@@ -1732,8 +1744,9 @@ export function applySeoRewriter(
   }
   headers.delete('Content-Length');
   headers.delete('ETag');
-  if (doc.robots) {
-    headers.set('X-Robots-Tag', doc.robots);
+  const robots = resolveEffectiveRobots(doc);
+  if (robots) {
+    headers.set('X-Robots-Tag', robots);
   }
 
   if (method === 'HEAD') {
