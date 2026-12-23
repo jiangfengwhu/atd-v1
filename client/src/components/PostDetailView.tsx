@@ -1,5 +1,4 @@
 import {
-  AlertTriangle,
   ArrowLeft,
   AtSign,
   Ban,
@@ -12,19 +11,18 @@ import {
   Heart,
   History,
   Home,
-  Image as ImageIcon,
   Loader2,
+  Lock,
   MessageCircle,
   Pencil,
   Pin,
   PinOff,
-  Plus,
   RefreshCw,
   Send,
   Sparkles,
   Trash2,
+  UserCheck,
   VolumeX,
-  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -39,10 +37,12 @@ import {
 } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostEditHistoryDialog } from '@/components/PostEditHistoryDialog';
+import { PostEditorForm } from '@/components/PostEditorForm';
 import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import { PostPollCard } from '@/components/PostPollCard';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { RepostMenu } from '@/components/RepostMenu';
@@ -53,7 +53,6 @@ import {
   TicketStatusBadge,
 } from '@/components/TicketStatusBadge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import {
   type PostSyncState,
   type ShareSyncState,
@@ -71,6 +70,7 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
   buildTopicHref,
@@ -205,18 +205,10 @@ export function PostDetailView({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [isEditingPost, setIsEditingPost] = React.useState(false);
-  const [editContent, setEditContent] = React.useState('');
-  const [editImageUrl, setEditImageUrl] = React.useState('');
-  const [editContentWarning, setEditContentWarning] = React.useState('');
-  const [editIsSensitive, setEditIsSensitive] = React.useState(false);
-  const [editTags, setEditTags] = React.useState<string[]>([]);
   const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
     null,
   );
-  const [addingTag, setAddingTag] = React.useState(false);
-  const [newTagInput, setNewTagInput] = React.useState('');
-  const [savingPost, setSavingPost] = React.useState(false);
-  const [editError, setEditError] = React.useState<string | null>(null);
+  const [editingBusy, setEditingBusy] = React.useState(false);
   const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
   const [deleteCommentTarget, setDeleteCommentTarget] = React.useState<{
     id: string;
@@ -298,9 +290,7 @@ export function PostDetailView({
     setConfirmDeleteOpen(false);
     setDeleteError(null);
     setIsEditingPost(false);
-    setEditError(null);
-    setAddingTag(false);
-    setNewTagInput('');
+    setEditingBusy(false);
     setHistoryDialogOpen(false);
     setDeleteCommentTarget(null);
     setDeleteCommentError(null);
@@ -888,6 +878,9 @@ export function PostDetailView({
     const canAdminUpdate = Boolean(
       isAdmin && post.feedbackTicket && selectedTicketStatus,
     );
+    if (post.canReply === false && !canAdminUpdate) {
+      return;
+    }
     if (!currentUser && !canAdminUpdate) {
       onRequireAuth();
       return;
@@ -902,7 +895,10 @@ export function PostDetailView({
         post.id,
         text,
         canAdminUpdate && selectedTicketStatus
-          ? { ticketStatus: selectedTicketStatus }
+          ? {
+              ticketStatus: selectedTicketStatus,
+              ...(post.canReply === false ? { asOfficial: true } : {}),
+            }
           : undefined,
       );
       setComments((prev) =>
@@ -994,6 +990,9 @@ export function PostDetailView({
     replyToNickname: string,
     replyToUserId?: string,
   ) => {
+    if (post?.canReply === false) {
+      return;
+    }
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -1044,15 +1043,7 @@ export function PostDetailView({
     await submitReply();
   };
 
-  const openEditMode = React.useCallback((targetPost: PostItem) => {
-    setEditContent(targetPost.content);
-    setEditImageUrl(targetPost.imageUrl ?? '');
-    setEditContentWarning(targetPost.contentWarning ?? '');
-    setEditIsSensitive(Boolean(targetPost.isSensitive));
-    setEditTags(targetPost.tags ?? []);
-    setEditError(null);
-    setAddingTag(false);
-    setNewTagInput('');
+  const openEditMode = React.useCallback(() => {
     setIsEditingPost(true);
   }, []);
 
@@ -1067,7 +1058,7 @@ export function PostDetailView({
       currentUser?.id === post.author.id &&
       !isEditingPost
     ) {
-      openEditMode(post);
+      openEditMode();
       onEditModeConsumedRef.current?.();
     }
   }, [
@@ -1078,75 +1069,6 @@ export function PostDetailView({
     isEditingPost,
     openEditMode,
   ]);
-
-  const handleAddEditTag = () => {
-    const clean = newTagInput.trim().replace(/^#+/, '').slice(0, 24);
-    if (!clean) {
-      setAddingTag(false);
-      setNewTagInput('');
-      return;
-    }
-    if (!editTags.includes(clean) && editTags.length < 8) {
-      setEditTags((prev) => [...prev, clean]);
-    }
-    setAddingTag(false);
-    setNewTagInput('');
-  };
-
-  const handleRemoveEditTag = (tagToRemove: string) => {
-    setEditTags((prev) => prev.filter((t) => t !== tagToRemove));
-    const escaped = tagToRemove.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const inlineTagPattern = new RegExp(
-      `(^|\\s)#${escaped}(?=\\s|$|[.,!?;:，。！？；：])`,
-      'g',
-    );
-    setEditContent((prev) =>
-      prev.replace(inlineTagPattern, '$1').replace(/[ \t]{2,}/g, ' '),
-    );
-  };
-
-  const handleSavePostEdit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (
-      !post ||
-      !currentUser ||
-      currentUser.id !== post.author.id ||
-      savingPost
-    )
-      return;
-    const trimmedContent = editContent.trim();
-    if (trimmedContent.length < 1 || trimmedContent.length > 5000) {
-      setEditError('正文长度需在 1 到 5000 个字符之间');
-      return;
-    }
-    const trimmedCw = editContentWarning.trim();
-    if (trimmedCw.length > 100) {
-      setEditError('内容警告长度不能超过 100 个字符');
-      return;
-    }
-
-    setSavingPost(true);
-    setEditError(null);
-    try {
-      const res = await api.updatePost(post.id, {
-        content: trimmedContent,
-        imageUrl: editImageUrl.trim(),
-        tags: editTags,
-        contentWarning: trimmedCw,
-        isSensitive: editIsSensitive,
-      });
-      setPost(res.post);
-      onPostUpdated(res.post);
-      setIsEditingPost(false);
-      onToast?.('动态已更新');
-    } catch (err) {
-      setEditError(
-        err instanceof ApiError ? err.message : '保存修改失败，请稍后重试',
-      );
-    } finally {
-      setSavingPost(false);
-    }
-  };
 
   const handleDelete = async () => {
     if (
@@ -1417,7 +1339,7 @@ export function PostDetailView({
                         setTogglingPin(false);
                       }
                     }}
-                    disabled={deleting || savingPost || togglingPin}
+                    disabled={deleting || editingBusy || togglingPin}
                     className={cn(
                       'shrink-0',
                       post.isPinned
@@ -1442,12 +1364,11 @@ export function PostDetailView({
                     onClick={() => {
                       if (isEditingPost) {
                         setIsEditingPost(false);
-                        setEditError(null);
                       } else {
-                        openEditMode(post);
+                        openEditMode();
                       }
                     }}
-                    disabled={deleting || savingPost || togglingPin}
+                    disabled={deleting || editingBusy || togglingPin}
                     className={cn(
                       'shrink-0',
                       isEditingPost
@@ -1466,7 +1387,7 @@ export function PostDetailView({
                       setDeleteError(null);
                       setConfirmDeleteOpen(true);
                     }}
-                    disabled={deleting || savingPost}
+                    disabled={deleting || editingBusy || togglingPin}
                     className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1538,198 +1459,31 @@ export function PostDetailView({
               )}
 
               {isEditingPost ? (
-                <form
-                  onSubmit={handleSavePostEdit}
-                  data-testid="inline-post-edit-form"
-                  className="rounded-xl border border-line-strong bg-surface-subtle p-4 sm:p-5 space-y-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-ink-primary">
-                      编辑帖子内容
-                    </span>
-                    <span className="text-xs text-ink-muted">
-                      支持 #话题标签 与 @提及 · {editContent.trim().length}/5000
-                    </span>
-                  </div>
-
-                  <textarea
-                    data-testid="edit-post-content-input"
-                    value={editContent}
-                    onChange={(e) => setEditContent(e.target.value)}
-                    rows={6}
-                    maxLength={5000}
-                    placeholder="输入动态正文，支持 #话题标签..."
-                    className="w-full resize-y rounded-lg border border-line-strong bg-surface p-3.5 text-sm leading-relaxed text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent-soft transition-colors"
-                  />
-
-                  {/* Editable Topic Tag Chips */}
-                  <div className="space-y-2">
-                    <span className="block text-xs font-medium text-ink-secondary">
-                      话题标签
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {editTags.map((tag) => (
-                        <span
-                          key={tag}
-                          data-testid={`edit-tag-chip-${tag}`}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-3 py-1 text-xs font-medium text-accent-text"
-                        >
-                          <span>{tag}</span>
-                          <button
-                            type="button"
-                            aria-label={`移除标签 ${tag}`}
-                            onClick={() => handleRemoveEditTag(tag)}
-                            className="rounded-full p-0.5 transition-colors hover:bg-accent/20"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </span>
-                      ))}
-                      {addingTag ? (
-                        <div className="inline-flex items-center gap-1.5">
-                          <Input
-                            data-testid="edit-add-tag-input"
-                            value={newTagInput}
-                            onChange={(e) => setNewTagInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
-                                e.preventDefault();
-                                handleAddEditTag();
-                              } else if (e.key === 'Escape') {
-                                setAddingTag(false);
-                                setNewTagInput('');
-                              }
-                            }}
-                            placeholder="输入标签名"
-                            maxLength={24}
-                            autoFocus
-                            className="h-7 w-28 rounded-full px-2.5 text-xs"
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={handleAddEditTag}
-                            className="h-7 rounded-full px-2.5 text-xs"
-                          >
-                            确定
-                          </Button>
-                        </div>
-                      ) : (
-                        editTags.length < 8 && (
-                          <button
-                            type="button"
-                            data-testid="edit-add-tag-btn"
-                            onClick={() => setAddingTag(true)}
-                            className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-3 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary"
-                          >
-                            <Plus className="h-3 w-3" />
-                            <span>添加标签</span>
-                          </button>
-                        )
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Optional Image URL Input */}
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="edit-post-image-url"
-                      className="block text-xs font-medium text-ink-secondary"
-                    >
-                      配图链接（可选）
-                    </label>
-                    <div className="relative">
-                      <ImageIcon className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-                      <Input
-                        id="edit-post-image-url"
-                        data-testid="edit-post-image-input"
-                        type="text"
-                        value={editImageUrl}
-                        onChange={(e) => setEditImageUrl(e.target.value)}
-                        placeholder="输入图片 URL 或站内上传路径..."
-                        className="h-9 pl-9 text-xs"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Optional Content Warning & Sensitive Media Controls */}
-                  <div className="space-y-2 rounded-xl border border-line-subtle bg-surface-subtle/60 p-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor="edit-post-cw"
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
-                      >
-                        <AlertTriangle className="h-3.5 w-3.5 text-warning-fg" />
-                        <span>内容警告（可选，默认折叠正文）</span>
-                      </label>
-                      <span className="text-[11px] text-ink-muted tabular-nums">
-                        {editContentWarning.length}/100
+                <PostEditorForm
+                  post={post}
+                  onBusyChange={setEditingBusy}
+                  onCancel={() => setIsEditingPost(false)}
+                  onSaved={(updated) => {
+                    setPost(updated);
+                    onPostUpdated(updated);
+                    setIsEditingPost(false);
+                    onToast?.('动态已更新');
+                  }}
+                  formTestId="inline-post-edit-form"
+                  contentTestId="edit-post-content-input"
+                  submitTestId="save-post-edit-btn"
+                  className="rounded-xl border border-line-strong bg-surface-subtle p-4 sm:p-5"
+                  headerSlot={
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-ink-primary">
+                        编辑帖子内容
+                      </span>
+                      <span className="text-xs text-ink-muted">
+                        支持多图管理、Alt 描述、#话题与 @提及
                       </span>
                     </div>
-                    <Input
-                      id="edit-post-cw"
-                      data-testid="edit-post-cw-input"
-                      type="text"
-                      maxLength={100}
-                      value={editContentWarning}
-                      onChange={(e) =>
-                        setEditContentWarning(e.target.value.slice(0, 100))
-                      }
-                      placeholder="输入内容警告提示（清空即移除警告，最多 100 字）..."
-                      className="h-9 text-xs"
-                    />
-                    {(editImageUrl.trim().length > 0 ||
-                      postImages.length > 0 ||
-                      editIsSensitive) && (
-                      <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
-                        <input
-                          type="checkbox"
-                          data-testid="edit-post-sensitive-checkbox"
-                          checked={editIsSensitive}
-                          onChange={(e) => setEditIsSensitive(e.target.checked)}
-                          className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
-                        />
-                        <span>标记为敏感图片（默认模糊遮罩）</span>
-                      </label>
-                    )}
-                  </div>
-
-                  {editError && (
-                    <div
-                      role="alert"
-                      className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-fg"
-                    >
-                      {editError}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-end gap-2.5 pt-1">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={savingPost}
-                      onClick={() => {
-                        setIsEditingPost(false);
-                        setEditError(null);
-                      }}
-                    >
-                      取消
-                    </Button>
-                    <Button
-                      type="submit"
-                      size="sm"
-                      data-testid="save-post-edit-btn"
-                      disabled={savingPost || !editContent.trim()}
-                    >
-                      {savingPost && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      )}
-                      保存修改
-                    </Button>
-                  </div>
-                </form>
+                  }
+                />
               ) : authorBlocked || authorMuted ? (
                 <>
                   <h1 className="sr-only">{headingTitle}</h1>
@@ -1834,7 +1588,24 @@ export function PostDetailView({
                         </p>
                       )}
 
-                      {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
+                      {post.poll ? (
+                        <PostPollCard
+                          postId={post.id}
+                          poll={post.poll}
+                          isAuthenticated={Boolean(currentUser)}
+                          onRequireAuth={onRequireAuth}
+                          onPollUpdated={(_postId, updatedPoll) => {
+                            setPost((prev) => {
+                              if (!prev) return prev;
+                              const nextPost = { ...prev, poll: updatedPoll };
+                              onPostUpdated(nextPost);
+                              return nextPost;
+                            });
+                          }}
+                          onToast={onToast}
+                        />
+                      ) : postImages.length > 0 &&
+                        !shouldFallbackToLinkPreview ? (
                         <PostImagesGrid
                           key={imagesKey || post.id}
                           images={postImages}
@@ -1952,9 +1723,28 @@ export function PostDetailView({
             aria-label="评论区"
             className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card space-y-4"
           >
-            <div className="flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-              <MessageCircle className="h-4 w-4 text-ink-secondary" />
-              <h2>评论 ({post.commentsCount})</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-ink-primary">
+                <MessageCircle className="h-4 w-4 text-ink-secondary" />
+                <h2>评论 ({post.commentsCount})</h2>
+              </div>
+              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                <span
+                  data-testid="detail-reply-policy-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  {post.replyPolicy === 'following' ? (
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                  ) : post.replyPolicy === 'mentioned' ? (
+                    <AtSign className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Lock className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>
+                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+                  </span>
+                </span>
+              )}
             </div>
 
             {actionError && (
@@ -1991,69 +1781,87 @@ export function PostDetailView({
               </div>
             )}
 
-            <form onSubmit={handleAddComment}>
-              <div className="rounded-2xl border border-line-strong bg-surface-subtle p-3 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
-                <MentionTextarea
-                  textareaRef={commentTextareaRef}
-                  testId="comment-mention-textarea"
-                  ariaLabel="发表评论"
-                  value={commentText}
-                  onChange={setCommentText}
-                  onSubmitShortcut={() => {
-                    void submitComment();
-                  }}
-                  placeholder={
-                    currentUser ||
-                    (isAdmin && post.feedbackTicket && selectedTicketStatus)
-                      ? '写下你的评论或补充建议，支持换行与 @提及...'
-                      : '登录后即可发表评论'
-                  }
-                  maxLength={1000}
-                  rows={2}
-                  minHeight={56}
-                  maxHeight={200}
-                  disabled={submittingComment}
-                  popoverClassName="mt-14"
-                />
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
-                  <div className="flex items-center gap-2 text-xs text-ink-muted">
-                    <button
-                      type="button"
-                      onClick={handleInsertAtSymbol}
-                      aria-label="插入 @提及"
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
-                    >
-                      <AtSign className="h-3.5 w-3.5" />
-                      <span>提及</span>
-                    </button>
-                    <span className="hidden sm:inline text-[11px] text-ink-muted">
-                      Cmd+Enter 发送
-                    </span>
-                    {commentText.length > 0 && (
-                      <span className="text-[11px] tabular-nums text-ink-muted">
-                        {commentText.length}/1000
-                      </span>
-                    )}
-                  </div>
-                  <Button
-                    type="submit"
-                    disabled={submittingComment || !commentText.trim()}
-                    className="h-8 shrink-0 rounded-full px-4 text-xs"
-                  >
-                    {submittingComment ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                    发送
-                  </Button>
-                </div>
+            {post.canReply === false &&
+            !(isAdmin && post.feedbackTicket && selectedTicketStatus) ? (
+              <div
+                role="status"
+                data-testid="reply-disabled-notice"
+                className="flex items-center gap-2.5 rounded-2xl border border-line-subtle bg-surface-subtle px-4 py-3 text-xs font-medium text-ink-secondary"
+              >
+                <Lock className="h-4 w-4 shrink-0 text-ink-muted" />
+                <span>
+                  {post.replyDisabledReason ||
+                    getReplyPolicyOption(post.replyPolicy).disabledReason ||
+                    '当前无法发表评论'}
+                </span>
               </div>
-            </form>
+            ) : (
+              <form onSubmit={handleAddComment}>
+                <div className="rounded-2xl border border-line-strong bg-surface-subtle p-3 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
+                  <MentionTextarea
+                    textareaRef={commentTextareaRef}
+                    testId="comment-mention-textarea"
+                    ariaLabel="发表评论"
+                    value={commentText}
+                    onChange={setCommentText}
+                    onSubmitShortcut={() => {
+                      void submitComment();
+                    }}
+                    placeholder={
+                      currentUser ||
+                      (isAdmin && post.feedbackTicket && selectedTicketStatus)
+                        ? '写下你的评论或补充建议，支持换行与 @提及...'
+                        : '登录后即可发表评论'
+                    }
+                    maxLength={1000}
+                    rows={2}
+                    minHeight={56}
+                    maxHeight={200}
+                    disabled={submittingComment}
+                    popoverClassName="mt-14"
+                  />
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
+                    <div className="flex items-center gap-2 text-xs text-ink-muted">
+                      <button
+                        type="button"
+                        onClick={handleInsertAtSymbol}
+                        aria-label="插入 @提及"
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
+                      >
+                        <AtSign className="h-3.5 w-3.5" />
+                        <span>提及</span>
+                      </button>
+                      <span className="hidden sm:inline text-[11px] text-ink-muted">
+                        Cmd+Enter 发送
+                      </span>
+                      {commentText.length > 0 && (
+                        <span className="text-[11px] tabular-nums text-ink-muted">
+                          {commentText.length}/1000
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      type="submit"
+                      disabled={submittingComment || !commentText.trim()}
+                      className="h-8 shrink-0 rounded-full px-4 text-xs"
+                    >
+                      {submittingComment ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" />
+                      )}
+                      发送
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            )}
 
             {comments.length === 0 ? (
               <p className="py-8 text-center text-xs text-ink-muted">
-                还没有评论，来做第一个留言的人吧
+                {post.canReply === false
+                  ? '暂无评论'
+                  : '还没有评论，来做第一个留言的人吧'}
               </p>
             ) : (
               <ul className="space-y-3">
@@ -2122,6 +1930,15 @@ export function PostDetailView({
                               </time>
                               <button
                                 type="button"
+                                disabled={post.canReply === false}
+                                title={
+                                  post.canReply === false
+                                    ? post.replyDisabledReason ||
+                                      getReplyPolicyOption(post.replyPolicy)
+                                        .disabledReason ||
+                                      '当前无法回复'
+                                    : undefined
+                                }
                                 onClick={() =>
                                   handleOpenReply(
                                     cm.id,
@@ -2129,7 +1946,12 @@ export function PostDetailView({
                                     cm.author.id,
                                   )
                                 }
-                                className="text-xs font-medium text-ink-secondary transition-colors hover:text-accent-text"
+                                className={cn(
+                                  'text-xs font-medium transition-colors',
+                                  post.canReply === false
+                                    ? 'cursor-not-allowed text-ink-muted opacity-50'
+                                    : 'text-ink-secondary hover:text-accent-text',
+                                )}
                               >
                                 回复
                               </button>
@@ -2262,6 +2084,16 @@ export function PostDetailView({
                                     </time>
                                     <button
                                       type="button"
+                                      disabled={post.canReply === false}
+                                      title={
+                                        post.canReply === false
+                                          ? post.replyDisabledReason ||
+                                            getReplyPolicyOption(
+                                              post.replyPolicy,
+                                            ).disabledReason ||
+                                            '当前无法回复'
+                                          : undefined
+                                      }
                                       onClick={() =>
                                         handleOpenReply(
                                           cm.id,
@@ -2269,7 +2101,12 @@ export function PostDetailView({
                                           rp.author.id,
                                         )
                                       }
-                                      className="text-[11px] font-medium text-ink-secondary hover:text-accent-text"
+                                      className={cn(
+                                        'text-[11px] font-medium',
+                                        post.canReply === false
+                                          ? 'cursor-not-allowed text-ink-muted opacity-50'
+                                          : 'text-ink-secondary hover:text-accent-text',
+                                      )}
                                     >
                                       回复
                                     </button>

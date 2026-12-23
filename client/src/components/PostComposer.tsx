@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   AtSign,
+  BarChart3,
   Check,
   Crop,
   FileText,
@@ -11,7 +12,10 @@ import {
   Hash,
   ImagePlus,
   Loader2,
+  Lock,
+  Plus,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -28,8 +32,10 @@ import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import {
   ApiError,
   api,
+  type CreatePollPayload,
   type MentionCandidateItem,
   type PostItem,
+  type ReplyPolicy,
   type UserProfile,
 } from '@/lib/api';
 import {
@@ -55,6 +61,7 @@ import {
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
+import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -71,6 +78,33 @@ const ImageCropDialog = React.lazy(() =>
 
 const MAX_POST_IMAGES = 4;
 const MAX_IMAGE_ALT_LENGTH = 1000;
+const MIN_POLL_OPTIONS = 2;
+const MAX_POLL_OPTIONS = 4;
+const MAX_POLL_OPTION_LENGTH = 50;
+const POLL_DURATION_OPTIONS: Array<{
+  label: string;
+  seconds: CreatePollPayload['durationSeconds'];
+}> = [
+  { label: '1 小时', seconds: 3600 },
+  { label: '24 小时', seconds: 86400 },
+  { label: '3 天', seconds: 259200 },
+  { label: '7 天', seconds: 604800 },
+];
+
+interface ComposerPollOptionItem {
+  id: string;
+  label: string;
+}
+
+let pollOptionSeq = 0;
+function createPollOption(label = ''): ComposerPollOptionItem {
+  pollOptionSeq += 1;
+  return { id: `poll_opt_${pollOptionSeq}`, label };
+}
+
+function createInitialPollOptions(): ComposerPollOptionItem[] {
+  return [createPollOption(''), createPollOption('')];
+}
 
 interface ComposerImageItem {
   id: string;
@@ -226,6 +260,13 @@ export function PostComposer({
 
   const [content, setContent] = React.useState(initialDraftBootstrap.content);
   const [images, setImages] = React.useState<ComposerImageItem[]>([]);
+  const [pollEnabled, setPollEnabled] = React.useState(false);
+  const [pollOptions, setPollOptions] = React.useState<
+    ComposerPollOptionItem[]
+  >(() => createInitialPollOptions());
+  const [pollMultiple, setPollMultiple] = React.useState(false);
+  const [pollDurationSeconds, setPollDurationSeconds] =
+    React.useState<CreatePollPayload['durationSeconds']>(86400);
   const [autoImageAlt, setAutoImageAlt] = React.useState('');
   const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
   const [compressingImage, setCompressingImage] = React.useState(false);
@@ -239,6 +280,7 @@ export function PostComposer({
   const [failedImageUrls, setFailedImageUrls] = React.useState<string[]>([]);
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
+  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>('everyone');
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [cwEnabled, setCwEnabled] = React.useState(false);
@@ -761,6 +803,10 @@ export function PostComposer({
       revokeTrackedObjectUrl(item.previewUrl);
     }
     setImages([]);
+    setPollEnabled(false);
+    setPollOptions(createInitialPollOptions());
+    setPollMultiple(false);
+    setPollDurationSeconds(86400);
     setAutoImageAlt('');
     setEditingAltId(null);
     setCompressingImage(false);
@@ -768,6 +814,7 @@ export function PostComposer({
     setDismissedImageUrls([]);
     setFailedImageUrls([]);
     setCropTargetId(null);
+    setReplyPolicy('everyone');
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
@@ -831,6 +878,11 @@ export function PostComposer({
             ? '仅支持粘贴 PNG、JPEG、WEBP 或 GIF 格式图片'
             : '仅支持 PNG、JPEG、WEBP 或 GIF 格式图片',
       );
+      return;
+    }
+
+    if (pollEnabled) {
+      setError('图片与投票不可同时添加，请先移除投票后再上传图片');
       return;
     }
 
@@ -1165,11 +1217,46 @@ export function PostComposer({
       return;
     }
 
+    let pollPayload: CreatePollPayload | undefined;
+    if (pollEnabled) {
+      if (images.length > 0) {
+        setError('图片与投票不可同时添加，请仅选择其一');
+        return;
+      }
+      const trimmedOptions = pollOptions.map((opt) => opt.label.trim());
+      if (
+        trimmedOptions.length < MIN_POLL_OPTIONS ||
+        trimmedOptions.length > MAX_POLL_OPTIONS
+      ) {
+        setError(
+          `投票选项数量需在 ${MIN_POLL_OPTIONS} 到 ${MAX_POLL_OPTIONS} 个之间`,
+        );
+        return;
+      }
+      if (trimmedOptions.some((opt) => !opt)) {
+        setError('请填写完整所有投票选项，或删除空白选项');
+        return;
+      }
+      if (trimmedOptions.some((opt) => opt.length > MAX_POLL_OPTION_LENGTH)) {
+        setError(`每个投票选项长度不能超过 ${MAX_POLL_OPTION_LENGTH} 个字符`);
+        return;
+      }
+      if (new Set(trimmedOptions).size !== trimmedOptions.length) {
+        setError('投票选项不能重复');
+        return;
+      }
+      pollPayload = {
+        options: trimmedOptions,
+        multiple: pollMultiple,
+        durationSeconds: pollDurationSeconds,
+      };
+    }
+
     setSubmitting(true);
     try {
       const payloadImages: Array<{ url: string; alt: string }> = [];
 
-      if (images.length > 0) {
+      if (!pollPayload && images.length > 0) {
         const snapshot = [...images];
         for (const item of snapshot) {
           let url = item.uploadedUrl;
@@ -1187,7 +1274,7 @@ export function PostComposer({
             alt: item.alt.trim(),
           });
         }
-      } else if (autoImageUrl) {
+      } else if (!pollPayload && autoImageUrl) {
         payloadImages.push({
           url: autoImageUrl,
           alt: autoImageAlt.trim(),
@@ -1213,7 +1300,9 @@ export function PostComposer({
         ...(payloadImages.length > 0 && isSensitive
           ? { isSensitive: true }
           : {}),
+        ...(pollPayload ? { poll: pollPayload } : {}),
         ...(quotedPost ? { quotedPostId: quotedPost.id } : {}),
+        replyPolicy,
       });
 
       resetForm();
@@ -1922,6 +2011,151 @@ export function PostComposer({
               </div>
             )}
 
+            {pollEnabled && (
+              <div
+                data-testid="composer-poll-panel"
+                className="space-y-3 rounded-2xl border border-line-subtle bg-surface-subtle/70 p-3.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
+                    <BarChart3 className="h-3.5 w-3.5 text-accent" />
+                    <span>发起投票</span>
+                    <span className="font-normal text-ink-muted">
+                      ({pollOptions.length}/{MAX_POLL_OPTIONS} 项)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="composer-poll-remove-button"
+                    onClick={() => {
+                      setPollEnabled(false);
+                      setPollOptions(createInitialPollOptions());
+                      setPollMultiple(false);
+                      setPollDurationSeconds(86400);
+                      setError(null);
+                    }}
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>移除投票</span>
+                  </button>
+                </div>
+
+                <div className="space-y-2">
+                  {pollOptions.map((opt, idx) => (
+                    <div key={opt.id} className="flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <input
+                          type="text"
+                          value={opt.label}
+                          maxLength={MAX_POLL_OPTION_LENGTH}
+                          disabled={submitting}
+                          data-testid={`composer-poll-option-${idx}`}
+                          aria-label={`投票选项 ${idx + 1}`}
+                          placeholder={`选项 ${idx + 1}`}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPollOptions((prev) =>
+                              prev.map((curr) =>
+                                curr.id === opt.id
+                                  ? { ...curr, label: val }
+                                  : curr,
+                              ),
+                            );
+                            if (error) setError(null);
+                          }}
+                          className="w-full rounded-xl border border-line-subtle bg-surface py-1.5 pl-3 pr-12 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none sm:text-[13px]"
+                        />
+                        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] tabular-nums text-ink-muted">
+                          {opt.label.length}/{MAX_POLL_OPTION_LENGTH}
+                        </span>
+                      </div>
+                      {pollOptions.length > MIN_POLL_OPTIONS && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          aria-label={`删除选项 ${idx + 1}`}
+                          data-testid={`composer-poll-option-remove-${idx}`}
+                          onClick={() =>
+                            setPollOptions((prev) =>
+                              prev.filter((curr) => curr.id !== opt.id),
+                            )
+                          }
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:opacity-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {pollOptions.length < MAX_POLL_OPTIONS && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        data-testid="composer-poll-add-option-button"
+                        onClick={() =>
+                          setPollOptions((prev) => [
+                            ...prev,
+                            createPollOption(''),
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-primary transition hover:bg-surface-muted disabled:opacity-50"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>添加选项</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={pollMultiple}
+                      disabled={submitting}
+                      data-testid="composer-poll-multiple-toggle"
+                      onClick={() => setPollMultiple((prev) => !prev)}
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition disabled:opacity-50',
+                        pollMultiple
+                          ? 'border-accent bg-accent-soft text-accent-text'
+                          : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-muted',
+                      )}
+                    >
+                      <span>{pollMultiple ? '多选模式' : '单选模式'}</span>
+                    </button>
+                  </div>
+
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
+                    <span>截止时长</span>
+                    <select
+                      value={pollDurationSeconds}
+                      disabled={submitting}
+                      data-testid="composer-poll-duration-select"
+                      aria-label="投票截止时长"
+                      onChange={(e) =>
+                        setPollDurationSeconds(
+                          Number(
+                            e.target.value,
+                          ) as CreatePollPayload['durationSeconds'],
+                        )
+                      }
+                      className="rounded-lg border border-line-subtle bg-surface px-2 py-1 text-[11px] font-medium text-ink-primary focus:border-accent focus:outline-none"
+                    >
+                      {POLL_DURATION_OPTIONS.map((item) => (
+                        <option key={item.seconds} value={item.seconds}>
+                          {item.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+            )}
+
             {quotedPost && (
               <QuotedPostCard
                 quotedPost={toQuotedPostSummary(quotedPost)}
@@ -1977,26 +2211,37 @@ export function PostComposer({
 
             <div className="space-y-2 pt-0.5">
               <p className="text-[11px] leading-relaxed text-ink-muted">
-                支持 @提及 · 选择 / 拖拽 / 粘贴最多 {MAX_POST_IMAGES} 张图片与
-                Alt 描述 · 粘贴外链自动识别 · #话题
+                支持 @提及 · 图片（最多 {MAX_POST_IMAGES} 张）或投票（2–4
+                项，二者互斥）· 粘贴外链自动识别 · #话题
               </p>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     ref={fileInputRef}
                     type="file"
                     multiple
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     onChange={handleFileSelect}
-                    disabled={submitting || compressingImage || isAtImageLimit}
+                    disabled={
+                      submitting ||
+                      compressingImage ||
+                      isAtImageLimit ||
+                      pollEnabled
+                    }
                     aria-label="选择图片"
                     className="sr-only"
                   />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={submitting || compressingImage || isAtImageLimit}
+                    disabled={
+                      submitting ||
+                      compressingImage ||
+                      isAtImageLimit ||
+                      pollEnabled
+                    }
+                    title={pollEnabled ? '图片与投票不可同时添加' : undefined}
                     data-testid="composer-image-picker-button"
                     aria-label="添加图片"
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
@@ -2044,6 +2289,64 @@ export function PostComposer({
                     />
                     <span>CW / 内容警告</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (images.length > 0) {
+                        setError('图片与投票不可同时添加，请先移除已选图片');
+                        return;
+                      }
+                      setError(null);
+                      setPollEnabled((prev) => !prev);
+                    }}
+                    disabled={
+                      submitting || compressingImage || images.length > 0
+                    }
+                    title={
+                      images.length > 0 ? '图片与投票不可同时添加' : undefined
+                    }
+                    data-testid="composer-poll-toggle-button"
+                    aria-label={pollEnabled ? '收起投票' : '添加投票'}
+                    aria-pressed={pollEnabled}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50',
+                      pollEnabled
+                        ? 'border-accent bg-accent-soft text-accent-text'
+                        : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
+                    )}
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    <span>{pollEnabled ? '已添加投票' : '添加投票'}</span>
+                  </button>
+
+                  <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+                    {replyPolicy === 'everyone' ? (
+                      <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : replyPolicy === 'following' ? (
+                      <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    ) : replyPolicy === 'mentioned' ? (
+                      <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    ) : (
+                      <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
+                    )}
+                    <select
+                      aria-label="评论权限"
+                      data-testid="composer-reply-policy-select"
+                      value={replyPolicy}
+                      onChange={(e) =>
+                        setReplyPolicy(e.target.value as ReplyPolicy)
+                      }
+                      disabled={submitting}
+                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {REPLY_POLICY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
                 <div className="ml-auto flex shrink-0 items-center gap-2">
