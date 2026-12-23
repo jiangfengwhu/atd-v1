@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import {
+  FeedFilterPanel,
+  FeedFilterTrigger,
+  type StructuredFilterValues,
+} from '@/components/FeedFilterPanel';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
 import {
@@ -497,20 +502,35 @@ interface DiscoverSidebarProps extends DiscoverCardsProps {
   hidden?: boolean;
   searchInput: string;
   activeQuery: string;
+  authorFilter: string;
+  sinceFilter: string;
+  untilFilter: string;
   onSearchInputChange: (value: string) => void;
   onSearchSubmit: (e: React.FormEvent) => void;
   onClearSearch: () => void;
+  onApplyStructuredFilters: (values: StructuredFilterValues) => void;
 }
 
 export function DiscoverSidebar({
   hidden = false,
   searchInput,
   activeQuery,
+  authorFilter,
+  sinceFilter,
+  untilFilter,
   onSearchInputChange,
   onSearchSubmit,
   onClearSearch,
+  onApplyStructuredFilters,
   ...cardProps
 }: DiscoverSidebarProps) {
+  const [filterOpen, setFilterOpen] = React.useState(false);
+  const activeStructuredFilterCount = [
+    authorFilter,
+    sinceFilter,
+    untilFilter,
+  ].filter(Boolean).length;
+
   return (
     <aside
       aria-label="发现导航"
@@ -520,27 +540,48 @@ export function DiscoverSidebar({
         !hidden && 'lg:block',
       )}
     >
-      {/* Top Search Box */}
-      <form onSubmit={onSearchSubmit} className="relative">
-        <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-        <Input
-          value={searchInput}
-          onChange={(e) => onSearchInputChange(e.target.value)}
-          placeholder="搜索关键词、#话题或动态..."
-          aria-label="搜索动态"
-          className="h-10 rounded-full border-line-subtle bg-surface pl-10 pr-9 text-sm shadow-card focus:border-accent"
+      {/* Top Search Box & Collapsible Structured Filter */}
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2">
+          <form onSubmit={onSearchSubmit} className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+            <Input
+              value={searchInput}
+              onChange={(e) => onSearchInputChange(e.target.value)}
+              placeholder="搜索关键词、#话题、from:作者..."
+              aria-label="搜索动态"
+              className="h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent"
+            />
+            {(searchInput || activeQuery) && (
+              <button
+                type="button"
+                onClick={onClearSearch}
+                aria-label="清除搜索"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </form>
+          <FeedFilterTrigger
+            variant="desktop"
+            open={filterOpen}
+            activeCount={activeStructuredFilterCount}
+            onToggle={() => setFilterOpen((prev) => !prev)}
+          />
+        </div>
+
+        <FeedFilterPanel
+          variant="desktop"
+          open={filterOpen}
+          isAuthenticated={Boolean(cardProps.currentUser)}
+          authorFilter={authorFilter}
+          sinceFilter={sinceFilter}
+          untilFilter={untilFilter}
+          onApply={onApplyStructuredFilters}
+          onClose={() => setFilterOpen(false)}
         />
-        {(searchInput || activeQuery) && (
-          <button
-            type="button"
-            onClick={onClearSearch}
-            aria-label="清除搜索"
-            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-ink-muted hover:bg-surface-muted hover:text-ink-primary"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        )}
-      </form>
+      </div>
 
       <DiscoverCards {...cardProps} />
 

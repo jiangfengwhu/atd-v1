@@ -108,14 +108,14 @@ test.describe('Post inline edit and comment/reply deletion E2E', () => {
     // Total comments = 1 + 3 + 1 + 1 = 6
     await otherCtx.close();
 
-    // 1. Open feed as author and click quick-edit on PostCard
+    // 1. Open feed as author, verify single edit entry in menu (no duplicate header pencil button), then open detail view
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto('/');
-    const editCardBtn = page.getByTestId('post-card-edit-btn').first();
-    await expect(editCardBtn).toBeVisible();
-    await editCardBtn.click();
+    await expect(page.getByTestId('post-card-edit-btn')).toHaveCount(0);
+    await page.goto(`/posts/${post.id}`);
+    await page.getByTestId('edit-post-button').click();
 
-    // 2. Verify inline edit form opens immediately on PostDetailView
+    // 2. Verify inline edit form opens on PostDetailView
     const editForm = page.getByTestId('inline-post-edit-form');
     await expect(editForm).toBeVisible();
 
@@ -131,9 +131,8 @@ test.describe('Post inline edit and comment/reply deletion E2E', () => {
       `最近我们在团队内部将核心管理后台渐进式迁移到了 React 18 + TypeScript 5.4，首屏 FCP 提升了 340ms。\n\n#${tagOld}`,
     );
 
-    await page.getByTestId('edit-add-tag-btn').click();
-    await page.getByTestId('edit-add-tag-input').fill(tagNew);
-    await page.getByTestId('edit-add-tag-input').press('Enter');
+    await page.getByTestId('edit-post-tag-input').fill(tagNew);
+    await page.getByTestId('edit-post-tag-input').press('Enter');
     await expect(page.getByTestId(`edit-tag-chip-${tagNew}`)).toBeVisible();
 
     await page.getByTestId('save-post-edit-btn').click();

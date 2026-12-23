@@ -1,4 +1,5 @@
 export type DmPolicy = 'everyone' | 'following' | 'none';
+export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
 
 export interface UserProfile {
   id: string;
@@ -90,6 +91,31 @@ export interface PostImageItem {
   alt: string;
 }
 
+export interface PollOptionItem {
+  id: string;
+  position: number;
+  label: string;
+  votesCount: number;
+}
+
+export interface PollSummary {
+  id: string;
+  multiple: boolean;
+  expiresAt: string;
+  expired: boolean;
+  votesCount: number;
+  votersCount: number;
+  voted: boolean;
+  ownOptionIds: string[];
+  options: PollOptionItem[];
+}
+
+export interface CreatePollPayload {
+  options: string[];
+  multiple: boolean;
+  durationSeconds: 3600 | 86400 | 259200 | 604800;
+}
+
 export interface PostItem {
   id: string;
   content: string;
@@ -98,6 +124,7 @@ export interface PostItem {
   tags: string[];
   mentions?: PostMentionItem[];
   feedbackTicket?: FeedbackTicketSummary | null;
+  poll?: PollSummary | null;
   likesCount: number;
   commentsCount: number;
   viewsCount: number;
@@ -111,6 +138,9 @@ export interface PostItem {
   isPinned?: boolean;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
+  replyPolicy?: ReplyPolicy;
+  canReply?: boolean;
+  replyDisabledReason?: string | null;
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
@@ -124,6 +154,7 @@ export interface PostEditHistoryItem {
   editor: PostAuthor;
   previousContent: string;
   previousImageUrl: string;
+  previousImages?: PostImageItem[];
   previousTags: string[];
   editedAt: string;
 }
@@ -901,6 +932,7 @@ export const api = {
     const qs = sp.toString();
     return requestJson<{ posts: PostItem[]; total: number; siteName?: string }>(
       `/api/posts${qs ? `?${qs}` : ''}`,
+      { skipUnauthorizedEvent: true },
     );
   },
 
@@ -943,17 +975,29 @@ export const api = {
     images?: Array<{ url: string; alt?: string }>;
     tags?: string[];
     quotedPostId?: string;
+    replyPolicy?: ReplyPolicy;
+    poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
+  votePostPoll: (id: string, optionIds: string[]) =>
+    requestJson<{ ok: true; poll: PollSummary }>(
+      `/api/posts/${encodeURIComponent(id)}/poll/vote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ optionIds }),
+      },
+    ),
+
   updatePost: (
     id: string,
     payload: {
       content: string;
       imageUrl?: string;
+      images?: PostImageItem[];
       tags?: string[];
     },
   ) =>

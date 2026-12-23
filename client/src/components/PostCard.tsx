@@ -1,9 +1,11 @@
 import {
+  AtSign,
   Bookmark,
   Eye,
   Hash,
   Heart,
   History,
+  Lock,
   MessageCircle,
   MoreHorizontal,
   Pencil,
@@ -11,6 +13,7 @@ import {
   PinOff,
   Repeat2,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -21,15 +24,22 @@ import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import { PostPollCard } from '@/components/PostPollCard';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { RepostMenu } from '@/components/RepostMenu';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import type { ShowToastFn } from '@/components/ui/toast';
-import type { PostItem, PostMentionItem, ShareChannel } from '@/lib/api';
+import type {
+  PollSummary,
+  PostItem,
+  PostMentionItem,
+  ShareChannel,
+} from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
   buildTopicHref,
@@ -44,7 +54,6 @@ interface PostCardProps {
   post: PostItem;
   currentUserId?: string | null;
   onOpen: (postId: string) => void;
-  onEdit?: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
   onToggleRepost?: (
@@ -69,13 +78,14 @@ interface PostCardProps {
   onDeletePost?: (post: PostItem) => void;
   onTogglePin?: (post: PostItem) => void;
   onViewHistory?: (post: PostItem) => void;
+  onRequireAuth?: () => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
 }
 
 export const PostCard = React.memo(function PostCard({
   post,
   currentUserId,
   onOpen,
-  onEdit,
   onToggleLike,
   onToggleBookmark,
   onToggleRepost,
@@ -92,6 +102,8 @@ export const PostCard = React.memo(function PostCard({
   onDeletePost,
   onTogglePin,
   onViewHistory,
+  onRequireAuth,
+  onPollUpdated,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
   const postImages = React.useMemo(() => normalizePostImages(post), [post]);
@@ -162,9 +174,6 @@ export const PostCard = React.memo(function PostCard({
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
   const edited = isPostEdited(post);
-  const canEdit = Boolean(
-    currentUserId && currentUserId === post.author.id && onEdit,
-  );
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: Interactive post card contains nested links and buttons
@@ -177,7 +186,7 @@ export const PostCard = React.memo(function PostCard({
         const interactiveEl =
           e.target instanceof Element
             ? e.target.closest(
-                'a, button, [role="button"], [role="menu"], [role="dialog"]',
+                'a, button, [role="button"], [role="menu"], [role="dialog"], [data-poll-card="true"]',
               )
             : null;
         if (interactiveEl && interactiveEl !== e.currentTarget) {
@@ -316,21 +325,6 @@ export const PostCard = React.memo(function PostCard({
               {post.feedbackTicket && (
                 <TicketStatusBadge status={post.feedbackTicket.status} />
               )}
-              {canEdit && onEdit && (
-                <button
-                  type="button"
-                  data-testid="post-card-edit-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEdit(post.id);
-                  }}
-                  aria-label="编辑动态"
-                  className="relative z-[1] inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-accent-soft hover:text-accent-text"
-                >
-                  <Pencil className="h-3 w-3" />
-                  <span>编辑</span>
-                </button>
-              )}
               {hasAuthorActions && (
                 <div ref={menuRef} className="relative">
                   <button
@@ -448,8 +442,17 @@ export const PostCard = React.memo(function PostCard({
             </div>
           )}
 
-          {/* Media Images */}
-          {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
+          {/* Media Images or Poll */}
+          {post.poll ? (
+            <PostPollCard
+              postId={post.id}
+              poll={post.poll}
+              isAuthenticated={Boolean(currentUserId)}
+              onRequireAuth={onRequireAuth}
+              onPollUpdated={onPollUpdated}
+              onToast={onToast}
+            />
+          ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
             <PostImagesGrid
               key={imagesKey || post.id}
               images={postImages}
@@ -472,18 +475,41 @@ export const PostCard = React.memo(function PostCard({
 
           {/* X.com Style Bottom Action Bar */}
           <div className="flex items-center justify-between pt-0.5 text-xs text-ink-muted">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpen(post.id);
-              }}
-              aria-label="评论"
-              className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
-            >
-              <MessageCircle className="h-4 w-4" />
-              <span className="tabular-nums">{post.commentsCount}</span>
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpen(post.id);
+                }}
+                aria-label="评论"
+                className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
+              >
+                <MessageCircle className="h-4 w-4" />
+                <span className="tabular-nums">{post.commentsCount}</span>
+              </button>
+              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                <span
+                  data-testid="post-reply-policy-badge"
+                  title={
+                    getReplyPolicyOption(post.replyPolicy).disabledReason ??
+                    getReplyPolicyOption(post.replyPolicy).badgeLabel
+                  }
+                  className="relative z-[1] inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  {post.replyPolicy === 'following' ? (
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                  ) : post.replyPolicy === 'mentioned' ? (
+                    <AtSign className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Lock className="h-3 w-3 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+                  </span>
+                </span>
+              )}
+            </div>
 
             <RepostMenu
               post={post}
