@@ -399,6 +399,7 @@ authRoutes.post('/verify-code', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
+  let isNewUser = false;
   let user = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(up.avatar_url, '') AS avatar_url,
@@ -413,6 +414,7 @@ authRoutes.post('/verify-code', async (c) => {
     .first<UserRow>();
 
   if (!user) {
+    isNewUser = true;
     const userId = crypto.randomUUID();
     const rawDefaultNick =
       requestedNickname || rawEmail.split('@')[0].slice(0, 24) || '社区旅人';
@@ -509,6 +511,7 @@ authRoutes.post('/verify-code', async (c) => {
 
   return c.json({
     ok: true,
+    isNewUser,
     user: mapUserRow(user),
   });
 });

@@ -48,6 +48,7 @@ describe('frontend route search & filter encoding/decoding', () => {
       view: 'feed',
       profileUserId: null,
       detailPostId: null,
+      detailCommentId: null,
       activeTag: '架构',
       query: 'from:Alice "edge cache"',
       author: 'Alice',

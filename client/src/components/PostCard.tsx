@@ -145,12 +145,18 @@ export const PostCard = React.memo(function PostCard({
   );
 
   return (
+    // biome-ignore lint/a11y/useSemanticElements: Interactive post card contains nested links and buttons
     <article
+      tabIndex={0}
+      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: Interactive post card supports keyboard activation alongside nested controls
+      role="button"
+      aria-label={`打开 ${post.author.nickname} 的动态`}
       onClick={(e) => {
-        if (
-          e.target instanceof Element &&
-          e.target.closest('a, button, [role="button"], [role="menu"]')
-        ) {
+        const interactiveEl =
+          e.target instanceof Element
+            ? e.target.closest('a, button, [role="button"], [role="menu"]')
+            : null;
+        if (interactiveEl && interactiveEl !== e.currentTarget) {
           return;
         }
         if (window.getSelection()?.toString()) {
@@ -171,7 +177,7 @@ export const PostCard = React.memo(function PostCard({
           onOpen(post.id);
         }
       }}
-      className="relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft"
+      className="relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
     >
       {post.repostedBy && (
         <div
@@ -435,7 +441,8 @@ export const PostCard = React.memo(function PostCard({
             <button
               type="button"
               onClick={(e) => onToggleLike(post.id, e)}
-              aria-label="点赞"
+              aria-pressed={post.likedByMe}
+              aria-label={post.likedByMe ? '取消点赞' : '点赞'}
               className={cn(
                 'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.likedByMe

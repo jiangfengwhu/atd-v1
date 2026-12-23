@@ -138,6 +138,27 @@ export interface RecommendedUserItem {
   isFollowing: boolean;
 }
 
+export interface StarterPackCreatorItem extends RecommendedUserItem {
+  topicPostsCount: number;
+}
+
+export interface StarterPackItem {
+  id: string;
+  tag: string;
+  title: string;
+  description: string;
+  postsCount: number;
+  heatScore: number;
+  users: StarterPackCreatorItem[];
+}
+
+export interface BatchFollowResponse {
+  ok: true;
+  followedCount: number;
+  followedUserIds: string[];
+  followingCount: number;
+}
+
 export interface AccountSummary extends UserProfile {
   isActive: boolean;
 }
@@ -529,10 +550,13 @@ export const api = {
     }),
 
   verifyCode: (payload: { email: string; code: string; nickname?: string }) =>
-    requestJson<{ ok: true; user: UserProfile }>('/api/auth/verify-code', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    requestJson<{ ok: true; isNewUser: boolean; user: UserProfile }>(
+      '/api/auth/verify-code',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   logout: (payload?: { userId?: string; all?: boolean }) =>
     requestJson<{
@@ -593,6 +617,12 @@ export const api = {
       method: 'POST',
     }),
 
+  followUsersBatch: (userIds: string[]) =>
+    requestJson<BatchFollowResponse>('/api/users/follow-batch', {
+      method: 'POST',
+      body: JSON.stringify({ userIds }),
+    }),
+
   getFollows: (
     userId: string,
     type: 'following' | 'followers',
@@ -631,6 +661,18 @@ export const api = {
     requestJson<{ users: RecommendedUserItem[] }>(
       `/api/discover/recommended-users?limit=${limit}`,
     ),
+
+  getStarterPacks: (params?: { limit?: number; usersPerPack?: number }) => {
+    const sp = new URLSearchParams();
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.usersPerPack !== undefined) {
+      sp.set('usersPerPack', String(params.usersPerPack));
+    }
+    const qs = sp.toString();
+    return requestJson<{ packs: StarterPackItem[] }>(
+      `/api/discover/starter-packs${qs ? `?${qs}` : ''}`,
+    );
+  },
 
   // Posts
   listPosts: (params: {

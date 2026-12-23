@@ -9,6 +9,7 @@ export interface RouteState {
   view: ActiveNav;
   profileUserId: string | null;
   detailPostId: string | null;
+  detailCommentId: string | null;
   activeTag: string;
   query: string;
   author: string;
@@ -62,6 +63,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       view: 'bookmarks',
       profileUserId: null,
       detailPostId: null,
+      detailCommentId: null,
       activeTag: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
@@ -73,6 +75,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       view: 'notifications',
       profileUserId: null,
       detailPostId: null,
+      detailCommentId: null,
       activeTag: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
@@ -84,6 +87,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       view: 'messages',
       profileUserId: null,
       detailPostId: null,
+      detailCommentId: null,
       activeTag: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
@@ -95,6 +99,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       view: 'profile',
       profileUserId: 'me',
       detailPostId: null,
+      detailCommentId: null,
       activeTag: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
@@ -109,6 +114,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         view: 'profile',
         profileUserId: decoded,
         detailPostId: null,
+        detailCommentId: null,
         activeTag: '',
         ...EMPTY_SEARCH_FILTERS,
         sort: 'latest',
@@ -120,10 +126,12 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     const rawSegment = pathname.slice('/posts/'.length).split('/')[0] ?? '';
     const decoded = safeDecodeURIComponent(rawSegment)?.trim();
     if (decoded) {
+      const commentId = params.get('commentId')?.trim() || null;
       return {
         view: 'post',
         profileUserId: null,
         detailPostId: decoded,
+        detailCommentId: commentId,
         activeTag: '',
         ...EMPTY_SEARCH_FILTERS,
         sort: 'latest',
@@ -139,6 +147,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         view: 'feed',
         profileUserId: null,
         detailPostId: null,
+        detailCommentId: null,
         activeTag: decoded,
         query,
         author,
@@ -152,6 +161,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       view: 'feed',
       profileUserId: null,
       detailPostId: null,
+      detailCommentId: null,
       activeTag: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
@@ -164,6 +174,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     view: 'feed',
     profileUserId: null,
     detailPostId: null,
+    detailCommentId: null,
     activeTag: legacyTag,
     query,
     author,
@@ -275,8 +286,16 @@ export function buildTopicHref(
   });
 }
 
-export function buildPostHref(postId: string): string {
-  return `/posts/${encodeURIComponent(postId)}`;
+export function buildPostHref(
+  postId: string,
+  options?: { commentId?: string | null },
+): string {
+  const basePath = `/posts/${encodeURIComponent(postId)}`;
+  const commentId = options?.commentId?.trim();
+  if (!commentId) return basePath;
+  const params = new URLSearchParams();
+  params.set('commentId', commentId);
+  return `${basePath}?${params.toString()}`;
 }
 
 export function buildUserHref(userId: string): string {

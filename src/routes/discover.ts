@@ -39,6 +39,27 @@ interface RecommendedUserRow {
   posts_count: number;
 }
 
+interface StarterPackUserRow extends RecommendedUserRow {
+  topic_posts_count?: number;
+}
+
+function mapStarterPackUser(u: StarterPackUserRow) {
+  const isOfficial = Boolean(u.is_official);
+  return {
+    id: u.id,
+    nickname: u.nickname,
+    avatarSeed: u.avatar_seed,
+    avatarUrl: u.avatar_url ?? '',
+    bio: u.bio ?? '',
+    isOfficial,
+    ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
+    followersCount: Number(u.followers_count ?? 0),
+    postsCount: Number(u.posts_count ?? 0),
+    topicPostsCount: Number(u.topic_posts_count ?? 0),
+    isFollowing: false,
+  };
+}
+
 export const DISCOVER_RECOMMENDED_USERS_QUERIES = {
   guest: `SELECT
        u.id,
@@ -189,4 +210,203 @@ discoverRoutes.get('/recommended-users', async (c) => {
       };
     }),
   });
+});
+
+const STARTER_PACK_TOPIC_USERS_GUEST_SQL = `SELECT
+    u.id,
+    u.nickname,
+    u.avatar_seed,
+    COALESCE(up.avatar_url, '') AS avatar_url,
+    COALESCE(up.bio, '') AS bio,
+    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+    COALESCE(oa.badge_label, '') AS official_badge,
+    u.followers_count,
+    u.posts_count,
+    COUNT(DISTINCT pt.post_id) AS topic_posts_count
+  FROM post_tags pt
+  JOIN posts p ON p.id = pt.post_id
+  JOIN users u ON u.id = p.author_id
+  LEFT JOIN user_profiles up ON up.user_id = u.id
+  LEFT JOIN official_accounts oa ON oa.user_id = u.id
+  WHERE pt.tag = ?
+  GROUP BY u.id
+  ORDER BY u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC
+  LIMIT ?`;
+
+const STARTER_PACK_TOPIC_USERS_AUTH_SQL = `SELECT
+    u.id,
+    u.nickname,
+    u.avatar_seed,
+    COALESCE(up.avatar_url, '') AS avatar_url,
+    COALESCE(up.bio, '') AS bio,
+    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+    COALESCE(oa.badge_label, '') AS official_badge,
+    u.followers_count,
+    u.posts_count,
+    COUNT(DISTINCT pt.post_id) AS topic_posts_count
+  FROM post_tags pt
+  JOIN posts p ON p.id = pt.post_id
+  JOIN users u ON u.id = p.author_id
+  LEFT JOIN user_profiles up ON up.user_id = u.id
+  LEFT JOIN official_accounts oa ON oa.user_id = u.id
+  LEFT JOIN user_follows uf
+    ON uf.follower_id = ? AND uf.following_id = u.id
+  WHERE pt.tag = ?
+    AND u.id != ?
+    AND uf.following_id IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+         OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+    )
+  GROUP BY u.id
+  ORDER BY u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC
+  LIMIT ?`;
+
+const STARTER_PACK_FALLBACK_USERS_AUTH_SQL = `SELECT
+    u.id,
+    u.nickname,
+    u.avatar_seed,
+    COALESCE(up.avatar_url, '') AS avatar_url,
+    COALESCE(up.bio, '') AS bio,
+    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+    COALESCE(oa.badge_label, '') AS official_badge,
+    u.followers_count,
+    u.posts_count
+  FROM users u
+  LEFT JOIN user_follows uf2
+    ON uf2.follower_id = ? AND uf2.following_id = u.id
+  LEFT JOIN user_profiles up ON up.user_id = u.id
+  LEFT JOIN official_accounts oa ON oa.user_id = u.id
+  WHERE u.id != ?
+    AND uf2.following_id IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+         OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+    )
+  ORDER BY u.followers_count DESC, u.posts_count DESC, u.created_at DESC
+  LIMIT ?`;
+
+discoverRoutes.get('/starter-packs', async (c) => {
+  const limitRaw = c.req.query('limit');
+  const usersPerPackRaw = c.req.query('usersPerPack');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 4;
+  const usersPerPack =
+    usersPerPackRaw !== undefined ? Number(usersPerPackRaw) : 6;
+
+  if (limitRaw === '' || !Number.isInteger(limit) || limit < 1 || limit > 8) {
+    return c.json({ error: 'limit 参数需为 1 到 8 的整数' }, 400);
+  }
+  if (
+    usersPerPackRaw === '' ||
+    !Number.isInteger(usersPerPack) ||
+    usersPerPack < 1 ||
+    usersPerPack > 10
+  ) {
+    return c.json({ error: 'usersPerPack 参数需为 1 到 10 的整数' }, 400);
+  }
+
+  const sessionUser = await getSessionUser(c);
+  const viewerId = sessionUser?.id ?? '';
+  const fallbackPoolLimit = Math.max(usersPerPack * 2, 16);
+
+  const [topicsRes, fallbackUsersRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT tag, posts_count, heat_score
+       FROM topic_stats
+       WHERE posts_count > 0
+       ORDER BY heat_score DESC, posts_count DESC, tag ASC
+       LIMIT ?`,
+    ).bind(limit),
+    viewerId
+      ? c.env.DB.prepare(STARTER_PACK_FALLBACK_USERS_AUTH_SQL).bind(
+          viewerId,
+          viewerId,
+          viewerId,
+          viewerId,
+          fallbackPoolLimit,
+        )
+      : c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.guest).bind(
+          fallbackPoolLimit,
+        ),
+  ]);
+
+  const topicRows = (topicsRes.results ?? []) as TopicAggregateRow[];
+  const fallbackUsers = (
+    (fallbackUsersRes.results ?? []) as RecommendedUserRow[]
+  ).map((u) => mapStarterPackUser(u));
+
+  const packs: Array<{
+    id: string;
+    tag: string;
+    title: string;
+    description: string;
+    postsCount: number;
+    heatScore: number;
+    users: ReturnType<typeof mapStarterPackUser>[];
+  }> = [];
+
+  if (topicRows.length > 0) {
+    const topicUserResults = await c.env.DB.batch(
+      topicRows.map((topic) =>
+        viewerId
+          ? c.env.DB.prepare(STARTER_PACK_TOPIC_USERS_AUTH_SQL).bind(
+              viewerId,
+              topic.tag,
+              viewerId,
+              viewerId,
+              viewerId,
+              usersPerPack,
+            )
+          : c.env.DB.prepare(STARTER_PACK_TOPIC_USERS_GUEST_SQL).bind(
+              topic.tag,
+              usersPerPack,
+            ),
+      ),
+    );
+
+    for (let i = 0; i < topicRows.length; i += 1) {
+      const topic = topicRows[i];
+      const rawUsers = (topicUserResults[i]?.results ??
+        []) as StarterPackUserRow[];
+      const packUsers = rawUsers.map((u) => mapStarterPackUser(u));
+      const seenIds = new Set(packUsers.map((u) => u.id));
+
+      if (packUsers.length < usersPerPack) {
+        for (const fallback of fallbackUsers) {
+          if (packUsers.length >= usersPerPack) break;
+          if (seenIds.has(fallback.id)) continue;
+          seenIds.add(fallback.id);
+          packUsers.push(fallback);
+        }
+      }
+
+      if (packUsers.length > 0) {
+        const postsCount = Number(topic.posts_count ?? 0);
+        packs.push({
+          id: `topic:${topic.tag}`,
+          tag: topic.tag,
+          title: `#${topic.tag} 热门创作者`,
+          description: `${postsCount} 篇话题动态 · 精选 ${packUsers.length} 位活跃创作者`,
+          postsCount,
+          heatScore: Number(topic.heat_score ?? 0),
+          users: packUsers,
+        });
+      }
+    }
+  } else if (fallbackUsers.length > 0) {
+    const featuredUsers = fallbackUsers.slice(0, usersPerPack);
+    packs.push({
+      id: 'featured',
+      tag: '社区精选',
+      title: '社区活跃创作者入门包',
+      description: `精选 ${featuredUsers.length} 位高活跃度创作者，一键填充关注时间线`,
+      postsCount: 0,
+      heatScore: 0,
+      users: featuredUsers,
+    });
+  }
+
+  return c.json({ packs });
 });
