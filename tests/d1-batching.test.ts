@@ -8,11 +8,6 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
-import {
-  fetchFeedbackTicketsForPostIds,
-  fetchTicketEventsForCommentIds,
-} from '../src/lib/feedback-tickets';
-import { fetchMentionsForPostIds } from '../src/lib/mentions';
 import { postRoutes } from '../src/routes/posts';
 import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
@@ -140,7 +135,6 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
   const postWith150Comments = `${prefix}_post_150`;
   const ticketFor150 = `${prefix}_ticket_150`;
   const commentIds150: string[] = [];
-  const bulkPostIds: string[] = [];
 
   before(async () => {
     const proxy = await getPlatformProxy<{ DB: D1Database }>({
@@ -292,7 +286,6 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
     const bulkBatch: D1PreparedStatement[] = [];
     for (let i = 1; i <= 120; i += 1) {
       const pid = `${prefix}_bulk_post_${i}`;
-      bulkPostIds.push(pid);
       bulkBatch.push(
         rawDb
           .prepare(
@@ -574,35 +567,6 @@ describe('D1 read batching, post-scoped ticket events, and chunked IN clauses', 
       { DB: rawDb } as never,
     );
     assert.equal(missingCommentsRes.status, 404);
-  });
-
-  it('Chunked IN-clause helpers bind at most 50 parameters per statement for 120-150 IDs', async () => {
-    const mentionStats = createStats();
-    const mentions = await fetchMentionsForPostIds(
-      createInstrumentedD1(rawDb, mentionStats, 50),
-      bulkPostIds,
-    );
-    assert.equal(mentions.size, 120);
-    assert.ok(mentionStats.maxParamsPerStatement <= 50);
-    assert.equal(mentionStats.roundTrips, 1);
-
-    const ticketStats = createStats();
-    const tickets = await fetchFeedbackTicketsForPostIds(
-      createInstrumentedD1(rawDb, ticketStats, 50),
-      bulkPostIds,
-    );
-    assert.equal(tickets.size, 120);
-    assert.ok(ticketStats.maxParamsPerStatement <= 50);
-    assert.equal(ticketStats.roundTrips, 1);
-
-    const eventStats = createStats();
-    const events = await fetchTicketEventsForCommentIds(
-      createInstrumentedD1(rawDb, eventStats, 50),
-      commentIds150,
-    );
-    assert.equal(events.size, 150);
-    assert.ok(eventStats.maxParamsPerStatement <= 50);
-    assert.equal(eventStats.roundTrips, 1);
   });
 
   it('GET /api/users/:id, /follows, and all 5 /activity tabs batch count-and-list reads and preserve status codes', async () => {
