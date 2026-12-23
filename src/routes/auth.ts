@@ -304,18 +304,24 @@ export async function getSessionUser(
 export async function getSessionUserForFeed(
   c: Context<AppEnv>,
   nowIso: string = new Date().toISOString(),
+  options?: { listId?: string },
 ): Promise<{
   user: AuthUser | null;
   hasSessionCookie: boolean;
   hasActiveMutedWords: boolean;
+  listRow: { id: string; owner_id: string } | null;
 }> {
   const token = getCookie(c, USER_SESSION_COOKIE);
   if (!token) {
-    return { user: null, hasSessionCookie: false, hasActiveMutedWords: false };
+    return {
+      user: null,
+      hasSessionCookie: false,
+      hasActiveMutedWords: false,
+      listRow: null,
+    };
   }
   const tokenHash = await sha256Hex(token);
-
-  const row = await c.env.DB.prepare(
+  const sessionStmt = c.env.DB.prepare(
     `SELECT s.id AS session_id, s.last_active_at,
             u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(up.avatar_url, '') AS avatar_url,
@@ -334,18 +340,44 @@ export async function getSessionUserForFeed(
        LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'
        LIMIT 1`,
-  )
-    .bind(nowIso, tokenHash, nowIso)
-    .first<SessionUserRow & { has_active_muted_words?: number }>();
+  ).bind(nowIso, tokenHash, nowIso);
+
+  let row: (SessionUserRow & { has_active_muted_words?: number }) | null = null;
+  let listRow: { id: string; owner_id: string } | null = null;
+
+  if (options?.listId) {
+    const listStmt = c.env.DB.prepare(
+      'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
+    ).bind(options.listId);
+    const batchResults = await c.env.DB.batch([sessionStmt, listStmt]);
+    row =
+      (batchResults[0]?.results?.[0] as
+        | (SessionUserRow & { has_active_muted_words?: number })
+        | undefined) ?? null;
+    listRow =
+      (batchResults[1]?.results?.[0] as
+        | { id: string; owner_id: string }
+        | undefined) ?? null;
+  } else {
+    row = await sessionStmt.first<
+      SessionUserRow & { has_active_muted_words?: number }
+    >();
+  }
 
   if (!row) {
-    return { user: null, hasSessionCookie: true, hasActiveMutedWords: false };
+    return {
+      user: null,
+      hasSessionCookie: true,
+      hasActiveMutedWords: false,
+      listRow: null,
+    };
   }
   touchSessionActivityIfNeeded(c, row.session_id, row.last_active_at, nowIso);
   return {
     user: mapUserRow(row),
     hasSessionCookie: true,
     hasActiveMutedWords: Boolean(row.has_active_muted_words),
+    listRow,
   };
 }
 

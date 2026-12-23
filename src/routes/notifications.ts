@@ -107,7 +107,9 @@ notificationRoutes.get('/', async (c) => {
             n.content_preview, n.is_read, n.created_at,
             u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
             COALESCE(up.avatar_url, '') AS actor_avatar_url,
-            p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url
+            p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
+            COALESCE(p.content_warning, '') AS post_content_warning,
+            COALESCE(p.is_sensitive, 0) AS post_is_sensitive
      FROM notifications n
      JOIN users u ON u.id = n.actor_id
      LEFT JOIN user_profiles up ON up.user_id = u.id

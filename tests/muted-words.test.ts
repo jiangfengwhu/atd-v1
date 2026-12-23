@@ -1218,4 +1218,175 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
         .run();
     }
   });
+
+  it('applies bounded following_events branches with muted words (content/tag/both, exclude_following, self-post repost exemption, pagination)', async () => {
+    // Seed additional posts and reposts for followedId so unfiltered sort=following exercises bounded branches
+    const cleanPostIds: string[] = [];
+    const mutedPostIds: string[] = [];
+    const baseMs = Date.parse('2026-06-02T00:00:00.000Z');
+
+    for (let i = 0; i < 6; i += 1) {
+      const pid = `${prefix}_bf_clean_${i}`;
+      cleanPostIds.push(pid);
+      await seedPost({
+        id: pid,
+        authorId: followedId,
+        content: `Following clean post ${i}`,
+        tags: ['clean'],
+        createdAt: new Date(baseMs + i * 1000).toISOString(),
+      });
+    }
+
+    // Seed 12 newer posts from followedId containing muted keyword or mixed-case muted tag
+    for (let i = 0; i < 12; i += 1) {
+      const pid = `${prefix}_bf_muted_${i}`;
+      mutedPostIds.push(pid);
+      await seedPost({
+        id: pid,
+        authorId: followedId,
+        content:
+          i % 2 === 0
+            ? `Following muted content ${spoilerWord} #${i}`
+            : `Following muted tag only #${i}`,
+        tags: i % 2 === 0 ? ['normal'] : [topicTag.toUpperCase()],
+        createdAt: new Date(baseMs + (10 + i) * 1000).toISOString(),
+      });
+    }
+
+    // Followed user reposts stranger's spoiler post AND viewer's own spoiler post
+    await db.batch([
+      db
+        .prepare(
+          'INSERT OR REPLACE INTO post_reposts (post_id, user_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(
+          `${prefix}_p_stranger_content`,
+          followedId,
+          new Date(baseMs + 30_000).toISOString(),
+        ),
+      db
+        .prepare(
+          'INSERT OR REPLACE INTO post_reposts (post_id, user_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(
+          `${prefix}_p_self_spoiler`,
+          followedId,
+          new Date(baseMs + 31_000).toISOString(),
+        ),
+    ]);
+
+    try {
+      // Rule 1: content rule with exclude_following -> hides stranger's reposted post, keeps followedId's own content posts & viewer's self post
+      const r1Res = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: spoilerWord,
+          target: 'content',
+          actorScope: 'exclude_following',
+        },
+      });
+      assert.equal(r1Res.status, 200);
+      const r1 = (await r1Res.json()) as { rule: { id: string } };
+
+      const exclRes = await req('/api/posts?sort=following&limit=30&offset=0', {
+        token: viewerToken,
+      });
+      assert.equal(exclRes.status, 200);
+      const exclData = (await exclRes.json()) as {
+        posts: Array<{ id: string }>;
+      };
+      const exclIds = exclData.posts.map((p) => p.id);
+      assert.ok(
+        !exclIds.includes(`${prefix}_p_stranger_content`),
+        'Repost of stranger spoiler post must be hidden even with exclude_following',
+      );
+      assert.ok(
+        exclIds.includes(`${prefix}_p_self_spoiler`),
+        'Self-authored post reposted by followed user must always remain visible',
+      );
+      assert.ok(
+        exclIds.includes(mutedPostIds[0]),
+        'Followed author own post must remain visible under exclude_following',
+      );
+
+      // Rule 1 -> actorScope = 'all' + Rule 2 -> tag rule with actorScope = 'all'
+      await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: spoilerWord,
+          target: 'both',
+          actorScope: 'all',
+        },
+      });
+      const r2Res = await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: topicTag,
+          target: 'tag',
+          actorScope: 'all',
+        },
+      });
+      assert.equal(r2Res.status, 200);
+      const r2 = (await r2Res.json()) as { rule: { id: string } };
+
+      // Paginate through following feed with limit=4 -> should return self_spoiler + 6 clean posts (7 total) across 2 pages
+      const page1Res = await req('/api/posts?sort=following&limit=4&offset=0', {
+        token: viewerToken,
+      });
+      assert.equal(page1Res.status, 200);
+      const page1 = (await page1Res.json()) as {
+        posts: Array<{ id: string }>;
+        hasMore: boolean;
+      };
+      assert.equal(page1.posts.length, 4);
+      assert.equal(page1.hasMore, true);
+      assert.equal(page1.posts[0]?.id, `${prefix}_p_self_spoiler`);
+
+      const page2Res = await req('/api/posts?sort=following&limit=4&offset=4', {
+        token: viewerToken,
+      });
+      assert.equal(page2Res.status, 200);
+      const page2 = (await page2Res.json()) as {
+        posts: Array<{ id: string }>;
+        hasMore: boolean;
+      };
+      assert.equal(page2.posts.length, 3);
+      assert.equal(page2.hasMore, false);
+
+      const allReturnedIds = [
+        ...page1.posts.map((p) => p.id),
+        ...page2.posts.map((p) => p.id),
+      ];
+      for (const mpid of mutedPostIds) {
+        assert.ok(
+          !allReturnedIds.includes(mpid),
+          `Muted post ${mpid} should be filtered out`,
+        );
+      }
+      for (const cpid of cleanPostIds) {
+        assert.ok(
+          allReturnedIds.includes(cpid),
+          `Clean post ${cpid} should be preserved across pages`,
+        );
+      }
+
+      // Cleanup rules
+      await req(`/api/users/me/muted-words/${r1.rule.id}`, {
+        method: 'DELETE',
+        token: viewerToken,
+      });
+      await req(`/api/users/me/muted-words/${r2.rule.id}`, {
+        method: 'DELETE',
+        token: viewerToken,
+      });
+    } finally {
+      await db
+        .prepare('DELETE FROM post_reposts WHERE user_id = ?')
+        .bind(followedId)
+        .run();
+    }
+  });
 });
