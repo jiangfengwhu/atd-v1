@@ -243,6 +243,127 @@ describe('frontend route search & filter encoding/decoding', () => {
       '/topics/Rust?sort=hot&page=2',
     );
   });
+
+  it('omits sort=following in buildFeedHref while preserving it in buildFeedBrowserUrl', () => {
+    assert.equal(buildFeedHref({ sort: 'following' }), '/');
+    assert.equal(
+      buildFeedHref({ tag: 'Rust', sort: 'following', q: 'async', page: 2 }),
+      '/topics/Rust?q=async&page=2',
+    );
+    assert.equal(
+      buildFeedBrowserUrl({ sort: 'following' }),
+      '/?sort=following',
+    );
+    assert.equal(
+      buildFeedBrowserUrl({
+        tag: 'Rust',
+        sort: 'following',
+        query: 'async',
+        page: 2,
+      }),
+      '/topics/Rust?sort=following&q=async&page=2',
+    );
+  });
+
+  it('suppresses sort query param when listId is present and ignores invalid pages or blank values', () => {
+    assert.equal(
+      buildFeedHref({ listId: 'list-1', sort: 'hot', q: 'notes' }),
+      '/?listId=list-1&q=notes',
+    );
+    assert.equal(
+      buildFeedBrowserUrl({
+        listId: ' list-2 ',
+        sort: 'following',
+        query: 'notes',
+      }),
+      '/?listId=list-2&q=notes',
+    );
+    assert.equal(
+      buildFeedHref({
+        tag: '   ',
+        listId: '   ',
+        q: '   ',
+        author: '  ',
+        since: ' ',
+        until: ' ',
+        page: Number.NaN,
+      }),
+      '/',
+    );
+    assert.equal(buildFeedBrowserUrl({ page: 0 }), '/');
+    assert.equal(buildFeedBrowserUrl({ page: -3 }), '/');
+    assert.equal(buildFeedBrowserUrl({ page: 1.5 }), '/');
+  });
+
+  it('parses /users/, /posts/ with commentId, and /topics/ empty segment fallback with reset defaults', () => {
+    assert.deepEqual(
+      parseRouteLocation(
+        '/users/user%2042',
+        '?sort=hot&page=3&q=abc&listId=l1',
+      ),
+      {
+        view: 'profile',
+        profileUserId: 'user 42',
+        detailPostId: null,
+        detailCommentId: null,
+        activeTag: '',
+        listId: '',
+        query: '',
+        author: '',
+        since: '',
+        until: '',
+        sort: 'latest',
+        page: 1,
+      },
+    );
+
+    assert.deepEqual(
+      parseRouteLocation(
+        '/posts/post-99',
+        '?commentId=%20cmt-7%20&sort=following&page=4&q=abc&author=Bob',
+      ),
+      {
+        view: 'post',
+        profileUserId: null,
+        detailPostId: 'post-99',
+        detailCommentId: 'cmt-7',
+        activeTag: '',
+        listId: '',
+        query: '',
+        author: '',
+        since: '',
+        until: '',
+        sort: 'latest',
+        page: 1,
+      },
+    );
+
+    assert.equal(
+      parseRouteLocation('/posts/post-99', '?commentId=%20%20').detailCommentId,
+      null,
+    );
+
+    assert.deepEqual(
+      parseRouteLocation(
+        '/topics/',
+        '?sort=hot&page=5&listId=list-1&q=abc&author=Alice&since=2026-01-01&until=2026-01-31',
+      ),
+      {
+        view: 'feed',
+        profileUserId: null,
+        detailPostId: null,
+        detailCommentId: null,
+        activeTag: '',
+        listId: '',
+        query: '',
+        author: '',
+        since: '',
+        until: '',
+        sort: 'latest',
+        page: 1,
+      },
+    );
+  });
 });
 
 describe('backend search-query pure parser', () => {
