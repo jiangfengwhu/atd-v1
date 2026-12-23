@@ -51,6 +51,7 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
@@ -67,6 +68,7 @@ import {
   api,
   type PollSummary,
   type PostItem,
+  type RecommendedUserItem,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
   type TrendingTopicItem,
@@ -238,6 +240,9 @@ export function CommunityPage() {
   const [isAdmin, setIsAdmin] = React.useState(false);
   const adminCheckKeyRef = React.useRef<string | null>(null);
   const lastLoadedDiscoverTopicsKeyRef = React.useRef<number | null>(null);
+  const lastLoadedDiscoverUsersKeyRef = React.useRef<number | null>(null);
+  const discoverUsersRequestIdRef = React.useRef(0);
+  const isDesktopDiscoverViewport = useMediaQuery('(min-width: 1024px)');
   const [editingPost, setEditingPost] = React.useState<PostItem | null>(null);
   const [deletingPost, setDeletingPost] = React.useState<PostItem | null>(null);
   const [deletingPostBusy, setDeletingPostBusy] = React.useState(false);
@@ -288,6 +293,13 @@ export function CommunityPage() {
   const [discoverTopicsLoading, setDiscoverTopicsLoading] =
     React.useState(true);
   const [discoverTopicsError, setDiscoverTopicsError] = React.useState<
+    string | null
+  >(null);
+  const [discoverUsers, setDiscoverUsers] = React.useState<
+    RecommendedUserItem[]
+  >([]);
+  const [discoverUsersLoading, setDiscoverUsersLoading] = React.useState(true);
+  const [discoverUsersError, setDiscoverUsersError] = React.useState<
     string | null
   >(null);
 
@@ -587,7 +599,29 @@ export function CommunityPage() {
     }
   }, []);
 
+  const loadDiscoverUsers = React.useCallback(async () => {
+    const requestId = ++discoverUsersRequestIdRef.current;
+    setDiscoverUsersLoading(true);
+    setDiscoverUsersError(null);
+    try {
+      const res = await api.getRecommendedUsers(5);
+      if (discoverUsersRequestIdRef.current !== requestId) return;
+      setDiscoverUsers(res.users);
+    } catch (err) {
+      if (discoverUsersRequestIdRef.current !== requestId) return;
+      setDiscoverUsersError(
+        err instanceof ApiError ? err.message : '加载推荐关注失败',
+      );
+    } finally {
+      if (discoverUsersRequestIdRef.current === requestId) {
+        setDiscoverUsersLoading(false);
+      }
+    }
+  }, []);
+
   const isDiscoverVisible = activeNav === 'feed' || discoverDrawerOpen;
+  const isDiscoverUsersVisible =
+    (isDesktopDiscoverViewport && activeNav === 'feed') || discoverDrawerOpen;
 
   React.useEffect(() => {
     if (!isDiscoverVisible) return;
@@ -595,6 +629,13 @@ export function CommunityPage() {
     lastLoadedDiscoverTopicsKeyRef.current = discoverRefreshKey;
     void loadDiscoverTopics();
   }, [isDiscoverVisible, loadDiscoverTopics, discoverRefreshKey]);
+
+  React.useEffect(() => {
+    if (!isDiscoverUsersVisible) return;
+    if (lastLoadedDiscoverUsersKeyRef.current === discoverRefreshKey) return;
+    lastLoadedDiscoverUsersKeyRef.current = discoverRefreshKey;
+    void loadDiscoverUsers();
+  }, [isDiscoverUsersVisible, loadDiscoverUsers, discoverRefreshKey]);
 
   const adminSessionKey = getAdminSessionCacheKey(user?.id, authRevision);
 
@@ -1916,8 +1957,9 @@ export function CommunityPage() {
     activeNav === 'bookmarks' ||
     (activeNav === 'post' && returnRoute.view === 'bookmarks');
   const isDiscoverSidebarMounted =
-    activeNav === 'feed' ||
-    (activeNav === 'post' && returnRoute.view === 'feed');
+    isDesktopDiscoverViewport &&
+    (activeNav === 'feed' ||
+      (activeNav === 'post' && returnRoute.view === 'feed'));
 
   const nextPageHref = React.useMemo(() => {
     if (
@@ -3585,6 +3627,11 @@ export function CommunityPage() {
                   topicsLoading={discoverTopicsLoading}
                   topicsError={discoverTopicsError}
                   onReloadTopics={loadDiscoverTopics}
+                  users={discoverUsers}
+                  usersLoading={discoverUsersLoading}
+                  usersError={discoverUsersError}
+                  onReloadUsers={loadDiscoverUsers}
+                  onUsersChange={setDiscoverUsers}
                   searchInput={searchInput}
                   activeQuery={activeQuery}
                   authorFilter={authorFilter}
@@ -3939,6 +3986,11 @@ export function CommunityPage() {
               topicsLoading={discoverTopicsLoading}
               topicsError={discoverTopicsError}
               onReloadTopics={loadDiscoverTopics}
+              users={discoverUsers}
+              usersLoading={discoverUsersLoading}
+              usersError={discoverUsersError}
+              onReloadUsers={loadDiscoverUsers}
+              onUsersChange={setDiscoverUsers}
               onSelectTag={selectTopicTag}
               onOpenUserProfile={goUserProfile}
               onOpenStarterPacks={openStarterPacksEntry}
