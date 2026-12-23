@@ -46,6 +46,7 @@ export function MobileDiscoverDrawer({
         <div className="mt-4">
           <DiscoverCards
             {...cardProps}
+            hidden={!open}
             onSelectTag={(tag) => {
               onSelectTag(tag);
               onOpenChange(false);
