@@ -401,6 +401,12 @@ export interface SharedPostSummary {
   createdAt: string | null;
 }
 
+export interface DmReactionItem {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
 export interface ConversationItem {
   peer: {
     id: string;
@@ -413,7 +419,9 @@ export interface ConversationItem {
     id: string;
     senderId: string;
     content: string;
+    imagesCount?: number;
     sharedPostId?: string | null;
+    recalledAt?: string | null;
     createdAt: string;
   };
   unreadCount: number;
@@ -424,7 +432,10 @@ export interface DirectMessageItem {
   senderId: string;
   receiverId: string;
   content: string;
+  images?: string[];
   sharedPost?: SharedPostSummary | null;
+  recalledAt?: string | null;
+  reactions?: DmReactionItem[];
   isRead: boolean;
   createdAt: string;
 }
@@ -1132,13 +1143,54 @@ export const api = {
       `/api/messages/with/${encodeURIComponent(peerId)}?limit=${limit}&offset=${offset}`,
     ),
 
-  sendMessage: (peerId: string, content: string) =>
+  sendMessage: (peerId: string, content: string, images?: string[]) =>
     requestJson<{
       ok: true;
       message: DirectMessageItem & { conversationKey: string };
     }>(`/api/messages/with/${encodeURIComponent(peerId)}`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({
+        content,
+        ...(images && images.length > 0 ? { images } : {}),
+      }),
+    }),
+
+  addMessageReaction: (messageId: string, emoji: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      reactions: DmReactionItem[];
+    }>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, {
+      method: 'PUT',
+      body: JSON.stringify({ emoji }),
+    }),
+
+  removeMessageReaction: (messageId: string, emoji: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      reactions: DmReactionItem[];
+    }>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, {
+      method: 'DELETE',
+      body: JSON.stringify({ emoji }),
+    }),
+
+  recallMessage: (messageId: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      recalledAt: string;
+    }>(`/api/messages/${encodeURIComponent(messageId)}/recall`, {
+      method: 'POST',
+    }),
+
+  deleteMessageForSelf: (messageId: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      totalUnread: number;
+    }>(`/api/messages/${encodeURIComponent(messageId)}`, {
+      method: 'DELETE',
     }),
 
   markConversationRead: (peerId: string) =>
