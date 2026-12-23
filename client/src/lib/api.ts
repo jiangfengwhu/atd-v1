@@ -922,6 +922,7 @@ export const api = {
       tags?: string[];
       contentWarning?: string;
       isSensitive?: boolean;
+      replyPolicy?: ReplyPolicy;
     },
   ) =>
     requestJson<{ ok: true; post: PostItem }>(

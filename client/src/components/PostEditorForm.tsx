@@ -2,12 +2,17 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  AtSign,
+  BarChart3,
   Check,
+  Globe,
   Hash,
   ImagePlus,
   Link2,
   Loader2,
+  Lock,
   Plus,
+  UserCheck,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -16,9 +21,16 @@ import { normalizePostImages } from '@/components/PostImagesGrid';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
-import { ApiError, api, type PostImageItem, type PostItem } from '@/lib/api';
+import {
+  ApiError,
+  api,
+  type PostImageItem,
+  type PostItem,
+  type ReplyPolicy,
+} from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { compressImageFile, MAX_IMAGE_EXPORT_BYTES } from '@/lib/image-crop';
+import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import { cn } from '@/lib/utils';
 
 const MAX_POST_IMAGES = 4;
@@ -112,12 +124,16 @@ export function PostEditorForm({
 }: PostEditorFormProps) {
   const contentInputId = React.useId();
   const cwInputId = React.useId();
+  const hasPoll = Boolean(post.poll);
   const [content, setContent] = React.useState(post.content);
   const [contentWarning, setContentWarning] = React.useState(
     post.contentWarning ?? '',
   );
   const [isSensitive, setIsSensitive] = React.useState(
     Boolean(post.isSensitive),
+  );
+  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
+    post.replyPolicy ?? 'everyone',
   );
   const [images, setImages] = React.useState<EditorImageItem[]>(() =>
     toEditorImages(post),
@@ -141,6 +157,7 @@ export function PostEditorForm({
     setContent(post.content);
     setContentWarning(post.contentWarning ?? '');
     setIsSensitive(Boolean(post.isSensitive));
+    setReplyPolicy(post.replyPolicy ?? 'everyone');
     setImages(toEditorImages(post));
     setImageUrlInput('');
     setEditingAltId(null);
@@ -207,6 +224,10 @@ export function PostEditorForm({
   };
 
   const handleAddImageUrl = () => {
+    if (hasPoll) {
+      setError('包含投票的动态不能同时添加配图');
+      return;
+    }
     const trimmed = imageUrlInput.trim();
     if (!trimmed) return;
     if (images.length >= MAX_POST_IMAGES) {
@@ -229,6 +250,10 @@ export function PostEditorForm({
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
+    if (hasPoll) {
+      setError('包含投票的动态不能同时添加配图');
+      return;
+    }
     if (selectedFiles.length === 0) return;
 
     const remainingSlots = MAX_POST_IMAGES - imagesRef.current.length;
@@ -325,12 +350,19 @@ export function PostEditorForm({
     }
 
     const pendingUrl = imageUrlInput.trim();
-    let finalImages: PostImageItem[] = images.map((item) => ({
-      url: item.url.trim(),
-      alt: item.alt.trim(),
-    }));
+    let finalImages: PostImageItem[] = hasPoll
+      ? []
+      : images.map((item) => ({
+          url: item.url.trim(),
+          alt: item.alt.trim(),
+        }));
 
-    if (pendingUrl) {
+    if (hasPoll) {
+      if (pendingUrl || images.length > 0) {
+        setError('包含投票的动态不能同时添加配图');
+        return;
+      }
+    } else if (pendingUrl) {
       if (finalImages.length >= MAX_POST_IMAGES) {
         setError(`单条动态最多支持 ${MAX_POST_IMAGES} 张配图`);
         return;
@@ -357,7 +389,8 @@ export function PostEditorForm({
         imageUrl: finalImages[0]?.url ?? '',
         tags: extraTags,
         contentWarning: trimmedCw,
-        isSensitive,
+        isSensitive: hasPoll ? false : isSensitive,
+        replyPolicy,
       });
       onSaved(res.post);
     } catch (err) {
@@ -484,254 +517,310 @@ export function PostEditorForm({
         </div>
       </div>
 
-      {/* Multi-image editor */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-ink-secondary">
-            配图（{images.length}/{MAX_POST_IMAGES}，可选）
-          </span>
-          <div className="flex items-center gap-1.5">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              className="hidden"
-              onChange={handleFileChange}
+      {/* Multi-image editor or Poll mutual-exclusion guard */}
+      {hasPoll ? (
+        <div
+          data-testid="edit-poll-image-guard"
+          className="flex items-start gap-2.5 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3.5 py-2.5 text-xs text-ink-secondary"
+        >
+          <BarChart3 className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+          <div className="space-y-0.5">
+            <p className="font-semibold text-ink-primary">
+              当前动态包含投票，暂不支持添加配图
+            </p>
+            <p className="text-[11px] leading-relaxed text-ink-muted">
+              投票与配图互斥，已隐藏图片上传与外链入口；你仍可修改正文、话题标签、内容警告或评论权限。
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-ink-secondary">
+              配图（{images.length}/{MAX_POST_IMAGES}，可选）
+            </span>
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                className="hidden"
+                onChange={handleFileChange}
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="edit-image-upload-btn"
+                disabled={
+                  saving || uploading || images.length >= MAX_POST_IMAGES
+                }
+                onClick={() => fileInputRef.current?.click()}
+                className="h-7 px-2.5 text-xs"
+              >
+                {uploading ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ImagePlus className="h-3.5 w-3.5" />
+                )}
+                上传图片
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex gap-2">
+            <Input
+              data-testid="edit-post-image-input"
+              value={imageUrlInput}
+              onChange={(e) => setImageUrlInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddImageUrl();
+                }
+              }}
+              placeholder={
+                images.length >= MAX_POST_IMAGES
+                  ? `已达到 ${MAX_POST_IMAGES} 张配图上限`
+                  : '输入图片链接（/api/uploads/... 或 https://...）添加配图'
+              }
+              className="h-9 text-xs"
+              disabled={saving || uploading || images.length >= MAX_POST_IMAGES}
             />
             <Button
               type="button"
               variant="outline"
               size="sm"
-              data-testid="edit-image-upload-btn"
-              disabled={saving || uploading || images.length >= MAX_POST_IMAGES}
-              onClick={() => fileInputRef.current?.click()}
-              className="h-7 px-2.5 text-xs"
+              data-testid="edit-post-image-add-btn"
+              onClick={handleAddImageUrl}
+              disabled={
+                saving ||
+                uploading ||
+                !imageUrlInput.trim() ||
+                images.length >= MAX_POST_IMAGES
+              }
+              className="h-9 shrink-0"
             >
-              {uploading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ImagePlus className="h-3.5 w-3.5" />
-              )}
-              上传图片
+              <Link2 className="h-3.5 w-3.5" />
+              添加链接
             </Button>
           </div>
-        </div>
 
-        <div className="flex gap-2">
-          <Input
-            data-testid="edit-post-image-input"
-            value={imageUrlInput}
-            onChange={(e) => setImageUrlInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleAddImageUrl();
-              }
-            }}
-            placeholder={
-              images.length >= MAX_POST_IMAGES
-                ? `已达到 ${MAX_POST_IMAGES} 张配图上限`
-                : '输入图片链接（/api/uploads/... 或 https://...）添加配图'
-            }
-            className="h-9 text-xs"
-            disabled={saving || uploading || images.length >= MAX_POST_IMAGES}
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="edit-post-image-add-btn"
-            onClick={handleAddImageUrl}
-            disabled={
-              saving ||
-              uploading ||
-              !imageUrlInput.trim() ||
-              images.length >= MAX_POST_IMAGES
-            }
-            className="h-9 shrink-0"
-          >
-            <Link2 className="h-3.5 w-3.5" />
-            添加链接
-          </Button>
-        </div>
-
-        {imageNotice && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs font-medium text-warning-fg"
-          >
-            <span>{imageNotice}</span>
-            <button
-              type="button"
-              aria-label="关闭提示"
-              onClick={() => setImageNotice(null)}
-              className="rounded-full p-0.5 transition hover:bg-black/10"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        )}
-
-        {images.length > 0 && (
-          <div className="space-y-2">
+          {imageNotice && (
             <div
-              data-testid="edit-images-grid"
-              className={cn(
-                'grid gap-2',
-                images.length === 1 ? 'grid-cols-1' : 'grid-cols-2',
-              )}
+              role="status"
+              aria-live="polite"
+              className="flex items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs font-medium text-warning-fg"
             >
-              {images.map((item, idx) => {
-                const hasAlt = item.alt.trim().length > 0;
-                const isEditingThisAlt = editingAltId === item.id;
-                return (
-                  <div
-                    key={item.id}
-                    data-testid={`edit-image-item-${idx}`}
-                    className={cn(
-                      'relative overflow-hidden rounded-2xl border bg-surface-muted transition',
-                      isEditingThisAlt
-                        ? 'border-accent ring-2 ring-accent/25'
-                        : 'border-line-subtle',
-                    )}
-                  >
-                    <img
-                      src={item.url}
-                      alt={item.alt.trim() || `配图 ${idx + 1} 预览`}
+              <span>{imageNotice}</span>
+              <button
+                type="button"
+                aria-label="关闭提示"
+                onClick={() => setImageNotice(null)}
+                className="rounded-full p-0.5 transition hover:bg-black/10"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {images.length > 0 && (
+            <div className="space-y-2">
+              <div
+                data-testid="edit-images-grid"
+                className={cn(
+                  'grid gap-2',
+                  images.length === 1 ? 'grid-cols-1' : 'grid-cols-2',
+                )}
+              >
+                {images.map((item, idx) => {
+                  const hasAlt = item.alt.trim().length > 0;
+                  const isEditingThisAlt = editingAltId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      data-testid={`edit-image-item-${idx}`}
                       className={cn(
-                        'w-full',
-                        images.length === 1
-                          ? 'max-h-56 object-contain'
-                          : 'h-36 object-cover sm:h-40',
+                        'relative overflow-hidden rounded-2xl border bg-surface-muted transition',
+                        isEditingThisAlt
+                          ? 'border-accent ring-2 ring-accent/25'
+                          : 'border-line-subtle',
                       )}
-                    />
-
-                    {/* Top-right remove button */}
-                    <button
-                      type="button"
-                      data-testid={`edit-image-remove-btn-${idx}`}
-                      onClick={() => removeImageById(item.id)}
-                      disabled={saving || uploading}
-                      aria-label={`移除第 ${idx + 1} 张配图`}
-                      className="absolute right-2 top-2 rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black disabled:opacity-50"
                     >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                      <img
+                        src={item.url}
+                        alt={item.alt.trim() || `配图 ${idx + 1} 预览`}
+                        className={cn(
+                          'w-full',
+                          images.length === 1
+                            ? 'max-h-56 object-contain'
+                            : 'h-36 object-cover sm:h-40',
+                        )}
+                      />
 
-                    {/* Bottom controls: ALT button + reorder arrows */}
-                    <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
+                      {/* Top-right remove button */}
                       <button
                         type="button"
-                        data-testid={`edit-image-alt-btn-${idx}`}
-                        aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
-                        aria-expanded={isEditingThisAlt}
+                        data-testid={`edit-image-remove-btn-${idx}`}
+                        onClick={() => removeImageById(item.id)}
                         disabled={saving || uploading}
-                        onClick={() =>
-                          setEditingAltId((prev) =>
-                            prev === item.id ? null : item.id,
-                          )
-                        }
-                        className={cn(
-                          'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                          hasAlt
-                            ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                            : 'bg-black/80 text-white hover:bg-black',
-                        )}
+                        aria-label={`移除第 ${idx + 1} 张配图`}
+                        className="absolute right-2 top-2 rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black disabled:opacity-50"
                       >
-                        <span>ALT</span>
-                        {hasAlt && <Check className="h-3 w-3" />}
+                        <X className="h-3.5 w-3.5" />
                       </button>
 
-                      {images.length > 1 && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid={`edit-image-move-left-${idx}`}
-                            aria-label={`将第 ${idx + 1} 张图片前移`}
-                            disabled={idx === 0 || saving || uploading}
-                            onClick={() => moveImage(item.id, -1)}
-                            className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                          >
-                            <ArrowLeft className="h-3 w-3" />
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`edit-image-move-right-${idx}`}
-                            aria-label={`将第 ${idx + 1} 张图片后移`}
-                            disabled={
-                              idx === images.length - 1 || saving || uploading
-                            }
-                            onClick={() => moveImage(item.id, 1)}
-                            className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                          >
-                            <ArrowRight className="h-3 w-3" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                      {/* Bottom controls: ALT button + reorder arrows */}
+                      <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`edit-image-alt-btn-${idx}`}
+                          aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
+                          aria-expanded={isEditingThisAlt}
+                          disabled={saving || uploading}
+                          onClick={() =>
+                            setEditingAltId((prev) =>
+                              prev === item.id ? null : item.id,
+                            )
+                          }
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
+                            hasAlt
+                              ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
+                              : 'bg-black/80 text-white hover:bg-black',
+                          )}
+                        >
+                          <span>ALT</span>
+                          {hasAlt && <Check className="h-3 w-3" />}
+                        </button>
 
-            {editingAltItem && (
-              <div
-                data-testid="edit-image-alt-editor"
-                className="space-y-2 rounded-xl border border-line-strong bg-surface-subtle p-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor={`edit-alt-input-${editingAltItem.id}`}
-                    className="text-xs font-semibold text-ink-primary"
-                  >
-                    图 {editingAltIndex + 1} / {images.length} 的 Alt 描述
-                  </label>
-                  <span
-                    data-testid="edit-image-alt-char-count"
-                    className="text-[11px] text-ink-muted tabular-nums"
-                  >
-                    {editingAltItem.alt.length}/{MAX_IMAGE_ALT_LENGTH}
-                  </span>
-                </div>
-                <Textarea
-                  id={`edit-alt-input-${editingAltItem.id}`}
-                  data-testid="edit-image-alt-textarea"
-                  value={editingAltItem.alt}
-                  onChange={(e) =>
-                    updateImageAlt(editingAltItem.id, e.target.value)
-                  }
-                  maxLength={MAX_IMAGE_ALT_LENGTH}
-                  rows={2}
-                  disabled={saving}
-                  placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
-                  className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
-                />
-                <div className="flex items-center justify-end gap-2">
-                  {editingAltItem.alt.length > 0 && (
+                        {images.length > 1 && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid={`edit-image-move-left-${idx}`}
+                              aria-label={`将第 ${idx + 1} 张图片前移`}
+                              disabled={idx === 0 || saving || uploading}
+                              onClick={() => moveImage(item.id, -1)}
+                              className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
+                            >
+                              <ArrowLeft className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`edit-image-move-right-${idx}`}
+                              aria-label={`将第 ${idx + 1} 张图片后移`}
+                              disabled={
+                                idx === images.length - 1 || saving || uploading
+                              }
+                              onClick={() => moveImage(item.id, 1)}
+                              className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
+                            >
+                              <ArrowRight className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {editingAltItem && (
+                <div
+                  data-testid="edit-image-alt-editor"
+                  className="space-y-2 rounded-xl border border-line-strong bg-surface-subtle p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`edit-alt-input-${editingAltItem.id}`}
+                      className="text-xs font-semibold text-ink-primary"
+                    >
+                      图 {editingAltIndex + 1} / {images.length} 的 Alt 描述
+                    </label>
+                    <span
+                      data-testid="edit-image-alt-char-count"
+                      className="text-[11px] text-ink-muted tabular-nums"
+                    >
+                      {editingAltItem.alt.length}/{MAX_IMAGE_ALT_LENGTH}
+                    </span>
+                  </div>
+                  <Textarea
+                    id={`edit-alt-input-${editingAltItem.id}`}
+                    data-testid="edit-image-alt-textarea"
+                    value={editingAltItem.alt}
+                    onChange={(e) =>
+                      updateImageAlt(editingAltItem.id, e.target.value)
+                    }
+                    maxLength={MAX_IMAGE_ALT_LENGTH}
+                    rows={2}
+                    disabled={saving}
+                    placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
+                    className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
+                  />
+                  <div className="flex items-center justify-end gap-2">
+                    {editingAltItem.alt.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="edit-image-alt-clear-btn"
+                        onClick={() => updateImageAlt(editingAltItem.id, '')}
+                        className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+                      >
+                        清空
+                      </button>
+                    )}
                     <button
                       type="button"
-                      data-testid="edit-image-alt-clear-btn"
-                      onClick={() => updateImageAlt(editingAltItem.id, '')}
-                      className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+                      data-testid="edit-image-alt-done-btn"
+                      onClick={() => setEditingAltId(null)}
+                      className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
                     >
-                      清空
+                      完成
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="edit-image-alt-done-btn"
-                    onClick={() => setEditingAltId(null)}
-                    className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
-                  >
-                    完成
-                  </button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        )}
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Reply policy selector */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/60 px-3 py-2.5">
+        <div className="space-y-0.5">
+          <span className="block text-xs font-semibold text-ink-secondary">
+            评论权限
+          </span>
+          <span className="block text-[11px] text-ink-muted">
+            仅调整评论权限不会生成内容编辑历史
+          </span>
+        </div>
+        <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+          {replyPolicy === 'everyone' ? (
+            <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+          ) : replyPolicy === 'following' ? (
+            <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+          ) : replyPolicy === 'mentioned' ? (
+            <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+          ) : (
+            <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
+          )}
+          <select
+            aria-label="评论权限"
+            data-testid="edit-reply-policy-select"
+            value={replyPolicy}
+            onChange={(e) => setReplyPolicy(e.target.value as ReplyPolicy)}
+            disabled={saving}
+            className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {REPLY_POLICY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       {/* Optional Content Warning & Sensitive Media Controls */}
@@ -759,21 +848,22 @@ export function PostEditorForm({
           placeholder="输入内容警告提示（清空即移除警告，最多 100 字）..."
           className="h-9 text-xs"
         />
-        {(images.length > 0 ||
-          imageUrlInput.trim().length > 0 ||
-          isSensitive) && (
-          <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
-            <input
-              type="checkbox"
-              data-testid="edit-post-sensitive-checkbox"
-              checked={isSensitive}
-              disabled={saving}
-              onChange={(e) => setIsSensitive(e.target.checked)}
-              className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
-            />
-            <span>标记为敏感图片（默认模糊遮罩）</span>
-          </label>
-        )}
+        {!hasPoll &&
+          (images.length > 0 ||
+            imageUrlInput.trim().length > 0 ||
+            isSensitive) && (
+            <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
+              <input
+                type="checkbox"
+                data-testid="edit-post-sensitive-checkbox"
+                checked={isSensitive}
+                disabled={saving}
+                onChange={(e) => setIsSensitive(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
+              />
+              <span>标记为敏感图片（默认模糊遮罩）</span>
+            </label>
+          )}
       </div>
 
       <div className="flex items-center justify-end gap-2 pt-2">
