@@ -71,6 +71,8 @@ export interface QuotedPostSummary {
   content: string;
   imageUrl: string;
   tags: string[];
+  contentWarning?: string;
+  isSensitive?: boolean;
   author: PostAuthor | null;
   createdAt: string | null;
 }
@@ -94,6 +96,8 @@ export interface PostItem {
   imageUrl: string;
   images?: PostImageItem[];
   tags: string[];
+  contentWarning?: string;
+  isSensitive?: boolean;
   mentions?: PostMentionItem[];
   feedbackTicket?: FeedbackTicketSummary | null;
   likesCount: number;
@@ -744,6 +748,8 @@ export const api = {
     imageUrl?: string;
     images?: Array<{ url: string; alt?: string }>;
     tags?: string[];
+    contentWarning?: string;
+    isSensitive?: boolean;
     quotedPostId?: string;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
@@ -757,6 +763,8 @@ export const api = {
       content: string;
       imageUrl?: string;
       tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
     },
   ) =>
     requestJson<{ ok: true; post: PostItem }>(

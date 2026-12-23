@@ -26,6 +26,8 @@ export interface QuotedPostSummary {
   content: string;
   imageUrl: string;
   tags: string[];
+  contentWarning: string;
+  isSensitive: boolean;
   author: {
     id: string;
     nickname: string;
@@ -51,6 +53,8 @@ export interface QuotedPostRow {
   content: string;
   image_url: string;
   tags_json: string;
+  content_warning?: string | null;
+  is_sensitive?: number | null;
   created_at: string;
   author_nickname: string;
   author_avatar_seed: string;
@@ -66,6 +70,8 @@ export interface PostRow {
   image_url: string;
   images_json?: string | null;
   tags_json: string;
+  content_warning?: string | null;
+  is_sensitive?: number | null;
   quoted_post_id?: string | null;
   likes_count: number;
   comments_count: number;
@@ -98,6 +104,8 @@ export interface SerializedPost {
   imageUrl: string;
   images: PostImageItem[];
   tags: string[];
+  contentWarning: string;
+  isSensitive: boolean;
   mentions: ResolvedMention[];
   feedbackTicket: FeedbackTicketSummary | null;
   likesCount: number;
@@ -194,6 +202,8 @@ export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
     content: row.content,
     imageUrl: row.image_url,
     tags: parseTagsJson(row.tags_json),
+    contentWarning: row.content_warning ?? '',
+    isSensitive: Boolean(row.is_sensitive),
     author: {
       id: row.author_id,
       nickname: row.author_nickname,
@@ -215,6 +225,8 @@ export function buildUnavailableQuotedPost(postId: string): QuotedPostSummary {
     content: '',
     imageUrl: '',
     tags: [],
+    contentWarning: '',
+    isSensitive: false,
     author: null,
     createdAt: null,
   };
@@ -248,6 +260,8 @@ export function serializePost(
     imageUrl,
     images,
     tags: parseTagsJson(row.tags_json),
+    contentWarning: row.content_warning ?? '',
+    isSensitive: Boolean(row.is_sensitive),
     mentions,
     feedbackTicket,
     likesCount: Number(row.likes_count),
@@ -318,7 +332,7 @@ export function buildPostSelectQuery(
     : bookmarkedByMeExpr;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.quoted_post_id,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',
@@ -382,7 +396,7 @@ export function buildQuotedPostsStatementsForIds(
     statements.push(
       db
         .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json, p.created_at,
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json, p.content_warning, p.is_sensitive, p.created_at,
                   u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                   COALESCE(up.avatar_url, '') AS author_avatar_url,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,

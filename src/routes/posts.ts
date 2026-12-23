@@ -69,6 +69,8 @@ import {
   isValidImageUrl,
   makeContentPreview,
   mergePostTags,
+  sanitizeContentWarning,
+  sanitizeIsSensitive,
   sanitizePostImages,
   sanitizeTags,
 } from '../lib/validation';
@@ -577,6 +579,8 @@ postRoutes.post('/', async (c) => {
       imageUrl?: unknown;
       images?: unknown;
       tags?: unknown;
+      contentWarning?: unknown;
+      isSensitive?: unknown;
       quotedPostId?: unknown;
     }>()
     .catch(() => null);
@@ -586,6 +590,18 @@ postRoutes.post('/', async (c) => {
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
   const extraTags = sanitizeTags(body.tags);
+
+  const cwResult = sanitizeContentWarning(body.contentWarning);
+  if (!cwResult.ok) {
+    return c.json({ error: cwResult.error }, 400);
+  }
+  const contentWarning = cwResult.value;
+
+  const sensitiveResult = sanitizeIsSensitive(body.isSensitive);
+  if (!sensitiveResult.ok) {
+    return c.json({ error: sensitiveResult.error }, 400);
+  }
+  const isSensitive = sensitiveResult.value;
 
   let quotedPostId: string | null = null;
   if (
@@ -615,7 +631,7 @@ postRoutes.post('/', async (c) => {
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (quotedPostId) {
     quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json, p.created_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json, p.content_warning, p.is_sensitive, p.created_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -655,8 +671,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -664,6 +680,8 @@ postRoutes.post('/', async (c) => {
       imageUrl,
       JSON.stringify(images),
       JSON.stringify(tags),
+      contentWarning,
+      isSensitive ? 1 : 0,
       quotedPostId,
       nowIso,
       nowIso,
@@ -825,6 +843,8 @@ postRoutes.post('/', async (c) => {
         imageUrl,
         images,
         tags,
+        contentWarning,
+        isSensitive,
         mentions,
         feedbackTicket: createdTicket,
         likesCount: 0,
@@ -1208,7 +1228,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -1221,6 +1241,8 @@ postRoutes.patch('/:id', async (c) => {
       image_url: string;
       images_json?: string | null;
       tags_json: string;
+      content_warning?: string | null;
+      is_sensitive?: number | null;
       created_at: string;
       updated_at: string;
       edited_at: string | null;
@@ -1234,7 +1256,13 @@ postRoutes.patch('/:id', async (c) => {
   }
 
   const body = await c.req
-    .json<{ content?: unknown; imageUrl?: unknown; tags?: unknown }>()
+    .json<{
+      content?: unknown;
+      imageUrl?: unknown;
+      tags?: unknown;
+      contentWarning?: unknown;
+      isSensitive?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return c.json({ error: '请求格式错误' }, 400);
@@ -1270,6 +1298,24 @@ postRoutes.patch('/:id', async (c) => {
     return c.json({ error: '话题标签格式无效' }, 400);
   }
 
+  let contentWarning = existing.content_warning ?? '';
+  if (body.contentWarning !== undefined) {
+    const cwResult = sanitizeContentWarning(body.contentWarning);
+    if (!cwResult.ok) {
+      return c.json({ error: cwResult.error }, 400);
+    }
+    contentWarning = cwResult.value;
+  }
+
+  let isSensitive = Boolean(existing.is_sensitive);
+  if (body.isSensitive !== undefined) {
+    const sensitiveResult = sanitizeIsSensitive(body.isSensitive);
+    if (!sensitiveResult.ok) {
+      return c.json({ error: sensitiveResult.error }, 400);
+    }
+    isSensitive = sensitiveResult.value;
+  }
+
   const nextTags = mergePostTags(content, extraTags);
   let previousTags: string[] = [];
   try {
@@ -1284,6 +1330,8 @@ postRoutes.patch('/:id', async (c) => {
   const hasChanged =
     content !== existing.content ||
     imageUrl !== existing.image_url ||
+    contentWarning !== (existing.content_warning ?? '') ||
+    isSensitive !== Boolean(existing.is_sensitive) ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
 
   if (hasChanged) {
@@ -1331,7 +1379,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -1340,6 +1388,8 @@ postRoutes.patch('/:id', async (c) => {
           ? JSON.stringify(imageUrl ? [{ url: imageUrl, alt: '' }] : [])
           : (existing.images_json ?? '[]'),
         JSON.stringify(nextTags),
+        contentWarning,
+        isSensitive ? 1 : 0,
         updatedAtIso,
         updatedAtIso,
         postId,

@@ -1,4 +1,4 @@
-import { X, ZoomIn } from 'lucide-react';
+import { Eye, EyeOff, X, ZoomIn } from 'lucide-react';
 import * as React from 'react';
 import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
 import type { PostImageItem } from '@/lib/api';
@@ -28,6 +28,7 @@ export interface PostImagesGridProps {
   images: PostImageItem[];
   fallbackAlt: string;
   variant: 'card' | 'detail';
+  isSensitive?: boolean;
   onAllImagesError?: () => void;
 }
 
@@ -35,6 +36,7 @@ export function PostImagesGrid({
   images,
   fallbackAlt,
   variant,
+  isSensitive = false,
   onAllImagesError,
 }: PostImagesGridProps) {
   const [failedUrls, setFailedUrls] = React.useState<Set<string>>(
@@ -45,8 +47,17 @@ export function PostImagesGrid({
   const [activeAltIndex, setActiveAltIndex] = React.useState<number | null>(
     null,
   );
+  const [sensitiveRevealed, setSensitiveRevealed] = React.useState(false);
   const activeTriggerRef = React.useRef<HTMLElement | null>(null);
   const altPopoverRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    if (!isSensitive) {
+      setSensitiveRevealed(false);
+    }
+  }, [isSensitive]);
+
+  const isBlurred = Boolean(isSensitive) && !sensitiveRevealed;
 
   const visibleImages = React.useMemo(
     () => images.filter((img) => !failedUrls.has(img.url)),
@@ -93,6 +104,7 @@ export function PostImagesGrid({
     index: number,
     triggerEl: HTMLButtonElement | null,
   ) => {
+    if (isBlurred) return;
     activeTriggerRef.current = triggerEl;
     setActiveAltIndex(null);
     setLightboxIndex(index);
@@ -129,6 +141,8 @@ export function PostImagesGrid({
       >
         <button
           type="button"
+          tabIndex={isBlurred ? -1 : undefined}
+          aria-hidden={isBlurred || undefined}
           data-testid={
             index === 0
               ? 'post-image-lightbox-trigger'
@@ -141,10 +155,12 @@ export function PostImagesGrid({
           }
           onClick={(e) => {
             e.stopPropagation();
+            if (isBlurred) return;
             openLightboxAt(index, e.currentTarget);
           }}
           className={cn(
-            'group/img relative block h-full w-full cursor-zoom-in text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-inset',
+            'group/img relative block h-full w-full text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-inset',
+            isBlurred ? 'pointer-events-none' : 'cursor-zoom-in',
             isSingleDetail && 'bg-black/95',
           )}
         >
@@ -154,11 +170,12 @@ export function PostImagesGrid({
             loading="lazy"
             onError={() => handleImageError(img.url)}
             className={cn(
-              'block transition-transform duration-200 group-hover/img:scale-[1.01]',
+              'block transition-transform duration-200',
+              isBlurred ? 'scale-105 blur-2xl' : 'group-hover/img:scale-[1.01]',
               imgClassName,
             )}
           />
-          {isSingleDetail && (
+          {isSingleDetail && !isBlurred && (
             <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover/img:bg-black/90">
               <ZoomIn className="h-3.5 w-3.5" />
               <span>点击放大查看</span>
@@ -166,7 +183,7 @@ export function PostImagesGrid({
           )}
         </button>
 
-        {customAlt && (
+        {customAlt && !isBlurred && (
           <div className="absolute bottom-2 left-2 z-10">
             <button
               type="button"
@@ -219,98 +236,163 @@ export function PostImagesGrid({
     );
   };
 
+  const gridContent =
+    count === 1 ? (
+      <div
+        data-testid="post-images-grid"
+        data-image-count="1"
+        className={cn(
+          'overflow-hidden border border-line-subtle',
+          variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+        )}
+      >
+        {renderTile(
+          visibleImages[0],
+          0,
+          'w-full',
+          variant === 'detail'
+            ? 'mx-auto max-h-[560px] w-full object-contain'
+            : 'w-full max-h-[400px] object-cover',
+          variant === 'detail',
+        )}
+      </div>
+    ) : count === 2 ? (
+      <div
+        data-testid="post-images-grid"
+        data-image-count="2"
+        className={cn(
+          'grid grid-cols-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
+          variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+        )}
+      >
+        {visibleImages.map((img, idx) =>
+          renderTile(
+            img,
+            idx,
+            variant === 'detail'
+              ? 'aspect-[4/3] max-h-[360px]'
+              : 'aspect-[4/3] max-h-[260px]',
+            'h-full w-full object-cover',
+          ),
+        )}
+      </div>
+    ) : count === 3 ? (
+      <div
+        data-testid="post-images-grid"
+        data-image-count="3"
+        className={cn(
+          'grid grid-cols-2 grid-rows-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
+          variant === 'detail'
+            ? 'h-[320px] sm:h-[380px] rounded-2xl'
+            : 'h-[240px] sm:h-[280px] rounded-xl',
+        )}
+      >
+        {renderTile(
+          visibleImages[0],
+          0,
+          'row-span-2 h-full',
+          'h-full w-full object-cover',
+        )}
+        {renderTile(
+          visibleImages[1],
+          1,
+          'h-full',
+          'h-full w-full object-cover',
+        )}
+        {renderTile(
+          visibleImages[2],
+          2,
+          'h-full',
+          'h-full w-full object-cover',
+        )}
+      </div>
+    ) : (
+      <div
+        data-testid="post-images-grid"
+        data-image-count="4"
+        className={cn(
+          'grid grid-cols-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
+          variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+        )}
+      >
+        {visibleImages.map((img, idx) =>
+          renderTile(
+            img,
+            idx,
+            variant === 'detail'
+              ? 'aspect-[4/3] max-h-[260px]'
+              : 'aspect-[4/3] max-h-[200px]',
+            'h-full w-full object-cover',
+          ),
+        )}
+      </div>
+    );
+
   return (
     <>
-      {count === 1 ? (
-        <div
-          data-testid="post-images-grid"
-          data-image-count="1"
-          className={cn(
-            'overflow-hidden border border-line-subtle',
-            variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
-          )}
-        >
-          {renderTile(
-            visibleImages[0],
-            0,
-            'w-full',
-            variant === 'detail'
-              ? 'mx-auto max-h-[560px] w-full object-contain'
-              : 'w-full max-h-[400px] object-cover',
-            variant === 'detail',
-          )}
-        </div>
-      ) : count === 2 ? (
-        <div
-          data-testid="post-images-grid"
-          data-image-count="2"
-          className={cn(
-            'grid grid-cols-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
-            variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
-          )}
-        >
-          {visibleImages.map((img, idx) =>
-            renderTile(
-              img,
-              idx,
-              variant === 'detail'
-                ? 'aspect-[4/3] max-h-[360px]'
-                : 'aspect-[4/3] max-h-[260px]',
-              'h-full w-full object-cover',
-            ),
-          )}
-        </div>
-      ) : count === 3 ? (
-        <div
-          data-testid="post-images-grid"
-          data-image-count="3"
-          className={cn(
-            'grid grid-cols-2 grid-rows-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
-            variant === 'detail'
-              ? 'h-[320px] sm:h-[380px] rounded-2xl'
-              : 'h-[240px] sm:h-[280px] rounded-xl',
-          )}
-        >
-          {renderTile(
-            visibleImages[0],
-            0,
-            'row-span-2 h-full',
-            'h-full w-full object-cover',
-          )}
-          {renderTile(
-            visibleImages[1],
-            1,
-            'h-full',
-            'h-full w-full object-cover',
-          )}
-          {renderTile(
-            visibleImages[2],
-            2,
-            'h-full',
-            'h-full w-full object-cover',
-          )}
-        </div>
-      ) : (
-        <div
-          data-testid="post-images-grid"
-          data-image-count="4"
-          className={cn(
-            'grid grid-cols-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
-            variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
-          )}
-        >
-          {visibleImages.map((img, idx) =>
-            renderTile(
-              img,
-              idx,
-              variant === 'detail'
-                ? 'aspect-[4/3] max-h-[260px]'
-                : 'aspect-[4/3] max-h-[200px]',
-              'h-full w-full object-cover',
-            ),
-          )}
-        </div>
-      )}
+      <div
+        className={cn(
+          'relative',
+          variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+        )}
+      >
+        {gridContent}
+
+        {isBlurred && (
+          <div
+            data-testid="sensitive-media-overlay"
+            className={cn(
+              'absolute inset-0 z-20 flex items-center justify-center bg-black/55 backdrop-blur-xl',
+              variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+            )}
+          >
+            <button
+              type="button"
+              data-testid="sensitive-media-reveal-btn"
+              aria-expanded={false}
+              aria-label="敏感内容，点击查看图片"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSensitiveRevealed(true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.stopPropagation();
+                }
+              }}
+              className="flex h-full w-full items-center justify-center p-4 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/80"
+            >
+              <span className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-black/75 px-4 py-2 text-xs font-semibold text-white shadow-lg backdrop-blur-md transition hover:bg-black/90">
+                <EyeOff className="h-4 w-4 shrink-0" />
+                <span>敏感内容，点击查看</span>
+              </span>
+            </button>
+          </div>
+        )}
+
+        {isSensitive && sensitiveRevealed && (
+          <button
+            type="button"
+            data-testid="sensitive-media-hide-btn"
+            aria-expanded={true}
+            aria-label="重新隐藏敏感图片"
+            onClick={(e) => {
+              e.stopPropagation();
+              setActiveAltIndex(null);
+              setSensitiveRevealed(false);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.stopPropagation();
+              }
+            }}
+            className="absolute right-2.5 top-2.5 z-20 inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm backdrop-blur-sm transition hover:bg-black/90 focus:outline-none focus:ring-2 focus:ring-white/80"
+          >
+            <Eye className="h-3.5 w-3.5" />
+            <span>重新隐藏</span>
+          </button>
+        )}
+      </div>
 
       <ImageLightboxDialog
         open={lightboxOpen}

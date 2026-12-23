@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   AtSign,
   Bookmark,
@@ -24,6 +25,7 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { MentionTextarea } from '@/components/MentionTextarea';
@@ -199,7 +201,12 @@ export function PostDetailView({
   const [isEditingPost, setIsEditingPost] = React.useState(false);
   const [editContent, setEditContent] = React.useState('');
   const [editImageUrl, setEditImageUrl] = React.useState('');
+  const [editContentWarning, setEditContentWarning] = React.useState('');
+  const [editIsSensitive, setEditIsSensitive] = React.useState(false);
   const [editTags, setEditTags] = React.useState<string[]>([]);
+  const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
+    null,
+  );
   const [addingTag, setAddingTag] = React.useState(false);
   const [newTagInput, setNewTagInput] = React.useState('');
   const [savingPost, setSavingPost] = React.useState(false);
@@ -909,6 +916,8 @@ export function PostDetailView({
   const openEditMode = React.useCallback((targetPost: PostItem) => {
     setEditContent(targetPost.content);
     setEditImageUrl(targetPost.imageUrl ?? '');
+    setEditContentWarning(targetPost.contentWarning ?? '');
+    setEditIsSensitive(Boolean(targetPost.isSensitive));
     setEditTags(targetPost.tags ?? []);
     setEditError(null);
     setAddingTag(false);
@@ -979,6 +988,11 @@ export function PostDetailView({
       setEditError('正文长度需在 1 到 5000 个字符之间');
       return;
     }
+    const trimmedCw = editContentWarning.trim();
+    if (trimmedCw.length > 100) {
+      setEditError('内容警告长度不能超过 100 个字符');
+      return;
+    }
 
     setSavingPost(true);
     setEditError(null);
@@ -987,6 +1001,8 @@ export function PostDetailView({
         content: trimmedContent,
         imageUrl: editImageUrl.trim(),
         tags: editTags,
+        contentWarning: trimmedCw,
+        isSensitive: editIsSensitive,
       });
       setPost(res.post);
       onPostUpdated(res.post);
@@ -1438,6 +1454,48 @@ export function PostDetailView({
                     </div>
                   </div>
 
+                  {/* Optional Content Warning & Sensitive Media Controls */}
+                  <div className="space-y-2 rounded-xl border border-line-subtle bg-surface-subtle/60 p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="edit-post-cw"
+                        className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+                      >
+                        <AlertTriangle className="h-3.5 w-3.5 text-warning-fg" />
+                        <span>内容警告（可选，默认折叠正文）</span>
+                      </label>
+                      <span className="text-[11px] text-ink-muted tabular-nums">
+                        {editContentWarning.length}/100
+                      </span>
+                    </div>
+                    <Input
+                      id="edit-post-cw"
+                      data-testid="edit-post-cw-input"
+                      type="text"
+                      maxLength={100}
+                      value={editContentWarning}
+                      onChange={(e) =>
+                        setEditContentWarning(e.target.value.slice(0, 100))
+                      }
+                      placeholder="输入内容警告提示（清空即移除警告，最多 100 字）..."
+                      className="h-9 text-xs"
+                    />
+                    {(editImageUrl.trim().length > 0 ||
+                      postImages.length > 0 ||
+                      editIsSensitive) && (
+                      <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
+                        <input
+                          type="checkbox"
+                          data-testid="edit-post-sensitive-checkbox"
+                          checked={editIsSensitive}
+                          onChange={(e) => setEditIsSensitive(e.target.checked)}
+                          className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
+                        />
+                        <span>标记为敏感图片（默认模糊遮罩）</span>
+                      </label>
+                    )}
+                  </div>
+
                   {editError && (
                     <div
                       role="alert"
@@ -1475,53 +1533,76 @@ export function PostDetailView({
                 </form>
               ) : (
                 <>
-                  <h1 className="sr-only">{headingTitle}</h1>
+                  <h1 className="sr-only">
+                    {(post.contentWarning ?? '').trim().length > 0 &&
+                    cwExpandedPostId !== post.id
+                      ? `内容警告：${(post.contentWarning ?? '').trim()}`
+                      : headingTitle}
+                  </h1>
 
-                  {post.content.trim().length > 0 && (
-                    <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
-                      <HashtagText
-                        content={post.content}
-                        mentions={post.mentions}
-                        onSelectTag={(tag) => handleTagLinkClick(tag)}
-                        onSelectMention={(mention) =>
-                          handleAuthorLinkClick(mention.userId)
-                        }
-                      />
-                    </p>
-                  )}
-
-                  {postImages.length > 0 ? (
-                    <PostImagesGrid
-                      key={post.id}
-                      images={postImages}
-                      fallbackAlt={headingTitle || '动态配图'}
-                      variant="detail"
-                    />
-                  ) : primaryPreviewUrl ? (
-                    <LinkPreview url={primaryPreviewUrl} />
-                  ) : null}
-
-                  {post.quotedPost && (
-                    <QuotedPostCard
-                      quotedPost={post.quotedPost}
-                      onOpenPost={onOpenPost}
+                  {(post.contentWarning ?? '').trim().length > 0 && (
+                    <ContentWarningBanner
+                      warning={(post.contentWarning ?? '').trim()}
+                      expanded={cwExpandedPostId === post.id}
+                      onToggle={() =>
+                        setCwExpandedPostId((prev) =>
+                          prev === post.id ? null : post.id,
+                        )
+                      }
                     />
                   )}
 
-                  {(post.tags.length > 0 || fallbackTags.length > 0) && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {post.tags.map((tag) => (
-                        <a
-                          key={tag}
-                          href={buildTopicHref(tag)}
-                          onClick={(e) => handleTagLinkClick(tag, e)}
-                          className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
-                        >
-                          <Hash className="h-3 w-3" />
-                          {tag}
-                        </a>
-                      ))}
-                    </div>
+                  {((post.contentWarning ?? '').trim().length === 0 ||
+                    cwExpandedPostId === post.id) && (
+                    <>
+                      {post.content.trim().length > 0 && (
+                        <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
+                          <HashtagText
+                            content={post.content}
+                            mentions={post.mentions}
+                            onSelectTag={(tag) => handleTagLinkClick(tag)}
+                            onSelectMention={(mention) =>
+                              handleAuthorLinkClick(mention.userId)
+                            }
+                          />
+                        </p>
+                      )}
+
+                      {postImages.length > 0 ? (
+                        <PostImagesGrid
+                          key={post.id}
+                          images={postImages}
+                          fallbackAlt={headingTitle || '动态配图'}
+                          variant="detail"
+                          isSensitive={Boolean(post.isSensitive)}
+                        />
+                      ) : primaryPreviewUrl ? (
+                        <LinkPreview url={primaryPreviewUrl} />
+                      ) : null}
+
+                      {post.quotedPost && (
+                        <QuotedPostCard
+                          quotedPost={post.quotedPost}
+                          onOpenPost={onOpenPost}
+                        />
+                      )}
+
+                      {(post.tags.length > 0 || fallbackTags.length > 0) && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {post.tags.map((tag) => (
+                            <a
+                              key={tag}
+                              href={buildTopicHref(tag)}
+                              onClick={(e) => handleTagLinkClick(tag, e)}
+                              className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
+                            >
+                              <Hash className="h-3 w-3" />
+                              {tag}
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </>
               )}

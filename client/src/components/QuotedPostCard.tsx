@@ -1,4 +1,4 @@
-import { AlertCircle } from 'lucide-react';
+import { AlertCircle, AlertTriangle } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -17,6 +17,8 @@ export function toQuotedPostSummary(post: PostItem): QuotedPostSummary {
     content: post.content,
     imageUrl: post.imageUrl,
     tags: post.tags,
+    contentWarning: post.contentWarning ?? '',
+    isSensitive: Boolean(post.isSensitive),
     author: post.author,
     createdAt: post.createdAt,
   };
@@ -54,6 +56,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
 
   const href = buildPostHref(quotedPost.id);
   const author = quotedPost.author;
+  const quotedWarning = (quotedPost.contentWarning ?? '').trim();
 
   const content = (
     <div className="space-y-1.5">
@@ -78,22 +81,41 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
         )}
       </div>
 
-      <div className="flex items-start gap-2.5">
-        <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
-          {quotedPost.content}
-        </p>
-        {quotedPost.imageUrl && !imgError && (
-          <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
-            <img
-              src={quotedPost.imageUrl}
-              alt={quotedPost.content.slice(0, 30) || '引用配图'}
-              loading="lazy"
-              onError={() => setImgError(true)}
-              className="h-full w-full object-cover"
-            />
-          </div>
-        )}
-      </div>
+      {quotedWarning ? (
+        <div
+          data-testid="quoted-post-cw"
+          className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+        >
+          <AlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
+          />
+          <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+            <span className="font-semibold text-warning-fg">内容警告：</span>
+            {quotedWarning}
+          </p>
+        </div>
+      ) : (
+        <div className="flex items-start gap-2.5">
+          <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
+            {quotedPost.content}
+          </p>
+          {quotedPost.imageUrl && !imgError && (
+            <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
+              <img
+                src={quotedPost.imageUrl}
+                alt={quotedPost.content.slice(0, 30) || '引用配图'}
+                loading="lazy"
+                onError={() => setImgError(true)}
+                className={cn(
+                  'h-full w-full object-cover',
+                  quotedPost.isSensitive && 'scale-110 blur-md',
+                )}
+              />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 

@@ -7,10 +7,14 @@ import {
   type PostRow,
   parsePostImages,
   serializePost,
+  serializeQuotedPost,
 } from '../src/lib/posts-query';
 import {
+  MAX_CONTENT_WARNING_LENGTH,
   MAX_IMAGE_ALT_LENGTH,
   MAX_POST_IMAGES,
+  sanitizeContentWarning,
+  sanitizeIsSensitive,
   sanitizePostImages,
 } from '../src/lib/validation';
 
@@ -24,6 +28,7 @@ describe('posts-query helper', () => {
 
     assert.match(sql, /SELECT p\.id, p\.author_id, p\.content/);
     assert.match(sql, /p\.image_url, p\.images_json/);
+    assert.match(sql, /p\.content_warning, p\.is_sensitive/);
     assert.match(sql, /0 AS liked_by_me/);
     assert.match(sql, /0 AS bookmarked_by_me/);
     assert.match(sql, /FROM posts p/);
@@ -138,6 +143,8 @@ describe('posts-query helper', () => {
       imageUrl: '',
       images: [],
       tags: ['tag'],
+      contentWarning: '',
+      isSensitive: false,
       mentions: [],
       feedbackTicket: null,
       likesCount: 3,
@@ -203,6 +210,8 @@ describe('posts-query helper', () => {
         content: '',
         imageUrl: '',
         tags: [],
+        contentWarning: '',
+        isSensitive: false,
         author: null,
         createdAt: null,
       },
@@ -368,5 +377,75 @@ describe('posts-query helper', () => {
         { url: '/api/uploads/legacy99', alt: '' },
       ]);
     }
+  });
+
+  it('sanitizeContentWarning and sanitizeIsSensitive validate and normalize inputs', () => {
+    assert.deepEqual(sanitizeContentWarning(undefined), {
+      ok: true,
+      value: '',
+    });
+    assert.deepEqual(sanitizeContentWarning(null), { ok: true, value: '' });
+    assert.deepEqual(sanitizeContentWarning('  电影结局剧透  '), {
+      ok: true,
+      value: '电影结局剧透',
+    });
+
+    const exact = 'a'.repeat(MAX_CONTENT_WARNING_LENGTH);
+    assert.deepEqual(sanitizeContentWarning(exact), {
+      ok: true,
+      value: exact,
+    });
+
+    const tooLong = 'a'.repeat(MAX_CONTENT_WARNING_LENGTH + 1);
+    const tooLongRes = sanitizeContentWarning(tooLong);
+    assert.equal(tooLongRes.ok, false);
+    if (!tooLongRes.ok) {
+      assert.match(tooLongRes.error, /100/);
+    }
+
+    assert.equal(sanitizeContentWarning(123).ok, false);
+
+    assert.deepEqual(sanitizeIsSensitive(undefined), {
+      ok: true,
+      value: false,
+    });
+    assert.deepEqual(sanitizeIsSensitive(true), { ok: true, value: true });
+    assert.deepEqual(sanitizeIsSensitive(false), { ok: true, value: false });
+    assert.equal(sanitizeIsSensitive('true').ok, false);
+  });
+
+  it('serializePost and serializeQuotedPost preserve contentWarning and isSensitive', () => {
+    const serialized = serializePost({
+      id: 'post-cw-1',
+      author_id: 'user-1',
+      content: 'Spoiler body',
+      image_url: '/api/uploads/img0001',
+      images_json: JSON.stringify([{ url: '/api/uploads/img0001', alt: '' }]),
+      tags_json: '[]',
+      content_warning: '剧透警告',
+      is_sensitive: 1,
+      likes_count: 0,
+      comments_count: 0,
+      created_at: '2026-01-01T00:00:00.000Z',
+      author_nickname: 'Tester',
+      author_avatar_seed: 'seed-1',
+    });
+    assert.equal(serialized.contentWarning, '剧透警告');
+    assert.equal(serialized.isSensitive, true);
+
+    const quoted = serializeQuotedPost({
+      id: 'post-cw-1',
+      author_id: 'user-1',
+      content: 'Spoiler body',
+      image_url: '/api/uploads/img0001',
+      tags_json: '[]',
+      content_warning: '剧透警告',
+      is_sensitive: 1,
+      created_at: '2026-01-01T00:00:00.000Z',
+      author_nickname: 'Tester',
+      author_avatar_seed: 'seed-1',
+    });
+    assert.equal(quoted.contentWarning, '剧透警告');
+    assert.equal(quoted.isSensitive, true);
   });
 });
