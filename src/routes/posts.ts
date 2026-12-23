@@ -69,7 +69,6 @@ import {
   buildPostSelectQuery,
   buildQuotedPostsStatementsForIds,
   buildUnavailableQuotedPost,
-  fetchPostEnrichments,
   hydratePosts,
   type PostImageItem,
   type PostRow,
@@ -109,8 +108,6 @@ import { isValidAdminSession } from './admin';
 import { getSessionUser, getSessionUserForFeed } from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
 import { tryPushToAutoDevStudio } from './signals';
-
-export { fetchPostEnrichments, type PostRow, serializePost };
 
 interface CommentRow {
   id: string;
