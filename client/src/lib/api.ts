@@ -1,3 +1,7 @@
+import type { ProfileLink } from '@shared/profile-links';
+
+export type { ProfileLink };
+
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
 export type PostVisibility = 'public' | 'unlisted' | 'followers';
@@ -9,6 +13,8 @@ export interface UserProfile {
   avatarSeed: string;
   avatarUrl?: string;
   bio?: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
   dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;
@@ -249,6 +255,8 @@ export interface PublicUserProfile {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
   pinnedPostId?: string | null;
   email?: string;
   isOfficial?: boolean;
@@ -770,7 +778,15 @@ export const api = {
     ),
 
   updateProfile: (
-    payload: string | { nickname?: string; bio?: string; avatarUrl?: string },
+    payload:
+      | string
+      | {
+          nickname?: string;
+          bio?: string;
+          avatarUrl?: string;
+          bannerUrl?: string;
+          links?: ProfileLink[];
+        },
   ) =>
     requestJson<{ ok: true; user: UserProfile }>('/api/auth/profile', {
       method: 'PATCH',
@@ -997,6 +1013,7 @@ export const api = {
       tags?: string[];
       contentWarning?: string;
       isSensitive?: boolean;
+      replyPolicy?: ReplyPolicy;
     },
   ) =>
     requestJson<{ ok: true; post: PostItem }>(

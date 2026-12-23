@@ -160,7 +160,7 @@ test.describe
           }
         });
 
-        await page.goto('/admin');
+        await page.goto('/admin?tab=posts');
         const postRow = page
           .locator('div', { hasText: postContent })
           .filter({

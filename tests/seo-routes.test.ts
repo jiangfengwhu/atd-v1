@@ -18,13 +18,16 @@ import {
   formatRfc2822Date,
   inferImageMimeType,
   isNoIndexPath,
+  MIN_INDEXABLE_TOPIC_POSTS,
   noIndexApiMiddleware,
   normalizeIsoDate,
   normalizeTopicTagParam,
   parseSitemapPageParam,
   RSS_CACHE_CONTROL,
   RSS_CONTENT_TYPE,
+  RSS_EMPTY_TOPIC_CACHE_CONTROL,
   RSS_FEED_LIMIT,
+  resolveMinIndexableTopicPosts,
   SITEMAP_ARCHIVE_CACHE_CONTROL,
   SITEMAP_INDEX_CACHE_CONTROL,
   SITEMAP_LATEST_CACHE_CONTROL,
@@ -61,12 +64,14 @@ interface MockPostRow {
 
 interface MockUserRow {
   id: string;
+  posts_count?: number;
   updated_at: string | null;
   created_at: string | null;
 }
 
 interface MockTopicRow {
   tag: string;
+  posts_count?: number;
   updated_at: string | null;
 }
 
@@ -106,6 +111,28 @@ function createMockD1(options: {
   const users = options.users ?? [];
   const validTopics = (options.topics ?? []).filter((t) => t.tag.trim() !== '');
 
+  const filterUsersForSql = (sql: string): MockUserRow[] => {
+    if (sql.includes('posts_count > 0')) {
+      return users.filter((u) => (u.posts_count ?? 1) > 0);
+    }
+    return users;
+  };
+
+  const filterTopicsForSql = (
+    sql: string,
+    params: unknown[],
+  ): MockTopicRow[] => {
+    const minPosts =
+      sql.includes('posts_count >= ?') && typeof params[0] === 'number'
+        ? params[0]
+        : 1;
+    return validTopics.filter(
+      (t) =>
+        (t.posts_count ?? MIN_INDEXABLE_TOPIC_POSTS) > 0 &&
+        (t.posts_count ?? MIN_INDEXABLE_TOPIC_POSTS) >= minPosts,
+    );
+  };
+
   const resolveQuery = (sql: string, params: unknown[]): unknown[] => {
     if (
       sql.includes('COUNT(*) AS total') ||
@@ -124,29 +151,48 @@ function createMockD1(options: {
         ];
       }
       if (sql.includes('FROM users')) {
+        const matchedUsers = filterUsersForSql(sql);
         const latest =
           options.usersLatest !== undefined
             ? options.usersLatest
-            : computeLatest(users.map((u) => u.updated_at || u.created_at));
+            : computeLatest(
+                matchedUsers.map((u) => u.updated_at || u.created_at),
+              );
         return [
           {
-            total: options.usersTotal ?? users.length,
+            total: options.usersTotal ?? matchedUsers.length,
             latest_lastmod: latest,
           },
         ];
       }
       if (sql.includes('FROM topic_stats')) {
+        const matchedTopics = filterTopicsForSql(sql, params);
         const latest =
           options.topicsLatest !== undefined
             ? options.topicsLatest
-            : computeLatest(validTopics.map((t) => t.updated_at));
+            : computeLatest(matchedTopics.map((t) => t.updated_at));
         return [
           {
-            total: options.topicsTotal ?? validTopics.length,
+            total: options.topicsTotal ?? matchedTopics.length,
             latest_lastmod: latest,
           },
         ];
       }
+    }
+
+    if (sql.includes('FROM topic_stats')) {
+      const hasThresholdParam = sql.includes('posts_count >= ?');
+      const limitIndex = hasThresholdParam ? 1 : 0;
+      const offsetIndex = hasThresholdParam ? 2 : 1;
+      const limit =
+        typeof params[limitIndex] === 'number'
+          ? (params[limitIndex] as number)
+          : SITEMAP_PAGE_SIZE;
+      const offset =
+        typeof params[offsetIndex] === 'number'
+          ? (params[offsetIndex] as number)
+          : 0;
+      return filterTopicsForSql(sql, params).slice(offset, offset + limit);
     }
 
     const limit = typeof params[0] === 'number' ? params[0] : SITEMAP_PAGE_SIZE;
@@ -156,10 +202,7 @@ function createMockD1(options: {
       return posts.slice(offset, offset + limit);
     }
     if (sql.includes('FROM users')) {
-      return users.slice(offset, offset + limit);
-    }
-    if (sql.includes('FROM topic_stats')) {
-      return validTopics.slice(offset, offset + limit);
+      return filterUsersForSql(sql).slice(offset, offset + limit);
     }
     return [];
   };
@@ -271,8 +314,8 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     await rawDb.batch([
       rawDb
         .prepare(
-          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-           VALUES (?, ?, 'SeoTester', 'seoSeed', ?, ?)`,
+          `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'SeoTester', 'seoSeed', 2, ?, ?)`,
         )
         .bind(
           seededUserId,
@@ -1147,6 +1190,32 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       mimeType: 'image/png',
     });
 
+    const legacyCoverWithFallbackAlt = selectPostCoverImage(
+      '[]',
+      'https://cdn.example.com/legacy.png',
+      'https://community.example.com',
+      '热点标题回退描述',
+    );
+    assert.deepEqual(legacyCoverWithFallbackAlt, {
+      url: 'https://cdn.example.com/legacy.png',
+      mimeType: 'image/png',
+      alt: '热点标题回退描述',
+    });
+
+    const customAltOverridesFallback = selectPostCoverImage(
+      JSON.stringify([
+        { url: 'https://cdn.example.com/custom.webp', alt: '自定义图片描述' },
+      ]),
+      'https://cdn.example.com/legacy.png',
+      'https://community.example.com',
+      '热点标题回退描述',
+    );
+    assert.deepEqual(customAltOverridesFallback, {
+      url: 'https://cdn.example.com/custom.webp',
+      mimeType: 'image/webp',
+      alt: '自定义图片描述',
+    });
+
     assert.equal(
       inferImageMimeType('https://cdn.example.com/photo.gif?w=800'),
       'image/gif',
@@ -1306,6 +1375,16 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           '<enclosure url="https://community.example.com/api/uploads/rss_test_img_01" length="0" type="image/jpeg" />',
         ),
       );
+      assert.ok(
+        siteXml.includes(
+          '<media:description>Cloudflare Workers Edge RSS 实践</media:description>',
+        ),
+        '/rss.xml must fall back to post headline for <media:description> when images_json is empty',
+      );
+      assert.ok(
+        siteXml.includes('<media:description>量子首图</media:description>'),
+        '/rss.xml must prefer custom alt in images_json over headline fallback',
+      );
       assert.ok(siteXml.includes('&amp; &lt;突破&gt; 🚀'));
       assert.ok(!siteXml.includes(privateEmail));
 
@@ -1330,6 +1409,9 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           `<atom:link href="https://community.example.com/topics/${encodedZhTag}/rss.xml" rel="self" type="application/rss+xml" />`,
         ),
       );
+      assert.ok(
+        zhTopicXml.includes('<media:description>量子首图</media:description>'),
+      );
       assert.ok(zhTopicXml.includes(postIdZh));
       assert.ok(!zhTopicXml.includes(postIdEn));
       assert.equal((zhTopicXml.match(/<item>/g) ?? []).length, 1);
@@ -1343,26 +1425,66 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
       assert.equal(hashPrefixedRes.status, 200);
       const hashPrefixedXml = await hashPrefixedRes.text();
+      assert.ok(
+        hashPrefixedXml.includes(
+          '<media:description>Cloudflare Workers Edge RSS 实践</media:description>',
+        ),
+        '/topics/:tag/rss.xml must output headline fallback <media:description> when images_json is empty',
+      );
       assert.ok(hashPrefixedXml.includes(postIdEn));
       assert.ok(!hashPrefixedXml.includes(postIdZh));
 
-      // 4. Non-existent topic -> 404
-      const missingRes = await app.fetch(
+      // 4. Valid but currently empty topic -> 200 valid empty RSS 2.0 XML with no-cache
+      const emptyTag = '暂无动态的新话题';
+      const encodedEmptyTag = encodeURIComponent(emptyTag);
+      const emptyTopicRes = await app.fetch(
         new Request(
-          `https://community.example.com/topics/${encodeURIComponent('不存在的话题_404')}/rss.xml`,
+          `https://community.example.com/topics/${encodedEmptyTag}/rss.xml`,
         ),
         { DB: rawDb } as never,
       );
-      assert.equal(missingRes.status, 404);
-      assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+      assert.equal(emptyTopicRes.status, 200);
+      assert.equal(emptyTopicRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(
+        emptyTopicRes.headers.get('cache-control'),
+        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+      );
+      const emptyTopicXml = await emptyTopicRes.text();
+      assert.ok(
+        emptyTopicXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'),
+      );
+      assert.ok(emptyTopicXml.includes('<rss version="2.0"'));
+      assert.ok(emptyTopicXml.includes(`<title>#${emptyTag} - `));
+      assert.ok(
+        emptyTopicXml.includes(
+          `<atom:link href="https://community.example.com/topics/${encodedEmptyTag}/rss.xml" rel="self" type="application/rss+xml" />`,
+        ),
+      );
+      assert.equal((emptyTopicXml.match(/<item>/g) ?? []).length, 0);
 
-      // 5. Malformed percent-encoding -> 404
+      // 5. Malformed percent-encoding, empty/hash-only, or overlong tag -> 404 no-store
       const malformedRes = await app.fetch(
         new Request('https://community.example.com/topics/%E0%A4%A/rss.xml'),
         { DB: rawDb } as never,
       );
       assert.equal(malformedRes.status, 404);
       assert.equal(malformedRes.headers.get('cache-control'), 'no-store');
+
+      const hashOnlyRes = await app.fetch(
+        new Request('https://community.example.com/topics/%23%23%23/rss.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(hashOnlyRes.status, 404);
+      assert.equal(hashOnlyRes.headers.get('cache-control'), 'no-store');
+
+      const overlongRes = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${'a'.repeat(40)}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(overlongRes.status, 404);
+      assert.equal(overlongRes.headers.get('cache-control'), 'no-store');
     } finally {
       await rawDb.batch([
         rawDb
@@ -1800,6 +1922,312 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       } else {
         globalRef.caches = originalCaches;
       }
+    }
+  });
+
+  it('filters topics below MIN_INDEXABLE_TOPIC_POSTS and zero-post users across index, static lastmod, and shards', async () => {
+    assert.equal(MIN_INDEXABLE_TOPIC_POSTS, 2);
+    assert.equal(resolveMinIndexableTopicPosts(undefined), 2);
+    assert.equal(resolveMinIndexableTopicPosts('3'), 3);
+    assert.equal(resolveMinIndexableTopicPosts('0'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('-1'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('1.5'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('invalid'), 2);
+
+    const { db } = createMockD1({
+      posts: [
+        {
+          id: 'post-threshold-1',
+          updated_at: '2026-07-01T10:00:00Z',
+          created_at: '2026-07-01T09:00:00Z',
+        },
+      ],
+      users: [
+        {
+          id: 'user-zero-posts',
+          posts_count: 0,
+          updated_at: '2026-07-20T12:00:00Z',
+          created_at: '2026-07-20T12:00:00Z',
+        },
+        {
+          id: 'user-active-1',
+          posts_count: 1,
+          updated_at: '2026-07-02T10:00:00Z',
+          created_at: '2026-07-02T09:00:00Z',
+        },
+        {
+          id: 'user-active-5',
+          posts_count: 5,
+          updated_at: '2026-07-03T10:00:00Z',
+          created_at: '2026-07-03T09:00:00Z',
+        },
+      ],
+      topics: [
+        {
+          tag: 'topic-zero',
+          posts_count: 0,
+          updated_at: '2026-07-25T10:00:00Z',
+        },
+        {
+          tag: 'topic-single',
+          posts_count: 1,
+          updated_at: '2026-07-24T10:00:00Z',
+        },
+        {
+          tag: 'topic-two',
+          posts_count: 2,
+          updated_at: '2026-07-04T10:00:00Z',
+        },
+        {
+          tag: 'topic-multi',
+          posts_count: 7,
+          updated_at: '2026-07-05T10:00:00Z',
+        },
+      ],
+    });
+
+    // Default threshold (2): excludes 0-post/1-post topics and 0-post user from index, static lastmod, and shards
+    const indexRes = await app.fetch(
+      new Request('https://threshold.example.com/sitemap.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(indexRes.status, 200);
+    const indexXml = await indexRes.text();
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://threshold.example.com/sitemap-topics.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://threshold.example.com/sitemap-users-1.xml</loc>',
+      ),
+    );
+    // Excluded single-post topic (2026-07-24) and zero-post user (2026-07-20) must NOT leak into lastmod
+    assert.ok(!indexXml.includes('2026-07-24'));
+    assert.ok(!indexXml.includes('2026-07-25'));
+    assert.ok(!indexXml.includes('2026-07-20'));
+    assert.ok(indexXml.includes('2026-07-05T10:00:00.000Z'));
+    assert.ok(indexXml.includes('2026-07-03T10:00:00.000Z'));
+
+    const staticRes = await app.fetch(
+      new Request('https://threshold.example.com/sitemap-static.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(staticRes.status, 200);
+    const staticXml = await staticRes.text();
+    assert.ok(
+      staticXml.includes('<lastmod>2026-07-05T10:00:00.000Z</lastmod>'),
+    );
+    assert.ok(!staticXml.includes('2026-07-24'));
+    assert.ok(!staticXml.includes('2026-07-20'));
+
+    const topicsRes = await app.fetch(
+      new Request('https://threshold.example.com/sitemap-topics.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(topicsRes.status, 200);
+    const topicsXml = await topicsRes.text();
+    assert.ok(!topicsXml.includes('/topics/topic-zero'));
+    assert.ok(!topicsXml.includes('/topics/topic-single'));
+    assert.ok(
+      topicsXml.includes(
+        '<loc>https://threshold.example.com/topics/topic-two</loc>',
+      ),
+    );
+    assert.ok(
+      topicsXml.includes(
+        '<loc>https://threshold.example.com/topics/topic-multi</loc>',
+      ),
+    );
+
+    const usersRes = await app.fetch(
+      new Request('https://threshold.example.com/sitemap-users-1.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(usersRes.status, 200);
+    const usersXml = await usersRes.text();
+    assert.ok(!usersXml.includes('/users/user-zero-posts'));
+    assert.ok(
+      usersXml.includes(
+        '<loc>https://threshold.example.com/users/user-active-1</loc>',
+      ),
+    );
+    assert.ok(
+      usersXml.includes(
+        '<loc>https://threshold.example.com/users/user-active-5</loc>',
+      ),
+    );
+
+    // Custom threshold override = 3 excludes topic-two and keeps topic-multi
+    const customTopicsRes = await app.fetch(
+      new Request('https://threshold.example.com/sitemap-topics.xml'),
+      { DB: db, MIN_INDEXABLE_TOPIC_POSTS: '3' } as never,
+    );
+    assert.equal(customTopicsRes.status, 200);
+    const customTopicsXml = await customTopicsRes.text();
+    assert.ok(!customTopicsXml.includes('/topics/topic-two'));
+    assert.ok(
+      customTopicsXml.includes(
+        '<loc>https://threshold.example.com/topics/topic-multi</loc>',
+      ),
+    );
+
+    // Custom threshold override = 1 includes topic-single but still excludes topic-zero
+    const looseTopicsRes = await app.fetch(
+      new Request('https://threshold.example.com/sitemap-topics.xml'),
+      { DB: db, MIN_INDEXABLE_TOPIC_POSTS: '1' } as never,
+    );
+    assert.equal(looseTopicsRes.status, 200);
+    const looseTopicsXml = await looseTopicsRes.text();
+    assert.ok(!looseTopicsXml.includes('/topics/topic-zero'));
+    assert.ok(
+      looseTopicsXml.includes(
+        '<loc>https://threshold.example.com/topics/topic-single</loc>',
+      ),
+    );
+
+    // Invalid threshold falls back to default (2)
+    const fallbackTopicsRes = await app.fetch(
+      new Request('https://threshold.example.com/sitemap-topics.xml'),
+      { DB: db, MIN_INDEXABLE_TOPIC_POSTS: '0' } as never,
+    );
+    assert.equal(fallbackTopicsRes.status, 200);
+    const fallbackTopicsXml = await fallbackTopicsRes.text();
+    assert.ok(!fallbackTopicsXml.includes('/topics/topic-single'));
+    assert.ok(fallbackTopicsXml.includes('/topics/topic-two'));
+  });
+
+  it('omits topics and users shards from /sitemap.xml and returns 404 when all topics are below threshold and all users have 0 posts', async () => {
+    const { db } = createMockD1({
+      posts: [
+        {
+          id: 'only-post-1',
+          updated_at: '2026-07-10T08:00:00Z',
+          created_at: '2026-07-10T08:00:00Z',
+        },
+      ],
+      users: [
+        {
+          id: 'lurker-1',
+          posts_count: 0,
+          updated_at: '2026-07-11T08:00:00Z',
+          created_at: '2026-07-11T08:00:00Z',
+        },
+      ],
+      topics: [
+        {
+          tag: 'single-post-only',
+          posts_count: 1,
+          updated_at: '2026-07-12T08:00:00Z',
+        },
+      ],
+    });
+
+    const indexRes = await app.fetch(
+      new Request('https://filtered-empty.example.com/sitemap.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(indexRes.status, 200);
+    const indexXml = await indexRes.text();
+    assert.ok(indexXml.includes('/sitemap-static.xml'));
+    assert.ok(indexXml.includes('/sitemap-posts-1.xml'));
+    assert.ok(!indexXml.includes('/sitemap-topics'));
+    assert.ok(!indexXml.includes('/sitemap-users'));
+
+    const emptyTopicsRes = await app.fetch(
+      new Request('https://filtered-empty.example.com/sitemap-topics.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(emptyTopicsRes.status, 404);
+    assert.equal(emptyTopicsRes.headers.get('cache-control'), 'no-store');
+
+    const emptyUsersRes = await app.fetch(
+      new Request('https://filtered-empty.example.com/sitemap-users-1.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(emptyUsersRes.status, 404);
+    assert.equal(emptyUsersRes.headers.get('cache-control'), 'no-store');
+  });
+
+  it('enforces topic threshold and zero-post user filtering against local D1', async () => {
+    const singleTopicTag = `单帖话题_${prefix}`;
+    const twoPostTopicTag = `双帖话题_${prefix}`;
+    const zeroPostUserId = `${prefix}_zero_user`;
+    const ts = '2026-07-15T10:00:00.000Z';
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 1, 999999, ?)`,
+        )
+        .bind(singleTopicTag, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 2, 999998, ?)`,
+        )
+        .bind(twoPostTopicTag, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'ZeroPostUser', 'zeroSeed', 0, ?, ?)`,
+        )
+        .bind(zeroPostUserId, `${zeroPostUserId}@example.com`, ts, ts),
+    ]);
+
+    try {
+      const topicsRes = await app.fetch(
+        new Request('https://community.example.com/sitemap-topics.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(topicsRes.status, 200);
+      const topicsXml = await topicsRes.text();
+      assert.ok(
+        !topicsXml.includes(`/topics/${encodeURIComponent(singleTopicTag)}`),
+      );
+      assert.ok(
+        topicsXml.includes(
+          `<loc>https://community.example.com/topics/${encodeURIComponent(twoPostTopicTag)}</loc>`,
+        ),
+      );
+
+      const usersRes = await app.fetch(
+        new Request('https://community.example.com/sitemap-users-1.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(usersRes.status, 200);
+      const usersXml = await usersRes.text();
+      assert.ok(!usersXml.includes(`/users/${zeroPostUserId}`));
+      assert.ok(
+        usersXml.includes(
+          `<loc>https://community.example.com/users/${seededUserId}</loc>`,
+        ),
+      );
+
+      // Verify SQLite still uses partial index idx_topic_stats_updated_at with threshold predicate
+      const plan = await rawDb
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT MAX(updated_at) AS latest_lastmod
+           FROM topic_stats
+           WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+        )
+        .bind(MIN_INDEXABLE_TOPIC_POSTS)
+        .all<{ detail: string }>();
+      const details = (plan.results ?? []).map((r) => r.detail).join(' | ');
+      assert.ok(
+        details.includes('idx_topic_stats_updated_at'),
+        `Expected idx_topic_stats_updated_at in query plan, got: ${details}`,
+      );
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?)')
+          .bind(singleTopicTag, twoPostTopicTag),
+        rawDb.prepare('DELETE FROM users WHERE id = ?').bind(zeroPostUserId),
+      ]);
     }
   });
 });

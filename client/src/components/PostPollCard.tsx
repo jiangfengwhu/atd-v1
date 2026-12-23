@@ -1,6 +1,7 @@
 import { BarChart3, Check, CheckCircle2, Clock, Loader2 } from 'lucide-react';
 import * as React from 'react';
 import { ApiError, api, type PollSummary } from '@/lib/api';
+import { getPerfHook } from '@/lib/perfHook';
 import { cn } from '@/lib/utils';
 
 interface PostPollCardProps {
@@ -39,6 +40,7 @@ export const PostPollCard = React.memo(function PostPollCard({
   onToast,
   className,
 }: PostPollCardProps) {
+  getPerfHook()?.onPostPollCardRender?.(postId);
   const [poll, setPoll] = React.useState<PollSummary>(initialPoll);
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [submitting, setSubmitting] = React.useState(false);

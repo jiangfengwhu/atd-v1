@@ -425,4 +425,86 @@ test.describe('Profile & activity query plan and UNION replies regression suite'
       await ctxB.close();
     }
   });
+
+  test('switching to another user profile from likes tab sends only 1 activity request with tab=posts', async ({
+    page,
+    browser,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const suffix = Math.random().toString(36).slice(2, 6);
+    const userANick = `切人源用户${suffix}`;
+    const userBNick = `切人目标用户${suffix}`;
+    const postMarker = `切人标签竞态验证帖-${Date.now()}-${suffix}`;
+
+    let userBId = '';
+    const ctxB = await browser.newContext();
+    try {
+      const userB = await loginUser(
+        ctxB.request,
+        makeEmail('tab-race-b'),
+        userBNick,
+      );
+      userBId = userB.id;
+      const createRes = await ctxB.request.post('/api/posts', {
+        data: {
+          content: `${postMarker} 验证从 likes 标签跳转作者主页无竞态请求`,
+        },
+      });
+      expect(createRes.status()).toBe(201);
+      const { post } = await createRes.json();
+
+      await loginUser(page.request, makeEmail('tab-race-a'), userANick);
+      const likeRes = await page.request.post(`/api/posts/${post.id}/like`);
+      expect(likeRes.status()).toBe(200);
+    } finally {
+      await ctxB.close();
+    }
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto('/profile');
+    await expect(page.getByRole('heading', { name: userANick })).toBeVisible({
+      timeout: 10000,
+    });
+
+    // Switch to likes tab and wait for User B's liked post card
+    await page.getByRole('tab', { name: /点赞/ }).click();
+    const likedCard = page
+      .locator('main article:visible')
+      .filter({ hasText: postMarker })
+      .first();
+    await expect(likedCard).toBeVisible({ timeout: 10000 });
+
+    // Record all activity requests for User B after clicking their author link
+    const userBActivityTabs: string[] = [];
+    const encodedUserBId = encodeURIComponent(userBId);
+    page.on('request', (req) => {
+      if (req.method() !== 'GET') return;
+      const url = new URL(req.url());
+      if (url.pathname === `/api/users/${encodedUserBId}/activity`) {
+        userBActivityTabs.push(url.searchParams.get('tab') ?? '');
+      }
+    });
+
+    // Click User B's author button/link inside the liked post card
+    await likedCard.getByText(userBNick, { exact: true }).first().click();
+    await expect(page).toHaveURL(new RegExp(`/users/${encodedUserBId}$`));
+    await expect(page.getByRole('heading', { name: userBNick })).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(
+      page
+        .locator('main article:visible')
+        .filter({ hasText: postMarker })
+        .first(),
+    ).toBeVisible({ timeout: 10000 });
+
+    // Give any stray effect a moment to fire if there were a race
+    await page.waitForTimeout(300);
+
+    // Must have sent exactly 1 activity request with tab=posts and 0 with tab=likes
+    expect(userBActivityTabs).toEqual(['posts']);
+    expect(pageErrors).toEqual([]);
+  });
 });
