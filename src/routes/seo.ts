@@ -1,5 +1,6 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
+import { runInBackground } from '../lib/background';
 import {
   extractPostHeadline,
   resolvePublicImageUrl,
@@ -26,9 +27,17 @@ const DEFAULT_RSS_SITE_NAME = 'dev社区';
 const RSS_DESCRIPTION_MAX_LENGTH = 600;
 const RSS_DESCRIPTION_EXCERPT_LENGTH = 320;
 
-interface SitemapAggregateRow {
+interface SitemapCountRow {
   total: number | string | null;
+}
+
+interface SitemapLastmodRow {
   latest_lastmod: string | null;
+}
+
+export interface EdgeCacheLike {
+  match(request: Request): Promise<Response | undefined>;
+  put(request: Request, response: Response): Promise<void>;
 }
 
 interface SitemapPostRow {
@@ -557,6 +566,62 @@ function sitemapNotFoundResponse(c: Context<AppEnv>): Response {
   });
 }
 
+function getDefaultEdgeCache(): EdgeCacheLike | null {
+  const cacheStorage = (
+    globalThis as unknown as { caches?: { default?: EdgeCacheLike } }
+  ).caches;
+  const defaultCache = cacheStorage?.default;
+  if (
+    defaultCache &&
+    typeof defaultCache.match === 'function' &&
+    typeof defaultCache.put === 'function'
+  ) {
+    return defaultCache;
+  }
+  return null;
+}
+
+export function buildSitemapCacheKey(c: Context<AppEnv>): Request {
+  const origin = resolveSiteOrigin(c);
+  const pathname = new URL(c.req.url).pathname;
+  return new Request(`${origin}${pathname}`, { method: 'GET' });
+}
+
+async function withSitemapEdgeCache(
+  c: Context<AppEnv>,
+  handler: () => Promise<Response>,
+): Promise<Response> {
+  if (c.req.method !== 'GET') {
+    return await handler();
+  }
+
+  const cache = getDefaultEdgeCache();
+  if (!cache) {
+    return await handler();
+  }
+
+  const cacheKey = buildSitemapCacheKey(c);
+  try {
+    const cached = await cache.match(cacheKey);
+    if (cached) {
+      return cached;
+    }
+  } catch (err) {
+    console.error('Sitemap edge cache match failed:', err);
+  }
+
+  const response = await handler();
+  if (response.status === 200) {
+    const responseToCache = response.clone();
+    runInBackground(
+      c,
+      () => cache.put(cacheKey, responseToCache),
+      'sitemap-cache-put',
+    );
+  }
+  return response;
+}
+
 async function handleTopicsShard(
   c: Context<AppEnv>,
   page: number,
@@ -670,7 +735,17 @@ async function handlePostsShard(
 
   try {
     const result = await c.env.DB.prepare(
-      `SELECT id, content, image_url, images_json, updated_at, created_at
+      `SELECT id,
+              CASE
+                WHEN (image_url IS NOT NULL AND TRIM(image_url) != '')
+                  OR (images_json IS NOT NULL AND TRIM(images_json) NOT IN ('', '[]'))
+                THEN SUBSTR(content, 1, 200)
+                ELSE NULL
+              END AS content,
+              image_url,
+              images_json,
+              updated_at,
+              created_at
        FROM posts
        ORDER BY created_at DESC, id DESC
        LIMIT ? OFFSET ?`,
@@ -754,169 +829,225 @@ seoRoutes.get('/robots.txt', (c) => {
 });
 
 seoRoutes.get('/sitemap.xml', async (c) => {
-  const origin = resolveSiteOrigin(c);
+  return await withSitemapEdgeCache(c, async () => {
+    const origin = resolveSiteOrigin(c);
 
-  try {
-    const [postsResult, usersResult, topicsResult] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        `SELECT COUNT(*) AS total,
-                MAX(COALESCE(NULLIF(TRIM(updated_at), ''), created_at)) AS latest_lastmod
-         FROM posts`,
-      ),
-      c.env.DB.prepare(
-        `SELECT COUNT(*) AS total,
-                MAX(COALESCE(NULLIF(TRIM(updated_at), ''), created_at)) AS latest_lastmod
-         FROM users`,
-      ),
-      c.env.DB.prepare(
-        `SELECT COUNT(*) AS total,
-                MAX(NULLIF(TRIM(updated_at), '')) AS latest_lastmod
-         FROM topic_stats
-         WHERE posts_count > 0 AND TRIM(tag) != ''`,
-      ),
-    ]);
+    try {
+      const [
+        postsCountResult,
+        postsMaxUpdatedResult,
+        postsMaxCreatedResult,
+        usersCountResult,
+        usersMaxUpdatedResult,
+        usersMaxCreatedResult,
+        topicsCountResult,
+        topicsMaxUpdatedResult,
+      ] = await c.env.DB.batch([
+        c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts'),
+        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
+        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
+        c.env.DB.prepare('SELECT COUNT(*) AS total FROM users'),
+        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
+        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS total
+           FROM topic_stats
+           WHERE posts_count > 0 AND TRIM(tag) != ''`,
+        ),
+        c.env.DB.prepare(
+          `SELECT MAX(updated_at) AS latest_lastmod
+           FROM topic_stats
+           WHERE posts_count > 0 AND TRIM(tag) != ''`,
+        ),
+      ]);
 
-    const postsAgg = postsResult?.results?.[0] as
-      | SitemapAggregateRow
-      | undefined;
-    const usersAgg = usersResult?.results?.[0] as
-      | SitemapAggregateRow
-      | undefined;
-    const topicsAgg = topicsResult?.results?.[0] as
-      | SitemapAggregateRow
-      | undefined;
+      const postsTotal = Math.max(
+        0,
+        Number(
+          (postsCountResult?.results?.[0] as SitemapCountRow | undefined)
+            ?.total ?? 0,
+        ),
+      );
+      const usersTotal = Math.max(
+        0,
+        Number(
+          (usersCountResult?.results?.[0] as SitemapCountRow | undefined)
+            ?.total ?? 0,
+        ),
+      );
+      const topicsTotal = Math.max(
+        0,
+        Number(
+          (topicsCountResult?.results?.[0] as SitemapCountRow | undefined)
+            ?.total ?? 0,
+        ),
+      );
 
-    const postsTotal = Math.max(0, Number(postsAgg?.total ?? 0));
-    const usersTotal = Math.max(0, Number(usersAgg?.total ?? 0));
-    const topicsTotal = Math.max(0, Number(topicsAgg?.total ?? 0));
+      const postsLastmod = maxIsoDate(
+        normalizeIsoDate(
+          (postsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+        normalizeIsoDate(
+          (postsMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+      );
+      const usersLastmod = maxIsoDate(
+        normalizeIsoDate(
+          (usersMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+        normalizeIsoDate(
+          (usersMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+      );
+      const topicsLastmod = normalizeIsoDate(
+        (topicsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+          ?.latest_lastmod,
+      );
+      const latestTimestamp = maxIsoDate(
+        postsLastmod,
+        usersLastmod,
+        topicsLastmod,
+      );
 
-    const postsLastmod = normalizeIsoDate(postsAgg?.latest_lastmod);
-    const usersLastmod = normalizeIsoDate(usersAgg?.latest_lastmod);
-    const topicsLastmod = normalizeIsoDate(topicsAgg?.latest_lastmod);
-    const latestTimestamp = maxIsoDate(
-      postsLastmod,
-      usersLastmod,
-      topicsLastmod,
-    );
+      const indexEntries: SitemapIndexEntry[] = [
+        {
+          loc: `${origin}/sitemap-static.xml`,
+          lastmod: latestTimestamp,
+        },
+      ];
 
-    const indexEntries: SitemapIndexEntry[] = [
-      {
-        loc: `${origin}/sitemap-static.xml`,
-        lastmod: latestTimestamp,
-      },
-    ];
-
-    if (topicsTotal > 0) {
-      const topicPages = Math.ceil(topicsTotal / SITEMAP_PAGE_SIZE);
-      if (topicPages === 1) {
-        indexEntries.push({
-          loc: `${origin}/sitemap-topics.xml`,
-          lastmod: topicsLastmod,
-        });
-      } else {
-        for (let page = 1; page <= topicPages; page += 1) {
+      if (topicsTotal > 0) {
+        const topicPages = Math.ceil(topicsTotal / SITEMAP_PAGE_SIZE);
+        if (topicPages === 1) {
           indexEntries.push({
-            loc: `${origin}/sitemap-topics-${page}.xml`,
+            loc: `${origin}/sitemap-topics.xml`,
             lastmod: topicsLastmod,
+          });
+        } else {
+          for (let page = 1; page <= topicPages; page += 1) {
+            indexEntries.push({
+              loc: `${origin}/sitemap-topics-${page}.xml`,
+              lastmod: topicsLastmod,
+            });
+          }
+        }
+      }
+
+      if (usersTotal > 0) {
+        const userPages = Math.ceil(usersTotal / SITEMAP_PAGE_SIZE);
+        for (let page = 1; page <= userPages; page += 1) {
+          indexEntries.push({
+            loc: `${origin}/sitemap-users-${page}.xml`,
+            lastmod: usersLastmod,
           });
         }
       }
-    }
 
-    if (usersTotal > 0) {
-      const userPages = Math.ceil(usersTotal / SITEMAP_PAGE_SIZE);
-      for (let page = 1; page <= userPages; page += 1) {
-        indexEntries.push({
-          loc: `${origin}/sitemap-users-${page}.xml`,
-          lastmod: usersLastmod,
-        });
+      if (postsTotal > 0) {
+        const postPages = Math.ceil(postsTotal / SITEMAP_PAGE_SIZE);
+        for (let page = 1; page <= postPages; page += 1) {
+          indexEntries.push({
+            loc: `${origin}/sitemap-posts-${page}.xml`,
+            lastmod: postsLastmod,
+          });
+        }
       }
-    }
 
-    if (postsTotal > 0) {
-      const postPages = Math.ceil(postsTotal / SITEMAP_PAGE_SIZE);
-      for (let page = 1; page <= postPages; page += 1) {
-        indexEntries.push({
-          loc: `${origin}/sitemap-posts-${page}.xml`,
-          lastmod: postsLastmod,
-        });
-      }
+      return sitemapXmlResponse(
+        c,
+        buildSitemapIndexXml(indexEntries),
+        200,
+        SITEMAP_INDEX_CACHE_CONTROL,
+      );
+    } catch (err) {
+      console.error('Failed to generate sitemap.xml:', err);
+      return sitemapXmlResponse(
+        c,
+        buildSitemapIndexXml([{ loc: `${origin}/sitemap-static.xml` }]),
+        503,
+        SITEMAP_NO_STORE_CACHE_CONTROL,
+      );
     }
-
-    return sitemapXmlResponse(
-      c,
-      buildSitemapIndexXml(indexEntries),
-      200,
-      SITEMAP_INDEX_CACHE_CONTROL,
-    );
-  } catch (err) {
-    console.error('Failed to generate sitemap.xml:', err);
-    return sitemapXmlResponse(
-      c,
-      buildSitemapIndexXml([{ loc: `${origin}/sitemap-static.xml` }]),
-      503,
-      SITEMAP_NO_STORE_CACHE_CONTROL,
-    );
-  }
+  });
 });
 
 seoRoutes.get('/sitemap-static.xml', async (c) => {
-  const origin = resolveSiteOrigin(c);
+  return await withSitemapEdgeCache(c, async () => {
+    const origin = resolveSiteOrigin(c);
 
-  try {
-    const [postsResult, usersResult, topicsResult] = await c.env.DB.batch([
-      c.env.DB.prepare(
-        `SELECT MAX(COALESCE(NULLIF(TRIM(updated_at), ''), created_at)) AS latest_lastmod
-         FROM posts`,
-      ),
-      c.env.DB.prepare(
-        `SELECT MAX(COALESCE(NULLIF(TRIM(updated_at), ''), created_at)) AS latest_lastmod
-         FROM users`,
-      ),
-      c.env.DB.prepare(
-        `SELECT MAX(NULLIF(TRIM(updated_at), '')) AS latest_lastmod
-         FROM topic_stats
-         WHERE posts_count > 0 AND TRIM(tag) != ''`,
-      ),
-    ]);
+    try {
+      const [
+        postsMaxUpdatedResult,
+        postsMaxCreatedResult,
+        usersMaxUpdatedResult,
+        usersMaxCreatedResult,
+        topicsMaxUpdatedResult,
+      ] = await c.env.DB.batch([
+        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
+        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
+        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
+        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
+        c.env.DB.prepare(
+          `SELECT MAX(updated_at) AS latest_lastmod
+           FROM topic_stats
+           WHERE posts_count > 0 AND TRIM(tag) != ''`,
+        ),
+      ]);
 
-    const postsLastmod = normalizeIsoDate(
-      (postsResult?.results?.[0] as SitemapAggregateRow | undefined)
-        ?.latest_lastmod,
-    );
-    const usersLastmod = normalizeIsoDate(
-      (usersResult?.results?.[0] as SitemapAggregateRow | undefined)
-        ?.latest_lastmod,
-    );
-    const topicsLastmod = normalizeIsoDate(
-      (topicsResult?.results?.[0] as SitemapAggregateRow | undefined)
-        ?.latest_lastmod,
-    );
-    const latestTimestamp = maxIsoDate(
-      postsLastmod,
-      usersLastmod,
-      topicsLastmod,
-    );
+      const postsLastmod = maxIsoDate(
+        normalizeIsoDate(
+          (postsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+        normalizeIsoDate(
+          (postsMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+      );
+      const usersLastmod = maxIsoDate(
+        normalizeIsoDate(
+          (usersMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+        normalizeIsoDate(
+          (usersMaxCreatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+            ?.latest_lastmod,
+        ),
+      );
+      const topicsLastmod = normalizeIsoDate(
+        (topicsMaxUpdatedResult?.results?.[0] as SitemapLastmodRow | undefined)
+          ?.latest_lastmod,
+      );
+      const latestTimestamp = maxIsoDate(
+        postsLastmod,
+        usersLastmod,
+        topicsLastmod,
+      );
 
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml([{ loc: `${origin}/`, lastmod: latestTimestamp }]),
-      200,
-      SITEMAP_LATEST_CACHE_CONTROL,
-    );
-  } catch (err) {
-    console.error('Failed to generate sitemap-static.xml:', err);
-    return sitemapXmlResponse(
-      c,
-      buildSitemapXml([{ loc: `${origin}/` }]),
-      503,
-      SITEMAP_NO_STORE_CACHE_CONTROL,
-    );
-  }
+      return sitemapXmlResponse(
+        c,
+        buildSitemapXml([{ loc: `${origin}/`, lastmod: latestTimestamp }]),
+        200,
+        SITEMAP_LATEST_CACHE_CONTROL,
+      );
+    } catch (err) {
+      console.error('Failed to generate sitemap-static.xml:', err);
+      return sitemapXmlResponse(
+        c,
+        buildSitemapXml([{ loc: `${origin}/` }]),
+        503,
+        SITEMAP_NO_STORE_CACHE_CONTROL,
+      );
+    }
+  });
 });
 
 seoRoutes.get('/sitemap-topics.xml', async (c) => {
-  return await handleTopicsShard(c, 1);
+  return await withSitemapEdgeCache(c, () => handleTopicsShard(c, 1));
 });
 
 seoRoutes.get('/:shard{sitemap-.+\\.xml}', async (c) => {
@@ -933,12 +1064,12 @@ seoRoutes.get('/:shard{sitemap-.+\\.xml}', async (c) => {
   }
 
   if (kind === 'posts') {
-    return await handlePostsShard(c, page);
+    return await withSitemapEdgeCache(c, () => handlePostsShard(c, page));
   }
   if (kind === 'users') {
-    return await handleUsersShard(c, page);
+    return await withSitemapEdgeCache(c, () => handleUsersShard(c, page));
   }
-  return await handleTopicsShard(c, page);
+  return await withSitemapEdgeCache(c, () => handleTopicsShard(c, page));
 });
 
 seoRoutes.get('/rss.xml', async (c) => {
