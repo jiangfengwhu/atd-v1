@@ -14,6 +14,31 @@ export interface UserProfile {
   createdAt?: string;
 }
 
+export type SessionClientType = 'desktop' | 'mobile' | 'tablet' | 'web';
+
+export interface ActiveSessionItem {
+  id: string;
+  deviceLabel: string;
+  clientType: SessionClientType;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface OtpSendResponse {
+  ok: true;
+  expiresInSeconds: number;
+  deliveryMode: 'resend' | 'dev_fallback';
+  devCode?: string;
+}
+
+export interface AccountClosedResponse {
+  ok: true;
+  activeUser: UserProfile | null;
+  accounts: AccountSummary[];
+}
+
 export interface PostAuthor {
   id: string;
   nickname: string;
@@ -700,13 +725,15 @@ export const api = {
     }),
 
   verifyCode: (payload: { email: string; code: string; nickname?: string }) =>
-    requestJson<{ ok: true; isNewUser: boolean; user: UserProfile }>(
-      '/api/auth/verify-code',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
+    requestJson<{
+      ok: true;
+      isNewUser: boolean;
+      reactivated?: boolean;
+      user: UserProfile;
+    }>('/api/auth/verify-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   logout: (payload?: { userId?: string; all?: boolean }) =>
     requestJson<{
@@ -740,6 +767,69 @@ export const api = {
       body: JSON.stringify(
         typeof payload === 'string' ? { nickname: payload } : payload,
       ),
+    }),
+
+  // Account Security Center
+  listSessions: () =>
+    requestJson<{ sessions: ActiveSessionItem[] }>('/api/auth/sessions'),
+
+  revokeSession: (sessionId: string) =>
+    requestJson<{ ok: true; revokedSessionId: string }>(
+      `/api/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    ),
+
+  revokeOtherSessions: () =>
+    requestJson<{ ok: true; revokedCount: number }>(
+      '/api/auth/sessions/revoke-others',
+      { method: 'POST' },
+    ),
+
+  sendChangeEmailCurrentCode: () =>
+    requestJson<OtpSendResponse>('/api/auth/email/send-current-code', {
+      method: 'POST',
+    }),
+
+  sendChangeEmailNewCode: (payload: {
+    newEmail: string;
+    currentCode: string;
+  }) =>
+    requestJson<OtpSendResponse>('/api/auth/email/send-new-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  confirmChangeEmail: (payload: {
+    newEmail: string;
+    currentCode: string;
+    newCode: string;
+  }) =>
+    requestJson<{
+      ok: true;
+      user: UserProfile;
+      revokedOtherSessionsCount: number;
+    }>('/api/auth/email/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deactivateAccount: () =>
+    requestJson<AccountClosedResponse>('/api/auth/deactivate', {
+      method: 'POST',
+    }),
+
+  sendDeleteAccountCode: () =>
+    requestJson<OtpSendResponse>('/api/auth/delete/send-code', {
+      method: 'POST',
+    }),
+
+  confirmDeleteAccount: (payload: {
+    code: string;
+    confirmAcknowledge: boolean;
+  }) =>
+    requestJson<AccountClosedResponse>('/api/auth/delete/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // Users & Social

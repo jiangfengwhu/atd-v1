@@ -22,6 +22,7 @@ import {
   Search,
   Settings,
   Shield,
+  ShieldCheck,
   Terminal,
   User as UserIcon,
   UserPlus,
@@ -29,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { DiscoverSidebar } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -189,6 +191,11 @@ const SafetyListsDialog = React.lazy(() =>
     default: m.SafetyListsDialog,
   })),
 );
+const AccountSecurityDialog = React.lazy(() =>
+  import('@/components/AccountSecurityDialog').then((m) => ({
+    default: m.AccountSecurityDialog,
+  })),
+);
 const ShareViaDmDialog = React.lazy(() =>
   import('@/components/ShareViaDmDialog').then((m) => ({
     default: m.ShareViaDmDialog,
@@ -340,6 +347,9 @@ export function CommunityPage() {
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [accountSecurityOpen, setAccountSecurityOpen] = React.useState(false);
+  const [accountSecurityTab, setAccountSecurityTab] =
+    React.useState<AccountSecurityTab>('sessions');
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [onboardingInitialStep, setOnboardingInitialStep] = React.useState<
@@ -2304,6 +2314,20 @@ export function CommunityPage() {
                       <Shield className="h-3.5 w-3.5 text-ink-secondary" />
                       隐私与安全
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="desktop-account-security-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setAccountSecurityTab('sessions');
+                        setAccountSecurityOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-ink-secondary" />
+                      账号与安全
+                    </button>
                     <div className="my-1 border-t border-line-subtle" />
                     {accounts.length > 1 ? (
                       <>
@@ -3713,6 +3737,9 @@ export function CommunityPage() {
                 const previousUserId = user?.id;
                 realtimeClient.disconnect();
                 applyAccountTransition(loggedUser, undefined, previousUserId);
+                if (meta?.reactivated) {
+                  showToast('账号已恢复正常使用，欢迎回来！', 'success');
+                }
                 if (pendingAction) {
                   const act = pendingAction;
                   setPendingAction(null);
@@ -3864,6 +3891,10 @@ export function CommunityPage() {
                 setDiscoverRefreshKey((k) => k + 1);
                 setAuthRevision((r) => r + 1);
               }}
+              onOpenAccountSecurity={(tab = 'email') => {
+                setAccountSecurityTab(tab);
+                setAccountSecurityOpen(true);
+              }}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3890,6 +3921,10 @@ export function CommunityPage() {
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
               onOpenSafetyLists={() => setSafetyListsOpen(true)}
+              onOpenAccountSecurity={() => {
+                setAccountSecurityTab('sessions');
+                setAccountSecurityOpen(true);
+              }}
               onLogout={handleLogout}
             />
           </React.Suspense>
@@ -3917,6 +3952,61 @@ export function CommunityPage() {
                 setBookmarksRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
               }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && accountSecurityOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[accountSecurityOpen, user.id]}
+          onClose={() => setAccountSecurityOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <AccountSecurityDialog
+              open={accountSecurityOpen}
+              user={user}
+              initialTab={accountSecurityTab}
+              onOpenChange={setAccountSecurityOpen}
+              onEmailUpdated={(updated, revokedCount) => {
+                setUser(updated);
+                refreshAccounts();
+                setProfileRefreshKey((k) => k + 1);
+                setAuthRevision((r) => r + 1);
+                showToast(
+                  revokedCount > 0
+                    ? `绑定邮箱已更新为 ${updated.email}，已下线其他 ${revokedCount} 台设备`
+                    : `绑定邮箱已更新为 ${updated.email}`,
+                  'success',
+                );
+              }}
+              onAccountClosed={(res, reason) => {
+                const previousUserId = user.id;
+                realtimeClient.disconnect();
+                setAccountSecurityOpen(false);
+                applyAccountTransition(
+                  res.activeUser,
+                  res.accounts,
+                  previousUserId,
+                );
+                if (reason === 'deactivated') {
+                  showToast(
+                    res.activeUser
+                      ? `账号已临时停用，已切换至 ${res.activeUser.nickname}`
+                      : '账号已临时停用，随时可通过原邮箱重新登录恢复',
+                    'info',
+                  );
+                } else {
+                  showToast(
+                    res.activeUser
+                      ? `账号已永久注销，已切换至 ${res.activeUser.nickname}`
+                      : '账号已永久注销，感谢你的使用',
+                    'info',
+                  );
+                }
+              }}
+              onNotify={(msg, tone = 'info') => showToast(msg, tone)}
             />
           </React.Suspense>
         </ErrorBoundary>

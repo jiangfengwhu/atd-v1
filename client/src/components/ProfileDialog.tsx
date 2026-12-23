@@ -1,5 +1,6 @@
-import { Camera, Loader2, UserCheck } from 'lucide-react';
+import { Camera, Loader2, ShieldCheck, UserCheck } from 'lucide-react';
 import * as React from 'react';
+import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { Button } from '@/components/ui/button';
 import {
@@ -23,6 +24,7 @@ interface ProfileDialogProps {
   user: UserProfile | null;
   onOpenChange: (open: boolean) => void;
   onUpdated: (user: UserProfile) => void;
+  onOpenAccountSecurity?: (tab?: AccountSecurityTab) => void;
 }
 
 export function ProfileDialog({
@@ -30,6 +32,7 @@ export function ProfileDialog({
   user,
   onOpenChange,
   onUpdated,
+  onOpenAccountSecurity,
 }: ProfileDialogProps) {
   const [nickname, setNickname] = React.useState(user?.nickname ?? '');
   const [bio, setBio] = React.useState(user?.bio ?? '');
@@ -116,7 +119,23 @@ export function ProfileDialog({
               <UserCheck className="h-5 w-5" />
             </div>
             <DialogTitle>个人资料设置</DialogTitle>
-            <DialogDescription>{user?.email}</DialogDescription>
+            <DialogDescription className="flex flex-wrap items-center justify-between gap-2">
+              <span className="truncate">{user?.email}</span>
+              {onOpenAccountSecurity && (
+                <button
+                  type="button"
+                  data-testid="profile-dialog-account-security-btn"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenAccountSecurity('email');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-surface-muted px-2.5 py-0.5 text-[11px] font-semibold text-ink-primary transition hover:bg-surface"
+                >
+                  <ShieldCheck className="h-3 w-3 text-accent-text" />
+                  账号与安全
+                </button>
+              )}
+            </DialogDescription>
           </DialogHeader>
 
           <form onSubmit={handleSave} className="mt-4 space-y-4">
