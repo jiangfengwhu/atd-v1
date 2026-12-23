@@ -116,6 +116,14 @@ export function NotificationsView({
   const [markingAll, setMarkingAll] = React.useState(false);
   const [markingCategory, setMarkingCategory] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
+  const isMountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const {
     items: notifications,
@@ -141,7 +149,7 @@ export function NotificationsView({
         limit,
         offset,
       });
-      if (isCurrent()) {
+      if (isMountedRef.current && isCurrent()) {
         setUnreadCount(res.unreadCount);
         setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
         onUnreadUpdated(res.unreadCount);
@@ -162,7 +170,7 @@ export function NotificationsView({
           limit,
           offset,
         });
-        if (isCurrent()) {
+        if (isMountedRef.current && isCurrent()) {
           setUnreadCount(res.unreadCount);
           setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
           onUnreadUpdated(res.unreadCount);
@@ -279,6 +287,7 @@ export function NotificationsView({
     setActionError(null);
     try {
       const res = await api.markNotificationsRead({ type: targetCategory });
+      if (!isMountedRef.current) return;
       setNotifications((prev) =>
         prev.map((item) =>
           item.type === targetCategory ? { ...item, isRead: true } : item,
@@ -288,9 +297,12 @@ export function NotificationsView({
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
     } catch (err) {
+      if (!isMountedRef.current) return;
       setActionError(err instanceof ApiError ? err.message : '标记已读失败');
     } finally {
-      setMarkingCategory(false);
+      if (isMountedRef.current) {
+        setMarkingCategory(false);
+      }
     }
   };
 
@@ -300,6 +312,7 @@ export function NotificationsView({
     setActionError(null);
     try {
       const res = await api.markNotificationsRead({ all: true });
+      if (!isMountedRef.current) return;
       setNotifications((prev) =>
         prev.map((item) => ({ ...item, isRead: true })),
       );
@@ -307,9 +320,12 @@ export function NotificationsView({
       setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
       onUnreadUpdated(res.unreadCount);
     } catch (err) {
+      if (!isMountedRef.current) return;
       setActionError(err instanceof ApiError ? err.message : '标记已读失败');
     } finally {
-      setMarkingAll(false);
+      if (isMountedRef.current) {
+        setMarkingAll(false);
+      }
     }
   };
 

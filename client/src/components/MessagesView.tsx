@@ -143,6 +143,7 @@ export function MessagesView({
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const messagesRef = React.useRef<DirectMessageItem[]>([]);
   messagesRef.current = messages;
+  const isMountedRef = React.useRef(true);
   const activePeerIdRef = React.useRef<string | null>(activePeerId);
   activePeerIdRef.current = activePeerId;
   const activePeerRef = React.useRef<PeerSummary | null>(activePeer);
@@ -177,6 +178,15 @@ export function MessagesView({
 
   React.useEffect(() => {
     return realtimeClient.subscribeStatus(setConnectionStatus);
+  }, []);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      conversationsSeqRef.current += 1;
+      threadSeqRef.current += 1;
+    };
   }, []);
 
   React.useEffect(() => {
@@ -256,19 +266,27 @@ export function MessagesView({
       }
       try {
         const res = await api.listConversations();
-        if (seq !== conversationsSeqRef.current) return;
+        if (!isMountedRef.current || seq !== conversationsSeqRef.current) {
+          return;
+        }
         setConversations(res.conversations);
         setListError(null);
         onUnreadUpdated(res.totalUnread);
       } catch (err) {
-        if (seq !== conversationsSeqRef.current) return;
+        if (!isMountedRef.current || seq !== conversationsSeqRef.current) {
+          return;
+        }
         if (!silent) {
           setListError(
             err instanceof ApiError ? err.message : '加载私信列表失败',
           );
         }
       } finally {
-        if (!silent && seq === conversationsSeqRef.current) {
+        if (
+          !silent &&
+          isMountedRef.current &&
+          seq === conversationsSeqRef.current
+        ) {
           setLoadingList(false);
         }
       }
@@ -290,7 +308,7 @@ export function MessagesView({
       }
       try {
         const res = await api.getMessagesWith(peerId, 50, 0);
-        if (seq !== threadSeqRef.current) return;
+        if (!isMountedRef.current || seq !== threadSeqRef.current) return;
         setActivePeer(res.peer);
         setBlockState(
           res.blockState ?? { isBlockedByMe: false, hasBlockedMe: false },
@@ -350,19 +368,21 @@ export function MessagesView({
           ),
         );
         const refreshed = await api.listConversations().catch(() => null);
-        if (refreshed && seq === threadSeqRef.current) {
+        if (refreshed && isMountedRef.current && seq === threadSeqRef.current) {
           setConversations(refreshed.conversations);
           onUnreadUpdated(refreshed.totalUnread);
         }
       } catch (err) {
-        if (seq !== threadSeqRef.current) return;
+        if (!isMountedRef.current || seq !== threadSeqRef.current) return;
         if (!silent) {
           setThreadError(
             err instanceof ApiError ? err.message : '加载聊天记录失败',
           );
         }
       } finally {
-        if (!silent && seq === threadSeqRef.current) setLoadingThread(false);
+        if (!silent && isMountedRef.current && seq === threadSeqRef.current) {
+          setLoadingThread(false);
+        }
       }
     },
     [onUnreadUpdated],
@@ -386,7 +406,7 @@ export function MessagesView({
 
     try {
       const res = await api.getMessagesWith(activePeerId, 50, offset);
-      if (seq !== threadSeqRef.current) return;
+      if (!isMountedRef.current || seq !== threadSeqRef.current) return;
 
       const existingIds = new Set(messagesRef.current.map((m) => m.id));
       const uniqueOlder = res.messages.filter((m) => !existingIds.has(m.id));
@@ -411,12 +431,12 @@ export function MessagesView({
       setTotalMessages(res.total);
       setHasMoreMessages(Boolean(res.hasMore && res.messages.length > 0));
     } catch (err) {
-      if (seq !== threadSeqRef.current) return;
+      if (!isMountedRef.current || seq !== threadSeqRef.current) return;
       setLoadOlderError(
         err instanceof ApiError ? err.message : '加载更早消息失败，请稍后重试',
       );
     } finally {
-      if (seq === threadSeqRef.current) {
+      if (isMountedRef.current && seq === threadSeqRef.current) {
         loadingOlderRef.current = false;
         setLoadingOlder(false);
       }
@@ -603,6 +623,7 @@ export function MessagesView({
     setThreadError(null);
     try {
       const res = await api.sendMessage(targetPeerId, text);
+      if (!isMountedRef.current) return;
       if (activePeerIdRef.current === targetPeerId) {
         const alreadyExists = messagesRef.current.some(
           (m) => m.id === res.message.id,
@@ -621,6 +642,7 @@ export function MessagesView({
       setPeerDraft(targetPeerId, '');
       loadConversations(true);
     } catch (err) {
+      if (!isMountedRef.current) return;
       if (activePeerIdRef.current === targetPeerId) {
         if (err instanceof ApiError && err.status === 403) {
           setCanMessagePeer(false);
@@ -631,7 +653,9 @@ export function MessagesView({
         }
       }
     } finally {
-      setSending(false);
+      if (isMountedRef.current) {
+        setSending(false);
+      }
     }
   };
 

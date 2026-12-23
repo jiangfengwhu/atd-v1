@@ -948,10 +948,6 @@ export function ProfileView({
                       Boolean(profile.hasBlockedMe)
                     }
                     onClick={() => {
-                      if (!currentUser) {
-                        onRequireAuth();
-                        return;
-                      }
                       onStartMessage(profile.id);
                     }}
                     className="h-9 px-4"
