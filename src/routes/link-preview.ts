@@ -1,4 +1,9 @@
 import { Hono } from 'hono';
+import {
+  decodeHtmlEntities,
+  isBlockedSsrfHost,
+  iterateMetaTags,
+} from '../lib/external-fetch';
 import type { AppEnv } from '../types';
 
 export interface LinkPreviewResponse {
@@ -38,88 +43,17 @@ function getPreviewCacheControl(payload: LinkPreviewResponse): string {
     : PREVIEW_FALLBACK_CACHE_CONTROL;
 }
 
-function isPrivateOrBlockedHostname(hostname: string): boolean {
-  const lower = hostname.trim().toLowerCase();
-  if (!lower) return true;
-  if (
-    lower === 'localhost' ||
-    lower.endsWith('.localhost') ||
-    lower.endsWith('.local') ||
-    lower.endsWith('.internal')
-  ) {
-    return true;
-  }
-
-  // Block raw IPv4 private/loopback/link-local addresses
-  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
-  if (ipv4Match) {
-    const a = Number(ipv4Match[1]);
-    const b = Number(ipv4Match[2]);
-    if (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      a >= 224
-    ) {
-      return true;
-    }
-  }
-
-  // Block IPv6 literals (loopback ::1, ULA fc00/fd00, link-local fe80)
-  if (lower.includes(':') || lower.startsWith('[')) {
-    return true;
-  }
-
-  return false;
-}
-
-function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&#(\d+);/g, (_, num: string) => {
-      const code = Number(num);
-      return Number.isFinite(code) && code > 0 && code < 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code > 0 && code < 0x10ffff
-        ? String.fromCodePoint(code)
-        : '';
-    })
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function extractMetaContent(html: string, keys: string[]): string {
-  const metaTagRegex = /<meta\s+[^>]*>/gi;
-  for (const match of html.matchAll(metaTagRegex)) {
-    const tag = match[0];
-    const attrMatch =
-      /(?:property|name)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-    const attrName = (
-      attrMatch?.[1] ||
-      attrMatch?.[2] ||
-      attrMatch?.[3] ||
-      ''
-    ).toLowerCase();
+  for (const attrs of iterateMetaTags(html)) {
+    const attrName = (attrs.property || attrs.name || '').trim().toLowerCase();
     if (!attrName || !keys.includes(attrName)) continue;
 
-    const contentMatch =
-      /content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
-    const val =
-      contentMatch?.[1] ?? contentMatch?.[2] ?? contentMatch?.[3] ?? '';
+    const val = attrs.content ?? '';
     if (val.trim()) {
-      return decodeHtmlEntities(val).slice(0, 300);
+      return decodeHtmlEntities(val, { collapseWhitespace: true }).slice(
+        0,
+        300,
+      );
     }
   }
   return '';
@@ -128,7 +62,10 @@ function extractMetaContent(html: string, keys: string[]): string {
 function extractTitleTag(html: string): string {
   const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
   if (!match?.[1]) return '';
-  return decodeHtmlEntities(match[1]).slice(0, 200);
+  return decodeHtmlEntities(match[1], { collapseWhitespace: true }).slice(
+    0,
+    200,
+  );
 }
 
 function resolvePreviewImageUrl(rawImage: string, baseUrl: string): string {
@@ -138,7 +75,7 @@ function resolvePreviewImageUrl(rawImage: string, baseUrl: string): string {
     if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
       return '';
     }
-    if (isPrivateOrBlockedHostname(resolved.hostname)) {
+    if (isBlockedSsrfHost(resolved.hostname, { blockAllIpv6: true })) {
       return '';
     }
     return resolved.toString();
@@ -194,7 +131,7 @@ async function fetchLinkPreview(
 
     const finalUrlStr = res.url || rawUrl;
     const finalParsed = new URL(finalUrlStr);
-    if (isPrivateOrBlockedHostname(finalParsed.hostname)) {
+    if (isBlockedSsrfHost(finalParsed.hostname, { blockAllIpv6: true })) {
       await res.body?.cancel().catch(() => {});
       throw new BlockedPreviewHostError();
     }
@@ -317,7 +254,7 @@ linkPreviewRoutes.get('/', async (c) => {
     siteName: host,
   };
 
-  if (isPrivateOrBlockedHostname(parsed.hostname)) {
+  if (isBlockedSsrfHost(parsed.hostname, { blockAllIpv6: true })) {
     return c.json(fallback);
   }
 
