@@ -198,14 +198,13 @@ export function DiscoverCards({
             : u,
         ),
       );
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(
-          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-          'error',
-        );
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(
+        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+        'error',
+      );
     } finally {
       followInFlightRef.current.delete(targetId);
       setFollowPendingIds((prev) => {
@@ -254,14 +253,13 @@ export function DiscoverCards({
         onToast?.('推荐作者已全部关注', 'info');
       }
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(
-          err instanceof ApiError ? err.message : '批量关注失败，请稍后重试',
-          'error',
-        );
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(
+        err instanceof ApiError ? err.message : '批量关注失败，请稍后重试',
+        'error',
+      );
     } finally {
       setBatchFollowing(false);
     }

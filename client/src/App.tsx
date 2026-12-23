@@ -1,11 +1,15 @@
 import * as React from 'react';
-import { ToastProvider } from '@/components/ui/toast';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 
 const AdminPage = React.lazy(() =>
   import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
 );
 const CommunityPage = React.lazy(() =>
   import('@/pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
+);
+const ToastProvider = React.lazy(() =>
+  import('@/components/ui/toast').then((m) => ({ default: m.ToastProvider })),
 );
 
 function isAdminPath(pathname: string): boolean {
@@ -15,6 +19,7 @@ function isAdminPath(pathname: string): boolean {
 function RouteFallback() {
   return (
     <div
+      role="status"
       aria-busy="true"
       className="flex min-h-screen items-center justify-center bg-canvas"
     >
@@ -35,11 +40,16 @@ export function App() {
   }, []);
 
   return (
-    <ToastProvider>
-      <React.Suspense fallback={<RouteFallback />}>
-        {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
-      </React.Suspense>
-    </ToastProvider>
+    <>
+      <NetworkStatusBanner />
+      <ErrorBoundary variant="page" resetKeys={[pathname]}>
+        <React.Suspense fallback={<RouteFallback />}>
+          <ToastProvider>
+            {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
+          </ToastProvider>
+        </React.Suspense>
+      </ErrorBoundary>
+    </>
   );
 }
 

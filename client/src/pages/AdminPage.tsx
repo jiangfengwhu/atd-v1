@@ -46,6 +46,8 @@ import {
   type FeedbackTicketStatus,
   type ReportStatus,
   type ReportTargetType,
+  resetUnauthorizedThrottle,
+  subscribeUnauthorized,
   type TrendFilterMode,
   type TrendGeo,
 } from '@/lib/api';
@@ -258,6 +260,18 @@ export function AdminPage() {
   );
 
   React.useEffect(() => {
+    return subscribeUnauthorized('admin', () => {
+      setAuthenticated(false);
+      setMustChangeDefault(false);
+      setDashboardError(null);
+      setClearKeyConfirmOpen(false);
+      setDeleteTarget(null);
+      setDeleteReportTarget(null);
+      setLoginError('管理员会话已过期，请重新登录');
+    });
+  }, []);
+
+  React.useEffect(() => {
     document.title = '系统管理后台';
     api
       .adminMe()
@@ -284,6 +298,7 @@ export function AdminPage() {
     setLoggingIn(true);
     try {
       const res = await api.adminLogin(loginPassword);
+      resetUnauthorizedThrottle('admin');
       setAuthenticated(true);
       setMustChangeDefault(res.mustChangeDefaultPassword);
       setLoginPassword('');

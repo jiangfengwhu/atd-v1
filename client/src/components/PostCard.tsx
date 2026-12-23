@@ -7,6 +7,8 @@ import {
   MessageCircle,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   Repeat2,
   Trash2,
 } from 'lucide-react';
@@ -65,6 +67,7 @@ interface PostCardProps {
   onReportPost?: (post: PostItem) => void;
   onEditPost?: (post: PostItem) => void;
   onDeletePost?: (post: PostItem) => void;
+  onTogglePin?: (post: PostItem) => void;
   onViewHistory?: (post: PostItem) => void;
 }
 
@@ -87,6 +90,7 @@ export const PostCard = React.memo(function PostCard({
   onReportPost,
   onEditPost,
   onDeletePost,
+  onTogglePin,
   onViewHistory,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
@@ -95,15 +99,20 @@ export const PostCard = React.memo(function PostCard({
     null,
   );
   const imagesKey = React.useMemo(
-    () => postImages.map((img) => img.url).join('|'),
-    [postImages],
+    () =>
+      postImages.length > 0
+        ? `${post.id}:${postImages.map((img) => img.url).join('|')}`
+        : '',
+    [post.id, postImages],
   );
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
-  const hasAuthorActions = isAuthor && Boolean(onEditPost || onDeletePost);
+  const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
+  const hasAuthorActions =
+    isAuthor && Boolean(onEditPost || onDeletePost || canTogglePin);
 
   React.useEffect(() => {
     if (!menuOpen) return;
@@ -142,10 +151,13 @@ export const PostCard = React.memo(function PostCard({
     return post.tags.filter((t) => !inlineSet.has(t));
   }, [post.content, post.tags]);
 
-  const primaryPreviewUrl = React.useMemo(() => {
-    if (postImages.length > 0 && !allImagesFailed) return null;
-    return getPrimaryPreviewUrl(post.content);
-  }, [post.content, postImages.length, allImagesFailed]);
+  const primaryPreviewUrl = React.useMemo(
+    () => getPrimaryPreviewUrl(post.content),
+    [post.content],
+  );
+  const shouldFallbackToLinkPreview = Boolean(
+    allImagesFailed && primaryPreviewUrl,
+  );
 
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
@@ -191,6 +203,15 @@ export const PostCard = React.memo(function PostCard({
       }}
       className="relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
     >
+      {post.isPinned && (
+        <div
+          data-testid="pinned-post-badge"
+          className="mb-2 flex items-center gap-1.5 pl-1 text-xs font-medium text-accent-text"
+        >
+          <Pin className="h-3.5 w-3.5 shrink-0" />
+          <span>已置顶</span>
+        </div>
+      )}
       {post.repostedBy && (
         <div
           data-testid="reposted-by-banner"
@@ -330,8 +351,33 @@ export const PostCard = React.memo(function PostCard({
                     <div
                       role="menu"
                       data-testid="post-card-more-dropdown"
-                      className="absolute right-0 top-full z-20 mt-1 w-28 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
+                      className="absolute right-0 top-full z-20 mt-1 w-32 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
                     >
+                      {canTogglePin && onTogglePin && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="post-card-pin-action"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuOpen(false);
+                            onTogglePin(post);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted"
+                        >
+                          {post.isPinned ? (
+                            <>
+                              <PinOff className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                              <span>取消置顶</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pin className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                              <span>置顶到主页</span>
+                            </>
+                          )}
+                        </button>
+                      )}
                       {onEditPost && (
                         <button
                           type="button"
@@ -403,8 +449,9 @@ export const PostCard = React.memo(function PostCard({
           )}
 
           {/* Media Images */}
-          {postImages.length > 0 && !allImagesFailed ? (
+          {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
             <PostImagesGrid
+              key={imagesKey || post.id}
               images={postImages}
               fallbackAlt={post.content.slice(0, 40) || '动态配图'}
               variant="card"
