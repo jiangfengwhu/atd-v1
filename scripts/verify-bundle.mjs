@@ -9,8 +9,17 @@ const distClientDir = path.join(rootDir, 'dist', 'client');
 const assetsDir = path.join(distClientDir, 'assets');
 const indexHtmlPath = path.join(distClientDir, 'index.html');
 
-const ENTRY_MAX_RAW_BYTES = 50 * 1024;
-const ENTRY_MAX_GZIP_BYTES = 20 * 1024;
+const ENTRY_MAX_RAW_BYTES = 12 * 1024;
+const ENTRY_MAX_GZIP_BYTES = 4.5 * 1024;
+
+const FORBIDDEN_IN_ENTRY_ONLY = [
+  'conflictingClassGroups',
+  'lucide-',
+  'WifiOff',
+  'RefreshCw',
+  'RotateCcw',
+  'TriangleAlert',
+];
 
 const FORBIDDEN_IN_ENTRY = [
   'react-easy-crop',
@@ -27,11 +36,20 @@ const FORBIDDEN_IN_ENTRY = [
   '/api/admin/trends/',
 ];
 
+const FORBIDDEN_IN_ENTRY_ONLY = [
+  'class-variance-authority',
+  'tailwind-merge',
+  'app-toast',
+  'CircleAlert',
+  'CircleCheck',
+];
+
 const REQUIRED_CHUNK_PREFIXES = [
   'vendor-react-',
   'vendor-radix-',
   'AdminPage-',
   'CommunityPage-',
+  'toast-viewport-',
   'ImageCropDialog-',
   'ImageLightboxDialog-',
   'PostComposer-',
@@ -48,6 +66,8 @@ const REQUIRED_CHUNK_PREFIXES = [
   'MobileDiscoverDrawer-',
   'MuteOptionsDialog-',
   'ReportDialog-',
+  'ErrorBoundaryFallback-',
+  'NetworkStatusBannerView-',
   'adminApi-',
 ];
 
@@ -104,10 +124,18 @@ if (entryStats.gzipBytes > ENTRY_MAX_GZIP_BYTES) {
   );
 }
 
-for (const token of FORBIDDEN_IN_ENTRY) {
+for (const token of [...FORBIDDEN_IN_ENTRY, ...FORBIDDEN_IN_ENTRY_ONLY]) {
   if (entryStats.content.includes(token)) {
     fail(
       `Entry chunk ${entryFileName} must not contain "${token}". Code splitting regression detected.`,
+    );
+  }
+}
+
+for (const token of FORBIDDEN_IN_ENTRY_ONLY) {
+  if (entryStats.content.includes(token)) {
+    fail(
+      `Entry chunk ${entryFileName} must not contain "${token}" (tailwind-merge / lucide-react icons must stay out of cold-start entry).`,
     );
   }
 }
