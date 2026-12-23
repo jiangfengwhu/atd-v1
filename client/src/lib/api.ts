@@ -393,6 +393,16 @@ export interface UnreadByType {
   quote: number;
 }
 
+export interface NotificationPreferences {
+  like: boolean;
+  comment: boolean;
+  mention: boolean;
+  repost: boolean;
+  quote: boolean;
+  follow: boolean;
+  onlyFromFollowing: boolean;
+}
+
 export interface NotificationItem {
   id: string;
   type: NotificationType;
@@ -1019,6 +1029,20 @@ export const api = {
       '/api/notifications/read',
       {
         method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  getNotificationPreferences: () =>
+    requestJson<{ preferences: NotificationPreferences }>(
+      '/api/notifications/preferences',
+    ),
+
+  updateNotificationPreferences: (payload: NotificationPreferences) =>
+    requestJson<{ ok: true; preferences: NotificationPreferences }>(
+      '/api/notifications/preferences',
+      {
+        method: 'PUT',
         body: JSON.stringify(payload),
       },
     ),
