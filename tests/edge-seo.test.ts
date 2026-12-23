@@ -37,6 +37,7 @@ function createMockHomeDb(options: {
     id: string;
     author_id: string;
     content: string;
+    image_url?: string | null;
     tags_json: string;
     likes_count: number;
     comments_count: number;
@@ -626,6 +627,135 @@ describe('edge-seo helpers', () => {
       true,
     );
     assert.equal(doc.fallbackHtml.includes('<a href="/">返回首页</a>'), true);
+  });
+
+  it('extracts first valid home og:image, switches twitter:card, and emits WebSite SearchAction', async () => {
+    const mock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 3,
+      posts: [
+        {
+          id: 'p-no-img',
+          author_id: 'u-1',
+          content: '纯文本帖子',
+          image_url: '',
+          tags_json: '[]',
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-05-01T03:00:00.000Z',
+          author_nickname: '作者A',
+        },
+        {
+          id: 'p-bad-img',
+          author_id: 'u-2',
+          content: '非法图片帖子',
+          image_url: 'javascript:alert(1)',
+          tags_json: '[]',
+          likes_count: 2,
+          comments_count: 0,
+          created_at: '2026-05-01T02:00:00.000Z',
+          author_nickname: '作者B',
+        },
+        {
+          id: 'p-good-img',
+          author_id: 'u-3',
+          content: '带封面图的高清热点帖',
+          image_url: '/api/uploads/home-cover-1',
+          tags_json: '["AI"]',
+          likes_count: 10,
+          comments_count: 2,
+          created_at: '2026-05-01T01:00:00.000Z',
+          author_nickname: '作者C',
+        },
+      ],
+    });
+
+    const doc = await buildHomeSeoDocument(
+      mock.db,
+      'https://dev.example.com/',
+      new URLSearchParams(),
+    );
+
+    assert.equal(mock.statements[2].sql.includes('p.image_url'), true);
+    assert.equal(
+      doc.ogImage,
+      'https://dev.example.com/api/uploads/home-cover-1',
+    );
+    assert.equal(doc.twitterCard, 'summary_large_image');
+    assert.deepEqual(doc.jsonLd?.potentialAction, {
+      '@type': 'SearchAction',
+      target: 'https://dev.example.com/?q={search_term_string}',
+      'query-input': 'required name=search_term_string',
+    });
+
+    const headHtml = buildHeadTagsHtml(doc);
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image" content="https://dev.example.com/api/uploads/home-cover-1" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:image" content="https://dev.example.com/api/uploads/home-cover-1" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:card" content="summary_large_image" />',
+      ),
+      true,
+    );
+  });
+
+  it('falls back to twitter:card=summary without og:image when home posts have no valid images, and sets noindex, follow for non-empty ?q=', async () => {
+    const mockNoImg = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-text-only',
+          author_id: 'u-1',
+          content: '无图动态',
+          image_url: '',
+          tags_json: '[]',
+          likes_count: 0,
+          comments_count: 0,
+          created_at: '2026-05-01T01:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+    });
+
+    const normalDoc = await buildHomeSeoDocument(
+      mockNoImg.db,
+      'https://dev.example.com',
+      new URLSearchParams('q=%20%20'),
+    );
+    assert.equal(normalDoc.ogImage, null);
+    assert.equal(normalDoc.twitterCard, 'summary');
+    assert.equal(normalDoc.robots, undefined);
+    const normalHead = buildHeadTagsHtml(normalDoc);
+    assert.equal(normalHead.includes('og:image'), false);
+    assert.equal(normalHead.includes('twitter:image'), false);
+    assert.equal(
+      normalHead.includes('<meta name="twitter:card" content="summary" />'),
+      true,
+    );
+
+    const searchDoc = await buildHomeSeoDocument(
+      mockNoImg.db,
+      'https://dev.example.com',
+      new URLSearchParams('q=Cloudflare'),
+    );
+    assert.equal(searchDoc.robots, 'noindex, follow');
+    assert.equal(
+      buildHeadTagsHtml(searchDoc).includes(
+        '<meta name="robots" content="noindex, follow" />',
+      ),
+      true,
+    );
   });
 
   it('renders topic tags as escaped semantic internal links to /topics/:tag', () => {
