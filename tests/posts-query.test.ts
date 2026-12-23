@@ -177,6 +177,10 @@ describe('posts-query helper', () => {
       isPinned: false,
       quotedPost: null,
       replyPolicy: 'everyone',
+      threadRootId: null,
+      parentPostId: null,
+      threadPosition: 0,
+      threadCount: 1,
       author: {
         id: 'user-1',
         nickname: 'OfficialUser',
