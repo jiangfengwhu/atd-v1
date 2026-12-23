@@ -32,7 +32,11 @@ interface AuthDialogProps {
   onOpenChange: (open: boolean) => void;
   onSuccess: (
     user: UserProfile,
-    meta?: { isNewUser: boolean; hasCustomNickname?: boolean },
+    meta?: {
+      isNewUser: boolean;
+      hasCustomNickname?: boolean;
+      reactivated?: boolean;
+    },
   ) => void;
 }
 
@@ -210,6 +214,7 @@ export function AuthDialog({
       onSuccess(res.user, {
         isNewUser: Boolean(res.isNewUser),
         hasCustomNickname: trimmedNickname.length > 0,
+        reactivated: Boolean(res.reactivated),
       });
       onOpenChange(false);
     } catch (err) {
