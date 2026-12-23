@@ -18,6 +18,7 @@ import {
   OFFICIAL_TRENDS_USER_ID,
 } from '../src/lib/official';
 import {
+  buildTrendImagesJson,
   buildTrendPostDraft,
   extractCoverImageFromHtml,
   fetchArticleCoverImage,
@@ -1221,23 +1222,47 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     );
 
     const cfPost2 = await db
-      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .prepare('SELECT image_url, images_json FROM posts WHERE id = ?')
       .bind(cfTopic.post_id)
-      .first<{ image_url: string }>();
+      .first<{ image_url: string; images_json: string }>();
     const pgPost2 = await db
-      .prepare('SELECT image_url FROM posts WHERE id = ?')
+      .prepare('SELECT image_url, images_json FROM posts WHERE id = ?')
       .bind(pgTopic.post_id)
-      .first<{ image_url: string }>();
+      .first<{ image_url: string; images_json: string }>();
 
     assert.equal(
       cfPost2?.image_url,
       'https://cdn.example.com/cf-ai-hd.jpg?w=1920&q=90',
       'Existing HD image must not be overwritten',
     );
+    const cfImages = JSON.parse(cfPost2?.images_json || '[]') as Array<{
+      url: string;
+      alt: string;
+    }>;
+    assert.equal(cfImages.length, 1);
+    assert.equal(
+      cfImages[0].url,
+      'https://cdn.example.com/cf-ai-hd.jpg?w=1920&q=90',
+    );
+    assert.ok(cfImages[0].alt.includes('相关新闻配图'));
+
     assert.equal(
       pgPost2?.image_url,
       'https://cdn.example.com/pg-vector-hd.png',
       'Existing encrypted-tbn image must be idempotently upgraded to HD cover',
+    );
+    const pgImages = JSON.parse(pgPost2?.images_json || '[]') as Array<{
+      url: string;
+      alt: string;
+    }>;
+    assert.equal(pgImages.length, 1);
+    assert.equal(pgImages[0].url, 'https://cdn.example.com/pg-vector-hd.png');
+    assert.ok(pgImages[0].alt.includes('相关新闻配图'));
+
+    // Empty imageUrl must serialize to '[]' rather than an empty-url object
+    assert.equal(
+      buildTrendImagesJson('', { title: 'Empty Image Topic', newsItems: [] }),
+      '[]',
     );
 
     // Direct resolveTrendCoverImage fallback test with <ht:news_item_picture>
@@ -1276,11 +1301,11 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     ];
     const rows = await db
       .prepare(
-        `SELECT id, image_url FROM posts
+        `SELECT id, image_url, images_json FROM posts
          WHERE id IN (?, ?, ?, ?, ?)`,
       )
       .bind(...seededIds)
-      .all<{ id: string; image_url: string }>();
+      .all<{ id: string; image_url: string; images_json: string }>();
 
     assert.equal(rows.results?.length, 5);
     for (const row of rows.results ?? []) {
@@ -1292,6 +1317,20 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         isLowResTrendThumbnailUrl(row.image_url),
         false,
         `${row.id} must no longer use encrypted-tbn thumbnail`,
+      );
+      const parsedImages = JSON.parse(row.images_json || '[]') as Array<{
+        url: string;
+        alt: string;
+      }>;
+      assert.equal(
+        parsedImages.length,
+        1,
+        `${row.id} must have backfilled images_json from migration 0034`,
+      );
+      assert.equal(parsedImages[0].url, row.image_url);
+      assert.ok(
+        parsedImages[0].alt.trim().length > 0,
+        `${row.id} must have non-empty Chinese alt text in images_json`,
       );
     }
   });
