@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   AtSign,
+  Ban,
   Bookmark,
   ChevronRight,
   CornerDownRight,
@@ -19,6 +20,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -71,6 +73,7 @@ import {
   buildUserHref,
   handleClientNavigation,
 } from '@/lib/routes';
+import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
@@ -242,6 +245,9 @@ export function PostDetailView({
   } | null>(null);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
+  const [authorMuted, setAuthorMuted] = React.useState(false);
+  const [authorBlocked, setAuthorBlocked] = React.useState(false);
+  const [authorSafetyBusy, setAuthorSafetyBusy] = React.useState(false);
 
   const [relatedPosts, setRelatedPosts] = React.useState<PostItem[]>([]);
   const [relatedLabel, setRelatedLabel] = React.useState<string>('相关推荐');
@@ -362,6 +368,85 @@ export function PostDetailView({
       cancelled = true;
     };
   }, [postId, currentUserId, reloadKey]);
+
+  React.useEffect(() => {
+    void postId;
+    void currentUserId;
+    setAuthorMuted(false);
+    setAuthorBlocked(false);
+  }, [postId, currentUserId]);
+
+  useSafetySync((event) => {
+    if (event.action === 'block' || event.action === 'mute') {
+      setComments((prev) =>
+        prev
+          .filter((cm) => cm.author.id !== event.userId)
+          .map((cm) => ({
+            ...cm,
+            replies: (cm.replies ?? []).filter(
+              (rp) => rp.author.id !== event.userId,
+            ),
+          })),
+      );
+      if (post && post.author.id === event.userId) {
+        if (event.action === 'block') {
+          setAuthorBlocked(true);
+        } else {
+          setAuthorMuted(true);
+        }
+      }
+      return;
+    }
+
+    if (post && post.author.id === event.userId) {
+      if (event.action === 'unblock') {
+        setAuthorBlocked(false);
+      } else if (event.action === 'unmute') {
+        setAuthorMuted(false);
+      }
+      setReloadKey((k) => k + 1);
+    }
+  });
+
+  const handleUnmuteAuthor = React.useCallback(async () => {
+    if (!currentUser || !post || authorSafetyBusy) return;
+    setAuthorSafetyBusy(true);
+    try {
+      await api.unmuteUser(post.author.id);
+      emitSafetySync({
+        userId: post.author.id,
+        action: 'unmute',
+        nickname: post.author.nickname,
+      });
+      onToastRef.current?.(`已取消屏蔽 ${post.author.nickname}`);
+    } catch (err) {
+      onToastRef.current?.(
+        err instanceof ApiError ? err.message : '取消屏蔽失败',
+      );
+    } finally {
+      setAuthorSafetyBusy(false);
+    }
+  }, [currentUser, post, authorSafetyBusy]);
+
+  const handleUnblockAuthor = React.useCallback(async () => {
+    if (!currentUser || !post || authorSafetyBusy) return;
+    setAuthorSafetyBusy(true);
+    try {
+      await api.unblockUser(post.author.id);
+      emitSafetySync({
+        userId: post.author.id,
+        action: 'unblock',
+        nickname: post.author.nickname,
+      });
+      onToastRef.current?.(`已解除对 ${post.author.nickname} 的拉黑`);
+    } catch (err) {
+      onToastRef.current?.(
+        err instanceof ApiError ? err.message : '解除拉黑失败',
+      );
+    } finally {
+      setAuthorSafetyBusy(false);
+    }
+  }, [currentUser, post, authorSafetyBusy]);
 
   React.useEffect(() => {
     void postId;
@@ -1270,6 +1355,8 @@ export function PostDetailView({
                 <SafetyActionMenu
                   ariaLabel="更多动态操作"
                   triggerTestId="post-detail-more-menu"
+                  isMuted={authorMuted}
+                  isBlocked={authorBlocked}
                   hideBlock={Boolean(post.author.isOfficial)}
                   reportLabel="举报动态"
                   onMute={() => {
@@ -1282,6 +1369,9 @@ export function PostDetailView({
                       nickname: post.author.nickname,
                     });
                   }}
+                  onUnmute={() => {
+                    void handleUnmuteAuthor();
+                  }}
                   onBlock={() => {
                     if (!currentUser) {
                       onRequireAuth();
@@ -1292,6 +1382,9 @@ export function PostDetailView({
                       userId: post.author.id,
                       nickname: post.author.nickname,
                     });
+                  }}
+                  onUnblock={() => {
+                    void handleUnblockAuthor();
                   }}
                   onReport={() => {
                     if (!currentUser) {
@@ -1473,6 +1566,73 @@ export function PostDetailView({
                     </Button>
                   </div>
                 </form>
+              ) : authorBlocked || authorMuted ? (
+                <>
+                  <h1 className="sr-only">{headingTitle}</h1>
+                  <div
+                    data-testid="post-detail-hidden-card"
+                    className="rounded-xl border border-line-strong bg-surface-subtle p-5 text-center space-y-3"
+                  >
+                    <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-surface text-ink-secondary shadow-sm ring-1 ring-line-subtle">
+                      {authorBlocked ? (
+                        <Ban className="h-5 w-5 text-danger-fg" />
+                      ) : (
+                        <VolumeX className="h-5 w-5 text-warning-fg" />
+                      )}
+                    </div>
+                    <div className="space-y-1">
+                      <p className="text-sm font-bold text-ink-primary">
+                        {authorBlocked ? '已拉黑该作者' : '已屏蔽该作者'}
+                      </p>
+                      <p className="text-xs leading-relaxed text-ink-secondary">
+                        {authorBlocked
+                          ? `你已拉黑 ${post.author.nickname}，该动态正文与对方评论已折叠隐藏，主信息流与收藏夹也已同步隐藏其内容。`
+                          : `你已屏蔽 ${post.author.nickname}，该动态正文与对方评论已折叠隐藏，主信息流与收藏夹也已同步隐藏其内容。`}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {authorBlocked && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="post-detail-unblock-btn"
+                          disabled={authorSafetyBusy}
+                          onClick={() => void handleUnblockAuthor()}
+                        >
+                          {authorSafetyBusy && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          解除拉黑
+                        </Button>
+                      )}
+                      {authorMuted && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-testid="post-detail-unmute-btn"
+                          disabled={authorSafetyBusy}
+                          onClick={() => void handleUnmuteAuthor()}
+                        >
+                          {authorSafetyBusy && (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          )}
+                          取消屏蔽
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="post-detail-back-feed-btn"
+                        onClick={onGoFeed}
+                      >
+                        返回信息流
+                      </Button>
+                    </div>
+                  </div>
+                </>
               ) : (
                 <>
                   <h1 className="sr-only">{headingTitle}</h1>
@@ -2256,16 +2416,11 @@ export function PostDetailView({
             await api.blockUser(blockTarget.userId);
             const blockedId = blockTarget.userId;
             const nickname = blockTarget.nickname;
-            setComments((prev) =>
-              prev
-                .filter((cm) => cm.author.id !== blockedId)
-                .map((cm) => ({
-                  ...cm,
-                  replies: (cm.replies ?? []).filter(
-                    (rp) => rp.author.id !== blockedId,
-                  ),
-                })),
-            );
+            emitSafetySync({
+              userId: blockedId,
+              action: 'block',
+              nickname,
+            });
             setBlockTarget(null);
             onToast?.(`已拉黑 ${nickname}`);
           } catch (err) {
@@ -2282,17 +2437,7 @@ export function PostDetailView({
         onOpenChange={(open) => {
           if (!open) setMuteTarget(null);
         }}
-        onMuted={({ userId: mutedId, nickname }) => {
-          setComments((prev) =>
-            prev
-              .filter((cm) => cm.author.id !== mutedId)
-              .map((cm) => ({
-                ...cm,
-                replies: (cm.replies ?? []).filter(
-                  (rp) => rp.author.id !== mutedId,
-                ),
-              })),
-          );
+        onMuted={({ nickname }) => {
           onToast?.(`已屏蔽 ${nickname}`);
         }}
       />
@@ -2304,30 +2449,10 @@ export function PostDetailView({
           if (!open) setReportTarget(null);
         }}
         onSubmitted={(msg) => onToast?.(msg)}
-        onQuickMuted={(mutedId, nickname) => {
-          setComments((prev) =>
-            prev
-              .filter((cm) => cm.author.id !== mutedId)
-              .map((cm) => ({
-                ...cm,
-                replies: (cm.replies ?? []).filter(
-                  (rp) => rp.author.id !== mutedId,
-                ),
-              })),
-          );
+        onQuickMuted={(_mutedId, nickname) => {
           onToast?.(`已屏蔽 ${nickname || '该用户'}`);
         }}
-        onQuickBlocked={(blockedId, nickname) => {
-          setComments((prev) =>
-            prev
-              .filter((cm) => cm.author.id !== blockedId)
-              .map((cm) => ({
-                ...cm,
-                replies: (cm.replies ?? []).filter(
-                  (rp) => rp.author.id !== blockedId,
-                ),
-              })),
-          );
+        onQuickBlocked={(_blockedId, nickname) => {
           onToast?.(`已拉黑 ${nickname || '该用户'}`);
         }}
       />

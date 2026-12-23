@@ -31,6 +31,7 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
+import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 interface PeerSummary {
@@ -293,6 +294,26 @@ export function MessagesView({
     },
     [onUnreadUpdated],
   );
+
+  useSafetySync((event) => {
+    if (event.action === 'block') {
+      setConversations((prev) =>
+        prev.filter((c) => c.peer.id !== event.userId),
+      );
+      if (activePeerId === event.userId || activePeer?.id === event.userId) {
+        setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
+      }
+      void loadConversations(true);
+      return;
+    }
+
+    if (event.action === 'unblock') {
+      if (activePeerId === event.userId || activePeer?.id === event.userId) {
+        setBlockState((prev) => ({ ...prev, isBlockedByMe: false }));
+      }
+      void loadConversations(true);
+    }
+  });
 
   const loadThread = React.useCallback(
     async (peerId: string, silent = false) => {
@@ -1055,11 +1076,11 @@ export function MessagesView({
                         setBlocking(true);
                         try {
                           await api.unblockUser(activePeer.id);
-                          setBlockState((prev) => ({
-                            ...prev,
-                            isBlockedByMe: false,
-                          }));
-                          await loadConversations(true);
+                          emitSafetySync({
+                            userId: activePeer.id,
+                            action: 'unblock',
+                            nickname: activePeer.nickname,
+                          });
                         } catch (err) {
                           setThreadError(
                             err instanceof ApiError
@@ -1326,11 +1347,11 @@ export function MessagesView({
                       setBlocking(true);
                       try {
                         await api.unblockUser(activePeer.id);
-                        setBlockState((prev) => ({
-                          ...prev,
-                          isBlockedByMe: false,
-                        }));
-                        await loadConversations(true);
+                        emitSafetySync({
+                          userId: activePeer.id,
+                          action: 'unblock',
+                          nickname: activePeer.nickname,
+                        });
                       } catch (err) {
                         setThreadError(
                           err instanceof ApiError
@@ -1443,12 +1464,12 @@ export function MessagesView({
           setBlockError(null);
           try {
             await api.blockUser(activePeer.id);
-            setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
-            setConversations((prev) =>
-              prev.filter((c) => c.peer.id !== activePeer.id),
-            );
+            emitSafetySync({
+              userId: activePeer.id,
+              action: 'block',
+              nickname: activePeer.nickname,
+            });
             setConfirmBlockOpen(false);
-            await loadConversations(true);
           } catch (err) {
             setBlockError(err instanceof ApiError ? err.message : '拉黑失败');
           } finally {
@@ -1462,15 +1483,6 @@ export function MessagesView({
         target={reportTarget}
         onOpenChange={(open) => {
           if (!open) setReportTarget(null);
-        }}
-        onQuickBlocked={() => {
-          if (activePeer) {
-            setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
-            setConversations((prev) =>
-              prev.filter((c) => c.peer.id !== activePeer.id),
-            );
-            void loadConversations(true);
-          }
         }}
       />
     </div>
