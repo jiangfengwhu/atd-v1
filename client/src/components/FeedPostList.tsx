@@ -35,6 +35,7 @@ export interface FeedPostListProps {
   onToast: ShowToastFn;
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string, e: React.MouseEvent) => void;
+  onAddAuthorToList?: (author: PostItem['author']) => void;
   onMuteAuthor: (author: PostItem['author']) => void;
   onBlockAuthor: (author: PostItem['author']) => void;
   onReportPost: (post: PostItem) => void;
@@ -76,6 +77,7 @@ function areFeedPostListPropsEqual(
     prev.onToast === next.onToast &&
     prev.onOpenAuthor === next.onOpenAuthor &&
     prev.onSelectTag === next.onSelectTag &&
+    prev.onAddAuthorToList === next.onAddAuthorToList &&
     prev.onMuteAuthor === next.onMuteAuthor &&
     prev.onBlockAuthor === next.onBlockAuthor &&
     prev.onReportPost === next.onReportPost &&
@@ -107,6 +109,7 @@ export const FeedPostList = React.memo(function FeedPostList({
   onToast,
   onOpenAuthor,
   onSelectTag,
+  onAddAuthorToList,
   onMuteAuthor,
   onBlockAuthor,
   onReportPost,
@@ -133,6 +136,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           onToast={onToast}
           onOpenAuthor={onOpenAuthor}
           onSelectTag={onSelectTag}
+          onAddAuthorToList={onAddAuthorToList}
           onMuteAuthor={onMuteAuthor}
           onBlockAuthor={onBlockAuthor}
           onReportPost={onReportPost}
