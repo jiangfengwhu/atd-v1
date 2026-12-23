@@ -80,6 +80,7 @@ interface PostCardProps {
   onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
+  onAddAuthorToList?: (author: PostItem['author']) => void;
   onMuteAuthor?: (author: PostItem['author']) => void;
   onBlockAuthor?: (author: PostItem['author']) => void;
   onReportPost?: (post: PostItem) => void;
@@ -106,6 +107,7 @@ export const PostCard = React.memo(function PostCard({
   onToast,
   onOpenAuthor,
   onSelectTag,
+  onAddAuthorToList,
   onMuteAuthor,
   onBlockAuthor,
   onReportPost,
@@ -705,12 +707,20 @@ export const PostCard = React.memo(function PostCard({
                 onToast={onToast}
               />
               {currentUserId !== post.author.id &&
-                (onMuteAuthor || onBlockAuthor || onReportPost) && (
+                ((Boolean(currentUserId) && Boolean(onAddAuthorToList)) ||
+                  onMuteAuthor ||
+                  onBlockAuthor ||
+                  onReportPost) && (
                   <SafetyActionMenu
                     ariaLabel="更多动态操作"
                     triggerTestId={`post-more-menu-${post.id}`}
                     hideBlock={Boolean(post.author.isOfficial)}
                     reportLabel="举报动态"
+                    onAddToList={
+                      currentUserId && onAddAuthorToList
+                        ? () => onAddAuthorToList(post.author)
+                        : undefined
+                    }
                     onMute={
                       onMuteAuthor ? () => onMuteAuthor(post.author) : undefined
                     }

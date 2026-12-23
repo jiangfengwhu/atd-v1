@@ -2,6 +2,7 @@ import {
   Bell,
   Check,
   Download,
+  List,
   LogOut,
   Settings,
   Shield,
@@ -30,6 +31,7 @@ interface MobileAccountDialogProps {
   onAddAccount: () => void;
   onViewProfile: () => void;
   onEditProfile: () => void;
+  onOpenUserLists?: () => void;
   onOpenNotificationSettings: () => void;
   onOpenSafetyLists: () => void;
   onOpenAccountSecurity?: () => void;
@@ -47,6 +49,7 @@ export function MobileAccountDialog({
   onAddAccount,
   onViewProfile,
   onEditProfile,
+  onOpenUserLists,
   onOpenNotificationSettings,
   onOpenSafetyLists,
   onOpenAccountSecurity,
@@ -165,6 +168,21 @@ export function MobileAccountDialog({
             <Settings className="h-4 w-4 text-ink-secondary" />
             <span>编辑资料</span>
           </button>
+
+          {onOpenUserLists && (
+            <button
+              type="button"
+              data-testid="mobile-account-user-lists-btn"
+              onClick={() => {
+                onOpenChange(false);
+                onOpenUserLists();
+              }}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+            >
+              <List className="h-4 w-4 text-ink-secondary" />
+              <span>管理自定义列表</span>
+            </button>
+          )}
 
           <button
             type="button"
