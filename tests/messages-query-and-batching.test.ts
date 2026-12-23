@@ -283,10 +283,10 @@ describe('Messages query refactor and D1 batching', () => {
     stmts.push(
       rawDb
         .prepare(
-          `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-           VALUES (?, ?, ?, '2099-01-01T00:00:00.000Z', ?)`,
+          `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_active_at)
+           VALUES (?, ?, ?, '2099-01-01T00:00:00.000Z', ?, ?)`,
         )
-        .bind(`${prefix}_sess`, meId, tokenHash, now),
+        .bind(`${prefix}_sess`, meId, tokenHash, now, new Date().toISOString()),
       // Blocks: me blocked peerPrefixBlocked; peerBlockedMe blocked me
       rawDb
         .prepare(
