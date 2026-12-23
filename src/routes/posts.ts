@@ -61,6 +61,14 @@ import {
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
 import {
+  checkPostViewAccess,
+  isValidPostVisibility,
+  normalizePostVisibility,
+  POST_QUOTE_VISIBILITY_ERROR,
+  POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR,
+  type PostVisibility,
+} from '../lib/post-visibility';
+import {
   deleteCommentCascade,
   deleteCommentReplyCascade,
   deletePostCascade,
@@ -891,12 +899,25 @@ postRoutes.get('/', async (c) => {
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
       FROM posts p
       JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
+      WHERE (
+        p.visibility IN ('public', 'unlisted')
+        OR (
+          p.visibility = 'followers'
+          AND (
+            p.author_id = ?
+            OR EXISTS (
+              SELECT 1 FROM user_follows uf_vis
+              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+            )
+          )
+        )
+      )
       UNION ALL
       SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
       FROM post_reposts pr
       JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
       JOIN posts p ON p.id = pr.post_id
-      WHERE ${reposterSafety.clauses.join(' AND ')}
+      WHERE p.visibility IN ('public', 'unlisted') AND ${reposterSafety.clauses.join(' AND ')}
     ),
     ranked_events AS (
       SELECT post_id, event_at, repost_user_id,
@@ -916,6 +937,8 @@ postRoutes.get('/', async (c) => {
       fallbackCountQuery = `${listCte}\nSELECT COUNT(*) AS total ${listFromSql} ${whereSql}`;
       fallbackCountBindings = [
         listId,
+        user.id,
+        user.id,
         listId,
         ...reposterSafety.params,
         ...filterParams,
@@ -943,6 +966,8 @@ postRoutes.get('/', async (c) => {
     })}`;
     listBindings = [
       listId,
+      user.id,
+      user.id,
       listId,
       ...reposterSafety.params,
       user.id,
@@ -986,7 +1011,7 @@ postRoutes.get('/', async (c) => {
         FROM user_follows uf
         JOIN post_reposts pr ON pr.user_id = uf.following_id
         JOIN posts p ON p.id = pr.post_id
-        WHERE uf.follower_id = ? AND ${safetyClauseSql}
+        WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted') AND ${safetyClauseSql}
         ORDER BY pr.created_at DESC, pr.post_id DESC
         LIMIT ?
       )
@@ -1022,7 +1047,7 @@ postRoutes.get('/', async (c) => {
       FROM user_follows uf
       JOIN post_reposts pr ON pr.user_id = uf.following_id
       JOIN posts p ON p.id = pr.post_id
-      WHERE uf.follower_id = ?
+      WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted')
     ),
     ranked_events AS (
       SELECT post_id, event_at, repost_user_id,
@@ -1079,6 +1104,8 @@ postRoutes.get('/', async (c) => {
       offset,
     ];
   } else {
+    const publicConditions = ["p.visibility = 'public'", ...conditions];
+    const publicWhereSql = `WHERE ${publicConditions.join(' AND ')}`;
     const fromPostsSql = tag
       ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
       : 'FROM posts p';
@@ -1105,18 +1132,19 @@ postRoutes.get('/', async (c) => {
     if (isPublicUnfilteredFirstPage) {
       cachedCountValue = getCachedPublicPostCount();
       if (cachedCountValue === null) {
-        countQuery = 'SELECT COUNT(*) AS total FROM posts';
+        countQuery =
+          "SELECT COUNT(*) AS total FROM posts WHERE visibility = 'public'";
         countBindings = [];
         cachePublicCountResult = true;
       }
     } else if (isTagOnlyFirstPage && tag) {
       countQuery =
-        'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?';
+        "SELECT COUNT(*) AS total FROM post_tags pt JOIN posts p ON p.id = pt.post_id WHERE pt.tag = ? AND p.visibility = 'public'";
       countBindings = [tag];
     }
 
     if (useWindowCount) {
-      fallbackCountQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
+      fallbackCountQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
       fallbackCountBindings = [...filterParams];
     }
 
@@ -1126,7 +1154,7 @@ postRoutes.get('/', async (c) => {
       ...(useWindowCount
         ? { extraSelectSql: 'COUNT(*) OVER() AS total_count' }
         : {}),
-      whereClause: whereSql,
+      whereClause: publicWhereSql,
       orderByClause: orderSql,
       limitClause: 'LIMIT ? OFFSET ?',
     });
@@ -1253,6 +1281,7 @@ postRoutes.post('/', async (c) => {
       isSensitive?: unknown;
       quotedPostId?: unknown;
       replyPolicy?: unknown;
+      visibility?: unknown;
       poll?: unknown;
     }>()
     .catch(() => null);
@@ -1270,6 +1299,18 @@ postRoutes.post('/', async (c) => {
       return c.json({ error: '评论权限参数无效' }, 400);
     }
     replyPolicy = body.replyPolicy;
+  }
+
+  let visibility: PostVisibility = 'public';
+  if (
+    body.visibility !== undefined &&
+    body.visibility !== null &&
+    body.visibility !== ''
+  ) {
+    if (!isValidPostVisibility(body.visibility)) {
+      return c.json({ error: '可见范围参数无效' }, 400);
+    }
+    visibility = body.visibility;
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -1323,7 +1364,7 @@ postRoutes.post('/', async (c) => {
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (quotedPostId) {
     quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.created_at, p.edited_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -1339,6 +1380,21 @@ postRoutes.post('/', async (c) => {
       .first<QuotedPostRow>();
     if (!quotedPostRow) {
       return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
+    }
+    const quotedVisibility = normalizePostVisibility(quotedPostRow.visibility);
+    if (quotedVisibility === 'followers') {
+      const canViewQuoted = await checkPostViewAccess(c.env.DB, {
+        postId: quotedPostRow.id,
+        postAuthorId: quotedPostRow.author_id,
+        visibility: quotedVisibility,
+        viewerId: user.id,
+      });
+      if (!canViewQuoted) {
+        return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
+      }
+      if (visibility !== 'followers') {
+        return c.json({ error: POST_QUOTE_VISIBILITY_ERROR }, 403);
+      }
     }
     quotedPostSummary = serializeQuotedPost(quotedPostRow);
   }
@@ -1364,8 +1420,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, visibility, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -1377,6 +1433,7 @@ postRoutes.post('/', async (c) => {
       isSensitive ? 1 : 0,
       quotedPostId,
       replyPolicy,
+      visibility,
       nowIso,
       nowIso,
     ),
@@ -1576,6 +1633,7 @@ postRoutes.post('/', async (c) => {
         repostedByMe: false,
         quotedPost: quotedPostSummary,
         replyPolicy,
+        visibility,
         canReply: true,
         replyDisabledReason: null,
         author: {
@@ -1620,7 +1678,7 @@ postRoutes.get('/:id/comments', async (c) => {
 
   const user = await getSessionUser(c);
   const postExistsStmt = c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
   const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
     db: c.env.DB,
@@ -1636,8 +1694,30 @@ postRoutes.get('/:id/comments', async (c) => {
     totalCommentsStmt,
   ]);
 
-  if (!postExistsRes.results?.[0]) {
+  const postExistsRow = postExistsRes.results?.[0] as
+    | { id: string; author_id: string; visibility?: string | null }
+    | undefined;
+  if (!postExistsRow) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const postVisibility = normalizePostVisibility(postExistsRow.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: postExistsRow.author_id,
+      visibility: postVisibility,
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
   }
 
   const commentPage = await finalizePostCommentPage({
@@ -1743,6 +1823,34 @@ postRoutes.get('/:id', async (c) => {
   if (!row) {
     return c.json({ error: '帖子不存在' }, 404);
   }
+
+  const mentionsMap = mapMentionRows(
+    (mentionRows.results ?? []) as PostMentionRow[],
+  );
+  const postMentions = mentionsMap.get(postId) ?? [];
+
+  const postVisibility = normalizePostVisibility(row.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: row.author_id,
+      visibility: postVisibility,
+      viewerId: user?.id ?? null,
+      knownViewerIsMentioned: user
+        ? postMentions.some((m) => m.userId === user.id)
+        : false,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+  }
+
   const repostedByMe = Boolean(row.reposted_by_me);
 
   const { pageComments, commentPagination } = sliceCommentPage(
@@ -1751,10 +1859,6 @@ postRoutes.get('/:id', async (c) => {
     commentLimit,
   );
 
-  const mentionsMap = mapMentionRows(
-    (mentionRows.results ?? []) as PostMentionRow[],
-  );
-  const postMentions = mentionsMap.get(postId) ?? [];
   const ticketsMap = mapFeedbackTicketRows(
     (ticketRows.results ?? []) as FeedbackTicketRow[],
   );
@@ -1801,9 +1905,24 @@ postRoutes.get('/:id', async (c) => {
   if (row.quoted_post_id) {
     const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
     const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
-    quotedPost = quotedRow
-      ? serializeQuotedPost(quotedRow)
-      : buildUnavailableQuotedPost(row.quoted_post_id);
+    if (quotedRow) {
+      const quotedVisibility = normalizePostVisibility(quotedRow.visibility);
+      if (quotedVisibility === 'followers') {
+        const canViewQuoted = await checkPostViewAccess(c.env.DB, {
+          postId: quotedRow.id,
+          postAuthorId: quotedRow.author_id,
+          visibility: quotedVisibility,
+          viewerId: user?.id ?? null,
+        });
+        quotedPost = canViewQuoted
+          ? serializeQuotedPost(quotedRow)
+          : buildUnavailableQuotedPost(row.quoted_post_id);
+      } else {
+        quotedPost = serializeQuotedPost(quotedRow);
+      }
+    } else {
+      quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
+    }
   }
 
   const hydratedComments = assembleHydratedComments(
@@ -1850,14 +1969,39 @@ postRoutes.get('/:id/history', async (c) => {
     return c.json({ error: '历史记录数量参数无效' }, 400);
   }
 
+  const user = await getSessionUser(c);
   const post = await c.env.DB.prepare(
-    'SELECT id, edited_at FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, visibility, edited_at FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string; edited_at: string | null }>();
+    .first<{
+      id: string;
+      author_id: string;
+      visibility?: string | null;
+      edited_at: string | null;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const postVisibility = normalizePostVisibility(post.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: postVisibility,
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
   }
 
   const rows = await c.env.DB.prepare(
@@ -2410,23 +2554,39 @@ postRoutes.post('/:id/like', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const [postRes, delRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      'SELECT id, author_id, content, likes_count FROM posts WHERE id = ? LIMIT 1',
-    ).bind(postId),
-    c.env.DB.prepare(
-      'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
-    ).bind(postId, user.id),
-  ]);
-
-  const post =
-    (postRes.results?.[0] as
-      | { id: string; author_id: string; content: string; likes_count: number }
-      | undefined) ?? null;
+  const post = await c.env.DB.prepare(
+    'SELECT id, author_id, content, likes_count, visibility FROM posts WHERE id = ? LIMIT 1',
+  )
+    .bind(postId)
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      likes_count: number;
+      visibility?: string | null;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
   }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user.id,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+
+  const delRes = await c.env.DB.prepare(
+    'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
+  )
+    .bind(postId, user.id)
+    .run();
 
   let liked = false;
   let likesCount = Number(post.likes_count ?? 0);
@@ -2512,13 +2672,26 @@ postRoutes.post('/:id/like', async (c) => {
 postRoutes.post('/:id/view', async (c) => {
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string }>();
+    .first<{ id: string; author_id: string; visibility?: string | null }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const user = await getSessionUser(c);
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -2558,13 +2731,25 @@ postRoutes.post('/:id/bookmark', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string }>();
+    .first<{ id: string; author_id: string; visibility?: string | null }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user.id,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
   }
 
   const existing = await c.env.DB.prepare(
@@ -2646,13 +2831,22 @@ postRoutes.post('/:id/repost', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, content, visibility FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string; author_id: string; content: string }>();
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      visibility?: string | null;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    return c.json({ error: POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR }, 403);
   }
 
   const nowIso = new Date().toISOString();
@@ -3142,7 +3336,7 @@ postRoutes.post('/:id/comments', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content, reply_policy FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, content, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
     .first<{
@@ -3150,10 +3344,26 @@ postRoutes.post('/:id/comments', async (c) => {
       author_id: string;
       content: string;
       reply_policy?: string | null;
+      visibility?: string | null;
     }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (
+    normalizePostVisibility(post.visibility) === 'followers' &&
+    !(hasTicketStatusUpdate && isAdmin)
+  ) {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -3394,13 +3604,14 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   // Verify the comment exists and belongs to the specified post
   const [post, parentComment] = await Promise.all([
     c.env.DB.prepare(
-      'SELECT id, author_id, reply_policy FROM posts WHERE id = ? LIMIT 1',
+      'SELECT id, author_id, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
     )
       .bind(postId)
       .first<{
         id: string;
         author_id: string;
         reply_policy?: string | null;
+        visibility?: string | null;
       }>(),
     c.env.DB.prepare(
       'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
@@ -3411,6 +3622,18 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
 
   if (!post || !parentComment) {
     return c.json({ error: '帖子或评论不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user.id,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子或评论不存在' }, 404);
+    }
   }
 
   const [replyPermission, blockedParentAuthor] = await Promise.all([

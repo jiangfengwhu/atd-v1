@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CornerDownRight,
   Eye,
+  EyeOff,
   Flag,
   Hash,
   Heart,
@@ -22,6 +23,7 @@ import {
   Sparkles,
   Trash2,
   UserCheck,
+  Users,
   VolumeX,
 } from 'lucide-react';
 import * as React from 'react';
@@ -77,6 +79,7 @@ import {
   loadRelatedPostsParallel,
   type PostDetailUpdateMeta,
 } from '@/lib/postDetailOrchestration';
+import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
@@ -1741,23 +1744,46 @@ export function PostDetailView({
                 <MessageCircle className="h-4 w-4 text-ink-secondary" />
                 <h2>评论 ({post.commentsCount})</h2>
               </div>
-              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
-                <span
-                  data-testid="detail-reply-policy-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
-                >
-                  {post.replyPolicy === 'following' ? (
-                    <UserCheck className="h-3 w-3 shrink-0" />
-                  ) : post.replyPolicy === 'mentioned' ? (
-                    <AtSign className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <Lock className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>
-                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {post.visibility && post.visibility !== 'public' && (
+                  <span
+                    data-testid="detail-visibility-badge"
+                    title={getPostVisibilityOption(post.visibility).description}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+                      post.visibility === 'followers'
+                        ? 'bg-accent-soft text-accent-text'
+                        : 'bg-surface-muted text-ink-secondary',
+                    )}
+                  >
+                    {post.visibility === 'followers' ? (
+                      <Users className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <EyeOff className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>
+                      {getPostVisibilityOption(post.visibility).badgeLabel}
+                    </span>
                   </span>
-                </span>
-              )}
+                )}
+                {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                  <span
+                    data-testid="detail-reply-policy-badge"
+                    className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  >
+                    {post.replyPolicy === 'following' ? (
+                      <UserCheck className="h-3 w-3 shrink-0" />
+                    ) : post.replyPolicy === 'mentioned' ? (
+                      <AtSign className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <Lock className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>
+                      {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+                    </span>
+                  </span>
+                )}
+              </div>
             </div>
 
             {actionError && (

@@ -736,6 +736,7 @@ async function handlePostsShard(
               updated_at,
               created_at
        FROM posts
+       WHERE visibility = 'public'
        ORDER BY created_at DESC, id DESC
        LIMIT ? OFFSET ?`,
     )
@@ -832,9 +833,15 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         topicsCountResult,
         topicsMaxUpdatedResult,
       ] = await c.env.DB.batch([
-        c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts'),
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
+        c.env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM posts WHERE visibility = 'public'",
+        ),
+        c.env.DB.prepare(
+          "SELECT MAX(updated_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
+        ),
+        c.env.DB.prepare(
+          "SELECT MAX(created_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
+        ),
         c.env.DB.prepare('SELECT COUNT(*) AS total FROM users'),
         c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
         c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
@@ -976,8 +983,12 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
         usersMaxCreatedResult,
         topicsMaxUpdatedResult,
       ] = await c.env.DB.batch([
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
+        c.env.DB.prepare(
+          "SELECT MAX(updated_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
+        ),
+        c.env.DB.prepare(
+          "SELECT MAX(created_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
+        ),
         c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
         c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
         c.env.DB.prepare(
@@ -1076,6 +1087,7 @@ seoRoutes.get('/rss.xml', async (c) => {
                 u.nickname AS author_nickname
          FROM posts p
          JOIN users u ON u.id = p.author_id
+         WHERE p.visibility = 'public'
          ORDER BY p.created_at DESC, p.id DESC
          LIMIT ?`,
       ).bind(RSS_FEED_LIMIT),
@@ -1136,7 +1148,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
          FROM post_tags pt
          JOIN posts p ON p.id = pt.post_id
          JOIN users u ON u.id = p.author_id
-         WHERE pt.tag = ?
+         WHERE pt.tag = ? AND p.visibility = 'public'
          ORDER BY pt.post_created_at DESC, p.id DESC
          LIMIT ?`,
       ).bind(tag, RSS_FEED_LIMIT),

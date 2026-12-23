@@ -22,10 +22,15 @@ import {
   type PostPollRow,
   type PostPollVoteRow,
 } from './polls';
+import {
+  normalizePostVisibility,
+  type PostVisibility,
+  resolveVisibleFollowerPostIds,
+} from './post-visibility';
 import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
-export type { PollSummary, PostImageItem };
+export type { PollSummary, PostImageItem, PostVisibility };
 
 const QUERY_CHUNK_SIZE = 50;
 
@@ -38,6 +43,7 @@ export interface QuotedPostSummary {
   tags: string[];
   contentWarning: string;
   isSensitive: boolean;
+  visibility: PostVisibility;
   author: {
     id: string;
     nickname: string;
@@ -67,6 +73,7 @@ export interface QuotedPostRow {
   tags_json: string;
   content_warning?: string | null;
   is_sensitive?: number | null;
+  visibility?: string | null;
   created_at: string;
   edited_at?: string | null;
   author_nickname: string;
@@ -87,6 +94,7 @@ export interface PostRow {
   is_sensitive?: number | null;
   quoted_post_id?: string | null;
   reply_policy?: string | null;
+  visibility?: string | null;
   likes_count: number;
   comments_count: number;
   views_count?: number | null;
@@ -141,6 +149,7 @@ export interface SerializedPost {
   quotedPost: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   replyPolicy: ReplyPolicy;
+  visibility: PostVisibility;
   canReply?: boolean;
   replyDisabledReason?: string | null;
   author: {
@@ -230,6 +239,7 @@ export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
     tags: parseTagsJson(row.tags_json),
     contentWarning: row.content_warning ?? '',
     isSensitive: Boolean(row.is_sensitive),
+    visibility: normalizePostVisibility(row.visibility),
     author: {
       id: row.author_id,
       nickname: row.author_nickname,
@@ -255,6 +265,7 @@ export function buildUnavailableQuotedPost(postId: string): QuotedPostSummary {
     tags: [],
     contentWarning: '',
     isSensitive: false,
+    visibility: 'public',
     author: null,
     createdAt: null,
     editedAt: null,
@@ -313,6 +324,7 @@ export function serializePost(
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
     replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    visibility: normalizePostVisibility(row.visibility),
     ...(replyPermission
       ? {
           canReply: replyPermission.canReply,
@@ -382,7 +394,7 @@ export function buildPostSelectQuery(
     : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${enrichmentFlagsExpr}`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.visibility,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',
@@ -449,7 +461,7 @@ export function buildQuotedPostsStatementsForIds(
     statements.push(
       db
         .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.created_at, p.edited_at,
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
                   u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                   COALESCE(up.avatar_url, '') AS author_avatar_url,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -571,14 +583,35 @@ export async function fetchPostEnrichments(
     if (rows) ticketRows.push(...rows);
   }
 
-  const quotedPostsMap = new Map<string, QuotedPostSummary>();
+  const rawQuotedRows: QuotedPostRow[] = [];
   for (let i = 0; i < quotedPostStmts.length; i += 1, cursor += 1) {
     const rows = batchResults[cursor]?.results as QuotedPostRow[] | undefined;
     if (rows) {
-      for (const qRow of rows) {
-        quotedPostsMap.set(qRow.id, serializeQuotedPost(qRow));
-      }
+      rawQuotedRows.push(...rows);
     }
+  }
+
+  const followerQuotedRows = rawQuotedRows.filter(
+    (qRow) => normalizePostVisibility(qRow.visibility) === 'followers',
+  );
+  const visibleFollowerQuotedIds =
+    followerQuotedRows.length > 0
+      ? await resolveVisibleFollowerPostIds(
+          db,
+          followerQuotedRows,
+          options?.viewerId,
+        )
+      : new Set<string>();
+
+  const quotedPostsMap = new Map<string, QuotedPostSummary>();
+  for (const qRow of rawQuotedRows) {
+    if (
+      normalizePostVisibility(qRow.visibility) === 'followers' &&
+      !visibleFollowerQuotedIds.has(qRow.id)
+    ) {
+      continue;
+    }
+    quotedPostsMap.set(qRow.id, serializeQuotedPost(qRow));
   }
 
   const pollRows: PostPollRow[] = [];

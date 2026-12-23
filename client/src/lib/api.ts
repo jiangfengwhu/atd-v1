@@ -1,5 +1,6 @@
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
+export type PostVisibility = 'public' | 'unlisted' | 'followers';
 
 export interface UserProfile {
   id: string;
@@ -75,6 +76,7 @@ export interface QuotedPostSummary {
   tags: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  visibility?: PostVisibility;
   author: PostAuthor | null;
   createdAt: string | null;
   editedAt?: string | null;
@@ -143,6 +145,7 @@ export interface PostItem {
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   replyPolicy?: ReplyPolicy;
+  visibility?: PostVisibility;
   canReply?: boolean;
   replyDisabledReason?: string | null;
   author: PostAuthor;
@@ -897,6 +900,7 @@ export const api = {
     isSensitive?: boolean;
     quotedPostId?: string;
     replyPolicy?: ReplyPolicy;
+    visibility?: PostVisibility;
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {

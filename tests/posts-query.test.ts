@@ -177,6 +177,7 @@ describe('posts-query helper', () => {
       isPinned: false,
       quotedPost: null,
       replyPolicy: 'everyone',
+      visibility: 'public',
       author: {
         id: 'user-1',
         nickname: 'OfficialUser',
