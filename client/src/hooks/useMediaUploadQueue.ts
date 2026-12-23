@@ -141,3 +141,149 @@ export function useMediaUploadQueue(
     reset,
   };
 }
+
+const EMPTY_MEDIA_ITEMS: MediaUploadItem[] = [];
+
+export interface ThreadMediaUploadQueuesReturn {
+  getItems: (postId: string) => MediaUploadItem[];
+  enqueueFiles: (postId: string, files: File[]) => EnqueueFilesResult;
+  removeItem: (postId: string, itemId: string) => void;
+  retryItem: (postId: string, itemId: string) => void;
+  replaceItemFile: (postId: string, itemId: string, newFile: File) => void;
+  moveItem: (postId: string, itemId: string, delta: -1 | 1) => void;
+  updateItemAlt: (postId: string, itemId: string, nextAlt: string) => void;
+  resetPost: (postId: string, initialImages?: InitialMediaImage[]) => void;
+  disposePost: (postId: string) => void;
+  disposeAll: () => void;
+}
+
+export function useThreadMediaUploadQueues(
+  options: Omit<UseMediaUploadQueueOptions, 'initialImages'> = {},
+): ThreadMediaUploadQueuesReturn {
+  const maxImages = options.maxImages ?? MAX_POST_IMAGES;
+  const maxConcurrency = options.maxConcurrency ?? MAX_UPLOAD_CONCURRENCY;
+  const controllersRef = React.useRef<
+    Map<
+      string,
+      { controller: MediaUploadQueueController; unsubscribe: () => void }
+    >
+  >(new Map());
+  const [, forceUpdate] = React.useReducer((c: number) => c + 1, 0);
+
+  const getOrCreateController = React.useCallback(
+    (postId: string): MediaUploadQueueController => {
+      const existing = controllersRef.current.get(postId);
+      if (existing) {
+        return existing.controller;
+      }
+      const controller = new MediaUploadQueueController({
+        maxImages,
+        maxConcurrency,
+      });
+      const unsubscribe = controller.subscribe(() => {
+        forceUpdate();
+      });
+      controllersRef.current.set(postId, { controller, unsubscribe });
+      return controller;
+    },
+    [maxImages, maxConcurrency],
+  );
+
+  React.useEffect(() => {
+    const map = controllersRef.current;
+    return () => {
+      for (const entry of map.values()) {
+        entry.unsubscribe();
+        entry.controller.dispose();
+      }
+      map.clear();
+    };
+  }, []);
+
+  const getItems = React.useCallback((postId: string): MediaUploadItem[] => {
+    return (
+      controllersRef.current.get(postId)?.controller.getSnapshot() ??
+      EMPTY_MEDIA_ITEMS
+    );
+  }, []);
+
+  const enqueueFiles = React.useCallback(
+    (postId: string, files: File[]) =>
+      getOrCreateController(postId).enqueueFiles(files),
+    [getOrCreateController],
+  );
+
+  const removeItem = React.useCallback((postId: string, itemId: string) => {
+    controllersRef.current.get(postId)?.controller.removeItem(itemId);
+  }, []);
+
+  const retryItem = React.useCallback((postId: string, itemId: string) => {
+    controllersRef.current.get(postId)?.controller.retryItem(itemId);
+  }, []);
+
+  const replaceItemFile = React.useCallback(
+    (postId: string, itemId: string, newFile: File) => {
+      controllersRef.current
+        .get(postId)
+        ?.controller.replaceItemFile(itemId, newFile);
+    },
+    [],
+  );
+
+  const moveItem = React.useCallback(
+    (postId: string, itemId: string, delta: -1 | 1) => {
+      controllersRef.current.get(postId)?.controller.moveItem(itemId, delta);
+    },
+    [],
+  );
+
+  const updateItemAlt = React.useCallback(
+    (postId: string, itemId: string, nextAlt: string) => {
+      controllersRef.current
+        .get(postId)
+        ?.controller.updateItemAlt(itemId, nextAlt);
+    },
+    [],
+  );
+
+  const resetPost = React.useCallback(
+    (postId: string, initialImages?: InitialMediaImage[]) => {
+      const entry = controllersRef.current.get(postId);
+      if (!entry && (!initialImages || initialImages.length === 0)) return;
+      getOrCreateController(postId).reset(initialImages);
+    },
+    [getOrCreateController],
+  );
+
+  const disposePost = React.useCallback((postId: string) => {
+    const entry = controllersRef.current.get(postId);
+    if (!entry) return;
+    entry.unsubscribe();
+    entry.controller.dispose();
+    controllersRef.current.delete(postId);
+    forceUpdate();
+  }, []);
+
+  const disposeAll = React.useCallback(() => {
+    if (controllersRef.current.size === 0) return;
+    for (const entry of controllersRef.current.values()) {
+      entry.unsubscribe();
+      entry.controller.dispose();
+    }
+    controllersRef.current.clear();
+    forceUpdate();
+  }, []);
+
+  return {
+    getItems,
+    enqueueFiles,
+    removeItem,
+    retryItem,
+    replaceItemFile,
+    moveItem,
+    updateItemAlt,
+    resetPost,
+    disposePost,
+    disposeAll,
+  };
+}

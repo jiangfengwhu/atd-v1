@@ -1,8 +1,5 @@
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
-  Check,
   Hash,
   ImagePlus,
   Link2,
@@ -13,17 +10,19 @@ import {
 import * as React from 'react';
 import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import { MentionTextarea } from '@/components/MentionTextarea';
+import { PostImageAltEditor } from '@/components/PostImageAltEditor';
+import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
+import { PostImageQueueGrid } from '@/components/PostImageQueueGrid';
 import { normalizePostImages } from '@/components/PostImagesGrid';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { Input, Textarea } from '@/components/ui/input';
+import { Input } from '@/components/ui/input';
 import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
 import { ApiError, api, type PostImageItem, type PostItem } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import {
   type InitialMediaImage,
   isSupportedImageFile,
-  MAX_IMAGE_ALT_LENGTH,
   MAX_POST_IMAGES,
   MAX_UPLOAD_CONCURRENCY,
 } from '@/lib/mediaUploadQueue';
@@ -500,204 +499,78 @@ export function PostEditorForm({
         </div>
 
         {imageNotice && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs font-medium text-warning-fg"
-          >
-            <span>{imageNotice}</span>
-            <button
-              type="button"
-              aria-label="关闭提示"
-              onClick={() => setImageNotice(null)}
-              className="rounded-full p-0.5 transition hover:bg-black/10"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+          <PostImageNoticeBanner
+            notice={imageNotice}
+            onDismiss={() => setImageNotice(null)}
+          />
         )}
 
         {images.length > 0 && (
           <div className="space-y-2">
-            <div
-              data-testid="edit-images-grid"
-              className={cn(
-                'grid gap-2',
-                images.length === 1 ? 'grid-cols-1' : 'grid-cols-2',
-              )}
-            >
-              {images.map((item, idx) => {
-                const hasAlt = item.alt.trim().length > 0;
-                const isEditingThisAlt = editingAltId === item.id;
-                const isItemFailed =
-                  item.status === 'error' || item.status === 'aborted';
-                const isItemUploading =
-                  item.status === 'queued' ||
-                  item.status === 'compressing' ||
-                  item.status === 'uploading';
-                return (
-                  <div
-                    key={item.id}
-                    data-testid={`edit-image-item-${idx}`}
-                    data-upload-status={item.status}
-                    className={cn(
-                      'relative overflow-hidden rounded-2xl border bg-surface-muted transition',
-                      isItemFailed
-                        ? 'border-danger ring-2 ring-danger/30'
-                        : isEditingThisAlt
-                          ? 'border-accent ring-2 ring-accent/25'
-                          : 'border-line-subtle',
-                    )}
+            <PostImageQueueGrid
+              items={images}
+              getImageSrc={(item) => item.previewUrl}
+              getImageAlt={(item, idx) =>
+                item.alt.trim() || `配图 ${idx + 1} 预览`
+              }
+              editingAltId={editingAltId}
+              testIdPrefix="edit"
+              disabled={saving}
+              removeDisabled={saving}
+              itemClassName="bg-surface-muted"
+              singleImageClassName="max-h-56 object-contain"
+              getRemoveAriaLabel={(idx) => `移除第 ${idx + 1} 张配图`}
+              getItemUploadStatus={(item) => item.status}
+              isItemFailed={(item) =>
+                item.status === 'error' || item.status === 'aborted'
+              }
+              isItemUploading={(item) =>
+                item.status === 'queued' ||
+                item.status === 'compressing' ||
+                item.status === 'uploading'
+              }
+              renderTopLeft={(item) =>
+                item.autoCompressedSize && item.status === 'uploaded' ? (
+                  <span
+                    data-testid="image-compression-badge"
+                    className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
                   >
-                    <img
-                      src={item.previewUrl}
-                      alt={item.alt.trim() || `配图 ${idx + 1} 预览`}
-                      className={cn(
-                        'w-full',
-                        images.length === 1
-                          ? 'max-h-56 object-contain'
-                          : 'h-36 object-cover sm:h-40',
-                      )}
-                    />
-
-                    {item.autoCompressedSize && item.status === 'uploaded' && (
-                      <span
-                        data-testid="image-compression-badge"
-                        className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
-                      >
-                        已自动压缩至 {item.autoCompressedSize}
-                      </span>
-                    )}
-
-                    <MediaUploadStatusOverlay
-                      item={item}
-                      index={idx}
-                      testIdPrefix="edit-image"
-                      onCancel={removeImageById}
-                      onRetry={mediaQueue.retryItem}
-                    />
-
-                    {/* Top-right remove button (always enabled except when saving) */}
-                    <button
-                      type="button"
-                      data-testid={`edit-image-remove-btn-${idx}`}
-                      onClick={() => removeImageById(item.id)}
-                      disabled={saving}
-                      aria-label={`移除第 ${idx + 1} 张配图`}
-                      className="absolute right-2 top-2 z-20 rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black disabled:opacity-50"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-
-                    {/* Bottom controls: ALT button + reorder arrows (shown when uploaded) */}
-                    {!isItemUploading && !isItemFailed && (
-                      <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
-                        <button
-                          type="button"
-                          data-testid={`edit-image-alt-btn-${idx}`}
-                          aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
-                          aria-expanded={isEditingThisAlt}
-                          disabled={saving}
-                          onClick={() =>
-                            setEditingAltId((prev) =>
-                              prev === item.id ? null : item.id,
-                            )
-                          }
-                          className={cn(
-                            'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                            hasAlt
-                              ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                              : 'bg-black/80 text-white hover:bg-black',
-                          )}
-                        >
-                          <span>ALT</span>
-                          {hasAlt && <Check className="h-3 w-3" />}
-                        </button>
-
-                        {images.length > 1 && (
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              data-testid={`edit-image-move-left-${idx}`}
-                              aria-label={`将第 ${idx + 1} 张图片前移`}
-                              disabled={idx === 0 || saving}
-                              onClick={() => moveImage(item.id, -1)}
-                              className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                            >
-                              <ArrowLeft className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`edit-image-move-right-${idx}`}
-                              aria-label={`将第 ${idx + 1} 张图片后移`}
-                              disabled={idx === images.length - 1 || saving}
-                              onClick={() => moveImage(item.id, 1)}
-                              className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                            >
-                              <ArrowRight className="h-3 w-3" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                    已自动压缩至 {item.autoCompressedSize}
+                  </span>
+                ) : null
+              }
+              renderOverlay={(item, idx) => (
+                <MediaUploadStatusOverlay
+                  item={item}
+                  index={idx}
+                  testIdPrefix="edit-image"
+                  onCancel={removeImageById}
+                  onRetry={mediaQueue.retryItem}
+                />
+              )}
+              onRemove={removeImageById}
+              onToggleAlt={(id) =>
+                setEditingAltId((prev) => (prev === id ? null : id))
+              }
+              onMove={moveImage}
+            />
 
             {editingAltItem && (
-              <div
-                data-testid="edit-image-alt-editor"
-                className="space-y-2 rounded-xl border border-line-strong bg-surface-subtle p-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor={`edit-alt-input-${editingAltItem.id}`}
-                    className="text-xs font-semibold text-ink-primary"
-                  >
-                    图 {editingAltIndex + 1} / {images.length} 的 Alt 描述
-                  </label>
-                  <span
-                    data-testid="edit-image-alt-char-count"
-                    className="text-[11px] text-ink-muted tabular-nums"
-                  >
-                    {editingAltItem.alt.length}/{MAX_IMAGE_ALT_LENGTH}
-                  </span>
-                </div>
-                <Textarea
-                  id={`edit-alt-input-${editingAltItem.id}`}
-                  data-testid="edit-image-alt-textarea"
-                  value={editingAltItem.alt}
-                  onChange={(e) =>
-                    updateImageAlt(editingAltItem.id, e.target.value)
-                  }
-                  maxLength={MAX_IMAGE_ALT_LENGTH}
-                  rows={2}
-                  disabled={saving}
-                  placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
-                  className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
-                />
-                <div className="flex items-center justify-end gap-2">
-                  {editingAltItem.alt.length > 0 && (
-                    <button
-                      type="button"
-                      data-testid="edit-image-alt-clear-btn"
-                      onClick={() => updateImageAlt(editingAltItem.id, '')}
-                      className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
-                    >
-                      清空
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    data-testid="edit-image-alt-done-btn"
-                    onClick={() => setEditingAltId(null)}
-                    className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
-                  >
-                    完成
-                  </button>
-                </div>
-              </div>
+              <PostImageAltEditor
+                inputId={`edit-alt-input-${editingAltItem.id}`}
+                label={`图 ${editingAltIndex + 1} / ${images.length} 的 Alt 描述`}
+                value={editingAltItem.alt}
+                onChange={(nextAlt) =>
+                  updateImageAlt(editingAltItem.id, nextAlt)
+                }
+                onDone={() => setEditingAltId(null)}
+                disabled={saving}
+                editorTestId="edit-image-alt-editor"
+                charCountTestId="edit-image-alt-char-count"
+                textareaTestId="edit-image-alt-textarea"
+                clearButtonTestId="edit-image-alt-clear-btn"
+                doneButtonTestId="edit-image-alt-done-btn"
+              />
             )}
           </div>
         )}
