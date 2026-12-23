@@ -1,6 +1,18 @@
 import { type Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import {
+  buildDeleteUserAccountStatements,
+  hashEmailOtpCode,
+  OTP_COOLDOWN_MS,
+  OTP_TTL_MS,
+  type OtpPurpose,
+  parseSessionDeviceMeta,
+  type SessionClientType,
+  shouldTouchSessionActivity,
+  verifyScopedOtp,
+} from '../lib/account-security';
 import { ensureAdminConfig } from '../lib/admin-config';
+import { runInBackground } from '../lib/background';
 import {
   isHttpsRequest,
   MAX_VAULT_SESSIONS,
@@ -9,24 +21,21 @@ import {
   USER_SESSION_COOKIE,
   USER_SESSION_VAULT_COOKIE,
 } from '../lib/cookies';
-import {
-  constantTimeEqual,
-  randomSixDigitOtp,
-  randomTokenHex,
-  sha256Hex,
-} from '../lib/crypto';
+import { randomSixDigitOtp, randomTokenHex, sha256Hex } from '../lib/crypto';
 import { normalizeDmPolicy } from '../lib/dm-privacy';
 import {
   isOfficialAccountEmail,
   isOfficialUserId,
   isReservedOfficialNickname,
 } from '../lib/official';
-import { isValidEmail, isValidImageUrl } from '../lib/validation';
+import {
+  isValidEmail,
+  isValidImageUrl,
+  parseProfileLinksJson,
+  sanitizeProfileLinks,
+} from '../lib/validation';
 import type { AppEnv, AuthUser } from '../types';
 
-const OTP_TTL_MS = 10 * 60 * 1000;
-const OTP_COOLDOWN_MS = 60 * 1000;
-const OTP_MAX_ATTEMPTS = 5;
 const USER_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 interface UserRow {
@@ -36,12 +45,30 @@ interface UserRow {
   avatar_seed: string;
   avatar_url?: string | null;
   bio?: string | null;
+  banner_url?: string | null;
+  links_json?: string | null;
   dm_policy?: string | null;
+  status?: string | null;
   created_at: string;
+}
+
+interface SessionUserRow extends UserRow {
+  session_id?: string;
+  last_active_at?: string | null;
 }
 
 interface VaultSessionRow extends UserRow {
   token_hash: string;
+}
+
+interface ActiveSessionRow {
+  id: string;
+  token_hash: string;
+  device_label: string;
+  client_type: string;
+  created_at: string;
+  last_active_at: string;
+  expires_at: string;
 }
 
 interface VaultEntry {
@@ -59,9 +86,34 @@ function mapUserRow(row: UserRow): AuthUser {
     avatarSeed: row.avatar_seed,
     avatarUrl: row.avatar_url ?? '',
     bio: row.bio ?? '',
+    bannerUrl: row.banner_url ?? '',
+    links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
     createdAt: row.created_at,
   };
+}
+
+function touchSessionActivityIfNeeded(
+  c: Context<AppEnv>,
+  sessionId: string | undefined,
+  lastActiveAt: string | null | undefined,
+  nowIso: string,
+): void {
+  if (!sessionId || !shouldTouchSessionActivity(lastActiveAt)) {
+    return;
+  }
+  const updateTask = async () => {
+    await c.env.DB.prepare(
+      'UPDATE sessions SET last_active_at = ? WHERE id = ?',
+    )
+      .bind(nowIso, sessionId)
+      .run();
+  };
+  try {
+    runInBackground(c, updateTask, 'session-touch-last-active');
+  } catch {
+    void updateTask().catch(() => {});
+  }
 }
 
 async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
@@ -98,11 +150,15 @@ async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
     `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.banner_url, '') AS banner_url,
+              COALESCE(up.links_json, '[]') AS links_json,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
-       WHERE s.token_hash IN (${placeholders}) AND s.expires_at > ?`,
+       WHERE s.token_hash IN (${placeholders})
+         AND s.expires_at > ?
+         AND u.status = 'active'`,
   )
     .bind(...tokenHashes, now)
     .all<VaultSessionRow>();
@@ -146,6 +202,8 @@ function serializeAccountSummaries(
     avatarSeed: e.user.avatarSeed,
     avatarUrl: e.user.avatarUrl,
     bio: e.user.bio,
+    bannerUrl: e.user.bannerUrl,
+    links: e.user.links,
     dmPolicy: e.user.dmPolicy ?? 'everyone',
     createdAt: e.user.createdAt,
     isActive: e.user.id === activeUserId,
@@ -222,20 +280,24 @@ export async function getSessionUser(
   const now = new Date().toISOString();
 
   const row = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
-              COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio,
-              COALESCE(up.dm_policy, 'everyone') AS dm_policy
+    `SELECT s.id AS session_id, s.last_active_at,
+            u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+            COALESCE(up.avatar_url, '') AS avatar_url,
+            COALESCE(up.bio, '') AS bio,
+            COALESCE(up.banner_url, '') AS banner_url,
+            COALESCE(up.links_json, '[]') AS links_json,
+            COALESCE(up.dm_policy, 'everyone') AS dm_policy
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
-       WHERE s.token_hash = ? AND s.expires_at > ?
+       WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'
        LIMIT 1`,
   )
     .bind(tokenHash, now)
-    .first<UserRow>();
+    .first<SessionUserRow>();
 
   if (!row) return null;
+  touchSessionActivityIfNeeded(c, row.session_id, row.last_active_at, now);
   return mapUserRow(row);
 }
 
@@ -254,6 +316,53 @@ export async function getSessionUserForFeed(
   const tokenHash = await sha256Hex(token);
 
   const row = await c.env.DB.prepare(
+    `SELECT s.id AS session_id, s.last_active_at,
+            u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+            COALESCE(up.avatar_url, '') AS avatar_url,
+            COALESCE(up.bio, '') AS bio,
+            COALESCE(up.banner_url, '') AS banner_url,
+            COALESCE(up.links_json, '[]') AS links_json,
+            COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+            EXISTS (
+              SELECT 1
+              FROM user_muted_words mw
+              WHERE mw.user_id = u.id
+                AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+            ) AS has_active_muted_words
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'
+       LIMIT 1`,
+  )
+    .bind(nowIso, tokenHash, nowIso)
+    .first<SessionUserRow & { has_active_muted_words?: number }>();
+
+  if (!row) {
+    return { user: null, hasSessionCookie: true, hasActiveMutedWords: false };
+  }
+  touchSessionActivityIfNeeded(c, row.session_id, row.last_active_at, nowIso);
+  return {
+    user: mapUserRow(row),
+    hasSessionCookie: true,
+    hasActiveMutedWords: Boolean(row.has_active_muted_words),
+  };
+}
+
+export async function getSessionUserForNotifications(
+  c: Context<AppEnv>,
+  nowIso: string = new Date().toISOString(),
+): Promise<{
+  user: AuthUser | null;
+  hasNotificationMutedWords: boolean;
+}> {
+  const token = getCookie(c, USER_SESSION_COOKIE);
+  if (!token) {
+    return { user: null, hasNotificationMutedWords: false };
+  }
+  const tokenHash = await sha256Hex(token);
+
+  const row = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
@@ -262,8 +371,9 @@ export async function getSessionUserForFeed(
                 SELECT 1
                 FROM user_muted_words mw
                 WHERE mw.user_id = u.id
+                  AND mw.mute_notifications = 1
                   AND (mw.expires_at IS NULL OR mw.expires_at > ?)
-              ) AS has_active_muted_words
+              ) AS has_notification_muted_words
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -271,15 +381,14 @@ export async function getSessionUserForFeed(
        LIMIT 1`,
   )
     .bind(nowIso, tokenHash, nowIso)
-    .first<UserRow & { has_active_muted_words?: number }>();
+    .first<UserRow & { has_notification_muted_words?: number }>();
 
   if (!row) {
-    return { user: null, hasSessionCookie: true, hasActiveMutedWords: false };
+    return { user: null, hasNotificationMutedWords: false };
   }
   return {
     user: mapUserRow(row),
-    hasSessionCookie: true,
-    hasActiveMutedWords: Boolean(row.has_active_muted_words),
+    hasNotificationMutedWords: Boolean(row.has_notification_muted_words),
   };
 }
 
@@ -291,26 +400,66 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export const authRoutes = new Hono<AppEnv>();
-
-authRoutes.post('/send-code', async (c) => {
-  const body = await c.req.json<{ email?: unknown }>().catch(() => null);
-  const rawEmail =
-    typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-  if (!isValidEmail(rawEmail)) {
-    return c.json({ error: '请输入有效的邮箱地址' }, 400);
+function getOtpEmailCopy(
+  purpose: OtpPurpose,
+  siteName: string,
+  code: string,
+): { subject: string; description: string } {
+  switch (purpose) {
+    case 'change_email_current':
+      return {
+        subject: `${siteName} 更换绑定邮箱身份验证码：${code}`,
+        description:
+          '你正在申请更换社区账号的绑定邮箱，请使用下方 6 位一次性验证码确认当前邮箱身份（10 分钟内有效）：',
+      };
+    case 'change_email_new':
+      return {
+        subject: `${siteName} 新邮箱绑定验证码：${code}`,
+        description:
+          '你正在将此邮箱绑定为社区账号的新登录邮箱，请使用下方 6 位一次性验证码完成验证（10 分钟内有效）：',
+      };
+    case 'delete_account':
+      return {
+        subject: `${siteName} 永久注销账号验证码：${code}`,
+        description:
+          '你正在申请永久注销社区账号（此操作不可撤销）。如确认继续，请使用下方 6 位一次性验证码（10 分钟内有效）：',
+      };
+    default:
+      return {
+        subject: `${siteName} 登录验证码：${code}`,
+        description:
+          '你正在登录社区账号，请使用下方 6 位一次性验证码（10 分钟内有效）：',
+      };
   }
+}
 
-  if (await isOfficialAccountEmail(c.env.DB, rawEmail)) {
-    return c.json({ error: '官方系统账号不支持直接登录' }, 403);
-  }
+async function issueAndDeliverOtp(
+  c: Context<AppEnv>,
+  params: {
+    email: string;
+    purpose: OtpPurpose;
+    userId?: string | null;
+  },
+) {
+  const rawEmail = params.email.trim().toLowerCase();
+  const isLogin = params.purpose === 'login';
 
-  // Enforce 60-second cooldown per email
-  const latestOtp = await c.env.DB.prepare(
-    'SELECT created_at FROM email_otps WHERE email = ? ORDER BY created_at DESC LIMIT 1',
-  )
-    .bind(rawEmail)
-    .first<{ created_at: string }>();
+  // Enforce 60-second cooldown scoped by (email, purpose[, user_id])
+  const latestOtp = isLogin
+    ? await c.env.DB.prepare(
+        `SELECT created_at FROM email_otps
+         WHERE email = ? AND purpose = 'login'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+        .bind(rawEmail)
+        .first<{ created_at: string }>()
+    : await c.env.DB.prepare(
+        `SELECT created_at FROM email_otps
+         WHERE email = ? AND purpose = ? AND user_id = ?
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+        .bind(rawEmail, params.purpose, params.userId ?? '')
+        .first<{ created_at: string }>();
 
   if (latestOtp) {
     const elapsed = Date.now() - new Date(latestOtp.created_at).getTime();
@@ -321,16 +470,29 @@ authRoutes.post('/send-code', async (c) => {
   }
 
   const code = randomSixDigitOtp();
-  const codeHash = await sha256Hex(`${rawEmail}:${code}`);
+  const codeHash = await hashEmailOtpCode({
+    purpose: params.purpose,
+    email: rawEmail,
+    code,
+    userId: params.userId,
+  });
   const now = new Date();
   const expiresAt = new Date(now.getTime() + OTP_TTL_MS).toISOString();
   const otpId = crypto.randomUUID();
 
   await c.env.DB.prepare(
-    `INSERT INTO email_otps (id, email, code_hash, attempts, consumed, expires_at, created_at)
-     VALUES (?, ?, ?, 0, 0, ?, ?)`,
+    `INSERT INTO email_otps (id, email, code_hash, attempts, consumed, expires_at, created_at, purpose, user_id)
+     VALUES (?, ?, ?, 0, 0, ?, ?, ?, ?)`,
   )
-    .bind(otpId, rawEmail, codeHash, expiresAt, now.toISOString())
+    .bind(
+      otpId,
+      rawEmail,
+      codeHash,
+      expiresAt,
+      now.toISOString(),
+      params.purpose,
+      params.userId ?? null,
+    )
     .run();
 
   const config = await ensureAdminConfig(c.env.DB);
@@ -343,10 +505,11 @@ authRoutes.post('/send-code', async (c) => {
   const siteName = config.site_name.trim() || 'dev社区';
 
   if (resendApiKey) {
+    const copy = getOtpEmailCopy(params.purpose, siteName, code);
     const html = `
       <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:480px;margin:0 auto;padding:32px 24px;background:#faf8f5;border-radius:16px;color:#18181b;">
         <h2 style="margin:0 0 12px;font-size:20px;">${escapeHtml(siteName)}</h2>
-        <p style="margin:0 0 20px;font-size:14px;color:#52525b;">你正在登录社区账号，请使用下方 6 位一次性验证码（10 分钟内有效）：</p>
+        <p style="margin:0 0 20px;font-size:14px;color:#52525b;">${escapeHtml(copy.description)}</p>
         <div style="background:#ffffff;border:1px solid #e4e4e7;border-radius:12px;padding:18px;text-align:center;font-size:32px;font-weight:700;letter-spacing:8px;color:#18181b;">
           ${code}
         </div>
@@ -364,7 +527,7 @@ authRoutes.post('/send-code', async (c) => {
         body: JSON.stringify({
           from: fromEmail,
           to: [rawEmail],
-          subject: `${siteName} 登录验证码：${code}`,
+          subject: copy.subject,
           html,
         }),
       });
@@ -419,6 +582,73 @@ authRoutes.post('/send-code', async (c) => {
     deliveryMode: 'dev_fallback' as const,
     devCode: code,
   });
+}
+
+function applyVaultRemovalCookies(
+  c: Context<AppEnv>,
+  entries: VaultEntry[],
+  removedUserId: string,
+) {
+  const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
+  const remaining = entries.filter((e) => e.user.id !== removedUserId);
+  const nextActive = remaining[0] ?? null;
+
+  if (nextActive) {
+    setCookie(c, USER_SESSION_COOKIE, nextActive.token, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      maxAge: USER_SESSION_TTL_SECONDS,
+      secure,
+    });
+    setCookie(
+      c,
+      USER_SESSION_VAULT_COOKIE,
+      serializeSessionVault(remaining.map((e) => e.token)),
+      {
+        path: '/',
+        httpOnly: true,
+        sameSite: 'Lax',
+        maxAge: USER_SESSION_TTL_SECONDS,
+        secure,
+      },
+    );
+  } else {
+    deleteCookie(c, USER_SESSION_COOKIE, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure,
+    });
+    deleteCookie(c, USER_SESSION_VAULT_COOKIE, {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'Lax',
+      secure,
+    });
+  }
+
+  return {
+    activeUser: nextActive?.user ?? null,
+    accounts: serializeAccountSummaries(remaining, nextActive?.user.id ?? null),
+  };
+}
+
+export const authRoutes = new Hono<AppEnv>();
+
+authRoutes.post('/send-code', async (c) => {
+  const body = await c.req.json<{ email?: unknown }>().catch(() => null);
+  const rawEmail =
+    typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+  if (!isValidEmail(rawEmail)) {
+    return c.json({ error: '请输入有效的邮箱地址' }, 400);
+  }
+
+  if (await isOfficialAccountEmail(c.env.DB, rawEmail)) {
+    return c.json({ error: '官方系统账号不支持直接登录' }, 403);
+  }
+
+  return issueAndDeliverOtp(c, { email: rawEmail, purpose: 'login' });
 });
 
 authRoutes.post('/verify-code', async (c) => {
@@ -445,67 +675,29 @@ authRoutes.post('/verify-code', async (c) => {
     );
   }
 
-  const otp = await c.env.DB.prepare(
-    `SELECT id, code_hash, attempts, expires_at
-     FROM email_otps
-     WHERE email = ? AND consumed = 0
-     ORDER BY created_at DESC
-     LIMIT 1`,
-  )
-    .bind(rawEmail)
-    .first<{
-      id: string;
-      code_hash: string;
-      attempts: number;
-      expires_at: string;
-    }>();
-
-  if (!otp) {
-    return c.json({ error: '验证码无效或已失效，请重新获取' }, 401);
-  }
-
-  if (new Date(otp.expires_at).getTime() <= Date.now()) {
-    await c.env.DB.prepare('UPDATE email_otps SET consumed = 1 WHERE id = ?')
-      .bind(otp.id)
-      .run();
-    return c.json({ error: '验证码已过期，请重新获取' }, 401);
-  }
-
-  if (otp.attempts >= OTP_MAX_ATTEMPTS) {
-    await c.env.DB.prepare('UPDATE email_otps SET consumed = 1 WHERE id = ?')
-      .bind(otp.id)
-      .run();
-    return c.json({ error: '验证码错误次数过多，请重新获取' }, 429);
-  }
-
-  const expectedHash = await sha256Hex(`${rawEmail}:${code}`);
-  if (!constantTimeEqual(expectedHash, otp.code_hash)) {
-    const nextAttempts = otp.attempts + 1;
-    const exhausted = nextAttempts >= OTP_MAX_ATTEMPTS ? 1 : 0;
-    await c.env.DB.prepare(
-      'UPDATE email_otps SET attempts = ?, consumed = CASE WHEN ? = 1 THEN 1 ELSE consumed END WHERE id = ?',
-    )
-      .bind(nextAttempts, exhausted, otp.id)
-      .run();
-    return c.json({ error: '验证码错误，请核对后重试' }, 401);
-  }
-
-  // Atomically consume OTP to prevent replay
-  const consumeRes = await c.env.DB.prepare(
-    'UPDATE email_otps SET consumed = 1 WHERE id = ? AND consumed = 0',
-  )
-    .bind(otp.id)
-    .run();
-  if (!consumeRes.meta.changes || consumeRes.meta.changes < 1) {
-    return c.json({ error: '验证码已被使用，请重新获取' }, 401);
+  const verifyResult = await verifyScopedOtp({
+    db: c.env.DB,
+    purpose: 'login',
+    email: rawEmail,
+    code,
+    consume: true,
+  });
+  if (!verifyResult.ok) {
+    return c.json(
+      { error: verifyResult.error ?? '验证码无效，请重新获取' },
+      verifyResult.status ?? 401,
+    );
   }
 
   const nowIso = new Date().toISOString();
   let isNewUser = false;
+  let reactivated = false;
   let user = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.status, u.created_at,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
+            COALESCE(up.banner_url, '') AS banner_url,
+            COALESCE(up.links_json, '[]') AS links_json,
             COALESCE(up.dm_policy, 'everyone') AS dm_policy
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -526,8 +718,8 @@ authRoutes.post('/verify-code', async (c) => {
     const avatarSeed = (await sha256Hex(rawEmail)).slice(0, 12);
 
     await c.env.DB.prepare(
-      `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'active', ?, ?)`,
     )
       .bind(
         userId,
@@ -547,9 +739,22 @@ authRoutes.post('/verify-code', async (c) => {
       avatar_seed: avatarSeed,
       avatar_url: '',
       bio: '',
+      banner_url: '',
+      links_json: '[]',
       dm_policy: 'everyone',
+      status: 'active',
       created_at: nowIso,
     };
+  } else if (user.status === 'deactivated') {
+    reactivated = true;
+    await c.env.DB.prepare(
+      `UPDATE users
+       SET status = 'active', deactivated_at = NULL, updated_at = ?
+       WHERE id = ?`,
+    )
+      .bind(nowIso, user.id)
+      .run();
+    user = { ...user, status: 'active' };
   }
 
   const existingVault = await resolveVaultAccounts(c);
@@ -559,12 +764,22 @@ authRoutes.post('/verify-code', async (c) => {
   const sessionExpiresAt = new Date(
     Date.now() + USER_SESSION_TTL_SECONDS * 1000,
   ).toISOString();
+  const deviceMeta = parseSessionDeviceMeta(c.req.header('user-agent'));
 
   await c.env.DB.prepare(
-    `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO sessions (id, user_id, token_hash, device_label, client_type, last_active_at, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(crypto.randomUUID(), user.id, tokenHash, sessionExpiresAt, nowIso)
+    .bind(
+      crypto.randomUUID(),
+      user.id,
+      tokenHash,
+      deviceMeta.deviceLabel,
+      deviceMeta.clientType,
+      nowIso,
+      sessionExpiresAt,
+      nowIso,
+    )
     .run();
 
   // Deduplicate same-user tokens and enforce max 5 accounts in vault
@@ -595,6 +810,7 @@ authRoutes.post('/verify-code', async (c) => {
   return c.json({
     ok: true,
     isNewUser,
+    ...(reactivated ? { reactivated: true } : {}),
     user: mapUserRow(user),
   });
 });
@@ -613,6 +829,8 @@ authRoutes.get('/me', async (c) => {
       avatarSeed: user.avatarSeed,
       avatarUrl: user.avatarUrl,
       bio: user.bio,
+      bannerUrl: user.bannerUrl,
+      links: user.links,
       dmPolicy: user.dmPolicy ?? 'everyone',
       createdAt: user.createdAt,
     },
@@ -750,7 +968,13 @@ authRoutes.patch('/profile', async (c) => {
   }
 
   const body = await c.req
-    .json<{ nickname?: unknown; bio?: unknown; avatarUrl?: unknown }>()
+    .json<{
+      nickname?: unknown;
+      bio?: unknown;
+      avatarUrl?: unknown;
+      bannerUrl?: unknown;
+      links?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
@@ -759,8 +983,10 @@ authRoutes.patch('/profile', async (c) => {
   const hasNickname = body.nickname !== undefined;
   const hasBio = body.bio !== undefined;
   const hasAvatarUrl = body.avatarUrl !== undefined;
+  const hasBannerUrl = body.bannerUrl !== undefined;
+  const hasLinks = body.links !== undefined;
 
-  if (!hasNickname && !hasBio && !hasAvatarUrl) {
+  if (!hasNickname && !hasBio && !hasAvatarUrl && !hasBannerUrl && !hasLinks) {
     return c.json({ error: '请至少提供一项需要更新的资料字段' }, 400);
   }
 
@@ -809,6 +1035,30 @@ authRoutes.patch('/profile', async (c) => {
     nextAvatarUrl = trimmed;
   }
 
+  let nextBannerUrl = user.bannerUrl;
+  if (hasBannerUrl) {
+    if (typeof body.bannerUrl !== 'string') {
+      return c.json({ error: '封面图链接格式无效' }, 400);
+    }
+    const trimmed = body.bannerUrl.trim();
+    if (!isValidImageUrl(trimmed)) {
+      return c.json(
+        { error: '封面图链接仅支持站内上传路径或 http/https 地址' },
+        400,
+      );
+    }
+    nextBannerUrl = trimmed;
+  }
+
+  let nextLinks = user.links;
+  if (hasLinks) {
+    const sanitizedLinks = sanitizeProfileLinks(body.links);
+    if (!sanitizedLinks.ok) {
+      return c.json({ error: sanitizedLinks.error }, 400);
+    }
+    nextLinks = sanitizedLinks.links;
+  }
+
   const nowIso = new Date().toISOString();
   const statements = [];
   if (hasNickname) {
@@ -818,16 +1068,25 @@ authRoutes.patch('/profile', async (c) => {
       ).bind(nextNickname, nextNickname.toLowerCase(), nowIso, user.id),
     );
   }
-  if (hasBio || hasAvatarUrl) {
+  if (hasBio || hasAvatarUrl || hasBannerUrl || hasLinks) {
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO user_profiles (user_id, avatar_url, bio, updated_at)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO user_profiles (user_id, avatar_url, bio, banner_url, links_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            avatar_url = excluded.avatar_url,
            bio = excluded.bio,
+           banner_url = excluded.banner_url,
+           links_json = excluded.links_json,
            updated_at = excluded.updated_at`,
-      ).bind(user.id, nextAvatarUrl, nextBio, nowIso),
+      ).bind(
+        user.id,
+        nextAvatarUrl,
+        nextBio,
+        nextBannerUrl,
+        JSON.stringify(nextLinks),
+        nowIso,
+      ),
     );
   }
 
@@ -842,8 +1101,427 @@ authRoutes.patch('/profile', async (c) => {
       avatarSeed: user.avatarSeed,
       avatarUrl: nextAvatarUrl,
       bio: nextBio,
+      bannerUrl: nextBannerUrl,
+      links: nextLinks,
       dmPolicy: user.dmPolicy ?? 'everyone',
       createdAt: user.createdAt,
     },
+  });
+});
+
+// --- Account Security Center: Cross-device session management ---
+
+authRoutes.get('/sessions', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const currentToken = getCookie(c, USER_SESSION_COOKIE);
+  const currentTokenHash = currentToken ? await sha256Hex(currentToken) : null;
+  const nowIso = new Date().toISOString();
+
+  const rows = await c.env.DB.prepare(
+    `SELECT id, token_hash,
+            COALESCE(NULLIF(device_label, ''), '未知设备') AS device_label,
+            COALESCE(NULLIF(client_type, ''), 'web') AS client_type,
+            created_at,
+            COALESCE(NULLIF(last_active_at, ''), created_at) AS last_active_at,
+            expires_at
+     FROM sessions
+     WHERE user_id = ? AND expires_at > ?
+     ORDER BY CASE WHEN token_hash = ? THEN 0 ELSE 1 END ASC,
+              COALESCE(NULLIF(last_active_at, ''), created_at) DESC,
+              created_at DESC`,
+  )
+    .bind(user.id, nowIso, currentTokenHash ?? '')
+    .all<ActiveSessionRow>();
+
+  const sessions = (rows.results ?? []).map((row) => ({
+    id: row.id,
+    deviceLabel: row.device_label || '未知设备',
+    clientType: (row.client_type || 'web') as SessionClientType,
+    createdAt: row.created_at,
+    lastActiveAt: row.last_active_at || row.created_at,
+    expiresAt: row.expires_at,
+    isCurrent: Boolean(currentTokenHash && row.token_hash === currentTokenHash),
+  }));
+
+  return c.json({ sessions });
+});
+
+authRoutes.delete('/sessions/:sessionId', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const sessionId = (c.req.param('sessionId') ?? '').trim();
+  if (!sessionId) {
+    return c.json({ error: '无效的会话 ID' }, 400);
+  }
+
+  const currentToken = getCookie(c, USER_SESSION_COOKIE);
+  const currentTokenHash = currentToken ? await sha256Hex(currentToken) : null;
+
+  const target = await c.env.DB.prepare(
+    'SELECT id, token_hash FROM sessions WHERE id = ? AND user_id = ? LIMIT 1',
+  )
+    .bind(sessionId, user.id)
+    .first<{ id: string; token_hash: string }>();
+
+  if (!target) {
+    return c.json({ error: '会话不存在或已失效' }, 404);
+  }
+
+  if (currentTokenHash && target.token_hash === currentTokenHash) {
+    return c.json({ error: '当前设备会话请通过「退出当前账号」操作结束' }, 400);
+  }
+
+  await c.env.DB.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?')
+    .bind(sessionId, user.id)
+    .run();
+
+  return c.json({ ok: true, revokedSessionId: sessionId });
+});
+
+authRoutes.post('/sessions/revoke-others', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const currentToken = getCookie(c, USER_SESSION_COOKIE);
+  const currentTokenHash = currentToken ? await sha256Hex(currentToken) : null;
+  if (!currentTokenHash) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const res = await c.env.DB.prepare(
+    'DELETE FROM sessions WHERE user_id = ? AND token_hash != ?',
+  )
+    .bind(user.id, currentTokenHash)
+    .run();
+
+  return c.json({
+    ok: true,
+    revokedCount: Number(res.meta.changes ?? 0),
+  });
+});
+
+// --- Account Security Center: Email rebinding ---
+
+authRoutes.post('/email/send-current-code', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  if (
+    (await isOfficialUserId(c.env.DB, user.id)) ||
+    (await isOfficialAccountEmail(c.env.DB, user.email))
+  ) {
+    return c.json({ error: '官方系统账号不支持更换绑定邮箱' }, 403);
+  }
+
+  return issueAndDeliverOtp(c, {
+    email: user.email,
+    purpose: 'change_email_current',
+    userId: user.id,
+  });
+});
+
+authRoutes.post('/email/send-new-code', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  if (
+    (await isOfficialUserId(c.env.DB, user.id)) ||
+    (await isOfficialAccountEmail(c.env.DB, user.email))
+  ) {
+    return c.json({ error: '官方系统账号不支持更换绑定邮箱' }, 403);
+  }
+
+  const body = await c.req
+    .json<{ newEmail?: unknown; currentCode?: unknown }>()
+    .catch(() => null);
+  const newEmail =
+    typeof body?.newEmail === 'string'
+      ? body.newEmail.trim().toLowerCase()
+      : '';
+  const currentCode =
+    typeof body?.currentCode === 'string' ? body.currentCode.trim() : '';
+
+  if (!isValidEmail(newEmail)) {
+    return c.json({ error: '请输入有效的新邮箱地址' }, 400);
+  }
+  if (newEmail === user.email.trim().toLowerCase()) {
+    return c.json({ error: '新邮箱不能与当前绑定邮箱相同' }, 400);
+  }
+  if (!/^\d{6}$/.test(currentCode)) {
+    return c.json({ error: '请先输入原邮箱收到的 6 位验证码' }, 400);
+  }
+
+  if (await isOfficialAccountEmail(c.env.DB, newEmail)) {
+    return c.json({ error: '该邮箱为官方系统保留邮箱，不可绑定' }, 403);
+  }
+
+  const occupied = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1',
+  )
+    .bind(newEmail, user.id)
+    .first<{ id: string }>();
+  if (occupied) {
+    return c.json({ error: '该邮箱已被其他账号绑定' }, 409);
+  }
+
+  const currentVerify = await verifyScopedOtp({
+    db: c.env.DB,
+    purpose: 'change_email_current',
+    email: user.email,
+    code: currentCode,
+    userId: user.id,
+    consume: false,
+  });
+  if (!currentVerify.ok) {
+    return c.json(
+      { error: currentVerify.error ?? '原邮箱验证码无效，请重新获取' },
+      currentVerify.status ?? 401,
+    );
+  }
+
+  return issueAndDeliverOtp(c, {
+    email: newEmail,
+    purpose: 'change_email_new',
+    userId: user.id,
+  });
+});
+
+authRoutes.post('/email/confirm', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  if (
+    (await isOfficialUserId(c.env.DB, user.id)) ||
+    (await isOfficialAccountEmail(c.env.DB, user.email))
+  ) {
+    return c.json({ error: '官方系统账号不支持更换绑定邮箱' }, 403);
+  }
+
+  const body = await c.req
+    .json<{ newEmail?: unknown; currentCode?: unknown; newCode?: unknown }>()
+    .catch(() => null);
+  const newEmail =
+    typeof body?.newEmail === 'string'
+      ? body.newEmail.trim().toLowerCase()
+      : '';
+  const currentCode =
+    typeof body?.currentCode === 'string' ? body.currentCode.trim() : '';
+  const newCode = typeof body?.newCode === 'string' ? body.newCode.trim() : '';
+
+  if (!isValidEmail(newEmail)) {
+    return c.json({ error: '请输入有效的新邮箱地址' }, 400);
+  }
+  if (newEmail === user.email.trim().toLowerCase()) {
+    return c.json({ error: '新邮箱不能与当前绑定邮箱相同' }, 400);
+  }
+  if (!/^\d{6}$/.test(currentCode) || !/^\d{6}$/.test(newCode)) {
+    return c.json({ error: '请输入完整的原邮箱与新邮箱 6 位验证码' }, 400);
+  }
+
+  if (await isOfficialAccountEmail(c.env.DB, newEmail)) {
+    return c.json({ error: '该邮箱为官方系统保留邮箱，不可绑定' }, 403);
+  }
+
+  const occupied = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1',
+  )
+    .bind(newEmail, user.id)
+    .first<{ id: string }>();
+  if (occupied) {
+    return c.json({ error: '该邮箱已被其他账号绑定' }, 409);
+  }
+
+  // Verify both OTPs before consuming either
+  const currentCheck = await verifyScopedOtp({
+    db: c.env.DB,
+    purpose: 'change_email_current',
+    email: user.email,
+    code: currentCode,
+    userId: user.id,
+    consume: false,
+  });
+  if (!currentCheck.ok) {
+    return c.json(
+      { error: currentCheck.error ?? '原邮箱验证码无效，请重新获取' },
+      currentCheck.status ?? 401,
+    );
+  }
+
+  const newCheck = await verifyScopedOtp({
+    db: c.env.DB,
+    purpose: 'change_email_new',
+    email: newEmail,
+    code: newCode,
+    userId: user.id,
+    consume: true,
+  });
+  if (!newCheck.ok) {
+    return c.json(
+      { error: newCheck.error ?? '新邮箱验证码无效，请重新获取' },
+      newCheck.status ?? 401,
+    );
+  }
+
+  // Consume current-email OTP atomically
+  const consumeCurrentRes = await c.env.DB.prepare(
+    'UPDATE email_otps SET consumed = 1 WHERE id = ? AND consumed = 0',
+  )
+    .bind(currentCheck.otpId!)
+    .run();
+  if (!consumeCurrentRes.meta.changes || consumeCurrentRes.meta.changes < 1) {
+    return c.json({ error: '原邮箱验证码已被使用，请重新获取' }, 401);
+  }
+
+  const currentToken = getCookie(c, USER_SESSION_COOKIE);
+  const currentTokenHash = currentToken ? await sha256Hex(currentToken) : '';
+  const oldEmail = user.email.trim().toLowerCase();
+  const nowIso = new Date().toISOString();
+
+  const [, , revokeRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'UPDATE users SET email = ?, updated_at = ? WHERE id = ?',
+    ).bind(newEmail, nowIso, user.id),
+    c.env.DB.prepare(
+      'DELETE FROM email_otps WHERE (user_id = ? OR LOWER(email) = ?) AND consumed = 0',
+    ).bind(user.id, oldEmail),
+    c.env.DB.prepare(
+      'DELETE FROM sessions WHERE user_id = ? AND token_hash != ?',
+    ).bind(user.id, currentTokenHash),
+  ]);
+
+  return c.json({
+    ok: true,
+    revokedOtherSessionsCount: Number(revokeRes?.meta?.changes ?? 0),
+    user: {
+      id: user.id,
+      email: newEmail,
+      nickname: user.nickname,
+      avatarSeed: user.avatarSeed,
+      avatarUrl: user.avatarUrl,
+      bio: user.bio,
+      dmPolicy: user.dmPolicy ?? 'everyone',
+      createdAt: user.createdAt,
+    },
+  });
+});
+
+// --- Account Security Center: Temporary deactivation ---
+
+authRoutes.post('/deactivate', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  if (
+    (await isOfficialUserId(c.env.DB, user.id)) ||
+    (await isOfficialAccountEmail(c.env.DB, user.email))
+  ) {
+    return c.json({ error: '官方系统账号不可停用' }, 403);
+  }
+
+  const { entries } = await resolveVaultAccounts(c);
+  const nowIso = new Date().toISOString();
+
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `UPDATE users
+       SET status = 'deactivated', deactivated_at = ?, updated_at = ?
+       WHERE id = ?`,
+    ).bind(nowIso, nowIso, user.id),
+    c.env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+  ]);
+
+  const vaultResult = applyVaultRemovalCookies(c, entries, user.id);
+
+  return c.json({
+    ok: true,
+    activeUser: vaultResult.activeUser,
+    accounts: vaultResult.accounts,
+  });
+});
+
+// --- Account Security Center: Permanent account deletion ---
+
+authRoutes.post('/delete/send-code', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  if (
+    (await isOfficialUserId(c.env.DB, user.id)) ||
+    (await isOfficialAccountEmail(c.env.DB, user.email))
+  ) {
+    return c.json({ error: '官方系统账号不可注销' }, 403);
+  }
+
+  return issueAndDeliverOtp(c, {
+    email: user.email,
+    purpose: 'delete_account',
+    userId: user.id,
+  });
+});
+
+authRoutes.post('/delete/confirm', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  if (
+    (await isOfficialUserId(c.env.DB, user.id)) ||
+    (await isOfficialAccountEmail(c.env.DB, user.email))
+  ) {
+    return c.json({ error: '官方系统账号不可注销' }, 403);
+  }
+
+  const body = await c.req
+    .json<{ code?: unknown; confirmAcknowledge?: unknown }>()
+    .catch(() => null);
+  const code = typeof body?.code === 'string' ? body.code.trim() : '';
+  const confirmAcknowledge = body?.confirmAcknowledge === true;
+
+  if (!confirmAcknowledge) {
+    return c.json({ error: '请先勾选确认已知晓永久注销的不可逆风险' }, 400);
+  }
+  if (!/^\d{6}$/.test(code)) {
+    return c.json({ error: '请输入 6 位注销专用数字验证码' }, 400);
+  }
+
+  const verifyResult = await verifyScopedOtp({
+    db: c.env.DB,
+    purpose: 'delete_account',
+    email: user.email,
+    code,
+    userId: user.id,
+    consume: true,
+  });
+  if (!verifyResult.ok) {
+    return c.json(
+      { error: verifyResult.error ?? '注销验证码无效或已失效，请重新获取' },
+      verifyResult.status ?? 401,
+    );
+  }
+
+  const { entries } = await resolveVaultAccounts(c);
+  const nowIso = new Date().toISOString();
+
+  await c.env.DB.batch(
+    buildDeleteUserAccountStatements(c.env.DB, user.id, user.email, nowIso),
+  );
+
+  const vaultResult = applyVaultRemovalCookies(c, entries, user.id);
+
+  return c.json({
+    ok: true,
+    activeUser: vaultResult.activeUser,
+    accounts: vaultResult.accounts,
   });
 });

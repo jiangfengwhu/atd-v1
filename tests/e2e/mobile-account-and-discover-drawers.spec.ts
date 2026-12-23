@@ -180,6 +180,9 @@ test.describe('Mobile account dialog & discover drawer', () => {
     await expect(
       drawer.getByRole('heading', { name: '推荐关注' }),
     ).toBeVisible();
+    const drawerSiteRssLink = drawer.getByTestId('site-rss-link');
+    await expect(drawerSiteRssLink).toBeVisible();
+    await expect(drawerSiteRssLink).toHaveAttribute('href', '/rss.xml');
 
     // Clicking follow while logged out opens login dialog
     const followBtnGuest = drawer.getByRole('button', { name: '关注' }).first();
@@ -218,8 +221,9 @@ test.describe('Mobile account dialog & discover drawer', () => {
       new RegExp(`/topics/${encodeURIComponent(topicTag)}$`),
     );
 
-    // Clear tag filter and check Following empty state
-    await page.getByRole('button', { name: '清除全部' }).click();
+    // Clear tag filter via standalone topic header and check Following empty state
+    await expect(page.getByTestId('topic-context-banner')).toBeVisible();
+    await page.getByTestId('topic-back-btn').click();
     await page.getByRole('button', { name: '我的关注' }).click();
 
     await expect(page.getByText('关注的作者暂未发布动态')).toBeVisible();
@@ -272,6 +276,132 @@ test.describe('Mobile account dialog & discover drawer', () => {
     ).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(drawer).toBeHidden();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('390px mobile cold start skips desktop sidebar mount and recommended-users fetch, loads once on drawer open, shares state across reopen and resize to 1280px, and 1280px cold start fetches once', async ({
+    page,
+    browser,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const suffix = Date.now().toString().slice(-5);
+    const creatorNickname = `推荐作者${suffix}`;
+
+    const ctxCreator = await browser.newContext();
+    try {
+      await loginUser(
+        ctxCreator.request,
+        makeEmail('mob-discover-creator'),
+        creatorNickname,
+      );
+      const postRes = await ctxCreator.request.post('/api/posts', {
+        data: {
+          content: `用于验证移动端按需加载推荐作者的测试动态 #移动性能${suffix}`,
+        },
+      });
+      expect(postRes.status()).toBe(201);
+    } finally {
+      await ctxCreator.close();
+    }
+
+    await loginUser(page.request, makeEmail('mob-discover-reader'), '测试读者');
+
+    let recommendedUsersRequests = 0;
+    await page.route('**/api/discover/recommended-users*', async (route) => {
+      if (route.request().method() === 'GET') {
+        recommendedUsersRequests += 1;
+      }
+      await route.continue();
+    });
+
+    // 1) 390px mobile cold start: 0 recommended-users requests and no desktop sidebar in DOM
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/', { waitUntil: 'networkidle' });
+
+    const discoverTrigger = page.getByTestId('mobile-discover-trigger');
+    await expect(discoverTrigger).toBeVisible();
+    await expect(page.locator('aside[aria-label="发现导航"]')).toHaveCount(0);
+    expect(recommendedUsersRequests).toBe(0);
+
+    if (shouldCapture) {
+      await page.screenshot({ path: '/tmp/mobile-cold-start-light.png' });
+    }
+
+    // 2) First open of MobileDiscoverDrawer: triggers exactly 1 request
+    await discoverTrigger.click();
+    const drawer = page.getByTestId('mobile-discover-drawer');
+    await expect(drawer).toBeVisible();
+    const targetRowInDrawer = drawer
+      .locator('li', {
+        has: page.getByRole('button', { name: '关注', exact: true }),
+      })
+      .first();
+    await expect(targetRowInDrawer).toBeVisible({ timeout: 10_000 });
+    expect(recommendedUsersRequests).toBe(1);
+
+    const targetHref = await targetRowInDrawer
+      .locator('a')
+      .getAttribute('href');
+    expect(targetHref).toBeTruthy();
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/mobile-discover-drawer-opened-light.png',
+      });
+    }
+
+    // Follow inside drawer
+    const targetRowByHref = drawer.locator(`li:has(a[href="${targetHref}"])`);
+    await targetRowByHref
+      .getByRole('button', { name: '关注', exact: true })
+      .click();
+    await expect(
+      targetRowByHref.getByRole('button', { name: '已关注', exact: true }),
+    ).toBeVisible();
+
+    // 3) Close and reopen drawer: 0 additional requests and follow state preserved
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await discoverTrigger.click();
+    await expect(drawer).toBeVisible();
+    await expect(
+      drawer
+        .locator(`li:has(a[href="${targetHref}"])`)
+        .getByRole('button', { name: '已关注', exact: true }),
+    ).toBeVisible();
+    expect(recommendedUsersRequests).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+
+    // 4) Resize to 1280px desktop: mounts desktop sidebar reusing lifted state with 0 extra requests
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const desktopSidebar = page.locator('aside[aria-label="发现导航"]');
+    await expect(desktopSidebar).toBeVisible();
+    await expect(
+      desktopSidebar
+        .locator(`li:has(a[href="${targetHref}"])`)
+        .getByRole('button', { name: '已关注', exact: true }),
+    ).toBeVisible();
+    expect(recommendedUsersRequests).toBe(1);
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/desktop-discover-sidebar-light.png',
+      });
+    }
+
+    // 5) Fresh 1280px desktop cold start: triggers exactly 1 request and renders sidebar normally
+    recommendedUsersRequests = 0;
+    await page.goto('/', { waitUntil: 'networkidle' });
+    await expect(desktopSidebar).toBeVisible();
+    await expect(desktopSidebar.getByLabel('搜索动态')).toBeVisible();
+    await expect(
+      desktopSidebar.getByRole('heading', { name: '推荐关注' }),
+    ).toBeVisible();
+    expect(recommendedUsersRequests).toBe(1);
 
     expect(pageErrors).toEqual([]);
   });

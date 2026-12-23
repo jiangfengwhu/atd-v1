@@ -50,6 +50,11 @@ export interface DiscoverCardsProps {
   topicsLoading?: boolean;
   topicsError?: string | null;
   onReloadTopics?: () => void;
+  users?: RecommendedUserItem[];
+  usersLoading?: boolean;
+  usersError?: string | null;
+  onReloadUsers?: () => void;
+  onUsersChange?: React.Dispatch<React.SetStateAction<RecommendedUserItem[]>>;
   onSelectTag: (tag: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onOpenStarterPacks?: () => void;
@@ -68,6 +73,11 @@ export function DiscoverCards({
   topicsLoading: sharedTopicsLoading,
   topicsError: sharedTopicsError,
   onReloadTopics,
+  users: sharedUsers,
+  usersLoading: sharedUsersLoading,
+  usersError: sharedUsersError,
+  onReloadUsers,
+  onUsersChange,
   onSelectTag,
   onOpenUserProfile,
   onOpenStarterPacks,
@@ -76,15 +86,18 @@ export function DiscoverCards({
   onToast,
 }: DiscoverCardsProps) {
   const isTopicsControlled = sharedTopics !== undefined;
+  const isUsersControlled = sharedUsers !== undefined;
   const [localTopics, setLocalTopics] = React.useState<TrendingTopicItem[]>([]);
   const [localTopicsLoading, setLocalTopicsLoading] = React.useState(true);
   const [localTopicsError, setLocalTopicsError] = React.useState<string | null>(
     null,
   );
 
-  const [users, setUsers] = React.useState<RecommendedUserItem[]>([]);
-  const [usersLoading, setUsersLoading] = React.useState(true);
-  const [usersError, setUsersError] = React.useState<string | null>(null);
+  const [localUsers, setLocalUsers] = React.useState<RecommendedUserItem[]>([]);
+  const [localUsersLoading, setLocalUsersLoading] = React.useState(true);
+  const [localUsersError, setLocalUsersError] = React.useState<string | null>(
+    null,
+  );
   const [batchFollowing, setBatchFollowing] = React.useState(false);
   const lastLoadedTopicsRefreshKeyRef = React.useRef<number | null>(null);
   const lastLoadedUsersRefreshKeyRef = React.useRef<number | null>(null);
@@ -109,16 +122,18 @@ export function DiscoverCards({
     }
   }, []);
 
-  const loadUsers = React.useCallback(async () => {
-    setUsersLoading(true);
-    setUsersError(null);
+  const loadLocalUsers = React.useCallback(async () => {
+    setLocalUsersLoading(true);
+    setLocalUsersError(null);
     try {
       const res = await api.getRecommendedUsers(5);
-      setUsers(res.users);
+      setLocalUsers(res.users);
     } catch (err) {
-      setUsersError(err instanceof ApiError ? err.message : '加载推荐关注失败');
+      setLocalUsersError(
+        err instanceof ApiError ? err.message : '加载推荐关注失败',
+      );
     } finally {
-      setUsersLoading(false);
+      setLocalUsersLoading(false);
     }
   }, []);
 
@@ -130,11 +145,11 @@ export function DiscoverCards({
   }, [isTopicsControlled, hidden, loadLocalTopics, refreshKey]);
 
   React.useEffect(() => {
-    if (hidden) return;
+    if (isUsersControlled || hidden) return;
     if (lastLoadedUsersRefreshKeyRef.current === refreshKey) return;
     lastLoadedUsersRefreshKeyRef.current = refreshKey;
-    void loadUsers();
-  }, [hidden, loadUsers, refreshKey]);
+    void loadLocalUsers();
+  }, [isUsersControlled, hidden, loadLocalUsers, refreshKey]);
 
   const topics = isTopicsControlled ? sharedTopics : localTopics;
   const topicsLoading = isTopicsControlled
@@ -144,6 +159,26 @@ export function DiscoverCards({
     ? (sharedTopicsError ?? null)
     : localTopicsError;
   const reloadTopics = onReloadTopics ?? loadLocalTopics;
+  const users = isUsersControlled ? sharedUsers : localUsers;
+  const usersLoading = isUsersControlled
+    ? Boolean(sharedUsersLoading)
+    : localUsersLoading;
+  const usersError = isUsersControlled
+    ? (sharedUsersError ?? null)
+    : localUsersError;
+  const reloadUsers = onReloadUsers ?? loadLocalUsers;
+  const updateUsers = React.useCallback<
+    React.Dispatch<React.SetStateAction<RecommendedUserItem[]>>
+  >(
+    (updater) => {
+      if (isUsersControlled) {
+        onUsersChange?.(updater);
+        return;
+      }
+      setLocalUsers(updater);
+    },
+    [isUsersControlled, onUsersChange],
+  );
   const effectiveSort: FeedSort = sort === 'hot' ? 'hot' : 'latest';
 
   const handleToggleFollow = async (targetId: string) => {
@@ -161,7 +196,7 @@ export function DiscoverCards({
     await toggleFollow({
       targetId,
       onOptimistic: () => {
-        setUsers((prev) =>
+        updateUsers((prev) =>
           prev.map((u) =>
             u.id === targetId
               ? {
@@ -174,7 +209,7 @@ export function DiscoverCards({
         );
       },
       onSuccess: (res) => {
-        setUsers((prev) =>
+        updateUsers((prev) =>
           prev.map((u) =>
             u.id === targetId
               ? {
@@ -188,7 +223,7 @@ export function DiscoverCards({
         onFollowChanged?.(targetId, res.following);
       },
       onRollback: () => {
-        setUsers((prev) =>
+        updateUsers((prev) =>
           prev.map((u) =>
             u.id === targetId
               ? {
@@ -232,7 +267,7 @@ export function DiscoverCards({
           targetIds.length - followedSet.size - alreadyFollowingSet.size,
         );
 
-      setUsers((prev) =>
+      updateUsers((prev) =>
         prev.map((u) =>
           confirmedFollowingSet.has(u.id)
             ? {
@@ -452,7 +487,7 @@ export function DiscoverCards({
             <Button
               variant="outline"
               size="sm"
-              onClick={loadUsers}
+              onClick={reloadUsers}
               className="mt-2 h-7 text-xs"
             >
               <RefreshCw className="h-3 w-3" />
@@ -620,19 +655,30 @@ export function DiscoverSidebar({
 
       <DiscoverCards {...cardProps} hidden={hidden} />
 
-      <div className="flex items-center justify-between px-2 pt-1 text-[11px] text-ink-muted">
-        <span>订阅更新</span>
-        <a
-          href="/rss.xml"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="site-rss-link"
-          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
-        >
-          <Rss className="h-3 w-3" />
-          <span>全站 RSS</span>
-        </a>
-      </div>
+      <SiteRssFooter />
     </aside>
+  );
+}
+
+export function SiteRssFooter({ className }: { className?: string }) {
+  return (
+    <div
+      className={cn(
+        'flex items-center justify-between px-2 pt-1 text-[11px] text-ink-muted',
+        className,
+      )}
+    >
+      <span>订阅更新</span>
+      <a
+        href="/rss.xml"
+        target="_blank"
+        rel="noopener noreferrer"
+        data-testid="site-rss-link"
+        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
+      >
+        <Rss className="h-3 w-3" />
+        <span>全站 RSS</span>
+      </a>
+    </div>
   );
 }

@@ -3,6 +3,7 @@ import * as React from 'react';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import type { PostImageItem } from '@/lib/api';
 import { buildRetryImageUrl } from '@/lib/media';
+import { getPerfHook } from '@/lib/perfHook';
 import { cn } from '@/lib/utils';
 
 const ImageLightboxDialog = React.lazy(() =>
@@ -46,6 +47,7 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
   isSensitive = false,
   onAllImagesError,
 }: PostImagesGridProps) {
+  getPerfHook()?.onPostImagesGridRender?.();
   const imagesKey = React.useMemo(
     () => images.map((img) => img.url).join('|'),
     [images],
@@ -282,7 +284,12 @@ export const PostImagesGrid = React.memo(function PostImagesGrid({
                 }}
                 src={effectiveSrc}
                 alt={altAttr}
-                loading="lazy"
+                loading={variant === 'detail' && index === 0 ? 'eager' : 'lazy'}
+                decoding="async"
+                fetchPriority={
+                  variant === 'detail' && index === 0 ? 'high' : undefined
+                }
+                referrerPolicy="no-referrer"
                 onLoad={() => handleImageLoad(index)}
                 onError={() => handleImageError(index)}
                 className={cn(
