@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import {
   decodeHtmlEntities,
   isBlockedSsrfHost,
@@ -13,7 +16,11 @@ import {
   OFFICIAL_TRENDS_USER_ID,
 } from './official';
 import { buildInsertPostTagsStatements } from './post-tags';
-import { mergePostTags } from './validation';
+import {
+  MAX_IMAGE_ALT_LENGTH,
+  mergePostTags,
+  type PostImageItem,
+} from './validation';
 
 export { isBlockedSsrfHost };
 
@@ -37,7 +44,13 @@ export type TrendFilterMode = (typeof SUPPORTED_TREND_FILTER_MODES)[number];
 export const TREND_FETCH_TIMEOUT_MS = 8_000;
 export const TREND_COVER_FETCH_TIMEOUT_MS = 4_000;
 export const TREND_COVER_MAX_HTML_BYTES = 160 * 1024;
+export const TREND_COVER_CONCURRENCY = 4;
+export const TREND_COVER_SYNC_BUDGET_MS = 7_000;
 const TREND_COVER_MAX_REDIRECTS = 3;
+const TREND_COVER_MAX_NEWS_URLS = 3;
+const D1_TREND_LOOKUP_CHUNK_SIZE = 20;
+const D1_IN_QUERY_CHUNK_SIZE = 50;
+const D1_BATCH_STATEMENT_CHUNK_SIZE = 50;
 const TREND_USER_AGENT =
   'Mozilla/5.0 (compatible; atd-v1-community-trends/1.0; +https://trends.google.com)';
 
@@ -137,6 +150,9 @@ export interface RunTrendsSyncOptions {
   now?: Date;
   fetchImpl?: typeof fetch;
   rssXmlOverride?: string;
+  coverConcurrency?: number;
+  coverFetchTimeoutMs?: number;
+  coverSyncBudgetMs?: number;
 }
 
 export interface RunTrendsSyncResult {
@@ -667,6 +683,7 @@ export async function fetchArticleCoverImage(
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
     maxHtmlBytes?: number;
+    signal?: AbortSignal;
   },
 ): Promise<string> {
   const fetchImpl = options?.fetchImpl ?? fetch;
@@ -678,6 +695,8 @@ export async function fetchArticleCoverImage(
     1024,
     options?.maxHtmlBytes ?? TREND_COVER_MAX_HTML_BYTES,
   );
+  const externalSignal = options?.signal;
+  if (externalSignal?.aborted) return '';
 
   let currentUrl = sanitizePublicHttpsUrl(
     articleUrl,
@@ -685,7 +704,11 @@ export async function fetchArticleCoverImage(
   );
   if (!currentUrl) return '';
 
-  const signal = AbortSignal.timeout(timeoutMs);
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const { signal } = controller;
 
   try {
     for (let hop = 0; hop <= TREND_COVER_MAX_REDIRECTS; hop += 1) {
@@ -746,6 +769,9 @@ export async function fetchArticleCoverImage(
     return '';
   } catch {
     return '';
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -782,11 +808,23 @@ export async function resolveTrendCoverImage(
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
     maxHtmlBytes?: number;
+    signal?: AbortSignal;
   },
 ): Promise<{ imageUrl: string; isHdCover: boolean }> {
-  const seenUrls = new Set<string>();
-  let attempted = 0;
+  const buildFallback = () => {
+    const fallback = resolveTrendImageUrl(item);
+    return {
+      imageUrl: fallback,
+      isHdCover: Boolean(fallback && !isLowResTrendThumbnailUrl(fallback)),
+    };
+  };
 
+  if (options?.signal?.aborted) {
+    return buildFallback();
+  }
+
+  const candidateUrls: string[] = [];
+  const seenUrls = new Set<string>();
   for (const news of item.newsItems) {
     const safeNewsUrl = sanitizePublicHttpsUrl(
       news.url ?? '',
@@ -794,20 +832,119 @@ export async function resolveTrendCoverImage(
     );
     if (!safeNewsUrl || seenUrls.has(safeNewsUrl)) continue;
     seenUrls.add(safeNewsUrl);
-    attempted += 1;
+    candidateUrls.push(safeNewsUrl);
+    if (candidateUrls.length >= TREND_COVER_MAX_NEWS_URLS) break;
+  }
 
-    const coverUrl = await fetchArticleCoverImage(safeNewsUrl, options);
+  if (candidateUrls.length === 0) {
+    return buildFallback();
+  }
+
+  if (candidateUrls.length === 1) {
+    const coverUrl = await fetchArticleCoverImage(candidateUrls[0], options);
     if (coverUrl) {
       return { imageUrl: coverUrl, isHdCover: true };
     }
-    if (attempted >= 3) break;
+    return buildFallback();
   }
 
-  const fallback = resolveTrendImageUrl(item);
-  return {
-    imageUrl: fallback,
-    isHdCover: Boolean(fallback && !isLowResTrendThumbnailUrl(fallback)),
+  const controllers = candidateUrls.map(() => new AbortController());
+  const externalSignal = options?.signal;
+  const onExternalAbort = () => {
+    for (const ctrl of controllers) {
+      if (!ctrl.signal.aborted) {
+        ctrl.abort();
+      }
+    }
   };
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
+
+  const results: Array<string | undefined> = new Array(
+    candidateUrls.length,
+  ).fill(undefined);
+
+  const abortLowerPriority = (startIndex: number) => {
+    for (let j = startIndex; j < controllers.length; j += 1) {
+      if (!controllers[j].signal.aborted) {
+        controllers[j].abort();
+      }
+    }
+  };
+
+  try {
+    return await new Promise<{ imageUrl: string; isHdCover: boolean }>(
+      (resolve) => {
+        let settled = false;
+
+        const tryResolve = () => {
+          if (settled) return;
+          for (let k = 0; k < results.length; k += 1) {
+            const val = results[k];
+            if (val === undefined) {
+              return;
+            }
+            if (val !== '') {
+              settled = true;
+              abortLowerPriority(k + 1);
+              resolve({ imageUrl: val, isHdCover: true });
+              return;
+            }
+          }
+          settled = true;
+          resolve(buildFallback());
+        };
+
+        for (let i = 0; i < candidateUrls.length; i += 1) {
+          const idx = i;
+          void fetchArticleCoverImage(candidateUrls[idx], {
+            fetchImpl: options?.fetchImpl,
+            timeoutMs: options?.timeoutMs,
+            maxHtmlBytes: options?.maxHtmlBytes,
+            signal: controllers[idx].signal,
+          }).then((coverUrl) => {
+            results[idx] = coverUrl;
+            if (coverUrl) {
+              abortLowerPriority(idx + 1);
+            }
+            tryResolve();
+          });
+        }
+      },
+    );
+  } finally {
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
+function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
+  const chunks: T[][] = [];
+  const step = Math.max(1, chunkSize);
+  for (let i = 0; i < items.length; i += step) {
+    chunks.push(items.slice(i, i + step));
+  }
+  return chunks;
+}
+
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  if (items.length === 0) return results;
+
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      results[currentIndex] = await worker(items[currentIndex], currentIndex);
+    }
+  });
+
+  await Promise.all(workers);
+  return results;
 }
 
 /**
@@ -1041,11 +1178,43 @@ export function scoreAndFilterTrendItems(
   return scored;
 }
 
+export function buildTrendImageAlt(
+  item: Pick<ScoredTrendItem, 'title' | 'newsItems'>,
+): string {
+  const title = item.title.trim();
+  const base = title ? `「${title}」相关新闻配图` : '热点观察相关新闻配图';
+  const firstNews = item.newsItems.find((news) => news.title.trim().length > 0);
+  if (!firstNews) {
+    return base.slice(0, MAX_IMAGE_ALT_LENGTH);
+  }
+  const newsTitle = firstNews.title.trim();
+  const source = firstNews.source.trim();
+  const sourceSuffix = source ? `（${source}）` : '';
+  return `${base}：${newsTitle}${sourceSuffix}`.slice(0, MAX_IMAGE_ALT_LENGTH);
+}
+
+export function buildTrendImagesJson(
+  imageUrl: string,
+  item: Pick<ScoredTrendItem, 'title' | 'newsItems'>,
+): string {
+  const trimmedUrl = imageUrl.trim();
+  if (!trimmedUrl) {
+    return '[]';
+  }
+  const images: PostImageItem[] = [
+    {
+      url: trimmedUrl,
+      alt: buildTrendImageAlt(item),
+    },
+  ];
+  return JSON.stringify(images);
+}
+
 export function buildTrendPostDraft(
   item: ScoredTrendItem,
   geo: TrendGeo,
   imageUrlOverride?: string,
-): { content: string; imageUrl: string; tags: string[] } {
+): { content: string; imageUrl: string; imagesJson: string; tags: string[] } {
   const geoLabel = GEO_LABELS[geo] ?? geo;
   const trafficText = item.approxTraffic || '热度飙升';
   const rawTags = ['热点观察', item.normalizedTag, item.categoryTag];
@@ -1104,6 +1273,7 @@ export function buildTrendPostDraft(
   return {
     content: finalContent,
     imageUrl,
+    imagesJson: buildTrendImagesJson(imageUrl, item),
     tags: finalTags,
   };
 }
@@ -1138,6 +1308,52 @@ export async function fetchGoogleTrendsRss(
     }
     throw err;
   }
+}
+
+type InsertTrendTopicMode =
+  { status: 'observed' } | { status: 'published'; postId: string };
+
+function buildInsertTrendTopicStatement(
+  db: D1Database,
+  params: {
+    topicId: string;
+    trendKey: string;
+    geo: TrendGeo;
+    item: ScoredTrendItem;
+    newsJson: string;
+    itemNowIso: string;
+  },
+  mode: InsertTrendTopicMode,
+): D1PreparedStatement {
+  const isObserved = mode.status === 'observed';
+  const insertClause = isObserved
+    ? 'INSERT OR IGNORE INTO trend_topics'
+    : 'INSERT INTO trend_topics';
+  const postId = isObserved ? null : mode.postId;
+
+  return db
+    .prepare(
+      `${insertClause}
+       (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      params.topicId,
+      params.trendKey,
+      params.geo,
+      params.item.normalizedSlug,
+      params.item.title,
+      params.item.normalizedTag,
+      params.item.approxTraffic,
+      params.item.approxTrafficNum,
+      params.item.relevanceScore,
+      params.newsJson,
+      mode.status,
+      postId,
+      params.itemNowIso,
+      params.itemNowIso,
+      params.itemNowIso,
+    );
 }
 
 export async function runTrendsSync(
@@ -1205,6 +1421,53 @@ export async function runTrendsSync(
   let updatedCount = 0;
   const publishedPostIds: string[] = [];
 
+  const finalizeRun = async (
+    status: 'success' | 'failed',
+    errorMessage: string,
+  ): Promise<RunTrendsSyncResult> => {
+    const finishedAt = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE trend_runs
+         SET status = ?,
+             fetched_count = ?,
+             matched_count = ?,
+             published_count = ?,
+             updated_count = ?,
+             error_message = ?,
+             finished_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        status,
+        fetchedCount,
+        matchedCount,
+        publishedCount,
+        updatedCount,
+        errorMessage,
+        finishedAt,
+        runId,
+      )
+      .run();
+
+    return {
+      run: {
+        id: runId,
+        triggerSource: options.triggerSource,
+        geo,
+        status,
+        fetchedCount,
+        matchedCount,
+        publishedCount,
+        updatedCount,
+        errorMessage,
+        startedAt,
+        finishedAt,
+      },
+      publishedPostIds,
+    };
+  };
+
   try {
     await ensureOfficialTrendsAccount(db);
 
@@ -1226,318 +1489,421 @@ export async function runTrendsSync(
       nowDate.getTime() / (dedupWindowHours * 3600 * 1000),
     );
 
-    for (const item of candidates) {
-      const existing = await db
-        .prepare(
-          `SELECT id, status, post_id
-           FROM trend_topics
-           WHERE geo = ?
-             AND normalized_slug = ?
-             AND last_seen_at >= ?
-           ORDER BY last_seen_at DESC
-           LIMIT 1`,
-        )
-        .bind(geo, item.normalizedSlug, windowCutoffIso)
-        .first<{ id: string; status: string; post_id: string | null }>();
+    if (candidates.length > 0) {
+      const candidateEntries = candidates.map((item) => ({
+        item,
+        trendKey: `${geo}:${item.normalizedSlug}:${windowBucket}`,
+      }));
 
-      const itemNowIso = new Date().toISOString();
-      const newsJson = JSON.stringify(item.newsItems);
+      // 1. Batch pre-query existing trend_topics by (geo, normalized_slug, window) or trend_key
+      interface ExistingTopicRow {
+        id: string;
+        trend_key: string;
+        geo: string;
+        normalized_slug: string;
+        status: string;
+        post_id: string | null;
+        last_seen_at: string;
+      }
 
-      const buildPostImageUpdateStatement = async (postId: string | null) => {
-        if (!postId) return null;
-        const existingPost = await db
-          .prepare('SELECT image_url FROM posts WHERE id = ? LIMIT 1')
-          .bind(postId)
-          .first<{ image_url: string | null }>();
-        if (!existingPost) return null;
+      const existingBySlugMap = new Map<string, ExistingTopicRow>();
+      const existingByKeyMap = new Map<string, ExistingTopicRow>();
 
-        const currentImage = (existingPost.image_url ?? '').trim();
-        const isCurrentEmpty = currentImage === '';
-        const isCurrentLowRes =
-          !isCurrentEmpty && isLowResTrendThumbnailUrl(currentImage);
+      for (const chunk of chunkArray(
+        candidateEntries,
+        D1_TREND_LOOKUP_CHUNK_SIZE,
+      )) {
+        const slugPlaceholders = chunk.map(() => '?').join(', ');
+        const keyPlaceholders = chunk.map(() => '?').join(', ');
+        const slugs = chunk.map((entry) => entry.item.normalizedSlug);
+        const keys = chunk.map((entry) => entry.trendKey);
 
-        // Already has a non-empty HD cover image: do not fetch or overwrite
-        if (!isCurrentEmpty && !isCurrentLowRes) {
-          return null;
+        const existingRows = await db
+          .prepare(
+            `SELECT id, trend_key, geo, normalized_slug, status, post_id, last_seen_at
+             FROM trend_topics
+             WHERE (
+               geo = ?
+               AND last_seen_at >= ?
+               AND normalized_slug IN (${slugPlaceholders})
+             )
+             OR trend_key IN (${keyPlaceholders})
+             ORDER BY last_seen_at DESC`,
+          )
+          .bind(geo, windowCutoffIso, ...slugs, ...keys)
+          .all<ExistingTopicRow>();
+
+        for (const row of existingRows.results ?? []) {
+          if (row.geo === geo && row.last_seen_at >= windowCutoffIso) {
+            const prev = existingBySlugMap.get(row.normalized_slug);
+            if (!prev || row.last_seen_at > prev.last_seen_at) {
+              existingBySlugMap.set(row.normalized_slug, row);
+            }
+          }
+          if (!existingByKeyMap.has(row.trend_key)) {
+            existingByKeyMap.set(row.trend_key, row);
+          }
+        }
+      }
+
+      // 2. Batch pre-query linked posts.image_url for matched existing topics
+      const matchedTopicByKey = new Map<string, ExistingTopicRow>();
+      const postIdsToLookup: string[] = [];
+      const seenPostIds = new Set<string>();
+
+      for (const entry of candidateEntries) {
+        const matched =
+          existingBySlugMap.get(entry.item.normalizedSlug) ??
+          existingByKeyMap.get(entry.trendKey);
+        if (matched) {
+          matchedTopicByKey.set(entry.trendKey, matched);
+          if (matched.post_id && !seenPostIds.has(matched.post_id)) {
+            seenPostIds.add(matched.post_id);
+            postIdsToLookup.push(matched.post_id);
+          }
+        }
+      }
+
+      const existingPostImageMap = new Map<string, string | null>();
+      for (const postIdChunk of chunkArray(
+        postIdsToLookup,
+        D1_IN_QUERY_CHUNK_SIZE,
+      )) {
+        const placeholders = postIdChunk.map(() => '?').join(', ');
+        const postRows = await db
+          .prepare(
+            `SELECT id, image_url FROM posts WHERE id IN (${placeholders})`,
+          )
+          .bind(...postIdChunk)
+          .all<{ id: string; image_url: string | null }>();
+
+        for (const row of postRows.results ?? []) {
+          existingPostImageMap.set(row.id, row.image_url);
+        }
+      }
+
+      // 3. Classify candidates in memory and determine which ones require cover resolution
+      type PlannedCandidate =
+        | {
+            kind: 'update';
+            item: ScoredTrendItem;
+            trendKey: string;
+            topicId: string;
+            postId: string | null;
+            isCurrentEmpty: boolean;
+            isCurrentLowRes: boolean;
+            needsCoverFetch: boolean;
+          }
+        | {
+            kind: 'publish';
+            item: ScoredTrendItem;
+            trendKey: string;
+            needsCoverFetch: true;
+          }
+        | {
+            kind: 'observed';
+            item: ScoredTrendItem;
+            trendKey: string;
+            needsCoverFetch: false;
+          };
+
+      const plannedCandidates: PlannedCandidate[] = [];
+      let plannedPublishCount = 0;
+
+      for (const entry of candidateEntries) {
+        const matched = matchedTopicByKey.get(entry.trendKey);
+        if (matched) {
+          let isCurrentEmpty = false;
+          let isCurrentLowRes = false;
+          let needsCoverFetch = false;
+
+          if (matched.post_id && existingPostImageMap.has(matched.post_id)) {
+            const currentImage = (
+              existingPostImageMap.get(matched.post_id) ?? ''
+            ).trim();
+            isCurrentEmpty = currentImage === '';
+            isCurrentLowRes =
+              !isCurrentEmpty && isLowResTrendThumbnailUrl(currentImage);
+            needsCoverFetch = isCurrentEmpty || isCurrentLowRes;
+          }
+
+          plannedCandidates.push({
+            kind: 'update',
+            item: entry.item,
+            trendKey: entry.trendKey,
+            topicId: matched.id,
+            postId: matched.post_id,
+            isCurrentEmpty,
+            isCurrentLowRes,
+            needsCoverFetch,
+          });
+          continue;
         }
 
-        const resolved = await resolveTrendCoverImage(item, {
-          fetchImpl: options.fetchImpl,
+        if (plannedPublishCount < maxPostsPerRun) {
+          plannedPublishCount += 1;
+          plannedCandidates.push({
+            kind: 'publish',
+            item: entry.item,
+            trendKey: entry.trendKey,
+            needsCoverFetch: true,
+          });
+        } else {
+          plannedCandidates.push({
+            kind: 'observed',
+            item: entry.item,
+            trendKey: entry.trendKey,
+            needsCoverFetch: false,
+          });
+        }
+      }
+
+      // 4. Resolve cover images concurrently with bounded pool and overall sync budget
+      const coverTargets = plannedCandidates.filter(
+        (plan) => plan.needsCoverFetch,
+      );
+      const resolvedCovers = new Map<
+        string,
+        { imageUrl: string; isHdCover: boolean }
+      >();
+
+      if (coverTargets.length > 0) {
+        const coverConcurrency = Math.max(
+          1,
+          Math.min(8, options.coverConcurrency ?? TREND_COVER_CONCURRENCY),
+        );
+        const coverFetchTimeoutMs =
+          options.coverFetchTimeoutMs ?? TREND_COVER_FETCH_TIMEOUT_MS;
+        const coverSyncBudgetMs = Math.max(
+          100,
+          options.coverSyncBudgetMs ?? TREND_COVER_SYNC_BUDGET_MS,
+        );
+
+        const budgetController = new AbortController();
+        const budgetTimer = setTimeout(
+          () => budgetController.abort(),
+          coverSyncBudgetMs,
+        );
+
+        try {
+          await runWithConcurrency(
+            coverTargets,
+            coverConcurrency,
+            async (plan) => {
+              const resolved = await resolveTrendCoverImage(plan.item, {
+                fetchImpl: options.fetchImpl,
+                timeoutMs: coverFetchTimeoutMs,
+                signal: budgetController.signal,
+              });
+              resolvedCovers.set(plan.trendKey, resolved);
+            },
+          );
+        } finally {
+          clearTimeout(budgetTimer);
+        }
+      }
+
+      // 5. Build per-candidate atomic write statement groups and commit via chunked db.batch
+      interface WriteGroup {
+        kind: 'update' | 'publish' | 'observed';
+        postId?: string;
+        statements: D1PreparedStatement[];
+      }
+
+      const writeGroups: WriteGroup[] = [];
+
+      for (const plan of plannedCandidates) {
+        const itemNowIso = new Date().toISOString();
+        const newsJson = JSON.stringify(plan.item.newsItems);
+
+        if (plan.kind === 'update') {
+          const statements: D1PreparedStatement[] = [
+            db
+              .prepare(
+                `UPDATE trend_topics
+                 SET approx_traffic = ?,
+                     approx_traffic_num = ?,
+                     relevance_score = ?,
+                     news_items_json = ?,
+                     last_seen_at = ?,
+                     updated_at = ?
+                 WHERE id = ?`,
+              )
+              .bind(
+                plan.item.approxTraffic,
+                plan.item.approxTrafficNum,
+                plan.item.relevanceScore,
+                newsJson,
+                itemNowIso,
+                itemNowIso,
+                plan.topicId,
+              ),
+          ];
+
+          if (plan.needsCoverFetch && plan.postId) {
+            const resolved = resolvedCovers.get(plan.trendKey);
+            if (resolved?.imageUrl) {
+              const nextImagesJson = buildTrendImagesJson(
+                resolved.imageUrl,
+                plan.item,
+              );
+              if (plan.isCurrentEmpty) {
+                statements.push(
+                  db
+                    .prepare(
+                      `UPDATE posts
+                       SET image_url = ?, images_json = ?, updated_at = ?
+                       WHERE id = ? AND (image_url IS NULL OR trim(image_url) = '')`,
+                    )
+                    .bind(
+                      resolved.imageUrl,
+                      nextImagesJson,
+                      itemNowIso,
+                      plan.postId,
+                    ),
+                );
+              } else if (plan.isCurrentLowRes && resolved.isHdCover) {
+                statements.push(
+                  db
+                    .prepare(
+                      `UPDATE posts
+                       SET image_url = ?, images_json = ?, updated_at = ?
+                       WHERE id = ?
+                         AND (
+                           image_url IS NULL
+                           OR trim(image_url) = ''
+                           OR lower(image_url) LIKE '%encrypted-tbn%'
+                         )`,
+                    )
+                    .bind(
+                      resolved.imageUrl,
+                      nextImagesJson,
+                      itemNowIso,
+                      plan.postId,
+                    ),
+                );
+              }
+            }
+          }
+
+          writeGroups.push({ kind: 'update', statements });
+          continue;
+        }
+
+        if (plan.kind === 'observed') {
+          const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+          writeGroups.push({
+            kind: 'observed',
+            statements: [
+              buildInsertTrendTopicStatement(
+                db,
+                {
+                  topicId,
+                  trendKey: plan.trendKey,
+                  geo,
+                  item: plan.item,
+                  newsJson,
+                  itemNowIso,
+                },
+                { status: 'observed' },
+              ),
+            ],
+          });
+          continue;
+        }
+
+        const resolvedCover = resolvedCovers.get(plan.trendKey);
+        const draft = buildTrendPostDraft(
+          plan.item,
+          geo,
+          resolvedCover?.imageUrl ?? '',
+        );
+        const postId = crypto.randomUUID();
+        const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+
+        writeGroups.push({
+          kind: 'publish',
+          postId,
+          statements: [
+            db
+              .prepare(
+                `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+              )
+              .bind(
+                postId,
+                OFFICIAL_TRENDS_USER_ID,
+                draft.content,
+                draft.imageUrl,
+                draft.imagesJson,
+                JSON.stringify(draft.tags),
+                itemNowIso,
+                itemNowIso,
+              ),
+            db
+              .prepare(
+                'UPDATE users SET posts_count = posts_count + 1 WHERE id = ?',
+              )
+              .bind(OFFICIAL_TRENDS_USER_ID),
+            ...buildInsertPostTagsStatements(
+              db,
+              postId,
+              draft.tags,
+              itemNowIso,
+            ),
+            buildInsertTrendTopicStatement(
+              db,
+              {
+                topicId,
+                trendKey: plan.trendKey,
+                geo,
+                item: plan.item,
+                newsJson,
+                itemNowIso,
+              },
+              { status: 'published', postId },
+            ),
+          ],
         });
-        if (!resolved.imageUrl) return null;
+      }
 
-        if (isCurrentEmpty) {
-          return db
-            .prepare(
-              `UPDATE posts
-               SET image_url = ?, updated_at = ?
-               WHERE id = ? AND (image_url IS NULL OR trim(image_url) = '')`,
-            )
-            .bind(resolved.imageUrl, itemNowIso, postId);
+      let currentStatements: D1PreparedStatement[] = [];
+      let currentGroups: WriteGroup[] = [];
+
+      const flushChunk = async () => {
+        if (currentStatements.length === 0) return;
+        await db.batch(currentStatements);
+        for (const group of currentGroups) {
+          if (group.kind === 'update') {
+            updatedCount += 1;
+          } else if (group.kind === 'publish' && group.postId) {
+            publishedCount += 1;
+            publishedPostIds.push(group.postId);
+          }
         }
-
-        if (isCurrentLowRes && resolved.isHdCover) {
-          return db
-            .prepare(
-              `UPDATE posts
-               SET image_url = ?, updated_at = ?
-               WHERE id = ?
-                 AND (
-                   image_url IS NULL
-                   OR trim(image_url) = ''
-                   OR lower(image_url) LIKE '%encrypted-tbn%'
-                 )`,
-            )
-            .bind(resolved.imageUrl, itemNowIso, postId);
-        }
-
-        return null;
+        currentStatements = [];
+        currentGroups = [];
       };
 
-      if (existing) {
-        // Idempotent update: refresh traffic snapshot and related news without creating a duplicate post,
-        // backfill empty image_url, or upgrade encrypted-tbn thumbnails to HD cover images.
-        const updateStatements = [
-          db
-            .prepare(
-              `UPDATE trend_topics
-               SET approx_traffic = ?,
-                   approx_traffic_num = ?,
-                   relevance_score = ?,
-                   news_items_json = ?,
-                   last_seen_at = ?,
-                   updated_at = ?
-               WHERE id = ?`,
-            )
-            .bind(
-              item.approxTraffic,
-              item.approxTrafficNum,
-              item.relevanceScore,
-              newsJson,
-              itemNowIso,
-              itemNowIso,
-              existing.id,
-            ),
-        ];
-        const postImageStmt = await buildPostImageUpdateStatement(
-          existing.post_id,
-        );
-        if (postImageStmt) {
-          updateStatements.push(postImageStmt);
+      for (const group of writeGroups) {
+        if (
+          currentStatements.length > 0 &&
+          currentStatements.length + group.statements.length >
+            D1_BATCH_STATEMENT_CHUNK_SIZE
+        ) {
+          await flushChunk();
         }
-        await db.batch(updateStatements);
-        updatedCount += 1;
-        continue;
+        currentStatements.push(...group.statements);
+        currentGroups.push(group);
       }
-
-      const trendKey = `${geo}:${item.normalizedSlug}:${windowBucket}`;
-      const existingByKey = await db
-        .prepare(
-          'SELECT id, post_id FROM trend_topics WHERE trend_key = ? LIMIT 1',
-        )
-        .bind(trendKey)
-        .first<{ id: string; post_id: string | null }>();
-
-      if (existingByKey) {
-        const updateStatements = [
-          db
-            .prepare(
-              `UPDATE trend_topics
-               SET approx_traffic = ?,
-                   approx_traffic_num = ?,
-                   relevance_score = ?,
-                   news_items_json = ?,
-                   last_seen_at = ?,
-                   updated_at = ?
-               WHERE id = ?`,
-            )
-            .bind(
-              item.approxTraffic,
-              item.approxTrafficNum,
-              item.relevanceScore,
-              newsJson,
-              itemNowIso,
-              itemNowIso,
-              existingByKey.id,
-            ),
-        ];
-        const postImageStmt = await buildPostImageUpdateStatement(
-          existingByKey.post_id,
-        );
-        if (postImageStmt) {
-          updateStatements.push(postImageStmt);
-        }
-        await db.batch(updateStatements);
-        updatedCount += 1;
-        continue;
-      }
-
-      if (publishedCount >= maxPostsPerRun) {
-        // Record observed trend topic without publishing another post so discover can still surface it
-        const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO trend_topics
-             (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', 'observed', NULL, ?, ?, ?)`,
-          )
-          .bind(
-            topicId,
-            trendKey,
-            geo,
-            item.normalizedSlug,
-            item.title,
-            item.normalizedTag,
-            item.approxTraffic,
-            item.approxTrafficNum,
-            item.relevanceScore,
-            newsJson,
-            itemNowIso,
-            itemNowIso,
-            itemNowIso,
-          )
-          .run();
-        continue;
-      }
-
-      const resolvedCover = await resolveTrendCoverImage(item, {
-        fetchImpl: options.fetchImpl,
-      });
-      const draft = buildTrendPostDraft(item, geo, resolvedCover.imageUrl);
-      const postId = crypto.randomUUID();
-      const topicId = `tt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-
-      await db.batch([
-        db
-          .prepare(
-            `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
-          )
-          .bind(
-            postId,
-            OFFICIAL_TRENDS_USER_ID,
-            draft.content,
-            draft.imageUrl,
-            JSON.stringify(draft.tags),
-            itemNowIso,
-            itemNowIso,
-          ),
-        db
-          .prepare(
-            'UPDATE users SET posts_count = posts_count + 1 WHERE id = ?',
-          )
-          .bind(OFFICIAL_TRENDS_USER_ID),
-        ...buildInsertPostTagsStatements(db, postId, draft.tags, itemNowIso),
-        db
-          .prepare(
-            `INSERT INTO trend_topics
-             (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', 'published', ?, ?, ?, ?)`,
-          )
-          .bind(
-            topicId,
-            trendKey,
-            geo,
-            item.normalizedSlug,
-            item.title,
-            item.normalizedTag,
-            item.approxTraffic,
-            item.approxTrafficNum,
-            item.relevanceScore,
-            newsJson,
-            postId,
-            itemNowIso,
-            itemNowIso,
-            itemNowIso,
-          ),
-      ]);
-
-      publishedCount += 1;
-      publishedPostIds.push(postId);
+      await flushChunk();
     }
 
-    const finishedAt = new Date().toISOString();
-    await db
-      .prepare(
-        `UPDATE trend_runs
-         SET status = 'success',
-             fetched_count = ?,
-             matched_count = ?,
-             published_count = ?,
-             updated_count = ?,
-             error_message = '',
-             finished_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        finishedAt,
-        runId,
-      )
-      .run();
-
-    return {
-      run: {
-        id: runId,
-        triggerSource: options.triggerSource,
-        geo,
-        status: 'success',
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage: '',
-        startedAt,
-        finishedAt,
-      },
-      publishedPostIds,
-    };
+    return await finalizeRun('success', '');
   } catch (err) {
     const errorMessage =
       err instanceof Error ? err.message.slice(0, 500) : '未知同步错误';
-    const finishedAt = new Date().toISOString();
-    await db
-      .prepare(
-        `UPDATE trend_runs
-         SET status = 'failed',
-             fetched_count = ?,
-             matched_count = ?,
-             published_count = ?,
-             updated_count = ?,
-             error_message = ?,
-             finished_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage,
-        finishedAt,
-        runId,
-      )
-      .run();
-
-    return {
-      run: {
-        id: runId,
-        triggerSource: options.triggerSource,
-        geo,
-        status: 'failed',
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage,
-        startedAt,
-        finishedAt,
-      },
-      publishedPostIds,
-    };
+    return await finalizeRun('failed', errorMessage);
   }
 }
 
