@@ -49,6 +49,13 @@ export function MentionTextarea({
 }: MentionTextareaProps) {
   const internalRef = React.useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
+  const popoverRef = React.useRef<HTMLDivElement | null>(null);
+  const placementRafRef = React.useRef<number | null>(null);
+  const generatedId = React.useId();
+  const listboxId = `${id ?? generatedId}-mention-listbox`;
+  const [popoverPlacement, setPopoverPlacement] = React.useState<
+    'bottom' | 'top'
+  >('bottom');
 
   const adjustHeight = React.useCallback(() => {
     const el = textareaRef.current;
@@ -95,12 +102,82 @@ export function MentionTextarea({
     onSubmitShortcut,
   });
 
+  const isPopoverOpen = mentionTrigger !== null;
+
+  const updatePopoverPlacement = React.useCallback(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const estimatedHeight = Math.max(
+      popoverRef.current?.offsetHeight ?? 0,
+      240,
+    );
+    const gap = 12;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const spaceAbove = rect.top;
+    const nextPlacement: 'bottom' | 'top' =
+      spaceBelow < estimatedHeight + gap && spaceAbove > spaceBelow
+        ? 'top'
+        : 'bottom';
+    setPopoverPlacement((prev) =>
+      prev === nextPlacement ? prev : nextPlacement,
+    );
+  }, [textareaRef]);
+
+  React.useLayoutEffect(() => {
+    if (!isPopoverOpen) {
+      setPopoverPlacement('bottom');
+      return;
+    }
+    void mentionCandidates.length;
+    updatePopoverPlacement();
+  }, [isPopoverOpen, mentionCandidates.length, updatePopoverPlacement]);
+
+  React.useEffect(() => {
+    if (!isPopoverOpen) return;
+
+    const handleViewportChange = () => {
+      if (placementRafRef.current !== null) return;
+      placementRafRef.current = window.requestAnimationFrame(() => {
+        placementRafRef.current = null;
+        updatePopoverPlacement();
+      });
+    };
+
+    window.addEventListener('scroll', handleViewportChange, true);
+    window.addEventListener('resize', handleViewportChange);
+    return () => {
+      if (placementRafRef.current !== null) {
+        window.cancelAnimationFrame(placementRafRef.current);
+        placementRafRef.current = null;
+      }
+      window.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
+    };
+  }, [isPopoverOpen, updatePopoverPlacement]);
+
+  const getOptionId = (candidateId: string) =>
+    `${listboxId}-option-${candidateId}`;
+
+  const activeCandidate =
+    isPopoverOpen && mentionCandidates.length > 0
+      ? (mentionCandidates[activeMentionIndex] ?? mentionCandidates[0])
+      : null;
+  const activeDescendantId = activeCandidate
+    ? getOptionId(activeCandidate.id)
+    : undefined;
+
   return (
     <div className={cn('relative w-full', className)}>
       <textarea
         ref={textareaRef}
         id={id}
         data-testid={testId}
+        role="combobox"
+        aria-expanded={isPopoverOpen}
+        aria-controls={isPopoverOpen ? listboxId : undefined}
+        aria-autocomplete="list"
+        aria-activedescendant={activeDescendantId}
         aria-label={ariaLabel}
         value={value}
         rows={rows}
@@ -123,14 +200,19 @@ export function MentionTextarea({
         )}
       />
 
-      {mentionTrigger !== null && (
+      {isPopoverOpen && (
         <div
+          ref={popoverRef}
+          id={listboxId}
           role="listbox"
           aria-label="提及用户列表"
           data-testid="mention-popover"
+          data-placement={popoverPlacement}
           className={cn(
-            'absolute left-0 top-full z-30 mt-2 w-full max-w-[300px] overflow-hidden rounded-2xl border border-line-subtle bg-surface-elevated shadow-xl',
-            popoverClassName,
+            'absolute left-0 z-30 w-full max-w-[300px] overflow-hidden rounded-2xl border border-line-subtle bg-surface-elevated shadow-xl',
+            popoverPlacement === 'top'
+              ? cn(popoverClassName, 'bottom-full top-auto mb-2 mt-0')
+              : cn('top-full mt-2', popoverClassName),
           )}
         >
           <div className="max-h-56 overflow-y-auto p-1.5">
@@ -150,6 +232,7 @@ export function MentionTextarea({
                   return (
                     <button
                       key={candidate.id}
+                      id={getOptionId(candidate.id)}
                       type="button"
                       role="option"
                       aria-selected={isActive}
