@@ -1,5 +1,6 @@
 import {
   Check,
+  Download,
   LogOut,
   Settings,
   Shield,
@@ -28,6 +29,7 @@ interface MobileAccountDialogProps {
   onViewProfile: () => void;
   onEditProfile: () => void;
   onOpenSafetyLists: () => void;
+  onOpenDataExport: () => void;
   onLogout: (options?: { userId?: string; all?: boolean }) => void;
 }
 
@@ -42,6 +44,7 @@ export function MobileAccountDialog({
   onViewProfile,
   onEditProfile,
   onOpenSafetyLists,
+  onOpenDataExport,
   onLogout,
 }: MobileAccountDialogProps) {
   if (!user) return null;
@@ -168,6 +171,19 @@ export function MobileAccountDialog({
           >
             <Shield className="h-4 w-4 text-ink-secondary" />
             <span>隐私与安全</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="mobile-account-data-export-btn"
+            onClick={() => {
+              onOpenChange(false);
+              onOpenDataExport();
+            }}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+          >
+            <Download className="h-4 w-4 text-ink-secondary" />
+            <span>数据导出与备份</span>
           </button>
 
           <div className="my-2 border-t border-line-subtle" />
