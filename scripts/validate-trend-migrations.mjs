@@ -6,12 +6,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 
-export const LEGACY_BASELINE_PREFIX = 33;
+export const LEGACY_BASELINE_PREFIX = 34;
 export const MAX_POST_IMAGES = 4;
 
 /**
- * Frozen historical migration files (<= 0033).
- * Any new migration must use a globally unique 4-digit prefix strictly greater than 0033.
+ * Frozen historical migration files (<= 0034).
+ * Any new migration must use a globally unique 4-digit prefix strictly greater than 0034.
  */
 export const LEGACY_BASELINE_FILES = new Set([
   '0001_init.sql',
@@ -64,13 +64,18 @@ export const LEGACY_BASELINE_FILES = new Set([
   '0032_discover_trend_topics_partial_index.sql',
   '0032_sitemap_indexes.sql',
   '0033_seed_trends_20261223_1200.sql',
+  '0034_bookmark_collections.sql',
+  '0034_dm_rich_interactions.sql',
+  '0034_post_threads.sql',
+  '0034_seed_trends_20261223_1400.sql',
+  '0034_user_data_exports.sql',
 ]);
 
 /**
- * Frozen historical 9 prefix conflict groups (<= 0033).
+ * Frozen historical 10 prefix conflict groups (<= 0034).
  */
 export const LEGACY_CONFLICT_PREFIXES = new Set([
-  10, 11, 15, 17, 25, 27, 30, 31, 32,
+  10, 11, 15, 17, 25, 27, 30, 31, 32, 34,
 ]);
 
 /**
@@ -227,7 +232,7 @@ export function validateMigrationPrefixes(files, options = {}) {
       errors.push({
         rule: 'prefix-format',
         file,
-        message: `Migration filename must start with a 4-digit numeric prefix (e.g. 0034_name.sql): ${file}`,
+        message: `Migration filename must start with a 4-digit numeric prefix (e.g. 0035_name.sql): ${file}`,
       });
       continue;
     }
@@ -664,7 +669,7 @@ export function validateTrendMigrations(options = {}) {
         }
       }
 
-      // Rule 3: Cover image & images_json quality gate for new batches (> 0033)
+      // Rule 3: Cover image & images_json quality gate for new batches (> legacyBaselinePrefix)
       if (isNewBatch) {
         const coverUrl =
           typeof post.image_url === 'string' ? post.image_url.trim() : '';
