@@ -1370,7 +1370,9 @@ export function MessagesView({
     <div
       className={cn(
         'flex flex-col md:min-h-0 md:flex-1 md:gap-4',
-        hasActivePeer ? 'h-[calc(100dvh-3.5rem)] md:h-auto' : 'gap-4',
+        hasActivePeer
+          ? 'h-[calc(100dvh-var(--mobile-top-bar-height))] md:h-auto'
+          : 'gap-4',
       )}
     >
       <div
@@ -1653,7 +1655,7 @@ export function MessagesView({
               </Button>
             </div>
           ) : (
-            <ul className="min-h-0 flex-1 max-h-[calc(100dvh-17.5rem)] divide-y divide-line-subtle overflow-y-auto md:max-h-none">
+            <ul className="min-h-0 flex-1 max-h-[calc(100dvh-17.5rem-var(--safe-area-bottom))] divide-y divide-line-subtle overflow-y-auto md:max-h-none">
               {filteredConversations.map((conv) => {
                 const selected = conv.peer.id === activePeerId;
                 return (
@@ -2400,7 +2402,7 @@ export function MessagesView({
 
               <form
                 onSubmit={handleSend}
-                className="shrink-0 border-t border-line-subtle bg-surface px-3.5 pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] md:py-3.5"
+                className="shrink-0 border-t border-line-subtle bg-surface px-3.5 pt-3 pb-[calc(0.75rem+var(--safe-area-bottom))] md:py-3.5"
               >
                 <div className="flex items-end gap-2">
                   <Button

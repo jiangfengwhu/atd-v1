@@ -110,7 +110,8 @@ export function ShareViaDmDialog({
   return (
     <Dialog open={isDialogOpen} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-w-lg p-5 sm:p-6"
+        mobileLayout="top"
+        className="sm:max-w-lg"
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           searchInputRef.current?.focus();

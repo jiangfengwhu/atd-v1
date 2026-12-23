@@ -2549,13 +2549,13 @@ export function CommunityPage() {
         <div
           className={cn(
             'flex min-w-0 flex-1 flex-col md:h-full md:min-h-0',
-            !isMobileImmersiveChat && 'pb-20 md:pb-0',
+            !isMobileImmersiveChat && 'pb-mobile-nav-safe md:pb-0',
           )}
         >
           {/* Mobile Top Bar */}
           <header
             data-testid="mobile-top-bar"
-            className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-line-subtle bg-surface/95 px-4 backdrop-blur-xl md:hidden"
+            className="sticky top-0 z-30 flex h-mobile-top-bar items-center justify-between gap-2 border-b border-line-subtle bg-surface/95 px-4 backdrop-blur-xl md:hidden"
           >
             <a
               href="/"
@@ -2659,7 +2659,7 @@ export function CommunityPage() {
                     {/* Sticky Full-Width X.com Style Tab Bar + Private List Switcher */}
                     <div
                       data-testid="feed-sort-bar"
-                      className="sticky top-14 z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
+                      className="sticky top-mobile-top-bar z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
                     >
                       <div className="flex items-center gap-2">
                         <nav
@@ -3725,7 +3725,7 @@ export function CommunityPage() {
       {!isMobileImmersiveChat && (
         <nav
           aria-label="移动端导航"
-          className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 py-2 backdrop-blur-xl md:hidden"
+          className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 pt-2 pb-safe-2 backdrop-blur-xl md:hidden"
         >
           <a
             href="/"

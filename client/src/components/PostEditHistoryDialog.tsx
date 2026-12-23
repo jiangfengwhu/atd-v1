@@ -93,7 +93,7 @@ export function PostEditHistoryDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="post-edit-history-dialog"
-        className="max-w-xl p-6 max-h-[85vh] overflow-y-auto"
+        className="max-w-xl p-6 max-h-dvh-85"
       >
         <div className="space-y-4">
           <DialogHeader className="space-y-1 pr-6">

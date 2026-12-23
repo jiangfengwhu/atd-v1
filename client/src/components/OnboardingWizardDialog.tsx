@@ -115,10 +115,7 @@ export function OnboardingWizardDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         data-testid="onboarding-wizard-dialog"
-        className={cn(
-          'max-h-[90vh] overflow-y-auto',
-          step === 2 ? 'max-w-2xl' : 'max-w-md',
-        )}
+        className={cn('max-h-dvh-90', step === 2 ? 'max-w-2xl' : 'max-w-md')}
       >
         <DialogHeader>
           <div className="mb-2 flex items-center justify-between pr-8">
