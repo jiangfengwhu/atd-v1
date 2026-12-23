@@ -87,6 +87,10 @@ export interface PostRow {
   is_sensitive?: number | null;
   quoted_post_id?: string | null;
   reply_policy?: string | null;
+  thread_root_id?: string | null;
+  parent_post_id?: string | null;
+  thread_position?: number | null;
+  thread_count?: number | null;
   likes_count: number;
   comments_count: number;
   views_count?: number | null;
@@ -143,6 +147,10 @@ export interface SerializedPost {
   replyPolicy: ReplyPolicy;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  threadRootId: string | null;
+  parentPostId: string | null;
+  threadPosition: number;
+  threadCount: number;
   author: {
     id: string;
     nickname: string;
@@ -319,6 +327,10 @@ export function serializePost(
           replyDisabledReason: replyPermission.replyDisabledReason,
         }
       : {}),
+    threadRootId: row.thread_root_id ?? null,
+    parentPostId: row.parent_post_id ?? null,
+    threadPosition: Number(row.thread_position ?? 0),
+    threadCount: Number(row.thread_count ?? 1),
     author: {
       id: row.author_id,
       nickname: row.author_nickname,
@@ -382,7 +394,8 @@ export function buildPostSelectQuery(
     : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${enrichmentFlagsExpr}`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',

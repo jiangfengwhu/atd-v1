@@ -145,6 +145,10 @@ export interface PostItem {
   replyPolicy?: ReplyPolicy;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  threadRootId?: string | null;
+  parentPostId?: string | null;
+  threadPosition?: number;
+  threadCount?: number;
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
@@ -871,6 +875,7 @@ export const api = {
       post: PostItem;
       comments: CommentItem[];
       commentPagination?: CommentPagination;
+      threadPosts?: PostItem[];
     }>(`/api/posts/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
   },
 
@@ -900,6 +905,29 @@ export const api = {
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createThread: (payload: {
+    posts: Array<{
+      content: string;
+      imageUrl?: string;
+      images?: Array<{ url: string; alt?: string }>;
+      tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
+      quotedPostId?: string;
+      poll?: CreatePollPayload;
+    }>;
+    replyPolicy?: ReplyPolicy;
+  }) =>
+    requestJson<{
+      ok: true;
+      threadRootId: string;
+      post: PostItem;
+      posts: PostItem[];
+    }>('/api/posts/threads', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
