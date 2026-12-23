@@ -16,7 +16,11 @@ import {
   OFFICIAL_TRENDS_USER_ID,
 } from './official';
 import { buildInsertPostTagsStatements } from './post-tags';
-import { mergePostTags } from './validation';
+import {
+  MAX_IMAGE_ALT_LENGTH,
+  mergePostTags,
+  type PostImageItem,
+} from './validation';
 
 export { isBlockedSsrfHost };
 
@@ -1044,11 +1048,43 @@ export function scoreAndFilterTrendItems(
   return scored;
 }
 
+export function buildTrendImageAlt(
+  item: Pick<ScoredTrendItem, 'title' | 'newsItems'>,
+): string {
+  const title = item.title.trim();
+  const base = title ? `「${title}」相关新闻配图` : '热点观察相关新闻配图';
+  const firstNews = item.newsItems.find((news) => news.title.trim().length > 0);
+  if (!firstNews) {
+    return base.slice(0, MAX_IMAGE_ALT_LENGTH);
+  }
+  const newsTitle = firstNews.title.trim();
+  const source = firstNews.source.trim();
+  const sourceSuffix = source ? `（${source}）` : '';
+  return `${base}：${newsTitle}${sourceSuffix}`.slice(0, MAX_IMAGE_ALT_LENGTH);
+}
+
+export function buildTrendImagesJson(
+  imageUrl: string,
+  item: Pick<ScoredTrendItem, 'title' | 'newsItems'>,
+): string {
+  const trimmedUrl = imageUrl.trim();
+  if (!trimmedUrl) {
+    return '[]';
+  }
+  const images: PostImageItem[] = [
+    {
+      url: trimmedUrl,
+      alt: buildTrendImageAlt(item),
+    },
+  ];
+  return JSON.stringify(images);
+}
+
 export function buildTrendPostDraft(
   item: ScoredTrendItem,
   geo: TrendGeo,
   imageUrlOverride?: string,
-): { content: string; imageUrl: string; tags: string[] } {
+): { content: string; imageUrl: string; imagesJson: string; tags: string[] } {
   const geoLabel = GEO_LABELS[geo] ?? geo;
   const trafficText = item.approxTraffic || '热度飙升';
   const rawTags = ['热点观察', item.normalizedTag, item.categoryTag];
@@ -1107,6 +1143,7 @@ export function buildTrendPostDraft(
   return {
     content: finalContent,
     imageUrl,
+    imagesJson: buildTrendImagesJson(imageUrl, item),
     tags: finalTags,
   };
 }
@@ -1173,21 +1210,23 @@ async function buildPostImageUpdateStatement(
   const resolved = await resolveTrendCoverImage(item, { fetchImpl });
   if (!resolved.imageUrl) return null;
 
+  const nextImagesJson = buildTrendImagesJson(resolved.imageUrl, item);
+
   if (isCurrentEmpty) {
     return db
       .prepare(
         `UPDATE posts
-         SET image_url = ?, updated_at = ?
+         SET image_url = ?, images_json = ?, updated_at = ?
          WHERE id = ? AND (image_url IS NULL OR trim(image_url) = '')`,
       )
-      .bind(resolved.imageUrl, itemNowIso, postId);
+      .bind(resolved.imageUrl, nextImagesJson, itemNowIso, postId);
   }
 
   if (isCurrentLowRes && resolved.isHdCover) {
     return db
       .prepare(
         `UPDATE posts
-         SET image_url = ?, updated_at = ?
+         SET image_url = ?, images_json = ?, updated_at = ?
          WHERE id = ?
            AND (
              image_url IS NULL
@@ -1195,7 +1234,7 @@ async function buildPostImageUpdateStatement(
              OR lower(image_url) LIKE '%encrypted-tbn%'
            )`,
       )
-      .bind(resolved.imageUrl, itemNowIso, postId);
+      .bind(resolved.imageUrl, nextImagesJson, itemNowIso, postId);
   }
 
   return null;
@@ -1483,14 +1522,15 @@ export async function runTrendsSync(
       await db.batch([
         db
           .prepare(
-            `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+            `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
           )
           .bind(
             postId,
             OFFICIAL_TRENDS_USER_ID,
             draft.content,
             draft.imageUrl,
+            draft.imagesJson,
             JSON.stringify(draft.tags),
             itemNowIso,
             itemNowIso,
