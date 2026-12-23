@@ -20,6 +20,7 @@ export {
 };
 
 const D1_IN_CLAUSE_CHUNK_SIZE = 50;
+const D1_OFFICIAL_IN_CLAUSE_CHUNK_SIZE = 40;
 const OFFICIAL_ALIAS_SET = new Set(OFFICIAL_FEEDBACK_ALIASES);
 
 export interface ResolvedMention {
@@ -34,11 +35,63 @@ export interface ResolvedMention {
 interface MentionUserLookupRow {
   id: string;
   nickname: string;
+  created_at: string;
   is_official: number;
   is_feedback_account: number;
   official_badge: string;
   official_handle: string;
 }
+
+export function buildResolveMentionUsersByNicknameSql(
+  tokenCount: number,
+): string {
+  const whereClause =
+    tokenCount === 1
+      ? 'u.nickname_lower = ?'
+      : `u.nickname_lower IN (${Array.from({ length: tokenCount }, () => '?').join(', ')})`;
+
+  return `SELECT u.id, u.nickname, u.created_at,
+        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+        COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+        COALESCE(oa.badge_label, '') AS official_badge,
+        COALESCE(oa.handle, '') AS official_handle
+ FROM users u
+ LEFT JOIN official_accounts oa ON oa.user_id = u.id
+ WHERE ${whereClause}`;
+}
+
+export function buildResolveMentionOfficialAccountsSql(
+  tokenCount: number,
+): string {
+  const placeholders = Array.from({ length: tokenCount }, () => '?').join(', ');
+  const handleClause =
+    tokenCount === 1
+      ? 'LOWER(oa.handle) = ?'
+      : `LOWER(oa.handle) IN (${placeholders})`;
+  const badgeClause =
+    tokenCount === 1
+      ? 'LOWER(oa.badge_label) = ?'
+      : `LOWER(oa.badge_label) IN (${placeholders})`;
+
+  return `SELECT u.id, u.nickname, u.created_at,
+        1 AS is_official,
+        COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+        COALESCE(oa.badge_label, '') AS official_badge,
+        COALESCE(oa.handle, '') AS official_handle
+ FROM official_accounts oa
+ JOIN users u ON u.id = oa.user_id
+ WHERE ${handleClause}
+    OR ${badgeClause}`;
+}
+
+export const RESOLVE_MENTION_BY_USER_ID_SQL = `SELECT u.id, u.nickname, u.created_at,
+        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+        COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+        COALESCE(oa.badge_label, '') AS official_badge,
+        COALESCE(oa.handle, '') AS official_handle
+ FROM users u
+ LEFT JOIN official_accounts oa ON oa.user_id = u.id
+ WHERE u.id = ?`;
 
 /**
  * Resolve extracted @mention tokens against existing users and official account handles.
@@ -54,33 +107,63 @@ export async function resolveMentionedUsers(
   const includesOfficialAlias = loweredTokens.some((t) =>
     OFFICIAL_ALIAS_SET.has(t),
   );
-  const placeholders = loweredTokens.map(() => '?').join(', ');
 
-  const rows = await db
-    .prepare(
-      `SELECT u.id, u.nickname,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
-              COALESCE(oa.badge_label, '') AS official_badge,
-              COALESCE(oa.handle, '') AS official_handle
-       FROM users u
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE LOWER(u.nickname) IN (${placeholders})
-          OR LOWER(COALESCE(oa.handle, '')) IN (${placeholders})
-          OR LOWER(COALESCE(oa.badge_label, '')) IN (${placeholders})
-          ${includesOfficialAlias ? 'OR u.id = ?' : ''}
-       ORDER BY is_official DESC, is_feedback_account DESC, u.created_at ASC`,
-    )
-    .bind(
-      ...loweredTokens,
-      ...loweredTokens,
-      ...loweredTokens,
-      ...(includesOfficialAlias ? [OFFICIAL_FEEDBACK_USER_ID] : []),
-    )
-    .all<MentionUserLookupRow>();
+  const statements: D1PreparedStatement[] = [];
 
-  const candidates = rows.results ?? [];
+  for (let i = 0; i < loweredTokens.length; i += D1_IN_CLAUSE_CHUNK_SIZE) {
+    const chunk = loweredTokens.slice(i, i + D1_IN_CLAUSE_CHUNK_SIZE);
+    statements.push(
+      db
+        .prepare(buildResolveMentionUsersByNicknameSql(chunk.length))
+        .bind(...chunk),
+    );
+  }
+
+  for (
+    let i = 0;
+    i < loweredTokens.length;
+    i += D1_OFFICIAL_IN_CLAUSE_CHUNK_SIZE
+  ) {
+    const chunk = loweredTokens.slice(i, i + D1_OFFICIAL_IN_CLAUSE_CHUNK_SIZE);
+    statements.push(
+      db
+        .prepare(buildResolveMentionOfficialAccountsSql(chunk.length))
+        .bind(...chunk, ...chunk),
+    );
+  }
+
+  if (includesOfficialAlias) {
+    statements.push(
+      db
+        .prepare(RESOLVE_MENTION_BY_USER_ID_SQL)
+        .bind(OFFICIAL_FEEDBACK_USER_ID),
+    );
+  }
+
+  const batchResults = await db.batch<MentionUserLookupRow>(statements);
+  const candidateMap = new Map<string, MentionUserLookupRow>();
+  for (const res of batchResults) {
+    for (const row of res.results ?? []) {
+      if (!candidateMap.has(row.id)) {
+        candidateMap.set(row.id, row);
+      }
+    }
+  }
+
+  const candidates = Array.from(candidateMap.values());
   if (candidates.length === 0) return [];
+
+  candidates.sort((a, b) => {
+    if (b.is_official !== a.is_official) {
+      return b.is_official - a.is_official;
+    }
+    if (b.is_feedback_account !== a.is_feedback_account) {
+      return b.is_feedback_account - a.is_feedback_account;
+    }
+    if (a.created_at < b.created_at) return -1;
+    if (a.created_at > b.created_at) return 1;
+    return 0;
+  });
 
   const resolved: ResolvedMention[] = [];
   const seenUserIds = new Set<string>();

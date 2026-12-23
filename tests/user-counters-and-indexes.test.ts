@@ -4,13 +4,23 @@ import { after, before, describe, it } from 'node:test';
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import {
+  buildResolveMentionOfficialAccountsSql,
+  buildResolveMentionUsersByNicknameSql,
+  RESOLVE_MENTION_BY_USER_ID_SQL,
+  resolveMentionedUsers,
+} from '../src/lib/mentions';
 import { adminRoutes } from '../src/routes/admin';
 import { authRoutes } from '../src/routes/auth';
 import {
   DISCOVER_RECOMMENDED_USERS_QUERIES,
   discoverRoutes,
 } from '../src/routes/discover';
-import { postRoutes } from '../src/routes/posts';
+import {
+  buildAuthorLookupByIdSql,
+  buildAuthorLookupByNicknameLowerSql,
+  postRoutes,
+} from '../src/routes/posts';
 import { MENTION_CANDIDATE_QUERIES, userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
@@ -588,5 +598,352 @@ describe('Materialized user counters & indexed discover/mention queries', () => 
       env,
     );
     assert.equal(badMentionRes.status, 400);
+  });
+
+  it('EXPLAIN QUERY PLAN: mention resolution and posts author pre-resolution hit idx_users_nickname_lower_rank without scanning users', async () => {
+    const mentionSinglePlan = await getQueryPlan(
+      db,
+      buildResolveMentionUsersByNicknameSql(1),
+      ['alice'],
+    );
+    const mentionSingleText = mentionSinglePlan.join('\n');
+    assert.match(
+      mentionSingleText,
+      /SEARCH u USING INDEX idx_users_nickname_lower_rank/,
+    );
+    assert.doesNotMatch(mentionSingleText, /SCAN u\b/);
+
+    const mentionMultiPlan = await getQueryPlan(
+      db,
+      buildResolveMentionUsersByNicknameSql(2),
+      ['alice', 'bob'],
+    );
+    const mentionMultiText = mentionMultiPlan.join('\n');
+    assert.match(
+      mentionMultiText,
+      /SEARCH u USING INDEX idx_users_nickname_lower_rank/,
+    );
+    assert.doesNotMatch(mentionMultiText, /SCAN u\b/);
+
+    const mentionOfficialPlan = await getQueryPlan(
+      db,
+      buildResolveMentionOfficialAccountsSql(2),
+      ['official_feedback', '官方', 'official_feedback', '官方'],
+    );
+    const mentionOfficialText = mentionOfficialPlan.join('\n');
+    assert.match(
+      mentionOfficialText,
+      /SEARCH u USING INDEX sqlite_autoindex_users_1/,
+    );
+    assert.doesNotMatch(mentionOfficialText, /SCAN u\b/);
+
+    const mentionByIdPlan = await getQueryPlan(
+      db,
+      RESOLVE_MENTION_BY_USER_ID_SQL,
+      ['official_feedback'],
+    );
+    const mentionByIdText = mentionByIdPlan.join('\n');
+    assert.match(
+      mentionByIdText,
+      /SEARCH u USING INDEX sqlite_autoindex_users_1/,
+    );
+    assert.doesNotMatch(mentionByIdText, /SCAN u\b/);
+
+    const authorNickSinglePlan = await getQueryPlan(
+      db,
+      buildAuthorLookupByNicknameLowerSql(1),
+      ['alice'],
+    );
+    const authorNickSingleText = authorNickSinglePlan.join('\n');
+    assert.match(
+      authorNickSingleText,
+      /SEARCH users USING COVERING INDEX idx_users_nickname_lower_rank/,
+    );
+    assert.doesNotMatch(authorNickSingleText, /SCAN users\b/);
+
+    const authorNickMultiPlan = await getQueryPlan(
+      db,
+      buildAuthorLookupByNicknameLowerSql(2),
+      ['alice', 'bob'],
+    );
+    const authorNickMultiText = authorNickMultiPlan.join('\n');
+    assert.match(
+      authorNickMultiText,
+      /SEARCH users USING COVERING INDEX idx_users_nickname_lower_rank/,
+    );
+    assert.doesNotMatch(authorNickMultiText, /SCAN users\b/);
+
+    const authorIdPlan = await getQueryPlan(db, buildAuthorLookupByIdSql(2), [
+      'user_1',
+      'user_2',
+    ]);
+    const authorIdText = authorIdPlan.join('\n');
+    assert.match(
+      authorIdText,
+      /SEARCH users USING (COVERING )?INDEX sqlite_autoindex_users_1/,
+    );
+    assert.doesNotMatch(authorIdText, /SCAN users\b/);
+  });
+
+  it('resolveMentionedUsers preserves exact-match priority, created_at tie-breaking, and official feedback aliases', async () => {
+    const upperNick = `CaseTest_${RUN_PREFIX}`;
+    const lowerNick = `casetest_${RUN_PREFIX}`;
+
+    const uUpper = await registerUser(
+      env,
+      `${RUN_PREFIX}_case_upper@example.com`,
+      upperNick,
+    );
+    const uLower = await registerUser(
+      env,
+      `${RUN_PREFIX}_case_lower@example.com`,
+      lowerNick,
+    );
+    createdUserIds.push(uUpper.id, uLower.id);
+
+    // Force deterministic created_at order: uUpper is older than uLower
+    await db.batch([
+      db
+        .prepare('UPDATE users SET created_at = ? WHERE id = ?')
+        .bind('2026-01-01T00:00:00.000Z', uUpper.id),
+      db
+        .prepare('UPDATE users SET created_at = ? WHERE id = ?')
+        .bind('2026-01-02T00:00:00.000Z', uLower.id),
+    ]);
+
+    // Exact match prefers uLower even though uUpper is older
+    const exactRes = await resolveMentionedUsers(db, [lowerNick]);
+    assert.equal(exactRes.length, 1);
+    assert.equal(exactRes[0]?.userId, uLower.id);
+    assert.equal(exactRes[0]?.nickname, lowerNick);
+
+    // Case-insensitive match with no exact match picks older uUpper (created_at ASC)
+    const ciRes = await resolveMentionedUsers(db, [upperNick.toUpperCase()]);
+    assert.equal(ciRes.length, 1);
+    assert.equal(ciRes[0]?.userId, uUpper.id);
+
+    // Official aliases deduplicate to official_feedback with official metadata
+    const officialRes = await resolveMentionedUsers(db, [
+      '官方',
+      'official_feedback',
+      'official',
+      upperNick,
+      'definitely_missing_user_xyz',
+    ]);
+    assert.equal(officialRes.length, 2);
+    assert.equal(officialRes[0]?.userId, 'official_feedback');
+    assert.equal(officialRes[0]?.isOfficial, true);
+    assert.equal(officialRes[0]?.isFeedbackAccount, true);
+    assert.equal(officialRes[0]?.officialBadge, '官方');
+    assert.equal(officialRes[1]?.userId, uUpper.id);
+    assert.equal(officialRes[1]?.isOfficial, false);
+  });
+
+  it('GET /api/posts handles indexed multi-author AND filtering, short-circuiting, and keyword search pagination totals', async () => {
+    const nickA = `FeedAlpha_${RUN_PREFIX}`;
+    const nickB = `FeedBeta_${RUN_PREFIX}`;
+    const kw = `kwtoken_${RUN_PREFIX}`;
+
+    const uA = await registerUser(env, `${RUN_PREFIX}_fa@example.com`, nickA);
+    const uB = await registerUser(env, `${RUN_PREFIX}_fb@example.com`, nickB);
+    createdUserIds.push(uA.id, uB.id);
+
+    // Create 3 posts by uA and 1 post by uB containing kw
+    for (let i = 0; i < 3; i += 1) {
+      const res = await app.request(
+        'http://localhost/api/posts',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', cookie: uA.cookie },
+          body: JSON.stringify({ content: `Alpha post #${i} ${kw}` }),
+        },
+        env,
+      );
+      assert.equal(res.status, 201);
+      const body = (await res.json()) as { post: { id: string } };
+      createdPostIds.push(body.post.id);
+    }
+
+    const resB = await app.request(
+      'http://localhost/api/posts',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: uB.cookie },
+        body: JSON.stringify({ content: `Beta post ${kw}` }),
+      },
+      env,
+    );
+    assert.equal(resB.status, 201);
+    const bodyB = (await resB.json()) as { post: { id: string } };
+    createdPostIds.push(bodyB.post.id);
+
+    // 1. Single author by case-insensitive nickname & by user ID
+    const byNickRes = await app.request(
+      `http://localhost/api/posts?author=${encodeURIComponent(nickA.toLowerCase())}&limit=10`,
+      {},
+      env,
+    );
+    assert.equal(byNickRes.status, 200);
+    const byNickBody = (await byNickRes.json()) as {
+      posts: Array<{ author: { id: string } }>;
+      total: number;
+      siteName: string;
+    };
+    assert.equal(byNickBody.total, 3);
+    assert.equal(byNickBody.posts.length, 3);
+    assert.ok(byNickBody.posts.every((p) => p.author.id === uA.id));
+    assert.ok(byNickBody.siteName.length > 0);
+
+    const byIdRes = await app.request(
+      `http://localhost/api/posts?author=${encodeURIComponent(uA.id)}&limit=10`,
+      {},
+      env,
+    );
+    assert.equal(byIdRes.status, 200);
+    const byIdBody = (await byIdRes.json()) as { total: number };
+    assert.equal(byIdBody.total, 3);
+
+    // 2. Multi-author AND: conflicting authors short-circuit to empty
+    const conflictRes = await app.request(
+      `http://localhost/api/posts?author=${encodeURIComponent(nickA)}&q=${encodeURIComponent(`from:${nickB}`)}`,
+      {},
+      env,
+    );
+    assert.equal(conflictRes.status, 200);
+    const conflictBody = (await conflictRes.json()) as {
+      posts: unknown[];
+      total: number;
+      siteName: string;
+    };
+    assert.deepEqual(conflictBody.posts, []);
+    assert.equal(conflictBody.total, 0);
+    assert.ok(conflictBody.siteName.length > 0);
+
+    // 3. Multi-author AND: same user via ID + nickname intersects to uA
+    const sameUserRes = await app.request(
+      `http://localhost/api/posts?author=${encodeURIComponent(uA.id)}&q=${encodeURIComponent(`from:${nickA.toUpperCase()}`)}`,
+      {},
+      env,
+    );
+    assert.equal(sameUserRes.status, 200);
+    const sameUserBody = (await sameUserRes.json()) as { total: number };
+    assert.equal(sameUserBody.total, 3);
+
+    // 4. Non-existent author short-circuits to empty
+    const missingAuthorRes = await app.request(
+      `http://localhost/api/posts?author=${encodeURIComponent(`no_such_${RUN_PREFIX}`)}`,
+      {},
+      env,
+    );
+    assert.equal(missingAuthorRes.status, 200);
+    const missingAuthorBody = (await missingAuthorRes.json()) as {
+      posts: unknown[];
+      total: number;
+      siteName: string;
+    };
+    assert.deepEqual(missingAuthorBody.posts, []);
+    assert.equal(missingAuthorBody.total, 0);
+    assert.ok(missingAuthorBody.siteName.length > 0);
+
+    // 5. Keyword search pagination totals: page 1, page 2, deep empty page (offset >= total), and 0-match
+    const kwPage1 = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent(kw)}&limit=2&offset=0`,
+      {},
+      env,
+    );
+    assert.equal(kwPage1.status, 200);
+    const kwPage1Body = (await kwPage1.json()) as {
+      posts: unknown[];
+      total: number;
+    };
+    assert.equal(kwPage1Body.posts.length, 2);
+    assert.equal(kwPage1Body.total, 4);
+
+    const kwPage2 = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent(kw)}&limit=2&offset=2`,
+      {},
+      env,
+    );
+    assert.equal(kwPage2.status, 200);
+    const kwPage2Body = (await kwPage2.json()) as {
+      posts: unknown[];
+      total: number;
+    };
+    assert.equal(kwPage2Body.posts.length, 2);
+    assert.equal(kwPage2Body.total, 4);
+
+    const kwDeepEmpty = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent(kw)}&limit=2&offset=10`,
+      {},
+      env,
+    );
+    assert.equal(kwDeepEmpty.status, 200);
+    const kwDeepEmptyBody = (await kwDeepEmpty.json()) as {
+      posts: unknown[];
+      total: number;
+    };
+    assert.equal(kwDeepEmptyBody.posts.length, 0);
+    assert.equal(kwDeepEmptyBody.total, 4);
+
+    const kwZero = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent(`no_match_${RUN_PREFIX}`)}&limit=2&offset=0`,
+      {},
+      env,
+    );
+    assert.equal(kwZero.status, 200);
+    const kwZeroBody = (await kwZero.json()) as {
+      posts: unknown[];
+      total: number;
+    };
+    assert.equal(kwZeroBody.posts.length, 0);
+    assert.equal(kwZeroBody.total, 0);
+
+    // 6. Keyword search under sort=hot with author filter + deep empty page
+    const hotRes = await app.request(
+      `http://localhost/api/posts?sort=hot&author=${encodeURIComponent(nickA)}&q=${encodeURIComponent(kw)}&limit=2&offset=0`,
+      {},
+      env,
+    );
+    assert.equal(hotRes.status, 200);
+    const hotBody = (await hotRes.json()) as {
+      posts: unknown[];
+      total: number;
+    };
+    assert.equal(hotBody.posts.length, 2);
+    assert.equal(hotBody.total, 3);
+
+    // 7. Keyword search under sort=following (uB follows uA)
+    const followRes = await app.request(
+      `http://localhost/api/users/${uA.id}/follow`,
+      { method: 'POST', headers: { cookie: uB.cookie } },
+      env,
+    );
+    assert.equal(followRes.status, 200);
+
+    const followingPage1 = await app.request(
+      `http://localhost/api/posts?sort=following&q=${encodeURIComponent(kw)}&limit=2&offset=0`,
+      { headers: { cookie: uB.cookie } },
+      env,
+    );
+    assert.equal(followingPage1.status, 200);
+    const followingPage1Body = (await followingPage1.json()) as {
+      posts: unknown[];
+      total: number;
+    };
+    assert.equal(followingPage1Body.posts.length, 2);
+    assert.equal(followingPage1Body.total, 3);
+
+    const followingDeepEmpty = await app.request(
+      `http://localhost/api/posts?sort=following&q=${encodeURIComponent(kw)}&limit=2&offset=5`,
+      { headers: { cookie: uB.cookie } },
+      env,
+    );
+    assert.equal(followingDeepEmpty.status, 200);
+    const followingDeepEmptyBody = (await followingDeepEmpty.json()) as {
+      posts: unknown[];
+      total: number;
+    };
+    assert.equal(followingDeepEmptyBody.posts.length, 0);
+    assert.equal(followingDeepEmptyBody.total, 3);
   });
 });

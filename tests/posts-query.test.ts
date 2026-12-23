@@ -7,7 +7,11 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
-import { buildCommentMentionsStatementsForCommentIds } from '../src/lib/mentions';
+import { invalidateSiteNameCache } from '../src/lib/admin-config';
+import {
+  buildCommentMentionsStatementsForCommentIds,
+  resolveMentionedUsers,
+} from '../src/lib/mentions';
 import {
   buildPostSelectQuery,
   buildQuotedPostsStatementsForIds,
@@ -530,6 +534,247 @@ describe('posts-query helper', () => {
     assert.match(capturedSql[0], /p\.content_warning/);
     assert.match(capturedSql[0], /p\.is_sensitive/);
     assert.match(capturedSql[0], /p\.edited_at/);
+  });
+
+  it('buildPostSelectQuery supports COUNT(*) OVER() AS total_count and serializePost does not leak total_count', () => {
+    const sql = buildPostSelectQuery({
+      includeViewerState: false,
+      extraSelectSql: 'COUNT(*) OVER() AS total_count',
+      whereClause: "WHERE p.content LIKE ? ESCAPE '\\'",
+      orderByClause: 'ORDER BY p.created_at DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    });
+    assert.match(sql, /COUNT\(\*\) OVER\(\) AS total_count/);
+
+    const serialized = serializePost({
+      id: 'post-win-1',
+      author_id: 'user-1',
+      content: 'Window count test',
+      image_url: '',
+      tags_json: '[]',
+      likes_count: 0,
+      comments_count: 0,
+      created_at: '2026-01-01T00:00:00.000Z',
+      author_nickname: 'Tester',
+      author_avatar_seed: 'seed-1',
+      total_count: 42,
+    } as PostRow);
+    assert.equal('total_count' in serialized, false);
+  });
+
+  it('resolveMentionedUsers batches indexed nickname_lower queries and chunks >50 tokens under D1 100-param limit', async () => {
+    const executedStatements: Array<{ sql: string; params: unknown[] }> = [];
+    let batchCount = 0;
+
+    const mockDb = {
+      prepare(sql: string) {
+        return {
+          bind(...params: unknown[]) {
+            return { sql, params };
+          },
+        };
+      },
+      async batch(stmts: Array<{ sql: string; params: unknown[] }>) {
+        batchCount += 1;
+        for (const stmt of stmts) {
+          executedStatements.push(stmt);
+        }
+        return stmts.map((stmt) => {
+          if (
+            stmt.sql.includes('u.nickname_lower') &&
+            stmt.params.includes('user_1')
+          ) {
+            return {
+              results: [
+                {
+                  id: 'u-1',
+                  nickname: 'User_1',
+                  created_at: '2026-01-01T00:00:00.000Z',
+                  is_official: 0,
+                  is_feedback_account: 0,
+                  official_badge: '',
+                  official_handle: '',
+                },
+              ],
+            };
+          }
+          return { results: [] };
+        });
+      },
+    } as unknown as D1Database;
+
+    const tokens = Array.from({ length: 65 }, (_, i) => `User_${i}`);
+    const resolved = await resolveMentionedUsers(mockDb, tokens);
+
+    assert.equal(batchCount, 1);
+    assert.equal(resolved.length, 1);
+    assert.equal(resolved[0]?.userId, 'u-1');
+
+    // Every statement stays safely under D1's 100-param limit and never uses LOWER(u.nickname)
+    assert.ok(executedStatements.length >= 4);
+    for (const stmt of executedStatements) {
+      assert.doesNotMatch(stmt.sql, /LOWER\(u\.nickname\)/i);
+      assert.ok(
+        stmt.params.length <= 80,
+        `expected <= 80 bound params per statement, got ${stmt.params.length}`,
+      );
+    }
+    assert.ok(
+      executedStatements.some((s) => s.sql.includes('u.nickname_lower IN')),
+    );
+  });
+
+  it('GET /api/posts skips separate countQuery for keyword search at offset=0, falls back on deep empty page, and short-circuits missing author', async () => {
+    invalidateSiteNameCache();
+    const app = new Hono<AppEnv>();
+    app.route('/api/posts', postRoutes);
+
+    const makeMockEnv = (opts: {
+      listRows: Array<Record<string, unknown>>;
+      fallbackTotal?: number;
+      matchedAuthor?: boolean;
+    }) => {
+      const executedSql: string[] = [];
+      const mockDb = {
+        prepare(sql: string) {
+          const stmt = {
+            sql,
+            params: [] as unknown[],
+            bind(...params: unknown[]) {
+              stmt.params = params;
+              return stmt;
+            },
+            async all() {
+              executedSql.push(sql);
+              if (sql.includes('FROM posts p')) {
+                return { results: opts.listRows };
+              }
+              return { results: [] };
+            },
+            async first() {
+              executedSql.push(sql);
+              if (sql.includes('SELECT COUNT(*) AS total')) {
+                return { total: opts.fallbackTotal ?? 0 };
+              }
+              return null;
+            },
+          };
+          return stmt;
+        },
+        async batch(stmts: Array<{ sql: string; params: unknown[] }>) {
+          return stmts.map((stmt) => {
+            executedSql.push(stmt.sql);
+            if (stmt.sql.includes('FROM admin_config')) {
+              return { results: [{ site_name: 'TestSite' }] };
+            }
+            if (
+              stmt.sql.includes('FROM users WHERE nickname_lower') &&
+              opts.matchedAuthor
+            ) {
+              return { results: [{ id: 'u-1', nickname_lower: 'alice' }] };
+            }
+            if (
+              stmt.sql.includes('FROM posts p') &&
+              !stmt.sql.includes('SELECT COUNT(*) AS total')
+            ) {
+              return { results: opts.listRows };
+            }
+            return { results: [] };
+          });
+        },
+      } as unknown as D1Database;
+
+      return {
+        executedSql,
+        env: {
+          DB: mockDb,
+          ASSETS: {
+            fetch: async () => new Response('Not Found', { status: 404 }),
+          },
+        } as unknown as AppEnv['Bindings'],
+      };
+    };
+
+    // 1. Keyword search at offset=0: single scan with COUNT(*) OVER(), zero separate COUNT(*) queries
+    const kwPage1 = makeMockEnv({
+      listRows: [
+        {
+          id: 'p-1',
+          author_id: 'u-1',
+          content: 'hello world',
+          image_url: '',
+          tags_json: '[]',
+          likes_count: 0,
+          comments_count: 0,
+          created_at: '2026-01-01T00:00:00.000Z',
+          author_nickname: 'Alice',
+          author_avatar_seed: 'seed',
+          total_count: 7,
+        },
+      ],
+    });
+    const res1 = await app.request(
+      'http://localhost/api/posts?q=hello&limit=2&offset=0',
+      {},
+      kwPage1.env,
+    );
+    assert.equal(res1.status, 200);
+    const body1 = (await res1.json()) as { posts: unknown[]; total: number };
+    assert.equal(body1.total, 7);
+    assert.equal(body1.posts.length, 1);
+    assert.ok(
+      kwPage1.executedSql.some((s) =>
+        s.includes('COUNT(*) OVER() AS total_count'),
+      ),
+    );
+    assert.equal(
+      kwPage1.executedSql.some((s) => s.includes('SELECT COUNT(*) AS total')),
+      false,
+    );
+
+    // 2. Keyword search at offset=10 with empty page: falls back to countQuery once
+    const kwDeep = makeMockEnv({ listRows: [], fallbackTotal: 7 });
+    const res2 = await app.request(
+      'http://localhost/api/posts?q=hello&limit=2&offset=10',
+      {},
+      kwDeep.env,
+    );
+    assert.equal(res2.status, 200);
+    const body2 = (await res2.json()) as { posts: unknown[]; total: number };
+    assert.equal(body2.total, 7);
+    assert.equal(body2.posts.length, 0);
+    assert.equal(
+      kwDeep.executedSql.filter((s) => s.includes('SELECT COUNT(*) AS total'))
+        .length,
+      1,
+    );
+
+    // 3. Missing author short-circuits before querying posts
+    invalidateSiteNameCache();
+    const missingAuthor = makeMockEnv({ listRows: [], matchedAuthor: false });
+    const res3 = await app.request(
+      'http://localhost/api/posts?author=nobody',
+      {},
+      missingAuthor.env,
+    );
+    assert.equal(res3.status, 200);
+    const body3 = (await res3.json()) as {
+      posts: unknown[];
+      total: number;
+      hasMore: boolean;
+      siteName: string;
+    };
+    assert.deepEqual(body3, {
+      posts: [],
+      total: 0,
+      hasMore: false,
+      siteName: 'TestSite',
+    });
+    assert.equal(
+      missingAuthor.executedSql.some((s) => s.includes('FROM posts')),
+      false,
+    );
+    invalidateSiteNameCache();
   });
 
   it('buildPostSelectQuery projects reposted_by_me via LEFT JOIN post_reposts and enrichment EXISTS flags', () => {
