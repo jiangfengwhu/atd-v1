@@ -2,12 +2,20 @@ import { MAX_HASHTAG_LENGTH } from '@shared/hashtags';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 
 export const MAX_DRAFT_CONTENT_LENGTH = 5000;
+export const MAX_THREAD_POSTS = 10;
 export const POST_DRAFT_STORAGE_PREFIX = 'dev-community:post-draft:v1';
 export const POST_DRAFT_SYNC_EVENT = 'atd:post-draft-updated';
+
+export interface ThreadPostDraftItem {
+  content: string;
+  dismissedImageUrls: string[];
+}
 
 export interface PostDraft {
   content: string;
   dismissedImageUrls: string[];
+  posts?: ThreadPostDraftItem[];
+  activeIndex?: number;
   updatedAt: number;
 }
 
@@ -97,8 +105,25 @@ function sanitizeDismissedImageUrls(urls: unknown): string[] {
   return out;
 }
 
+function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
+  if (!Array.isArray(rawPosts)) return [];
+  const out: ThreadPostDraftItem[] = [];
+  for (const item of rawPosts) {
+    if (out.length >= MAX_THREAD_POSTS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.content !== 'string') continue;
+    out.push({
+      content: rec.content.slice(0, MAX_DRAFT_CONTENT_LENGTH),
+      dismissedImageUrls: sanitizeDismissedImageUrls(rec.dismissedImageUrls),
+    });
+  }
+  return out;
+}
+
 /**
  * Safely read and validate a saved post draft from localStorage.
+ * Supports both multi-post thread drafts (`posts[]`) and legacy single-post (`content`) drafts.
  */
 export function readPostDraft(key: string | null): PostDraft | null {
   if (!key) return null;
@@ -112,6 +137,33 @@ export function readPostDraft(key: string | null): PostDraft | null {
     if (!parsed || typeof parsed !== 'object') return null;
 
     const record = parsed as Record<string, unknown>;
+    const updatedAt =
+      typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
+        ? record.updatedAt
+        : Date.now();
+
+    if (Array.isArray(record.posts)) {
+      const posts = sanitizeThreadDraftItems(record.posts);
+      if (posts.length === 0) return null;
+      const hasAnyContent = posts.some((p) => p.content.trim().length > 0);
+      if (!hasAnyContent) return null;
+
+      const rawActive =
+        typeof record.activeIndex === 'number' &&
+        Number.isInteger(record.activeIndex)
+          ? record.activeIndex
+          : 0;
+      const activeIndex = Math.max(0, Math.min(rawActive, posts.length - 1));
+
+      return {
+        content: posts[0].content,
+        dismissedImageUrls: posts[0].dismissedImageUrls,
+        posts,
+        activeIndex,
+        updatedAt,
+      };
+    }
+
     if (typeof record.content !== 'string') return null;
 
     const content = record.content.slice(0, MAX_DRAFT_CONTENT_LENGTH);
@@ -120,14 +172,12 @@ export function readPostDraft(key: string | null): PostDraft | null {
     const dismissedImageUrls = sanitizeDismissedImageUrls(
       record.dismissedImageUrls,
     );
-    const updatedAt =
-      typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
-        ? record.updatedAt
-        : Date.now();
 
     return {
       content,
       dismissedImageUrls,
+      posts: [{ content, dismissedImageUrls }],
+      activeIndex: 0,
       updatedAt,
     };
   } catch {
@@ -136,32 +186,67 @@ export function readPostDraft(key: string | null): PostDraft | null {
 }
 
 /**
- * Safely persist a post draft to localStorage. Removes the key if content is empty.
+ * Safely persist a post or thread draft to localStorage. Removes the key if all posts are empty.
  * Returns true if persisted/cleared without storage error, false otherwise.
  */
 export function writePostDraft(
   key: string | null,
   draft: {
-    content: string;
+    content?: string;
     dismissedImageUrls?: string[];
+    posts?: Array<{ content: string; dismissedImageUrls?: string[] }>;
+    activeIndex?: number;
     updatedAt?: number;
   },
   sourceId?: string,
 ): boolean {
   if (!key) return false;
 
-  const content = draft.content.slice(0, MAX_DRAFT_CONTENT_LENGTH);
-  if (content.trim().length === 0) {
+  const updatedAt =
+    typeof draft.updatedAt === 'number' && Number.isFinite(draft.updatedAt)
+      ? draft.updatedAt
+      : Date.now();
+
+  let normalizedPosts: ThreadPostDraftItem[];
+  if (Array.isArray(draft.posts) && draft.posts.length > 0) {
+    normalizedPosts = draft.posts.slice(0, MAX_THREAD_POSTS).map((item) => ({
+      content: (item.content ?? '').slice(0, MAX_DRAFT_CONTENT_LENGTH),
+      dismissedImageUrls: sanitizeDismissedImageUrls(item.dismissedImageUrls),
+    }));
+  } else {
+    const content = (draft.content ?? '').slice(0, MAX_DRAFT_CONTENT_LENGTH);
+    normalizedPosts = [
+      {
+        content,
+        dismissedImageUrls: sanitizeDismissedImageUrls(
+          draft.dismissedImageUrls,
+        ),
+      },
+    ];
+  }
+
+  const hasAnyContent = normalizedPosts.some(
+    (p) => p.content.trim().length > 0,
+  );
+  if (!hasAnyContent) {
     return clearPostDraft(key, sourceId);
   }
 
+  const rawActive =
+    typeof draft.activeIndex === 'number' && Number.isInteger(draft.activeIndex)
+      ? draft.activeIndex
+      : 0;
+  const activeIndex = Math.max(
+    0,
+    Math.min(rawActive, normalizedPosts.length - 1),
+  );
+
   const normalizedDraft: PostDraft = {
-    content,
-    dismissedImageUrls: sanitizeDismissedImageUrls(draft.dismissedImageUrls),
-    updatedAt:
-      typeof draft.updatedAt === 'number' && Number.isFinite(draft.updatedAt)
-        ? draft.updatedAt
-        : Date.now(),
+    content: normalizedPosts[0].content,
+    dismissedImageUrls: normalizedPosts[0].dismissedImageUrls,
+    posts: normalizedPosts,
+    activeIndex,
+    updatedAt,
   };
 
   const storage = getSafeLocalStorage();

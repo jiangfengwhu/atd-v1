@@ -258,6 +258,170 @@ describe('hono/cookie migration', () => {
       .run();
   });
 
+  it('supports single-account and default logout fallback and final cookie clearing', async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const email1 = `logout-u1-${suffix}@example.com`;
+    const email2 = `logout-u2-${suffix}@example.com`;
+    const email3 = `logout-u3-${suffix}@example.com`;
+
+    const loginAccount = async (
+      email: string,
+      nickname: string,
+      existingCookie?: string,
+    ) => {
+      const sendRes = await app.request(
+        'http://127.0.0.1:8787/api/auth/send-code',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email }),
+        },
+        env,
+      );
+      assert.equal(sendRes.status, 200);
+      const { devCode } = (await sendRes.json()) as { devCode: string };
+
+      const verifyRes = await app.request(
+        'http://127.0.0.1:8787/api/auth/verify-code',
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            ...(existingCookie ? { cookie: existingCookie } : {}),
+          },
+          body: JSON.stringify({ email, code: devCode, nickname }),
+        },
+        env,
+      );
+      assert.equal(verifyRes.status, 200);
+      const data = (await verifyRes.json()) as {
+        ok: boolean;
+        user: { id: string };
+      };
+      return {
+        userId: data.user.id,
+        cookieHeader: buildCookieHeader(getSetCookies(verifyRes)),
+      };
+    };
+
+    const u1 = await loginAccount(email1, 'L1');
+    const u2 = await loginAccount(email2, 'L2', u1.cookieHeader);
+    const u3 = await loginAccount(email3, 'L3', u2.cookieHeader);
+
+    // 1. Logout a specific inactive account (requestedUserId branch with remaining accounts)
+    const logoutSpecificRes = await app.request(
+      'http://127.0.0.1:8787/api/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: u3.cookieHeader,
+          'x-forwarded-proto': 'https',
+        },
+        body: JSON.stringify({ userId: u1.userId }),
+      },
+      env,
+    );
+    assert.equal(logoutSpecificRes.status, 200);
+    const logoutSpecificData = (await logoutSpecificRes.json()) as {
+      ok: boolean;
+      activeUser: { id: string } | null;
+      accounts: Array<{ id: string; isActive: boolean }>;
+    };
+    assert.equal(logoutSpecificData.ok, true);
+    assert.equal(logoutSpecificData.activeUser?.id, u3.userId);
+    assert.equal(logoutSpecificData.accounts.length, 2);
+    const specificCookies = getSetCookies(logoutSpecificRes);
+    assert.equal(specificCookies.length, 2);
+    assert.ok(specificCookies[0].startsWith(`${USER_SESSION_COOKIE}=`));
+    assert.ok(specificCookies[1].startsWith(`${USER_SESSION_VAULT_COOKIE}=`));
+    for (const c of specificCookies) {
+      assert.match(c, /Path=\//);
+      assert.match(c, /HttpOnly/);
+      assert.match(c, /SameSite=Lax/);
+      assert.match(c, /Max-Age=2592000/);
+      assert.match(c, /Secure/);
+    }
+
+    // 2. Default logout falls back to remaining account (u2)
+    const afterSpecificHeader = buildCookieHeader(specificCookies);
+    const logoutDefaultFallbackRes = await app.request(
+      'http://127.0.0.1:8787/api/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: afterSpecificHeader,
+        },
+        body: JSON.stringify({}),
+      },
+      env,
+    );
+    assert.equal(logoutDefaultFallbackRes.status, 200);
+    const fallbackData = (await logoutDefaultFallbackRes.json()) as {
+      ok: boolean;
+      activeUser: { id: string } | null;
+      accounts: Array<{ id: string; isActive: boolean }>;
+    };
+    assert.equal(fallbackData.ok, true);
+    assert.equal(fallbackData.activeUser?.id, u2.userId);
+    assert.equal(fallbackData.accounts.length, 1);
+    assert.equal(fallbackData.accounts[0].id, u2.userId);
+    assert.equal(fallbackData.accounts[0].isActive, true);
+    const fallbackCookies = getSetCookies(logoutDefaultFallbackRes);
+    assert.equal(fallbackCookies.length, 2);
+    assert.ok(fallbackCookies[0].startsWith(`${USER_SESSION_COOKIE}=`));
+    assert.ok(fallbackCookies[1].startsWith(`${USER_SESSION_VAULT_COOKIE}=`));
+    for (const c of fallbackCookies) {
+      assert.match(c, /Path=\//);
+      assert.match(c, /HttpOnly/);
+      assert.match(c, /SameSite=Lax/);
+      assert.match(c, /Max-Age=2592000/);
+      assert.doesNotMatch(c, /Secure/);
+    }
+
+    // 3. Default logout on last remaining account clears both cookies
+    const afterFallbackHeader = buildCookieHeader(fallbackCookies);
+    const logoutLastRes = await app.request(
+      'http://127.0.0.1:8787/api/auth/logout',
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: afterFallbackHeader,
+          'x-forwarded-proto': 'https',
+        },
+        body: JSON.stringify({}),
+      },
+      env,
+    );
+    assert.equal(logoutLastRes.status, 200);
+    assert.deepEqual(await logoutLastRes.json(), {
+      ok: true,
+      activeUser: null,
+      accounts: [],
+    });
+    const lastClearCookies = getSetCookies(logoutLastRes);
+    assert.equal(lastClearCookies.length, 2);
+    assert.ok(lastClearCookies[0].startsWith(`${USER_SESSION_COOKIE}=;`));
+    assert.ok(lastClearCookies[1].startsWith(`${USER_SESSION_VAULT_COOKIE}=;`));
+    for (const c of lastClearCookies) {
+      assert.match(c, /Max-Age=0/);
+      assert.match(c, /Path=\//);
+      assert.match(c, /HttpOnly/);
+      assert.match(c, /SameSite=Lax/);
+      assert.match(c, /Secure/);
+    }
+
+    // Cleanup test users
+    await env.DB.prepare('DELETE FROM users WHERE id IN (?, ?, ?)')
+      .bind(u1.userId, u2.userId, u3.userId)
+      .run();
+    await env.DB.prepare('DELETE FROM email_otps WHERE email IN (?, ?, ?)')
+      .bind(email1, email2, email3)
+      .run();
+  });
+
   it('supports admin login, session check, and logout cookie clearing', async () => {
     const loginRes = await app.request(
       'http://127.0.0.1:8787/api/admin/login',

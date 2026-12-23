@@ -208,6 +208,7 @@ test.describe('Global safe-area variables & mobile dvh dialogs/drawers', () => {
 
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto('/');
+      await expect(page.getByTestId('mobile-account-trigger')).toBeVisible();
 
       // 1. ComposeDialog on mobile: top-aligned sheet
       await page
