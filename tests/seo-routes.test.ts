@@ -25,6 +25,7 @@ import {
   parseSitemapPageParam,
   RSS_CACHE_CONTROL,
   RSS_CONTENT_TYPE,
+  RSS_EMPTY_TOPIC_CACHE_CONTROL,
   RSS_FEED_LIMIT,
   SITEMAP_ARCHIVE_CACHE_CONTROL,
   SITEMAP_INDEX_CACHE_CONTROL,
@@ -1347,23 +1348,57 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.ok(hashPrefixedXml.includes(postIdEn));
       assert.ok(!hashPrefixedXml.includes(postIdZh));
 
-      // 4. Non-existent topic -> 404
-      const missingRes = await app.fetch(
+      // 4. Valid but currently empty topic -> 200 valid empty RSS 2.0 XML with no-cache
+      const emptyTag = '暂无动态的新话题';
+      const encodedEmptyTag = encodeURIComponent(emptyTag);
+      const emptyTopicRes = await app.fetch(
         new Request(
-          `https://community.example.com/topics/${encodeURIComponent('不存在的话题_404')}/rss.xml`,
+          `https://community.example.com/topics/${encodedEmptyTag}/rss.xml`,
         ),
         { DB: rawDb } as never,
       );
-      assert.equal(missingRes.status, 404);
-      assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+      assert.equal(emptyTopicRes.status, 200);
+      assert.equal(emptyTopicRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(
+        emptyTopicRes.headers.get('cache-control'),
+        RSS_EMPTY_TOPIC_CACHE_CONTROL,
+      );
+      const emptyTopicXml = await emptyTopicRes.text();
+      assert.ok(
+        emptyTopicXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'),
+      );
+      assert.ok(emptyTopicXml.includes('<rss version="2.0"'));
+      assert.ok(emptyTopicXml.includes(`<title>#${emptyTag} - `));
+      assert.ok(
+        emptyTopicXml.includes(
+          `<atom:link href="https://community.example.com/topics/${encodedEmptyTag}/rss.xml" rel="self" type="application/rss+xml" />`,
+        ),
+      );
+      assert.equal((emptyTopicXml.match(/<item>/g) ?? []).length, 0);
 
-      // 5. Malformed percent-encoding -> 404
+      // 5. Malformed percent-encoding, empty/hash-only, or overlong tag -> 404 no-store
       const malformedRes = await app.fetch(
         new Request('https://community.example.com/topics/%E0%A4%A/rss.xml'),
         { DB: rawDb } as never,
       );
       assert.equal(malformedRes.status, 404);
       assert.equal(malformedRes.headers.get('cache-control'), 'no-store');
+
+      const hashOnlyRes = await app.fetch(
+        new Request('https://community.example.com/topics/%23%23%23/rss.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(hashOnlyRes.status, 404);
+      assert.equal(hashOnlyRes.headers.get('cache-control'), 'no-store');
+
+      const overlongRes = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${'a'.repeat(40)}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(overlongRes.status, 404);
+      assert.equal(overlongRes.headers.get('cache-control'), 'no-store');
     } finally {
       await rawDb.batch([
         rawDb
