@@ -73,7 +73,7 @@ test.describe
       });
       expect(loginRes.status()).toBe(200);
 
-      await page.goto('/admin');
+      await page.goto('/admin?tab=settings');
       await expect(page.getByText('社区管理后台')).toBeVisible({
         timeout: 10000,
       });
