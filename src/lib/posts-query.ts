@@ -85,6 +85,7 @@ export interface PostRow {
   liked_by_me?: number;
   bookmarked_by_me?: number;
   reposted_by_me?: number;
+  is_pinned?: number | null;
   reposted_by_id?: string | null;
   reposted_by_nickname?: string | null;
   reposted_by_avatar_seed?: string | null;
@@ -110,6 +111,7 @@ export interface SerializedPost {
   likedByMe: boolean;
   bookmarkedByMe: boolean;
   repostedByMe: boolean;
+  isPinned: boolean;
   quotedPost: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   author: {
@@ -263,6 +265,7 @@ export function serializePost(
       repostedByMeOverride !== undefined
         ? repostedByMeOverride
         : Boolean(row.reposted_by_me),
+    isPinned: Boolean(row.is_pinned),
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
     author: {
