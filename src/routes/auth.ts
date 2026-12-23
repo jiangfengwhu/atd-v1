@@ -21,7 +21,12 @@ import {
   isOfficialUserId,
   isReservedOfficialNickname,
 } from '../lib/official';
-import { isValidEmail, isValidImageUrl } from '../lib/validation';
+import {
+  isValidEmail,
+  isValidImageUrl,
+  parseProfileLinksJson,
+  sanitizeProfileLinks,
+} from '../lib/validation';
 import type { AppEnv, AuthUser } from '../types';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
@@ -36,6 +41,8 @@ interface UserRow {
   avatar_seed: string;
   avatar_url?: string | null;
   bio?: string | null;
+  banner_url?: string | null;
+  links_json?: string | null;
   dm_policy?: string | null;
   created_at: string;
 }
@@ -59,6 +66,8 @@ function mapUserRow(row: UserRow): AuthUser {
     avatarSeed: row.avatar_seed,
     avatarUrl: row.avatar_url ?? '',
     bio: row.bio ?? '',
+    bannerUrl: row.banner_url ?? '',
+    links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
     createdAt: row.created_at,
   };
@@ -98,6 +107,8 @@ async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
     `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.banner_url, '') AS banner_url,
+              COALESCE(up.links_json, '[]') AS links_json,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy
        FROM sessions s
        JOIN users u ON u.id = s.user_id
@@ -146,6 +157,8 @@ function serializeAccountSummaries(
     avatarSeed: e.user.avatarSeed,
     avatarUrl: e.user.avatarUrl,
     bio: e.user.bio,
+    bannerUrl: e.user.bannerUrl,
+    links: e.user.links,
     dmPolicy: e.user.dmPolicy ?? 'everyone',
     createdAt: e.user.createdAt,
     isActive: e.user.id === activeUserId,
@@ -225,6 +238,8 @@ export async function getSessionUser(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.banner_url, '') AS banner_url,
+              COALESCE(up.links_json, '[]') AS links_json,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy
        FROM sessions s
        JOIN users u ON u.id = s.user_id
@@ -257,6 +272,8 @@ export async function getSessionUserForFeed(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.banner_url, '') AS banner_url,
+              COALESCE(up.links_json, '[]') AS links_json,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               EXISTS (
                 SELECT 1
@@ -506,6 +523,8 @@ authRoutes.post('/verify-code', async (c) => {
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
+            COALESCE(up.banner_url, '') AS banner_url,
+            COALESCE(up.links_json, '[]') AS links_json,
             COALESCE(up.dm_policy, 'everyone') AS dm_policy
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -547,6 +566,8 @@ authRoutes.post('/verify-code', async (c) => {
       avatar_seed: avatarSeed,
       avatar_url: '',
       bio: '',
+      banner_url: '',
+      links_json: '[]',
       dm_policy: 'everyone',
       created_at: nowIso,
     };
@@ -613,6 +634,8 @@ authRoutes.get('/me', async (c) => {
       avatarSeed: user.avatarSeed,
       avatarUrl: user.avatarUrl,
       bio: user.bio,
+      bannerUrl: user.bannerUrl,
+      links: user.links,
       dmPolicy: user.dmPolicy ?? 'everyone',
       createdAt: user.createdAt,
     },
@@ -750,7 +773,13 @@ authRoutes.patch('/profile', async (c) => {
   }
 
   const body = await c.req
-    .json<{ nickname?: unknown; bio?: unknown; avatarUrl?: unknown }>()
+    .json<{
+      nickname?: unknown;
+      bio?: unknown;
+      avatarUrl?: unknown;
+      bannerUrl?: unknown;
+      links?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
@@ -759,8 +788,10 @@ authRoutes.patch('/profile', async (c) => {
   const hasNickname = body.nickname !== undefined;
   const hasBio = body.bio !== undefined;
   const hasAvatarUrl = body.avatarUrl !== undefined;
+  const hasBannerUrl = body.bannerUrl !== undefined;
+  const hasLinks = body.links !== undefined;
 
-  if (!hasNickname && !hasBio && !hasAvatarUrl) {
+  if (!hasNickname && !hasBio && !hasAvatarUrl && !hasBannerUrl && !hasLinks) {
     return c.json({ error: '请至少提供一项需要更新的资料字段' }, 400);
   }
 
@@ -809,6 +840,30 @@ authRoutes.patch('/profile', async (c) => {
     nextAvatarUrl = trimmed;
   }
 
+  let nextBannerUrl = user.bannerUrl;
+  if (hasBannerUrl) {
+    if (typeof body.bannerUrl !== 'string') {
+      return c.json({ error: '封面图链接格式无效' }, 400);
+    }
+    const trimmed = body.bannerUrl.trim();
+    if (!isValidImageUrl(trimmed)) {
+      return c.json(
+        { error: '封面图链接仅支持站内上传路径或 http/https 地址' },
+        400,
+      );
+    }
+    nextBannerUrl = trimmed;
+  }
+
+  let nextLinks = user.links;
+  if (hasLinks) {
+    const sanitizedLinks = sanitizeProfileLinks(body.links);
+    if (!sanitizedLinks.ok) {
+      return c.json({ error: sanitizedLinks.error }, 400);
+    }
+    nextLinks = sanitizedLinks.links;
+  }
+
   const nowIso = new Date().toISOString();
   const statements = [];
   if (hasNickname) {
@@ -818,16 +873,25 @@ authRoutes.patch('/profile', async (c) => {
       ).bind(nextNickname, nextNickname.toLowerCase(), nowIso, user.id),
     );
   }
-  if (hasBio || hasAvatarUrl) {
+  if (hasBio || hasAvatarUrl || hasBannerUrl || hasLinks) {
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO user_profiles (user_id, avatar_url, bio, updated_at)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO user_profiles (user_id, avatar_url, bio, banner_url, links_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            avatar_url = excluded.avatar_url,
            bio = excluded.bio,
+           banner_url = excluded.banner_url,
+           links_json = excluded.links_json,
            updated_at = excluded.updated_at`,
-      ).bind(user.id, nextAvatarUrl, nextBio, nowIso),
+      ).bind(
+        user.id,
+        nextAvatarUrl,
+        nextBio,
+        nextBannerUrl,
+        JSON.stringify(nextLinks),
+        nowIso,
+      ),
     );
   }
 
@@ -842,6 +906,8 @@ authRoutes.patch('/profile', async (c) => {
       avatarSeed: user.avatarSeed,
       avatarUrl: nextAvatarUrl,
       bio: nextBio,
+      bannerUrl: nextBannerUrl,
+      links: nextLinks,
       dmPolicy: user.dmPolicy ?? 'everyone',
       createdAt: user.createdAt,
     },
