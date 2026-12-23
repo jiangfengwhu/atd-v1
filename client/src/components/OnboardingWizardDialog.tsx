@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
+import type { ShowToastFn } from '@/components/ui/toast';
 import { ApiError, api, type UserProfile } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -35,7 +36,7 @@ interface OnboardingWizardDialogProps {
     skippedCount?: number;
     switchToFollowing?: boolean;
   }) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
 }
 
 export function OnboardingWizardDialog({

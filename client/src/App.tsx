@@ -8,6 +8,9 @@ const AdminPage = React.lazy(() =>
 const CommunityPage = React.lazy(() =>
   import('@/pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
 );
+const ToastProvider = React.lazy(() =>
+  import('@/components/ui/toast').then((m) => ({ default: m.ToastProvider })),
+);
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname === '/admin/';
@@ -41,7 +44,9 @@ export function App() {
       <NetworkStatusBanner />
       <ErrorBoundary variant="page" resetKeys={[pathname]}>
         <React.Suspense fallback={<RouteFallback />}>
-          {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
+          <ToastProvider>
+            {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
+          </ToastProvider>
         </React.Suspense>
       </ErrorBoundary>
     </>

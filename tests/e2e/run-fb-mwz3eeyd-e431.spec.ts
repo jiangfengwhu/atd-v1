@@ -174,13 +174,14 @@ test.describe
       // 初始应为 light 模式（无 .dark 类）
       await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
 
-      // 切换至深色模式
-      const toggleBtn = page.getByTestId('theme-toggle');
-      await expect(toggleBtn).toBeVisible();
-      await toggleBtn.click();
+      // 切换至深色模式（三态分段选择器）
+      const toggleGroup = page.getByTestId('theme-toggle');
+      await expect(toggleGroup).toBeVisible();
+      await page.getByTestId('theme-toggle-dark').click();
 
       await expect(page.locator('html')).toHaveClass(/\bdark\b/);
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await page.waitForTimeout(200);
 
       // 验证页面背景、卡片背景与正文文字在深色模式下具备高可读性对比度（无反色异常）
       const darkPalette = await page.evaluate(() => {
@@ -222,9 +223,10 @@ test.describe
       });
 
       // 切换回浅色模式
-      await page.getByTestId('theme-toggle').click();
+      await page.getByTestId('theme-toggle-light').click();
       await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      await page.waitForTimeout(200);
 
       const lightPalette = await page.evaluate(() => {
         const bodyStyle = window.getComputedStyle(document.body);
@@ -242,12 +244,32 @@ test.describe
         0.35,
       );
 
-      // 移动端切换按钮也应正常可用且无横向溢出
+      // 切换回跟随系统模式，验证持久化及系统偏好响应
+      await page.getByTestId('theme-toggle-system').click();
+      const storedSystem = await page.evaluate(() =>
+        window.localStorage.getItem('dev-community-theme'),
+      );
+      expect(storedSystem).toBe('system');
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+      await page.emulateMedia({ colorScheme: 'light' });
+      await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+
+      // 移动端切换菜单也应正常可用且无横向溢出
       await page.setViewportSize({ width: 375, height: 812 });
       const mobileToggle = page.getByTestId('mobile-theme-toggle');
       await expect(mobileToggle).toBeVisible();
       await mobileToggle.click();
+      await page.getByTestId('mobile-theme-toggle-dark').click();
       await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+
+      const headerFits = await page.evaluate(() => {
+        const header = document.querySelector('header');
+        if (!header) return false;
+        const rect = header.getBoundingClientRect();
+        return header.scrollWidth <= header.clientWidth && rect.right <= 376;
+      });
+      expect(headerFits).toBe(true);
 
       expect(pageErrors, 'AC-2 不应产生前端异常').toEqual([]);
     });

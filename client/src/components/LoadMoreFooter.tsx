@@ -1,4 +1,5 @@
 import { Loader2, RefreshCw } from 'lucide-react';
+import { Banner } from '@/components/ui/banner';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { handleClientNavigation } from '@/lib/routes';
 import { cn } from '@/lib/utils';
@@ -35,9 +36,10 @@ export function LoadMoreFooter({
 
   if (error) {
     return (
-      <div
+      <Banner
+        variant="danger"
         className={cn(
-          'flex flex-col items-center justify-center gap-2 rounded-2xl border border-danger-border/60 bg-danger-bg/75 text-center',
+          'flex flex-col items-center justify-center gap-2 rounded-2xl text-center',
           compact ? 'mt-3 px-3 py-3' : 'mt-4 px-4 py-4',
           className,
         )}
@@ -63,7 +65,7 @@ export function LoadMoreFooter({
             </>
           )}
         </Button>
-      </div>
+      </Banner>
     );
   }
 

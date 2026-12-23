@@ -62,7 +62,9 @@ test.describe
         .selectOption('balanced');
       await page.getByTestId('trends-save-config-btn').click();
 
-      await expect(trendsSection).toContainText('热点采集配置已保存并即时生效');
+      await expect(page.getByRole('status')).toContainText(
+        '热点采集配置已保存并即时生效',
+      );
 
       // Reload and confirm config persisted from D1
       await page.reload();
@@ -86,6 +88,8 @@ test.describe
         .getByTestId('trends-filter-mode-select')
         .selectOption('tech_only');
       await page.getByTestId('trends-save-config-btn').click();
-      await expect(trendsSection).toContainText('热点采集配置已保存并即时生效');
+      await expect(page.getByRole('status')).toContainText(
+        '热点采集配置已保存并即时生效',
+      );
     });
   });

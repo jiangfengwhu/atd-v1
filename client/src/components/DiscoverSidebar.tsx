@@ -29,6 +29,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import type { ShowToastFn } from '@/components/ui/toast';
 import {
   ApiError,
   api,
@@ -59,7 +60,7 @@ export interface DiscoverCardsProps {
   onOpenStarterPacks?: () => void;
   onRequireAuth: () => void;
   onFollowChanged?: (targetId: string, following: boolean) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
 }
 
 export function DiscoverCards({
@@ -211,6 +212,7 @@ export function DiscoverCards({
       }
       onToast?.(
         err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+        'error',
       );
     } finally {
       followInFlightRef.current.delete(targetId);
@@ -270,24 +272,28 @@ export function DiscoverCards({
         if (skippedCount > 0) {
           onToast?.(
             `已关注 ${res.followedCount} 位推荐作者，${skippedCount} 位因拉黑或账号不可用被跳过`,
+            'success',
           );
         } else if (alreadyFollowingSet.size > 0) {
           onToast?.(
             `已新增关注 ${res.followedCount} 位推荐作者（${alreadyFollowingSet.size} 位此前已关注）`,
+            'success',
           );
         } else {
-          onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`);
+          onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`, 'success');
         }
       } else if (skippedCount > 0 && alreadyFollowingSet.size > 0) {
         onToast?.(
           `未新增关注：${alreadyFollowingSet.size} 位已关注，${skippedCount} 位因拉黑或账号不可用被跳过`,
+          'info',
         );
       } else if (skippedCount > 0) {
         onToast?.(
           `未新增关注：${skippedCount} 位推荐作者因拉黑或账号不可用无法关注`,
+          'info',
         );
       } else {
-        onToast?.('推荐作者已全部关注');
+        onToast?.('推荐作者已全部关注', 'info');
       }
     } catch (err) {
       if (err instanceof ApiError && err.kind === 'unauthorized') {
@@ -295,6 +301,7 @@ export function DiscoverCards({
       }
       onToast?.(
         err instanceof ApiError ? err.message : '批量关注失败，请稍后重试',
+        'error',
       );
     } finally {
       setBatchFollowing(false);

@@ -52,7 +52,9 @@ import {
   TICKET_STATUS_META,
   TicketStatusBadge,
 } from '@/components/TicketStatusBadge';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import type { ShowToastFn } from '@/components/ui/toast';
 import {
   type PostSyncState,
   type ShareSyncState,
@@ -149,7 +151,7 @@ interface PostDetailViewProps {
     sharesCount: number,
     channel?: ShareChannel,
   ) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
   onPostLoaded?: (
@@ -651,6 +653,11 @@ export function PostDetailView({
     hasSharedTopics,
   ]);
 
+  const handleActionError = React.useCallback(
+    (msg: string) => onToast?.(msg, 'error'),
+    [onToast],
+  );
+
   const {
     handleToggleLike,
     handleToggleBookmark,
@@ -661,7 +668,7 @@ export function PostDetailView({
     shareSync,
     postSync,
     onRequireAuth,
-    onActionError: onToast,
+    onActionError: handleActionError,
     onLikeOptimistic: (targetPostId) => {
       if (!post || post.id !== targetPostId) return undefined;
       const prevLiked = post.likedByMe;
@@ -1748,9 +1755,13 @@ export function PostDetailView({
             </div>
 
             {actionError && (
-              <div className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs text-danger-fg">
+              <Banner
+                variant="danger"
+                onDismiss={() => setActionError(null)}
+                className="px-3 py-2"
+              >
                 {actionError}
-              </div>
+              </Banner>
             )}
 
             {isAdmin && post.feedbackTicket && (

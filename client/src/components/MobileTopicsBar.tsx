@@ -40,7 +40,7 @@ export function MobileTopicsBar({
       data-testid="mobile-topics-bar"
       className="mb-3 flex items-center justify-between gap-2 lg:hidden"
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="scrollbar-none flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-0.5">
         {loading && displayTopics.length === 0 ? (
           [1, 2, 3].map((i) => (
             <div

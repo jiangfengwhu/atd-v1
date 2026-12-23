@@ -90,7 +90,7 @@ test.describe('Post actions hardening, cross-view sync & error recovery', () => 
     await feedLikeBtn.click();
     await feedLikeBtn.click();
 
-    const toast = page.locator('div[role="status"][aria-live="polite"]');
+    const toast = page.locator('div[role="alert"][aria-live="assertive"]');
     await expect(toast).toContainText('点赞服务异常', {
       timeout: 5000,
     });
@@ -441,7 +441,7 @@ test.describe('Post actions hardening, cross-view sync & error recovery', () => 
     await expect(confirmCropBtn).toBeVisible({ timeout: 10000 });
     await confirmCropBtn.click();
 
-    const toast = page.locator('div[role="status"][aria-live="polite"]');
+    const toast = page.locator('div[role="alert"][aria-live="assertive"]');
     await expect(toast).toContainText('图片上传服务暂不可用', {
       timeout: 10000,
     });

@@ -16,14 +16,12 @@ import {
   LogIn,
   LogOut,
   MessageSquare,
-  Moon,
   Plus,
   RefreshCw,
   Rss,
   Search,
   Settings,
   Shield,
-  Sun,
   Terminal,
   User as UserIcon,
   UserPlus,
@@ -55,8 +53,11 @@ import {
   InlineComposerSkeleton,
   ViewFallback,
 } from '@/components/ResilienceFallbacks';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useToast } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
@@ -210,7 +211,12 @@ export function CommunityPage() {
     () => parseRouteLocation(window.location.pathname, window.location.search),
     [],
   );
-  const { resolvedTheme, toggleTheme } = useTheme();
+  const { theme, resolvedTheme, setTheme } = useTheme();
+  const { showToast } = useToast();
+  const showErrorToast = React.useCallback(
+    (msg: string) => showToast(msg, 'error'),
+    [showToast],
+  );
 
   const [user, setUser] = React.useState<UserProfile | null>(null);
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
@@ -303,6 +309,7 @@ export function CommunityPage() {
     profileUserId: string | null;
   }>({ view: 'feed', profileUserId: null });
   const feedLoadedKeyRef = React.useRef<string | null>(null);
+  const shellRef = React.useRef<HTMLDivElement | null>(null);
   const mainRef = React.useRef<HTMLElement | null>(null);
   const scrollSnapshotRef = React.useRef<{
     view: Exclude<ActiveNav, 'post'>;
@@ -328,7 +335,6 @@ export function CommunityPage() {
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
   >(null);
-  const [toastMessage, setToastMessage] = React.useState<string | null>(null);
   const [shareDmPost, setShareDmPost] = React.useState<PostItem | null>(null);
   const [quotingPost, setQuotingPost] = React.useState<PostItem | null>(null);
   const [feedReportTarget, setFeedReportTarget] =
@@ -378,13 +384,6 @@ export function CommunityPage() {
     },
     [],
   );
-
-  const showToast = React.useCallback((msg: string) => {
-    setToastMessage(msg);
-    window.setTimeout(() => {
-      setToastMessage((curr) => (curr === msg ? null : curr));
-    }, 2400);
-  }, []);
 
   const syncUrl = React.useCallback((url: string) => {
     const current = `${window.location.pathname}${window.location.search}`;
@@ -1507,7 +1506,7 @@ export function CommunityPage() {
         patchPostInList(prev, targetId, { quotesCount: nextQuotesCount }),
       );
       emitPostSync(targetId, { quotesCount: nextQuotesCount });
-      showToast('已发布引用转发');
+      showToast('已发布引用转发', 'success');
     }
     setQuotingPost(null);
     setProfileRefreshKey((k) => k + 1);
@@ -1522,7 +1521,7 @@ export function CommunityPage() {
   } = usePostActions({
     currentUser: user,
     onRequireAuth: requireAuthThen,
-    onActionError: showToast,
+    onActionError: showErrorToast,
     onLikeOptimistic: (postId) => {
       const target = posts.find((post) => post.id === postId);
       if (!target) return undefined;
@@ -1703,9 +1702,12 @@ export function CommunityPage() {
       realtimeClient.disconnect();
       const res = await api.switchAccount(targetUserId);
       applyAccountTransition(res.user, res.accounts, previousUserId);
-      showToast(`已切换至账号：${res.user.nickname}`);
+      showToast(`已切换至账号：${res.user.nickname}`, 'success');
     } catch (err) {
-      showToast(err instanceof ApiError ? err.message : '切换账号失败');
+      showToast(
+        err instanceof ApiError ? err.message : '切换账号失败',
+        'error',
+      );
       loadUser();
     } finally {
       setSwitchingAccountId(null);
@@ -1776,8 +1778,91 @@ export function CommunityPage() {
     activeTag,
   ]);
 
+  // On desktop three-column layout (md+), forward vertical wheel events from
+  // outer margins, column gaps, and non-scrollable/at-boundary sidebars to the
+  // center <main> scroll container so users can scroll the feed from anywhere.
+  React.useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey) return;
+      if (event.deltaY === 0) return;
+      if (Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+
+      const main = mainRef.current;
+      if (!main) return;
+
+      const mainStyle = window.getComputedStyle(main);
+      if (mainStyle.overflowY !== 'auto' && mainStyle.overflowY !== 'scroll') {
+        return;
+      }
+      if (main.scrollHeight <= main.clientHeight + 1) return;
+
+      const target =
+        event.target instanceof Element
+          ? event.target
+          : event.target instanceof Node
+            ? event.target.parentElement
+            : null;
+      if (!target) return;
+
+      if (main.contains(target)) return;
+
+      if (
+        target.closest(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      ) {
+        return;
+      }
+
+      let deltaY = event.deltaY;
+      if (event.deltaMode === 1) {
+        deltaY *= 16;
+      } else if (event.deltaMode === 2) {
+        deltaY *= main.clientHeight;
+      }
+
+      let node: Element | null = target;
+      while (node && node !== shell) {
+        const style = window.getComputedStyle(node);
+        const isScrollableY =
+          (style.overflowY === 'auto' || style.overflowY === 'scroll') &&
+          node.scrollHeight > node.clientHeight + 1;
+        if (isScrollableY) {
+          const canScrollDown =
+            deltaY > 0 &&
+            node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+          const canScrollUp = deltaY < 0 && node.scrollTop > 1;
+          if (canScrollDown || canScrollUp) {
+            return;
+          }
+        }
+        node = node.parentElement;
+      }
+
+      const canMainScrollDown =
+        deltaY > 0 &&
+        main.scrollTop + main.clientHeight < main.scrollHeight - 1;
+      const canMainScrollUp = deltaY < 0 && main.scrollTop > 0;
+      if (!canMainScrollDown && !canMainScrollUp) return;
+
+      event.preventDefault();
+      main.scrollTop += deltaY;
+    };
+
+    shell.addEventListener('wheel', handleWheel, { passive: false });
+    return () => {
+      shell.removeEventListener('wheel', handleWheel);
+    };
+  }, []);
+
   return (
-    <div className="min-h-screen md:h-screen md:overflow-hidden bg-canvas text-ink-primary">
+    <div
+      ref={shellRef}
+      className="min-h-screen md:h-screen md:overflow-hidden bg-canvas text-ink-primary"
+    >
       {/* Three-Column Independent Scroll Shell */}
       <div className="mx-auto flex min-h-screen md:h-full w-full max-w-[1320px] flex-col md:flex-row md:gap-5 md:px-6 lg:gap-7 lg:px-8">
         {/* Desktop Left Sidebar — Zero /admin links */}
@@ -1803,24 +1888,13 @@ export function CommunityPage() {
                 </span>
               </a>
 
-              <button
-                type="button"
-                data-testid="theme-toggle"
-                onClick={toggleTheme}
-                aria-label={
-                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-                }
-                title={
-                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-                }
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-secondary shadow-card transition hover:border-line-strong hover:text-ink-primary"
-              >
-                {resolvedTheme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-warning" />
-                ) : (
-                  <Moon className="h-4 w-4" />
-                )}
-              </button>
+              <ThemeSwitcher
+                theme={theme}
+                resolvedTheme={resolvedTheme}
+                setTheme={setTheme}
+                testId="theme-toggle"
+                variant="segmented"
+              />
             </div>
 
             {/* Primary Navigation */}
@@ -2168,21 +2242,14 @@ export function CommunityPage() {
             </a>
 
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="mobile-theme-toggle"
-                onClick={toggleTheme}
-                aria-label={
-                  resolvedTheme === 'dark' ? '切换至浅色模式' : '切换至深色模式'
-                }
-                className="flex h-8 w-8 items-center justify-center rounded-full border border-line-subtle bg-surface-subtle text-ink-secondary"
-              >
-                {resolvedTheme === 'dark' ? (
-                  <Sun className="h-4 w-4 text-warning" />
-                ) : (
-                  <Moon className="h-4 w-4" />
-                )}
-              </button>
+              <ThemeSwitcher
+                theme={theme}
+                resolvedTheme={resolvedTheme}
+                setTheme={setTheme}
+                testId="mobile-theme-toggle"
+                variant="menu"
+                align="right"
+              />
               <Button
                 variant="gradient"
                 size="sm"
@@ -2756,9 +2823,10 @@ export function CommunityPage() {
                         ))}
                       </div>
                     ) : error ? (
-                      <div
+                      <Banner
+                        variant="danger"
                         data-testid="feed-error-state"
-                        className="flex flex-col items-center justify-center rounded-2xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card"
+                        className="flex flex-col items-center justify-center rounded-2xl bg-surface py-16 px-6 text-center shadow-card"
                       >
                         <p className="text-sm font-medium text-danger-fg">
                           {error}
@@ -2829,7 +2897,7 @@ export function CommunityPage() {
                             </>
                           )}
                         </div>
-                      </div>
+                      </Banner>
                     ) : posts.length === 0 ? (
                       activeListId ? (
                         <div
@@ -3959,7 +4027,7 @@ export function CommunityPage() {
                   setProfileRefreshKey((k) => k + 1);
                   setDiscoverRefreshKey((k) => k + 1);
                   setDeletingPost(null);
-                  showToast('动态已删除');
+                  showToast('动态已删除', 'success');
                 } catch (err) {
                   setDeletePostError(
                     err instanceof ApiError
@@ -3974,7 +4042,6 @@ export function CommunityPage() {
           </React.Suspense>
         </ErrorBoundary>
       )}
-
       {listsManagerOpen && user && (
         <ErrorBoundary
           variant="dialog"
@@ -4005,16 +4072,6 @@ export function CommunityPage() {
             />
           </React.Suspense>
         </ErrorBoundary>
-      )}
-
-      {toastMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-line-strong bg-surface-elevated px-4 py-2 text-xs font-semibold text-ink-primary shadow-lg md:bottom-6"
-        >
-          {toastMessage}
-        </div>
       )}
     </div>
   );

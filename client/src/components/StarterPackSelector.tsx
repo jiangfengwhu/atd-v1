@@ -14,6 +14,7 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
+import type { ShowToastFn } from '@/components/ui/toast';
 import {
   ApiError,
   api,
@@ -30,7 +31,7 @@ export interface StarterPackSelectorProps {
   refreshKey?: number;
   onFollowed?: (result: BatchFollowResponse) => void;
   onOpenUserProfile?: (userId: string) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
 }
 
 export function StarterPackSelector({
@@ -237,7 +238,10 @@ export function StarterPackSelector({
 
   if (error) {
     return (
-      <div className="rounded-xl border border-danger-border bg-surface p-5 text-center">
+      <Banner
+        variant="danger"
+        className="rounded-xl bg-surface p-5 text-center"
+      >
         <p className="text-xs font-medium text-danger-fg">{error}</p>
         <Button
           type="button"
@@ -249,7 +253,7 @@ export function StarterPackSelector({
           <RefreshCw className="h-3.5 w-3.5" />
           重新加载
         </Button>
-      </div>
+      </Banner>
     );
   }
 

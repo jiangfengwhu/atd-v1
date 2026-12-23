@@ -31,6 +31,7 @@ import { RepostMenu } from '@/components/RepostMenu';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
+import type { ShowToastFn } from '@/components/ui/toast';
 import type {
   PollSummary,
   PostItem,
@@ -68,7 +69,7 @@ interface PostCardProps {
     sharesCount: number,
     channel: ShareChannel,
   ) => void;
-  onToast?: (message: string) => void;
+  onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   onMuteAuthor?: (author: PostItem['author']) => void;
