@@ -487,6 +487,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     });
 
     await page.goto('/');
+    await expect(page.locator('#inline-post-content')).toBeVisible();
     await page.getByRole('button', { name: '发布动态' }).first().click();
 
     const dialog = page.getByRole('dialog');
