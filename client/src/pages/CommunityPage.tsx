@@ -1014,7 +1014,11 @@ export function CommunityPage() {
         event.type === 'notification:read'
       ) {
         setNotificationsUnread(event.unreadCount);
-      } else if (event.type === 'dm:new' || event.type === 'dm:read') {
+      } else if (
+        event.type === 'dm:new' ||
+        event.type === 'dm:read' ||
+        event.type === 'dm:recalled'
+      ) {
         setMessagesUnread(event.totalUnread);
       } else if (event.type === 'connected' && event.reconnected) {
         void loadUnreadSummary(userRef.current);

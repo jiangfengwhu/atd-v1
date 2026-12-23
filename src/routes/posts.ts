@@ -3019,7 +3019,10 @@ postRoutes.post('/:id/share-dm', async (c) => {
     senderId: string;
     receiverId: string;
     content: string;
+    images: string[];
     sharedPost: SharedPostSummary;
+    recalledAt: null;
+    reactions: [];
     isRead: false;
     createdAt: string;
   }> = [];
@@ -3044,7 +3047,10 @@ postRoutes.post('/:id/share-dm', async (c) => {
       senderId: user.id,
       receiverId: recipientId,
       content: note,
+      images: [],
       sharedPost,
+      recalledAt: null,
+      reactions: [],
       isRead: false,
       createdAt: nowIso,
     });
