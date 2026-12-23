@@ -3,12 +3,16 @@ import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
 import {
   extractPostHeadline,
+  MIN_INDEXABLE_TOPIC_POSTS,
+  resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
   resolvePublicPostImages,
 } from '../lib/edge-seo';
 import { parsePostImages } from '../lib/posts-query';
 import { MAX_HASHTAG_LENGTH } from '../lib/validation';
 import type { AppEnv } from '../types';
+
+export { MIN_INDEXABLE_TOPIC_POSTS, resolveMinIndexableTopicPosts };
 
 export const SITEMAP_PAGE_SIZE = 2000;
 export const NOINDEX_HEADER_VALUE = 'noindex, nofollow';
@@ -617,16 +621,19 @@ async function handleTopicsShard(
 ): Promise<Response> {
   const origin = resolveSiteOrigin(c);
   const offset = (page - 1) * SITEMAP_PAGE_SIZE;
+  const minTopicPosts = resolveMinIndexableTopicPosts(
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
+  );
 
   try {
     const result = await c.env.DB.prepare(
       `SELECT tag, updated_at
        FROM topic_stats
-       WHERE posts_count > 0 AND TRIM(tag) != ''
+       WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''
        ORDER BY heat_score DESC, posts_count DESC, tag ASC
        LIMIT ? OFFSET ?`,
     )
-      .bind(SITEMAP_PAGE_SIZE, offset)
+      .bind(minTopicPosts, SITEMAP_PAGE_SIZE, offset)
       .all<SitemapTopicRow>();
 
     const rows = result?.results ?? [];
@@ -674,6 +681,7 @@ async function handleUsersShard(
     const result = await c.env.DB.prepare(
       `SELECT id, updated_at, created_at
        FROM users
+       WHERE posts_count > 0
        ORDER BY created_at DESC, id DESC
        LIMIT ? OFFSET ?`,
     )
@@ -820,6 +828,9 @@ seoRoutes.get('/robots.txt', (c) => {
 seoRoutes.get('/sitemap.xml', async (c) => {
   return await withSitemapEdgeCache(c, async () => {
     const origin = resolveSiteOrigin(c);
+    const minTopicPosts = resolveMinIndexableTopicPosts(
+      c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    );
 
     try {
       const [
@@ -835,19 +846,25 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts'),
         c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
         c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
-        c.env.DB.prepare('SELECT COUNT(*) AS total FROM users'),
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
+        c.env.DB.prepare(
+          'SELECT COUNT(*) AS total FROM users WHERE posts_count > 0',
+        ),
+        c.env.DB.prepare(
+          'SELECT MAX(updated_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+        ),
+        c.env.DB.prepare(
+          'SELECT MAX(created_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+        ),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
            FROM topic_stats
-           WHERE posts_count > 0 AND TRIM(tag) != ''`,
-        ),
+           WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+        ).bind(minTopicPosts),
         c.env.DB.prepare(
           `SELECT MAX(updated_at) AS latest_lastmod
            FROM topic_stats
-           WHERE posts_count > 0 AND TRIM(tag) != ''`,
-        ),
+           WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+        ).bind(minTopicPosts),
       ]);
 
       const postsTotal = Math.max(
@@ -967,6 +984,9 @@ seoRoutes.get('/sitemap.xml', async (c) => {
 seoRoutes.get('/sitemap-static.xml', async (c) => {
   return await withSitemapEdgeCache(c, async () => {
     const origin = resolveSiteOrigin(c);
+    const minTopicPosts = resolveMinIndexableTopicPosts(
+      c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    );
 
     try {
       const [
@@ -978,13 +998,17 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
       ] = await c.env.DB.batch([
         c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
         c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
-        c.env.DB.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
-        c.env.DB.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
+        c.env.DB.prepare(
+          'SELECT MAX(updated_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+        ),
+        c.env.DB.prepare(
+          'SELECT MAX(created_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+        ),
         c.env.DB.prepare(
           `SELECT MAX(updated_at) AS latest_lastmod
            FROM topic_stats
-           WHERE posts_count > 0 AND TRIM(tag) != ''`,
-        ),
+           WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+        ).bind(minTopicPosts),
       ]);
 
       const postsLastmod = maxIsoDate(

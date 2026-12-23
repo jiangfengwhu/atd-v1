@@ -14,6 +14,7 @@ export interface Bindings {
   ALLOW_DEV_OTP_FALLBACK?: string;
   AUTODEV_STUDIO_URL?: string;
   AUTODEV_INGEST_TOKEN?: string;
+  MIN_INDEXABLE_TOPIC_POSTS?: string | number;
 }
 
 export interface AuthUser {
