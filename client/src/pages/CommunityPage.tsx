@@ -15,6 +15,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  Rss,
   Search,
   Settings,
   Sun,
@@ -64,6 +65,7 @@ import {
   buildFeedBrowserUrl,
   buildFeedHref,
   buildPostHref,
+  buildTopicRssHref,
   buildUserHref,
   type FeedBrowserUrlOptions,
   type FeedHrefOptions,
@@ -771,10 +773,52 @@ export function CommunityPage() {
       document.head.appendChild(canonicalLink);
     }
     canonicalLink.href = canonicalHref;
+
+    const existingTopicRssLinks = Array.from(
+      document.querySelectorAll<HTMLLinkElement>(
+        'link[rel="alternate"][type="application/rss+xml"]',
+      ),
+    ).filter(
+      (el) =>
+        el.dataset.rssFeed === 'topic' ||
+        /\/topics\/[^/]+\/rss\.xml$/i.test(el.getAttribute('href') ?? ''),
+    );
+
+    const trimmedTag = activeTag.trim();
+    const shouldShowTopicRss =
+      activeNav === 'feed' &&
+      !detailPostId &&
+      Boolean(trimmedTag) &&
+      !loading &&
+      total > 0;
+
+    if (shouldShowTopicRss) {
+      const topicRssHref = `${window.location.origin}${buildTopicRssHref(trimmedTag)}`;
+      const topicRssTitle = `#${trimmedTag} - ${siteName} RSS`;
+      const primaryLink =
+        existingTopicRssLinks[0] ?? document.createElement('link');
+      primaryLink.rel = 'alternate';
+      primaryLink.type = 'application/rss+xml';
+      primaryLink.dataset.rssFeed = 'topic';
+      primaryLink.title = topicRssTitle;
+      primaryLink.href = topicRssHref;
+      if (!primaryLink.parentNode) {
+        document.head.appendChild(primaryLink);
+      }
+      for (const extra of existingTopicRssLinks.slice(1)) {
+        extra.remove();
+      }
+    } else {
+      for (const stale of existingTopicRssLinks) {
+        stale.remove();
+      }
+    }
   }, [
     siteName,
     activeNav,
     activeTag,
+    loading,
+    total,
     sort,
     page,
     detailPostId,
@@ -2111,13 +2155,28 @@ export function CommunityPage() {
                           共 {total} 条动态
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={resetAllFilters}
-                        className="font-semibold text-accent-text hover:underline"
-                      >
-                        清除全部
-                      </button>
+                      <div className="flex items-center gap-3">
+                        {activeTag && !loading && total > 0 && (
+                          <a
+                            href={buildTopicRssHref(activeTag)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="topic-rss-link"
+                            title={`订阅 #${activeTag} 话题 RSS`}
+                            className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/80 px-2.5 py-0.5 font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-accent-text"
+                          >
+                            <Rss className="h-3 w-3" />
+                            <span>订阅 RSS</span>
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={resetAllFilters}
+                          className="font-semibold text-accent-text hover:underline"
+                        >
+                          清除全部
+                        </button>
+                      </div>
                     </div>
                   )}
 

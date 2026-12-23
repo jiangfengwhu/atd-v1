@@ -286,6 +286,10 @@ export function buildTopicHref(
   });
 }
 
+export function buildTopicRssHref(tag: string): string {
+  return `/topics/${encodeURIComponent(tag.trim())}/rss.xml`;
+}
+
 export function buildPostHref(
   postId: string,
   options?: { commentId?: string | null },
