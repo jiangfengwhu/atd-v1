@@ -105,7 +105,7 @@ test.describe('DM user search dialog & 3-tier DM privacy policy', () => {
       const chatPane = page.getByTestId('messages-chat-pane');
       await expect(chatPane.getByText(target.nickname)).toBeVisible();
 
-      const composer = chatPane.getByPlaceholder('输入私信内容，按回车发送...');
+      const composer = chatPane.getByPlaceholder(/输入私信内容/);
       await expect(composer).toBeEnabled();
       await composer.fill('你好，这是通过私信页搜索发起的第一条消息！');
       await chatPane.getByRole('button', { name: '发送' }).click();

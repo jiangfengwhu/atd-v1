@@ -128,7 +128,7 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       expect(firstBubbleBox!.y).toBeGreaterThanOrEqual(containerBox!.y - 1);
 
       // Verify message composer sits cleanly at the bottom of the mobile viewport
-      const input = chatPane.getByPlaceholder('输入私信内容，按回车发送...');
+      const input = chatPane.getByPlaceholder(/输入私信内容/);
       const inputBox = await input.boundingBox();
       expect(inputBox).not.toBeNull();
       expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(844 + 1);
