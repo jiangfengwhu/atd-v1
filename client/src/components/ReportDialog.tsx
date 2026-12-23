@@ -16,6 +16,7 @@ import {
   type ReportReasonCategory,
   type ReportTargetType,
 } from '@/lib/api';
+import { emitSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 const REPORT_REASONS: Array<{ value: ReportReasonCategory; label: string }> = [
@@ -115,6 +116,13 @@ export function ReportDialog({
     setError(null);
     try {
       await api.muteUser(target.targetAuthorId, { muteNotifications: true });
+      emitSafetySync({
+        userId: target.targetAuthorId,
+        action: 'mute',
+        nickname: target.targetAuthorNickname,
+        muteNotifications: true,
+        expiresAt: null,
+      });
       setActionDone(
         `已屏蔽 ${target.targetAuthorNickname || '该用户'}，后续将隐藏其动态与通知`,
       );
@@ -132,6 +140,11 @@ export function ReportDialog({
     setError(null);
     try {
       await api.blockUser(target.targetAuthorId);
+      emitSafetySync({
+        userId: target.targetAuthorId,
+        action: 'block',
+        nickname: target.targetAuthorNickname,
+      });
       setActionDone(
         `已拉黑 ${target.targetAuthorNickname || '该用户'}，已解除双方关注并阻断后续互动`,
       );

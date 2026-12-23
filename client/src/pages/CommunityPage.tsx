@@ -18,6 +18,7 @@ import {
   Rss,
   Search,
   Settings,
+  Shield,
   Sun,
   Terminal,
   User as UserIcon,
@@ -31,6 +32,12 @@ import {
   DiscoverSidebar,
   MobileDiscoverDrawer,
 } from '@/components/DiscoverSidebar';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import {
+  FeedFilterPanel,
+  FeedFilterTrigger,
+  type StructuredFilterValues,
+} from '@/components/FeedFilterPanel';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
 import {
@@ -39,6 +46,11 @@ import {
 } from '@/components/MuteOptionsDialog';
 import { PostCard } from '@/components/PostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import {
+  DialogLoadingFallback,
+  InlineComposerSkeleton,
+  ViewFallback,
+} from '@/components/ResilienceFallbacks';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
@@ -56,6 +68,8 @@ import {
   ApiError,
   api,
   type PostItem,
+  resetUnauthorizedThrottle,
+  subscribeUnauthorized,
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
@@ -73,6 +87,11 @@ import {
   handleClientNavigation,
   parseRouteLocation,
 } from '@/lib/routes';
+import {
+  emitSafetySync,
+  filterPostsExcludingSafetyUser,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 const AuthDialog = React.lazy(() =>
@@ -146,22 +165,16 @@ const ProfileDialog = React.lazy(() =>
 const ProfileView = React.lazy(() =>
   import('@/components/ProfileView').then((m) => ({ default: m.ProfileView })),
 );
+const SafetyListsDialog = React.lazy(() =>
+  import('@/components/SafetyListsDialog').then((m) => ({
+    default: m.SafetyListsDialog,
+  })),
+);
 const ShareViaDmDialog = React.lazy(() =>
   import('@/components/ShareViaDmDialog').then((m) => ({
     default: m.ShareViaDmDialog,
   })),
 );
-
-function ViewFallback() {
-  return (
-    <div
-      aria-busy="true"
-      className="flex items-center justify-center rounded-2xl border border-line-subtle bg-surface/80 py-16 shadow-card"
-    >
-      <div className="h-5 w-5 animate-spin rounded-full border-2 border-line-strong border-t-ink-primary" />
-    </div>
-  );
-}
 
 function extractClientPostHeadline(content: string, maxLength = 50): string {
   const cleaned = content.replace(/\r\n/g, '\n').trim();
@@ -220,6 +233,7 @@ export function CommunityPage() {
   const [authorFilter, setAuthorFilter] = React.useState(initialRoute.author);
   const [sinceFilter, setSinceFilter] = React.useState(initialRoute.since);
   const [untilFilter, setUntilFilter] = React.useState(initialRoute.until);
+  const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
   const [page, setPage] = React.useState(initialRoute.page);
@@ -280,6 +294,7 @@ export function CommunityPage() {
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
+  const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
@@ -601,6 +616,7 @@ export function CommunityPage() {
     loading,
     loadingMore,
     error,
+    errorStatus,
     loadMoreError,
     loadInitial: loadInitialPosts,
     loadMore: loadMorePosts,
@@ -685,6 +701,23 @@ export function CommunityPage() {
     if (feedLoadedKeyRef.current === currentFeedKey) return;
     void loadPosts();
   }, [activeNav, currentFeedKey, loadPosts]);
+
+  useSafetySync((event) => {
+    if (event.action === 'block' || event.action === 'mute') {
+      setPosts((prev) => filterPostsExcludingSafetyUser(prev, event.userId));
+      setBookmarksRefreshKey((k) => k + 1);
+      setDiscoverRefreshKey((k) => k + 1);
+      return;
+    }
+
+    feedLoadedKeyRef.current = null;
+    setBookmarksRefreshKey((k) => k + 1);
+    setDiscoverRefreshKey((k) => k + 1);
+    setProfileRefreshKey((k) => k + 1);
+    if (activeNavRef.current === 'feed') {
+      void loadPosts();
+    }
+  });
 
   React.useEffect(() => {
     let nextTitle: string | null = null;
@@ -860,6 +893,19 @@ export function CommunityPage() {
       realtimeClient.disconnect();
     };
   }, []);
+
+  React.useEffect(() => {
+    return subscribeUnauthorized('community', () => {
+      realtimeClient.disconnect();
+      setUser(null);
+      setAccounts([]);
+      setMessagesUnread(0);
+      setNotificationsUnread(0);
+      showToast('登录状态已过期，请重新登录');
+      setAuthMode('login');
+      setAuthOpen(true);
+    });
+  }, [showToast]);
 
   const requireAuthThen = React.useCallback((action?: () => void) => {
     if (action) {
@@ -1237,6 +1283,44 @@ export function CommunityPage() {
     );
   };
 
+  const applyStructuredFilters = ({
+    author,
+    since,
+    until,
+  }: StructuredFilterValues) => {
+    const nextAuthor = author.trim();
+    const nextSince = since.trim();
+    const nextUntil = until.trim();
+    setAuthorFilter(nextAuthor);
+    setSinceFilter(nextSince);
+    setUntilFilter(nextUntil);
+    setPage(1);
+    setDetailPostId(null);
+    setActiveNav('feed');
+    setViewingUserId(null);
+    setAccountMenuOpen(false);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: activeQuery,
+        author: nextAuthor,
+        since: nextSince,
+        until: nextUntil,
+      }),
+    );
+  };
+
+  const hasActiveFilters = Boolean(
+    activeTag || activeQuery || authorFilter || sinceFilter || untilFilter,
+  );
+  const activeStructuredFilterCount = [
+    authorFilter,
+    sinceFilter,
+    untilFilter,
+  ].filter(Boolean).length;
+
   const handleSelectTagFromAnyView = (tag: string) => {
     if (activeNav !== 'feed') {
       selectTopicTag(tag);
@@ -1258,14 +1342,16 @@ export function CommunityPage() {
     prependPost(newPost, true);
     if (newPost.quotedPost?.id) {
       const targetId = newPost.quotedPost.id;
+      const existingInFeed = posts.find((p) => p.id === targetId);
+      const baseCount =
+        existingInFeed?.quotesCount ??
+        (quotingPost?.id === targetId ? quotingPost.quotesCount : undefined) ??
+        0;
+      const nextQuotesCount = baseCount + 1;
       setPosts((prev) =>
-        prev.map((p) => {
-          if (p.id !== targetId) return p;
-          const nextQuotesCount = (p.quotesCount ?? 0) + 1;
-          emitPostSync(targetId, { quotesCount: nextQuotesCount });
-          return { ...p, quotesCount: nextQuotesCount };
-        }),
+        patchPostInList(prev, targetId, { quotesCount: nextQuotesCount }),
       );
+      emitPostSync(targetId, { quotesCount: nextQuotesCount });
       showToast('已发布引用转发');
     }
     setQuotingPost(null);
@@ -1281,10 +1367,6 @@ export function CommunityPage() {
   } = usePostActions({
     currentUser: user,
     onRequireAuth: () => requireAuthThen(),
-    onUnauthorized: () => {
-      setUser(null);
-      requireAuthThen();
-    },
     onActionError: showToast,
     onLikeOptimistic: (postId) => {
       const target = posts.find((post) => post.id === postId);
@@ -1326,6 +1408,28 @@ export function CommunityPage() {
           patchPostInList(prev, postId, {
             bookmarkedByMe: prevBookmarked,
             bookmarksCount: prevCount,
+          }),
+        );
+      };
+    },
+    onRepostOptimistic: (postId, currentlyReposted) => {
+      const target = posts.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevReposted = Boolean(target.repostedByMe);
+      const prevCount = target.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          repostedByMe: nextReposted,
+          repostsCount: nextCount,
+        }),
+      );
+      return () => {
+        setPosts((prev) =>
+          patchPostInList(prev, postId, {
+            repostedByMe: prevReposted,
+            repostsCount: prevCount,
           }),
         );
       };
@@ -1785,6 +1889,19 @@ export function CommunityPage() {
                       <Settings className="h-3.5 w-3.5 text-ink-secondary" />
                       编辑资料
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="desktop-account-safety-lists-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setSafetyListsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <Shield className="h-3.5 w-3.5 text-ink-secondary" />
+                      隐私与安全
+                    </button>
                     <div className="my-1 border-t border-line-subtle" />
                     {accounts.length > 1 ? (
                       <>
@@ -1971,767 +2088,898 @@ export function CommunityPage() {
                     : 'max-w-4xl',
               )}
             >
-              {isFeedMounted && (
-                <div className={cn(activeNav !== 'feed' && 'hidden')}>
-                  {/* Sticky Full-Width X.com Style Tab Bar */}
-                  <div
-                    data-testid="feed-sort-bar"
-                    className="sticky top-14 z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
-                  >
-                    <nav
-                      aria-label="动态流排序"
-                      className="grid w-full grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
+              <ErrorBoundary
+                variant="section"
+                resetKeys={[activeNav, detailPostId, resolvedProfileId]}
+              >
+                {isFeedMounted && (
+                  <div className={cn(activeNav !== 'feed' && 'hidden')}>
+                    {/* Sticky Full-Width X.com Style Tab Bar */}
+                    <div
+                      data-testid="feed-sort-bar"
+                      className="sticky top-14 z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
                     >
-                      <a
-                        href={buildFeedHref({
-                          tag: activeTag,
-                          sort: 'latest',
-                        })}
-                        aria-current={sort === 'latest' ? 'page' : undefined}
-                        onClick={(e) =>
-                          handleClientNavigation(e, () =>
-                            changeFeedSort('latest'),
-                          )
-                        }
-                        className={cn(
-                          'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                          sort === 'latest'
-                            ? 'bg-accent text-accent-foreground shadow-sm'
-                            : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                        )}
+                      <nav
+                        aria-label="动态流排序"
+                        className="grid w-full grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
                       >
-                        <Clock className="h-3.5 w-3.5" />
-                        <span>最新</span>
-                      </a>
-                      <a
-                        href={buildFeedHref({
-                          tag: activeTag,
-                          sort: 'hot',
-                        })}
-                        aria-current={sort === 'hot' ? 'page' : undefined}
-                        onClick={(e) =>
-                          handleClientNavigation(e, () => changeFeedSort('hot'))
-                        }
-                        className={cn(
-                          'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                          sort === 'hot'
-                            ? 'bg-accent text-accent-foreground shadow-sm'
-                            : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                        )}
-                      >
-                        <Flame className="h-3.5 w-3.5" />
-                        <span>最热</span>
-                      </a>
-                      <button
-                        type="button"
-                        aria-pressed={sort === 'following'}
-                        onClick={() => changeFeedSort('following')}
-                        className={cn(
-                          'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                          sort === 'following'
-                            ? 'bg-accent text-accent-foreground shadow-sm'
-                            : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                        )}
-                      >
-                        <Users className="h-3.5 w-3.5" />
-                        <span>我的关注</span>
-                      </button>
-                    </nav>
-                  </div>
-
-                  {/* Mobile / Tablet Search Fallback (desktop search lives at top of right sidebar) */}
-                  <form
-                    onSubmit={handleSearchSubmit}
-                    className="relative mb-3 lg:hidden"
-                  >
-                    <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-                    <Input
-                      value={searchInput}
-                      onChange={(e) => handleSearchInputChange(e.target.value)}
-                      placeholder="搜索关键词、#话题或动态..."
-                      className="h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card"
-                    />
-                    {(searchInput || activeQuery) && (
-                      <button
-                        type="button"
-                        onClick={handleClearSearch}
-                        aria-label="清除搜索"
-                        className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </form>
-
-                  {/* Mobile / Tablet Horizontal Scrollable Trending Topics Bar */}
-                  <MobileTopicsBar
-                    topics={discoverTopics}
-                    loading={discoverTopicsLoading}
-                    activeTag={activeTag}
-                    sort={sort}
-                    onSelectTag={selectTopicTag}
-                    onOpenDiscover={() => setDiscoverDrawerOpen(true)}
-                  />
-
-                  {/* X.com Inline Titleless Post Composer */}
-                  {user && sort !== 'following' && (
-                    <div className="mb-3">
-                      <React.Suspense fallback={null}>
-                        <PostComposer
-                          currentUser={user}
-                          initialTag={activeTag || undefined}
-                          compact
-                          onCreated={handlePostCreated}
-                        />
-                      </React.Suspense>
-                    </div>
-                  )}
-
-                  {/* Active Filter Indicator */}
-                  {(activeTag ||
-                    activeQuery ||
-                    authorFilter ||
-                    sinceFilter ||
-                    untilFilter) && (
-                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-2 text-ink-primary">
-                        <span className="font-semibold">当前筛选：</span>
-                        {activeTag && (
-                          <button
-                            type="button"
-                            onClick={() => selectTopicTag('')}
-                            className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 font-semibold text-accent-foreground"
-                          >
-                            <Hash className="h-3 w-3" />
-                            {activeTag}
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
-                        {activeQuery && (
-                          <button
-                            type="button"
-                            onClick={handleClearSearch}
-                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                          >
-                            <Search className="h-3 w-3" />
-                            {activeQuery}
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
-                        {authorFilter && (
-                          <button
-                            type="button"
-                            onClick={handleClearAuthorFilter}
-                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                          >
-                            <UserIcon className="h-3 w-3" />
-                            作者:{authorFilter}
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
-                        {sinceFilter && (
-                          <button
-                            type="button"
-                            onClick={handleClearSinceFilter}
-                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                          >
-                            <Clock className="h-3 w-3" />
-                            起始:{sinceFilter}
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
-                        {untilFilter && (
-                          <button
-                            type="button"
-                            onClick={handleClearUntilFilter}
-                            className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                          >
-                            <Clock className="h-3 w-3" />
-                            截止:{untilFilter}
-                            <X className="h-3 w-3" />
-                          </button>
-                        )}
-                        <span className="text-ink-secondary">
-                          共 {total} 条动态
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        {activeTag && !loading && total > 0 && (
-                          <a
-                            href={buildTopicRssHref(activeTag)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            data-testid="topic-rss-link"
-                            title={`订阅 #${activeTag} 话题 RSS`}
-                            className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/80 px-2.5 py-0.5 font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-accent-text"
-                          >
-                            <Rss className="h-3 w-3" />
-                            <span>订阅 RSS</span>
-                          </a>
-                        )}
+                        <a
+                          href={buildFeedHref({
+                            tag: activeTag,
+                            sort: 'latest',
+                            q: activeQuery,
+                            author: authorFilter,
+                            since: sinceFilter,
+                            until: untilFilter,
+                          })}
+                          aria-current={sort === 'latest' ? 'page' : undefined}
+                          onClick={(e) =>
+                            handleClientNavigation(e, () =>
+                              changeFeedSort('latest'),
+                            )
+                          }
+                          className={cn(
+                            'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                            sort === 'latest'
+                              ? 'bg-accent text-accent-foreground shadow-sm'
+                              : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                          )}
+                        >
+                          <Clock className="h-3.5 w-3.5" />
+                          <span>最新</span>
+                        </a>
+                        <a
+                          href={buildFeedHref({
+                            tag: activeTag,
+                            sort: 'hot',
+                            q: activeQuery,
+                            author: authorFilter,
+                            since: sinceFilter,
+                            until: untilFilter,
+                          })}
+                          aria-current={sort === 'hot' ? 'page' : undefined}
+                          onClick={(e) =>
+                            handleClientNavigation(e, () =>
+                              changeFeedSort('hot'),
+                            )
+                          }
+                          className={cn(
+                            'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                            sort === 'hot'
+                              ? 'bg-accent text-accent-foreground shadow-sm'
+                              : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                          )}
+                        >
+                          <Flame className="h-3.5 w-3.5" />
+                          <span>最热</span>
+                        </a>
                         <button
                           type="button"
-                          onClick={resetAllFilters}
-                          className="font-semibold text-accent-text hover:underline"
+                          aria-pressed={sort === 'following'}
+                          onClick={() => changeFeedSort('following')}
+                          className={cn(
+                            'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                            sort === 'following'
+                              ? 'bg-accent text-accent-foreground shadow-sm'
+                              : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                          )}
                         >
-                          清除全部
+                          <Users className="h-3.5 w-3.5" />
+                          <span>我的关注</span>
                         </button>
-                      </div>
+                      </nav>
                     </div>
-                  )}
 
-                  {/* Feed Content */}
-                  {sort === 'following' && authLoaded && !user ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                      <Users className="h-10 w-10 text-ink-muted" />
-                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                        登录后查看「我的关注」动态
-                      </h2>
-                      <p className="mt-1 text-xs text-ink-secondary">
-                        关注感兴趣的开发者，在这里集中浏览他们的最新分享
-                      </p>
-                      <Button
-                        variant="gradient"
-                        className="mt-5"
-                        onClick={() => requireAuthThen()}
-                      >
-                        立即登录
-                      </Button>
-                    </div>
-                  ) : loading ? (
-                    <div className="space-y-2.5">
-                      {[140, 180, 120, 160].map((h) => (
-                        <div
-                          key={h}
-                          className="overflow-hidden rounded-2xl border border-line-subtle bg-surface p-4 shadow-card"
+                    {/* Mobile / Tablet Search & Collapsible Structured Filter */}
+                    <div className="mb-3 space-y-2.5 lg:hidden">
+                      <div className="flex items-center gap-2">
+                        <form
+                          onSubmit={handleSearchSubmit}
+                          className="relative min-w-0 flex-1"
                         >
-                          <div className="flex items-center gap-3">
-                            <div className="h-8 w-8 animate-pulse rounded-full bg-surface-muted" />
-                            <div className="h-3.5 w-28 animate-pulse rounded bg-surface-muted" />
-                          </div>
-                          <div className="mt-3 h-3.5 w-3/4 animate-pulse rounded bg-surface-muted" />
-                          <div
-                            className="mt-3 w-full animate-pulse rounded-xl bg-surface-subtle"
-                            style={{ height: `${h}px` }}
+                          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+                          <Input
+                            value={searchInput}
+                            onChange={(e) =>
+                              handleSearchInputChange(e.target.value)
+                            }
+                            placeholder="搜索关键词、#话题、from:作者..."
+                            aria-label="搜索动态"
+                            className="h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card"
                           />
-                        </div>
-                      ))}
+                          {(searchInput || activeQuery) && (
+                            <button
+                              type="button"
+                              onClick={handleClearSearch}
+                              aria-label="清除搜索"
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </form>
+                        <FeedFilterTrigger
+                          variant="mobile"
+                          open={mobileFilterOpen}
+                          activeCount={activeStructuredFilterCount}
+                          onToggle={() => setMobileFilterOpen((prev) => !prev)}
+                        />
+                      </div>
+                      <FeedFilterPanel
+                        variant="mobile"
+                        open={mobileFilterOpen}
+                        isAuthenticated={Boolean(user)}
+                        authorFilter={authorFilter}
+                        sinceFilter={sinceFilter}
+                        untilFilter={untilFilter}
+                        onApply={applyStructuredFilters}
+                        onClose={() => setMobileFilterOpen(false)}
+                      />
                     </div>
-                  ) : error ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card">
-                      <p className="text-sm font-medium text-danger-fg">
-                        {error}
-                      </p>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={loadPosts}
-                        className="mt-4"
-                      >
-                        <RefreshCw className="h-3.5 w-3.5" />
-                        重新加载
-                      </Button>
-                    </div>
-                  ) : posts.length === 0 ? (
-                    sort === 'following' ? (
-                      <div
-                        data-testid="empty-following-starter-packs"
-                        className="rounded-2xl border border-dashed border-line-strong bg-surface/90 p-5 sm:p-6 shadow-card"
-                      >
-                        <div className="mb-4 flex flex-col items-center text-center">
-                          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-                            <Users className="h-5 w-5" />
-                          </div>
-                          <h2 className="mt-3 text-base font-bold text-ink-primary">
-                            关注的作者暂未发布动态
-                          </h2>
-                          <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
-                            直接挑选感兴趣的话题入门包，一键批量关注活跃创作者，马上填充你的关注时间线。
-                          </p>
-                        </div>
 
-                        <React.Suspense
-                          fallback={
-                            <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
-                          }
-                        >
-                          <StarterPackSelector
-                            mode="inline"
-                            refreshKey={discoverRefreshKey}
-                            onOpenUserProfile={goUserProfile}
-                            onToast={showToast}
-                            onFollowed={(res) => {
-                              setDiscoverRefreshKey((k) => k + 1);
-                              setProfileRefreshKey((k) => k + 1);
-                              feedLoadedKeyRef.current = null;
-                              void loadPosts();
-                              if (res.followedCount > 0) {
-                                showToast(
-                                  `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
-                                );
-                              }
-                            }}
+                    {/* Mobile / Tablet Horizontal Scrollable Trending Topics Bar */}
+                    <MobileTopicsBar
+                      topics={discoverTopics}
+                      loading={discoverTopicsLoading}
+                      activeTag={activeTag}
+                      sort={sort}
+                      onSelectTag={selectTopicTag}
+                      onOpenDiscover={() => setDiscoverDrawerOpen(true)}
+                    />
+
+                    {/* X.com Inline Titleless Post Composer */}
+                    {user && sort !== 'following' && (
+                      <div className="mb-3">
+                        <React.Suspense fallback={<InlineComposerSkeleton />}>
+                          <PostComposer
+                            currentUser={user}
+                            initialTag={activeTag || undefined}
+                            compact
+                            onCreated={handlePostCreated}
                           />
                         </React.Suspense>
+                      </div>
+                    )}
 
-                        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 border-t border-line-subtle pt-4">
-                          {(activeQuery ||
-                            activeTag ||
-                            authorFilter ||
-                            sinceFilter ||
-                            untilFilter) && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={resetAllFilters}
+                    {/* Active Filter Indicator */}
+                    {hasActiveFilters && (
+                      <div
+                        data-testid="active-filter-bar"
+                        className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 text-ink-primary">
+                          <span className="font-semibold">当前筛选：</span>
+                          {activeTag && (
+                            <button
+                              type="button"
+                              onClick={() => selectTopicTag('')}
+                              className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 font-semibold text-accent-foreground"
                             >
-                              清除筛选
-                            </Button>
+                              <Hash className="h-3 w-3" />
+                              {activeTag}
+                              <X className="h-3 w-3" />
+                            </button>
                           )}
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => changeFeedSort('latest')}
+                          {activeQuery && (
+                            <button
+                              type="button"
+                              onClick={handleClearSearch}
+                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                            >
+                              <Search className="h-3 w-3" />
+                              {activeQuery}
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                          {authorFilter && (
+                            <button
+                              type="button"
+                              onClick={handleClearAuthorFilter}
+                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                            >
+                              <UserIcon className="h-3 w-3" />
+                              作者:
+                              {authorFilter.toLowerCase() === 'me'
+                                ? '我自己'
+                                : authorFilter}
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                          {sinceFilter && (
+                            <button
+                              type="button"
+                              onClick={handleClearSinceFilter}
+                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                            >
+                              <Clock className="h-3 w-3" />
+                              起始:{sinceFilter}
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                          {untilFilter && (
+                            <button
+                              type="button"
+                              onClick={handleClearUntilFilter}
+                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                            >
+                              <Clock className="h-3 w-3" />
+                              截止:{untilFilter}
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                          {!loading && !error && (
+                            <span className="text-ink-secondary">
+                              共 {total} 条动态
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          {activeTag && !loading && total > 0 && (
+                            <a
+                              href={buildTopicRssHref(activeTag)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid="topic-rss-link"
+                              title={`订阅 #${activeTag} 话题 RSS`}
+                              className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/80 px-2.5 py-0.5 font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-accent-text"
+                            >
+                              <Rss className="h-3 w-3" />
+                              <span>订阅 RSS</span>
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={resetAllFilters}
+                            className="font-semibold text-accent-text hover:underline"
                           >
-                            浏览最新动态
-                          </Button>
+                            清除全部
+                          </button>
                         </div>
                       </div>
-                    ) : (
+                    )}
+
+                    {/* Feed Content */}
+                    {sort === 'following' && authLoaded && !user ? (
                       <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                        <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
-                          <ImageIcon className="h-6 w-6" />
-                        </div>
-                        <h2 className="mt-4 text-base font-bold text-ink-primary">
-                          {activeQuery ||
-                          activeTag ||
-                          authorFilter ||
-                          sinceFilter ||
-                          untilFilter
-                            ? '没有找到匹配的动态'
-                            : '这里还是一片空白'}
+                        <Users className="h-10 w-10 text-ink-muted" />
+                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
+                          登录后查看「我的关注」动态
                         </h2>
-                        <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
-                          {activeQuery ||
-                          activeTag ||
-                          authorFilter ||
-                          sinceFilter ||
-                          untilFilter
-                            ? '换个关键词或筛选条件试试看，或者发布一条相关动态。'
-                            : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
+                        <p className="mt-1 text-xs text-ink-secondary">
+                          关注感兴趣的开发者，在这里集中浏览他们的最新分享
                         </p>
-                        <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                          {(activeQuery ||
-                            activeTag ||
-                            authorFilter ||
-                            sinceFilter ||
-                            untilFilter) && (
-                            <Button variant="outline" onClick={resetAllFilters}>
-                              清除筛选
-                            </Button>
-                          )}
-                          <Button
-                            variant="gradient"
-                            onClick={handleOpenCompose}
+                        <Button
+                          variant="gradient"
+                          className="mt-5"
+                          onClick={() => requireAuthThen()}
+                        >
+                          立即登录
+                        </Button>
+                      </div>
+                    ) : loading ? (
+                      <div className="space-y-2.5">
+                        {[140, 180, 120, 160].map((h) => (
+                          <div
+                            key={h}
+                            className="overflow-hidden rounded-2xl border border-line-subtle bg-surface p-4 shadow-card"
                           >
-                            <Plus className="h-4 w-4" />
-                            发布第一条动态
-                          </Button>
+                            <div className="flex items-center gap-3">
+                              <div className="h-8 w-8 animate-pulse rounded-full bg-surface-muted" />
+                              <div className="h-3.5 w-28 animate-pulse rounded bg-surface-muted" />
+                            </div>
+                            <div className="mt-3 h-3.5 w-3/4 animate-pulse rounded bg-surface-muted" />
+                            <div
+                              className="mt-3 w-full animate-pulse rounded-xl bg-surface-subtle"
+                              style={{ height: `${h}px` }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : error ? (
+                      <div
+                        data-testid="feed-error-state"
+                        className="flex flex-col items-center justify-center rounded-2xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card"
+                      >
+                        <p className="text-sm font-medium text-danger-fg">
+                          {error}
+                        </p>
+                        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                          {errorStatus === 401 ? (
+                            <>
+                              <Button
+                                variant="gradient"
+                                size="sm"
+                                onClick={() =>
+                                  requireAuthThen(() => {
+                                    feedLoadedKeyRef.current = null;
+                                    void loadPosts();
+                                  })
+                                }
+                              >
+                                <LogIn className="h-3.5 w-3.5" />
+                                立即登录
+                              </Button>
+                              {hasActiveFilters && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={resetAllFilters}
+                                >
+                                  清除筛选
+                                </Button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              {hasActiveFilters && (
+                                <Button
+                                  variant="gradient"
+                                  size="sm"
+                                  onClick={resetAllFilters}
+                                >
+                                  清除筛选
+                                </Button>
+                              )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={loadPosts}
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                重新加载
+                              </Button>
+                            </>
+                          )}
                         </div>
                       </div>
-                    )
-                  ) : (
-                    <div className="space-y-2.5">
-                      {posts.map((post) => (
-                        <PostCard
-                          key={post.id}
-                          post={post}
-                          currentUserId={user?.id ?? null}
-                          onOpen={openPostDetail}
-                          onEdit={openPostForEdit}
-                          onToggleLike={handleToggleLike}
-                          onToggleBookmark={handleToggleBookmark}
-                          onToggleRepost={handleToggleRepost}
+                    ) : posts.length === 0 ? (
+                      sort === 'following' ? (
+                        hasActiveFilters ? (
+                          <div
+                            data-testid="empty-following-filtered"
+                            className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center"
+                          >
+                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
+                              <Search className="h-5 w-5" />
+                            </div>
+                            <h2 className="mt-4 text-base font-bold text-ink-primary">
+                              当前关注流中没有符合筛选条件的动态
+                            </h2>
+                            <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
+                              可以清除筛选条件查看全部关注动态，或在全部社区动态中继续搜索。
+                            </p>
+                            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+                              <Button
+                                variant="gradient"
+                                onClick={resetAllFilters}
+                              >
+                                清除筛选
+                              </Button>
+                              <Button
+                                variant="outline"
+                                onClick={() => changeFeedSort('latest')}
+                              >
+                                在全部动态中搜索
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            data-testid="empty-following-starter-packs"
+                            className="rounded-2xl border border-dashed border-line-strong bg-surface/90 p-5 sm:p-6 shadow-card"
+                          >
+                            <div className="mb-4 flex flex-col items-center text-center">
+                              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+                                <Users className="h-5 w-5" />
+                              </div>
+                              <h2 className="mt-3 text-base font-bold text-ink-primary">
+                                关注的作者暂未发布动态
+                              </h2>
+                              <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
+                                直接挑选感兴趣的话题入门包，一键批量关注活跃创作者，马上填充你的关注时间线。
+                              </p>
+                            </div>
+
+                            <React.Suspense
+                              fallback={
+                                <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
+                              }
+                            >
+                              <StarterPackSelector
+                                mode="inline"
+                                refreshKey={discoverRefreshKey}
+                                onOpenUserProfile={goUserProfile}
+                                onToast={showToast}
+                                onFollowed={(res) => {
+                                  setDiscoverRefreshKey((k) => k + 1);
+                                  setProfileRefreshKey((k) => k + 1);
+                                  feedLoadedKeyRef.current = null;
+                                  void loadPosts();
+                                  if (res.followedCount > 0) {
+                                    showToast(
+                                      `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
+                                    );
+                                  }
+                                }}
+                              />
+                            </React.Suspense>
+
+                            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 border-t border-line-subtle pt-4">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => changeFeedSort('latest')}
+                              >
+                                浏览最新动态
+                              </Button>
+                            </div>
+                          </div>
+                        )
+                      ) : (
+                        <div
+                          data-testid={
+                            hasActiveFilters
+                              ? 'empty-feed-filtered'
+                              : 'empty-feed-default'
+                          }
+                          className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center"
+                        >
+                          <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
+                            <ImageIcon className="h-6 w-6" />
+                          </div>
+                          <h2 className="mt-4 text-base font-bold text-ink-primary">
+                            {hasActiveFilters
+                              ? '没有找到匹配的动态'
+                              : '这里还是一片空白'}
+                          </h2>
+                          <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
+                            {hasActiveFilters
+                              ? '换个关键词或筛选条件试试看，或者发布一条相关动态。'
+                              : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
+                          </p>
+                          <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+                            {hasActiveFilters ? (
+                              <>
+                                <Button
+                                  variant="gradient"
+                                  onClick={resetAllFilters}
+                                >
+                                  清除筛选
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  onClick={handleOpenCompose}
+                                >
+                                  <Plus className="h-4 w-4" />
+                                  发布相关动态
+                                </Button>
+                              </>
+                            ) : (
+                              <Button
+                                variant="gradient"
+                                onClick={handleOpenCompose}
+                              >
+                                <Plus className="h-4 w-4" />
+                                发布第一条动态
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    ) : (
+                      <div className="space-y-2.5">
+                        {posts.map((post) => (
+                          <PostCard
+                            key={post.id}
+                            post={post}
+                            currentUserId={user?.id ?? null}
+                            onOpen={openPostDetail}
+                            onEdit={openPostForEdit}
+                            onToggleLike={handleToggleLike}
+                            onToggleBookmark={handleToggleBookmark}
+                            onToggleRepost={handleToggleRepost}
+                            onQuotePost={handleRequestQuotePost}
+                            onShareViaDm={handleRequestShareViaDm}
+                            onPostShared={handlePostSharedCount}
+                            onToast={showToast}
+                            onOpenAuthor={goUserProfile}
+                            onSelectTag={handleToggleTopicTag}
+                            onMuteAuthor={(author) => {
+                              const openMute = () =>
+                                setFeedMuteTarget({
+                                  userId: author.id,
+                                  nickname: author.nickname,
+                                });
+                              if (!user) {
+                                requireAuthThen(openMute);
+                                return;
+                              }
+                              openMute();
+                            }}
+                            onBlockAuthor={(author) => {
+                              const openBlock = () => {
+                                setFeedBlockError(null);
+                                setFeedBlockTarget({
+                                  userId: author.id,
+                                  nickname: author.nickname,
+                                });
+                              };
+                              if (!user) {
+                                requireAuthThen(openBlock);
+                                return;
+                              }
+                              openBlock();
+                            }}
+                            onReportPost={(targetPost) => {
+                              const openReport = () =>
+                                setFeedReportTarget({
+                                  targetType: 'post',
+                                  targetId: targetPost.id,
+                                  targetAuthorId: targetPost.author.id,
+                                  targetAuthorNickname:
+                                    targetPost.author.nickname,
+                                  targetAuthorIsOfficial:
+                                    targetPost.author.isOfficial,
+                                  previewText: targetPost.content,
+                                });
+                              if (!user) {
+                                requireAuthThen(openReport);
+                                return;
+                              }
+                              openReport();
+                            }}
+                            onEditPost={(targetPost) =>
+                              setEditingPost(targetPost)
+                            }
+                            onDeletePost={(targetPost) => {
+                              setDeletePostError(null);
+                              setDeletingPost(targetPost);
+                            }}
+                            onViewHistory={(targetPost) =>
+                              setHistoryPostId(targetPost.id)
+                            }
+                          />
+                        ))}
+                        <LoadMoreFooter
+                          loadedCount={posts.length}
+                          total={total}
+                          baseOffset={baseOffset}
+                          hasMore={hasMore}
+                          loadingMore={loadingMore}
+                          error={loadMoreError}
+                          onLoadMore={loadMorePosts}
+                          nextPageHref={nextPageHref}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeNav === 'post' && detailPostId && (
+                  <React.Suspense fallback={<ViewFallback />}>
+                    <PostDetailView
+                      postId={detailPostId}
+                      targetCommentId={detailCommentId}
+                      currentUser={user}
+                      initialEditMode={detailInitialEditMode}
+                      onEditModeConsumed={() => setDetailInitialEditMode(false)}
+                      shareSync={shareSync}
+                      postSync={postSync}
+                      topics={discoverTopics}
+                      onBack={closePostDetail}
+                      onGoFeed={() => goFeed()}
+                      onOpenPost={openPostDetail}
+                      onRequireAuth={() => requireAuthThen()}
+                      onPostUpdated={(updated) => {
+                        setPosts((prev) =>
+                          prev.map((p) => (p.id === updated.id ? updated : p)),
+                        );
+                        emitPostSync(updated.id, {
+                          content: updated.content,
+                          imageUrl: updated.imageUrl,
+                          tags: updated.tags,
+                          mentions: updated.mentions,
+                          updatedAt: updated.updatedAt,
+                          editedAt: updated.editedAt,
+                          viewsCount: updated.viewsCount,
+                          likesCount: updated.likesCount,
+                          likedByMe: updated.likedByMe,
+                          bookmarksCount: updated.bookmarksCount,
+                          bookmarkedByMe: updated.bookmarkedByMe,
+                          commentsCount: updated.commentsCount,
+                          sharesCount: updated.sharesCount,
+                          repostsCount: updated.repostsCount,
+                          quotesCount: updated.quotesCount,
+                          repostedByMe: updated.repostedByMe,
+                          feedbackTicket: updated.feedbackTicket,
+                        });
+                        setDiscoverRefreshKey((k) => k + 1);
+                      }}
+                      onPostDeleted={(deletedId) => {
+                        removePost(deletedId, true);
+                        setBookmarksRefreshKey((k) => k + 1);
+                        setProfileRefreshKey((k) => k + 1);
+                        setDiscoverRefreshKey((k) => k + 1);
+                      }}
+                      onQuotePost={handleRequestQuotePost}
+                      onShareViaDm={handleRequestShareViaDm}
+                      onPostShared={handlePostSharedCount}
+                      onToast={showToast}
+                      onOpenAuthor={goUserProfile}
+                      onSelectTag={handleSelectTagFromAnyView}
+                      onPostLoaded={(loadedPost, loadErr, loadMeta) => {
+                        setDetailPostMeta({
+                          postId: detailPostId,
+                          title: loadedPost
+                            ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
+                            : null,
+                          notFound: Boolean(
+                            !loadedPost && loadErr && loadMeta?.notFound,
+                          ),
+                        });
+                      }}
+                    />
+                  </React.Suspense>
+                )}
+
+                {isBookmarksMounted && (
+                  <div
+                    className={cn(
+                      'pt-5',
+                      activeNav !== 'bookmarks' && 'hidden',
+                    )}
+                  >
+                    {user ? (
+                      <React.Suspense fallback={<ViewFallback />}>
+                        <BookmarksView
+                          currentUser={user}
+                          refreshKey={bookmarksRefreshKey}
+                          shareSync={shareSync}
+                          postSync={postSync}
+                          onRequireAuth={() => requireAuthThen()}
+                          onOpenPost={openPostDetail}
+                          onOpenAuthor={goUserProfile}
+                          onSelectTag={handleSelectTagFromAnyView}
                           onQuotePost={handleRequestQuotePost}
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
-                          onOpenAuthor={goUserProfile}
-                          onSelectTag={handleToggleTopicTag}
-                          onMuteAuthor={(author) => {
-                            const openMute = () =>
-                              setFeedMuteTarget({
-                                userId: author.id,
-                                nickname: author.nickname,
-                              });
-                            if (!user) {
-                              requireAuthThen(openMute);
-                              return;
-                            }
-                            openMute();
-                          }}
-                          onBlockAuthor={(author) => {
-                            const openBlock = () => {
-                              setFeedBlockError(null);
-                              setFeedBlockTarget({
-                                userId: author.id,
-                                nickname: author.nickname,
-                              });
+                          onGoFeed={() => goFeed()}
+                          onBookmarkChanged={(
+                            postId,
+                            bookmarked,
+                            bookmarksCount,
+                          ) => {
+                            const patch = {
+                              bookmarkedByMe: bookmarked,
+                              bookmarksCount,
                             };
-                            if (!user) {
-                              requireAuthThen(openBlock);
-                              return;
-                            }
-                            openBlock();
+                            setPosts((prev) =>
+                              patchPostInList(prev, postId, patch),
+                            );
+                            emitPostSync(postId, patch);
                           }}
-                          onReportPost={(targetPost) => {
-                            const openReport = () =>
-                              setFeedReportTarget({
-                                targetType: 'post',
-                                targetId: targetPost.id,
-                                targetAuthorId: targetPost.author.id,
-                                targetAuthorNickname:
-                                  targetPost.author.nickname,
-                                targetAuthorIsOfficial:
-                                  targetPost.author.isOfficial,
-                                previewText: targetPost.content,
-                              });
-                            if (!user) {
-                              requireAuthThen(openReport);
-                              return;
-                            }
-                            openReport();
+                          onLikeChanged={(postId, liked, likesCount) => {
+                            const patch = {
+                              likedByMe: liked,
+                              likesCount,
+                            };
+                            setPosts((prev) =>
+                              patchPostInList(prev, postId, patch),
+                            );
+                            emitPostSync(postId, patch);
                           }}
-                          onEditPost={(targetPost) =>
-                            setEditingPost(targetPost)
-                          }
-                          onDeletePost={(targetPost) => {
-                            setDeletePostError(null);
-                            setDeletingPost(targetPost);
-                          }}
-                          onViewHistory={(targetPost) =>
-                            setHistoryPostId(targetPost.id)
-                          }
                         />
-                      ))}
-                      <LoadMoreFooter
-                        loadedCount={posts.length}
-                        total={total}
-                        baseOffset={baseOffset}
-                        hasMore={hasMore}
-                        loadingMore={loadingMore}
-                        error={loadMoreError}
-                        onLoadMore={loadMorePosts}
-                        nextPageHref={nextPageHref}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
+                      </React.Suspense>
+                    ) : authLoaded ? (
+                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <Bookmark className="h-10 w-10 text-ink-muted" />
+                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
+                          登录后查看个人收藏
+                        </h2>
+                        <p className="mt-1 text-xs text-ink-secondary">
+                          保存你喜欢的技术文章与动态，随时在收藏页集中回顾
+                        </p>
+                        <Button
+                          variant="gradient"
+                          className="mt-5"
+                          onClick={() => requireAuthThen()}
+                        >
+                          立即登录
+                        </Button>
+                      </div>
+                    ) : (
+                      <ViewFallback />
+                    )}
+                  </div>
+                )}
 
-              {activeNav === 'post' && detailPostId && (
-                <React.Suspense fallback={<ViewFallback />}>
-                  <PostDetailView
-                    postId={detailPostId}
-                    targetCommentId={detailCommentId}
-                    currentUser={user}
-                    initialEditMode={detailInitialEditMode}
-                    onEditModeConsumed={() => setDetailInitialEditMode(false)}
-                    shareSync={shareSync}
-                    postSync={postSync}
-                    topics={discoverTopics}
-                    onBack={closePostDetail}
-                    onGoFeed={() => goFeed()}
-                    onOpenPost={openPostDetail}
-                    onRequireAuth={() => requireAuthThen()}
-                    onPostUpdated={(updated) => {
-                      setPosts((prev) =>
-                        prev.map((p) => (p.id === updated.id ? updated : p)),
-                      );
-                      emitPostSync(updated.id, {
-                        content: updated.content,
-                        imageUrl: updated.imageUrl,
-                        tags: updated.tags,
-                        mentions: updated.mentions,
-                        updatedAt: updated.updatedAt,
-                        editedAt: updated.editedAt,
-                        viewsCount: updated.viewsCount,
-                        likesCount: updated.likesCount,
-                        likedByMe: updated.likedByMe,
-                        bookmarksCount: updated.bookmarksCount,
-                        bookmarkedByMe: updated.bookmarkedByMe,
-                        commentsCount: updated.commentsCount,
-                        sharesCount: updated.sharesCount,
-                        repostsCount: updated.repostsCount,
-                        quotesCount: updated.quotesCount,
-                        repostedByMe: updated.repostedByMe,
-                        feedbackTicket: updated.feedbackTicket,
-                      });
-                      setDiscoverRefreshKey((k) => k + 1);
-                    }}
-                    onPostDeleted={(deletedId) => {
-                      removePost(deletedId, true);
-                      setBookmarksRefreshKey((k) => k + 1);
-                      setProfileRefreshKey((k) => k + 1);
-                      setDiscoverRefreshKey((k) => k + 1);
-                    }}
-                    onQuotePost={handleRequestQuotePost}
-                    onShareViaDm={handleRequestShareViaDm}
-                    onPostShared={handlePostSharedCount}
-                    onToast={showToast}
-                    onOpenAuthor={goUserProfile}
-                    onSelectTag={handleSelectTagFromAnyView}
-                    onPostLoaded={(loadedPost, loadErr, loadMeta) => {
-                      setDetailPostMeta({
-                        postId: detailPostId,
-                        title: loadedPost
-                          ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
-                          : null,
-                        notFound: Boolean(
-                          !loadedPost && loadErr && loadMeta?.notFound,
-                        ),
-                      });
-                    }}
-                  />
-                </React.Suspense>
-              )}
+                {activeNav === 'notifications' && (
+                  <div className="pt-5">
+                    {user ? (
+                      <React.Suspense fallback={<ViewFallback />}>
+                        <NotificationsView
+                          key={user.id}
+                          onUnreadUpdated={setNotificationsUnread}
+                          onOpenPost={openPostDetail}
+                          onOpenUserProfile={goUserProfile}
+                          onToast={showToast}
+                        />
+                      </React.Suspense>
+                    ) : authLoaded ? (
+                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <Bell className="h-10 w-10 text-ink-muted" />
+                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
+                          登录后查看通知中心
+                        </h2>
+                        <p className="mt-1 text-xs text-ink-secondary">
+                          实时接收好友的点赞、评论与新增关注提醒
+                        </p>
+                        <Button
+                          variant="gradient"
+                          className="mt-5"
+                          onClick={goNotifications}
+                        >
+                          立即登录
+                        </Button>
+                      </div>
+                    ) : (
+                      <ViewFallback />
+                    )}
+                  </div>
+                )}
 
-              {isBookmarksMounted && (
-                <div
-                  className={cn('pt-5', activeNav !== 'bookmarks' && 'hidden')}
-                >
-                  {user ? (
-                    <React.Suspense fallback={<ViewFallback />}>
-                      <BookmarksView
-                        currentUser={user}
-                        refreshKey={bookmarksRefreshKey}
-                        shareSync={shareSync}
-                        postSync={postSync}
-                        onRequireAuth={() => requireAuthThen()}
-                        onOpenPost={openPostDetail}
-                        onOpenAuthor={goUserProfile}
-                        onSelectTag={handleSelectTagFromAnyView}
-                        onQuotePost={handleRequestQuotePost}
-                        onShareViaDm={handleRequestShareViaDm}
-                        onPostShared={handlePostSharedCount}
-                        onToast={showToast}
-                        onGoFeed={() => goFeed()}
-                        onBookmarkChanged={(
-                          postId,
-                          bookmarked,
-                          bookmarksCount,
-                        ) => {
-                          const patch = {
-                            bookmarkedByMe: bookmarked,
+                {activeNav === 'messages' && (
+                  <div className="pt-3 md:pt-5">
+                    {user ? (
+                      <React.Suspense fallback={<ViewFallback />}>
+                        <MessagesView
+                          key={user.id}
+                          currentUser={user}
+                          initialPeerId={messagePeerId}
+                          onOpenPost={openPostDetail}
+                          onOpenUserProfile={goUserProfile}
+                          onUnreadUpdated={setMessagesUnread}
+                        />
+                      </React.Suspense>
+                    ) : authLoaded ? (
+                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <MessageSquare className="h-10 w-10 text-ink-muted" />
+                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
+                          登录后查看站内私信
+                        </h2>
+                        <p className="mt-1 text-xs text-ink-secondary">
+                          使用邮箱验证码登录，即可与社区好友实时发送私信
+                        </p>
+                        <Button
+                          variant="gradient"
+                          className="mt-5"
+                          onClick={() => goMessages()}
+                        >
+                          立即登录
+                        </Button>
+                      </div>
+                    ) : (
+                      <ViewFallback />
+                    )}
+                  </div>
+                )}
+
+                {isProfileMounted && (
+                  <div
+                    className={cn('pt-5', activeNav !== 'profile' && 'hidden')}
+                  >
+                    {resolvedProfileId ? (
+                      <React.Suspense fallback={<ViewFallback />}>
+                        <ProfileView
+                          userId={resolvedProfileId}
+                          currentUser={user}
+                          refreshKey={profileRefreshKey}
+                          shareSync={shareSync}
+                          postSync={postSync}
+                          onRequireAuth={() => requireAuthThen()}
+                          onOpenEditProfile={() => setProfileOpen(true)}
+                          onOpenSafetyLists={() => setSafetyListsOpen(true)}
+                          onOpenPost={openPostDetail}
+                          onOpenUserProfile={goUserProfile}
+                          onStartMessage={(peerId) => goMessages(peerId)}
+                          onQuotePost={handleRequestQuotePost}
+                          onShareViaDm={handleRequestShareViaDm}
+                          onPostShared={handlePostSharedCount}
+                          onToast={showToast}
+                          onLikeChanged={(postId, liked, likesCount) => {
+                            const patch = {
+                              likedByMe: liked,
+                              likesCount,
+                            };
+                            setPosts((prev) =>
+                              patchPostInList(prev, postId, patch),
+                            );
+                            emitPostSync(postId, patch);
+                          }}
+                          onBookmarkChanged={(
+                            postId,
+                            bookmarked,
                             bookmarksCount,
-                          };
-                          setPosts((prev) =>
-                            patchPostInList(prev, postId, patch),
-                          );
-                          emitPostSync(postId, patch);
-                        }}
-                        onLikeChanged={(postId, liked, likesCount) => {
-                          const patch = {
-                            likedByMe: liked,
-                            likesCount,
-                          };
-                          setPosts((prev) =>
-                            patchPostInList(prev, postId, patch),
-                          );
-                          emitPostSync(postId, patch);
-                        }}
-                      />
-                    </React.Suspense>
-                  ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                      <Bookmark className="h-10 w-10 text-ink-muted" />
-                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                        登录后查看个人收藏
-                      </h2>
-                      <p className="mt-1 text-xs text-ink-secondary">
-                        保存你喜欢的技术文章与动态，随时在收藏页集中回顾
-                      </p>
-                      <Button
-                        variant="gradient"
-                        className="mt-5"
-                        onClick={() => requireAuthThen()}
-                      >
-                        立即登录
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              )}
-
-              {activeNav === 'notifications' && (
-                <div className="pt-5">
-                  {user ? (
-                    <React.Suspense fallback={<ViewFallback />}>
-                      <NotificationsView
-                        key={user.id}
-                        onUnreadUpdated={setNotificationsUnread}
-                        onOpenPost={openPostDetail}
-                        onOpenUserProfile={goUserProfile}
-                        onToast={showToast}
-                      />
-                    </React.Suspense>
-                  ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                      <Bell className="h-10 w-10 text-ink-muted" />
-                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                        登录后查看通知中心
-                      </h2>
-                      <p className="mt-1 text-xs text-ink-secondary">
-                        实时接收好友的点赞、评论与新增关注提醒
-                      </p>
-                      <Button
-                        variant="gradient"
-                        className="mt-5"
-                        onClick={goNotifications}
-                      >
-                        立即登录
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              )}
-
-              {activeNav === 'messages' && (
-                <div className="pt-3 md:pt-5">
-                  {user ? (
-                    <React.Suspense fallback={<ViewFallback />}>
-                      <MessagesView
-                        key={user.id}
-                        currentUser={user}
-                        initialPeerId={messagePeerId}
-                        onOpenPost={openPostDetail}
-                        onOpenUserProfile={goUserProfile}
-                        onUnreadUpdated={setMessagesUnread}
-                      />
-                    </React.Suspense>
-                  ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                      <MessageSquare className="h-10 w-10 text-ink-muted" />
-                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                        登录后查看站内私信
-                      </h2>
-                      <p className="mt-1 text-xs text-ink-secondary">
-                        使用邮箱验证码登录，即可与社区好友实时发送私信
-                      </p>
-                      <Button
-                        variant="gradient"
-                        className="mt-5"
-                        onClick={() => goMessages()}
-                      >
-                        立即登录
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              )}
-
-              {isProfileMounted && (
-                <div
-                  className={cn('pt-5', activeNav !== 'profile' && 'hidden')}
-                >
-                  {resolvedProfileId ? (
-                    <React.Suspense fallback={<ViewFallback />}>
-                      <ProfileView
-                        userId={resolvedProfileId}
-                        currentUser={user}
-                        refreshKey={profileRefreshKey}
-                        shareSync={shareSync}
-                        postSync={postSync}
-                        onRequireAuth={() => requireAuthThen()}
-                        onOpenEditProfile={() => setProfileOpen(true)}
-                        onOpenPost={openPostDetail}
-                        onOpenUserProfile={goUserProfile}
-                        onStartMessage={(peerId) => goMessages(peerId)}
-                        onQuotePost={handleRequestQuotePost}
-                        onShareViaDm={handleRequestShareViaDm}
-                        onPostShared={handlePostSharedCount}
-                        onToast={showToast}
-                        onLikeChanged={(postId, liked, likesCount) => {
-                          const patch = {
-                            likedByMe: liked,
-                            likesCount,
-                          };
-                          setPosts((prev) =>
-                            patchPostInList(prev, postId, patch),
-                          );
-                          emitPostSync(postId, patch);
-                        }}
-                        onBookmarkChanged={(
-                          postId,
-                          bookmarked,
-                          bookmarksCount,
-                        ) => {
-                          const patch = {
-                            bookmarkedByMe: bookmarked,
-                            bookmarksCount,
-                          };
-                          setPosts((prev) =>
-                            patchPostInList(prev, postId, patch),
-                          );
-                          emitPostSync(postId, patch);
-                        }}
-                        onCurrentUserUpdated={(updated) => {
-                          setUser(updated);
-                          setProfileRefreshKey((k) => k + 1);
-                          setAuthRevision((r) => r + 1);
-                        }}
-                        onProfileLoaded={(loadedProfile, loadErr) => {
-                          setViewingProfileMeta({
-                            userId: resolvedProfileId,
-                            nickname: loadedProfile?.nickname ?? null,
-                            notFound: Boolean(!loadedProfile && loadErr),
-                          });
-                        }}
-                      />
-                    </React.Suspense>
-                  ) : authLoaded ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                      <UserIcon className="h-10 w-10 text-ink-muted" />
-                      <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                        登录后查看个人主页
-                      </h2>
-                      <p className="mt-1 text-xs text-ink-secondary">
-                        管理个人头像、简介、关注与粉丝，以及历史互动记录
-                      </p>
-                      <Button
-                        variant="gradient"
-                        className="mt-5"
-                        onClick={goMyProfile}
-                      >
-                        立即登录
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              )}
+                          ) => {
+                            const patch = {
+                              bookmarkedByMe: bookmarked,
+                              bookmarksCount,
+                            };
+                            setPosts((prev) =>
+                              patchPostInList(prev, postId, patch),
+                            );
+                            emitPostSync(postId, patch);
+                          }}
+                          onCurrentUserUpdated={(updated) => {
+                            setUser(updated);
+                            setProfileRefreshKey((k) => k + 1);
+                            setAuthRevision((r) => r + 1);
+                          }}
+                          onProfileLoaded={(loadedProfile, loadErr) => {
+                            setViewingProfileMeta({
+                              userId: resolvedProfileId,
+                              nickname: loadedProfile?.nickname ?? null,
+                              notFound: Boolean(!loadedProfile && loadErr),
+                            });
+                          }}
+                        />
+                      </React.Suspense>
+                    ) : authLoaded ? (
+                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <UserIcon className="h-10 w-10 text-ink-muted" />
+                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
+                          登录后查看个人主页
+                        </h2>
+                        <p className="mt-1 text-xs text-ink-secondary">
+                          管理个人头像、简介、关注与粉丝，以及历史互动记录
+                        </p>
+                        <Button
+                          variant="gradient"
+                          className="mt-5"
+                          onClick={goMyProfile}
+                        >
+                          立即登录
+                        </Button>
+                      </div>
+                    ) : (
+                      <ViewFallback />
+                    )}
+                  </div>
+                )}
+              </ErrorBoundary>
             </main>
 
             {isDiscoverSidebarMounted && (
-              <DiscoverSidebar
-                hidden={activeNav !== 'feed'}
-                currentUser={user}
-                activeTag={activeTag}
-                sort={sort}
-                refreshKey={discoverRefreshKey}
-                topics={discoverTopics}
-                topicsLoading={discoverTopicsLoading}
-                topicsError={discoverTopicsError}
-                onReloadTopics={loadDiscoverTopics}
-                searchInput={searchInput}
-                activeQuery={activeQuery}
-                onSearchInputChange={handleSearchInputChange}
-                onSearchSubmit={handleSearchSubmit}
-                onClearSearch={handleClearSearch}
-                onSelectTag={selectTopicTag}
-                onOpenUserProfile={goUserProfile}
-                onRequireAuth={() => requireAuthThen()}
-                onToast={showToast}
-              />
+              <ErrorBoundary
+                variant="section"
+                resetKeys={[discoverRefreshKey, activeNav]}
+              >
+                <DiscoverSidebar
+                  hidden={activeNav !== 'feed'}
+                  currentUser={user}
+                  activeTag={activeTag}
+                  sort={sort}
+                  refreshKey={discoverRefreshKey}
+                  topics={discoverTopics}
+                  topicsLoading={discoverTopicsLoading}
+                  topicsError={discoverTopicsError}
+                  onReloadTopics={loadDiscoverTopics}
+                  searchInput={searchInput}
+                  activeQuery={activeQuery}
+                  authorFilter={authorFilter}
+                  sinceFilter={sinceFilter}
+                  untilFilter={untilFilter}
+                  onSearchInputChange={handleSearchInputChange}
+                  onSearchSubmit={handleSearchSubmit}
+                  onClearSearch={handleClearSearch}
+                  onApplyStructuredFilters={applyStructuredFilters}
+                  onSelectTag={selectTopicTag}
+                  onOpenUserProfile={goUserProfile}
+                  onRequireAuth={() => requireAuthThen()}
+                  onToast={showToast}
+                />
+              </ErrorBoundary>
             )}
           </div>
         </div>
@@ -2817,129 +3065,190 @@ export function CommunityPage() {
       </nav>
 
       {authOpen && (
-        <React.Suspense fallback={null}>
-          <AuthDialog
-            open={authOpen}
-            mode={authMode}
-            onOpenChange={(v) => {
-              setAuthOpen(v);
-              if (!v) setPendingAction(null);
-            }}
-            onSuccess={(loggedUser, meta) => {
-              const previousUserId = user?.id;
-              realtimeClient.disconnect();
-              applyAccountTransition(loggedUser, undefined, previousUserId);
-              if (pendingAction) {
-                const act = pendingAction;
-                setPendingAction(null);
-                act();
-              } else if (meta?.isNewUser && authMode === 'login') {
-                setOnboardingOpen(true);
-              }
-            }}
-          />
-        </React.Suspense>
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[authOpen, authMode]}
+          onClose={() => {
+            setAuthOpen(false);
+            setPendingAction(null);
+          }}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <AuthDialog
+              open={authOpen}
+              mode={authMode}
+              onOpenChange={(v) => {
+                setAuthOpen(v);
+                if (!v) setPendingAction(null);
+              }}
+              onSuccess={(loggedUser, meta) => {
+                resetUnauthorizedThrottle('community');
+                const previousUserId = user?.id;
+                realtimeClient.disconnect();
+                applyAccountTransition(loggedUser, undefined, previousUserId);
+                if (pendingAction) {
+                  const act = pendingAction;
+                  setPendingAction(null);
+                  act();
+                } else if (meta?.isNewUser && authMode === 'login') {
+                  setOnboardingOpen(true);
+                }
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {onboardingOpen && user && (
-        <React.Suspense fallback={null}>
-          <OnboardingWizardDialog
-            open={onboardingOpen}
-            user={user}
-            onOpenChange={setOnboardingOpen}
-            onProfileUpdated={(updated) => {
-              setUser(updated);
-              refreshAccounts();
-              setProfileRefreshKey((k) => k + 1);
-              setDiscoverRefreshKey((k) => k + 1);
-            }}
-            onCompleted={({ followedCount, switchToFollowing }) => {
-              setDiscoverRefreshKey((k) => k + 1);
-              setProfileRefreshKey((k) => k + 1);
-              if (switchToFollowing) {
-                feedLoadedKeyRef.current = null;
-                if (activeNav !== 'feed' || sort !== 'following') {
-                  changeFeedSort('following');
-                } else {
-                  void loadPosts();
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[onboardingOpen, user.id]}
+          onClose={() => setOnboardingOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <OnboardingWizardDialog
+              open={onboardingOpen}
+              user={user}
+              onOpenChange={setOnboardingOpen}
+              onProfileUpdated={(updated) => {
+                setUser(updated);
+                refreshAccounts();
+                setProfileRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+              }}
+              onCompleted={({ followedCount, switchToFollowing }) => {
+                setDiscoverRefreshKey((k) => k + 1);
+                setProfileRefreshKey((k) => k + 1);
+                if (switchToFollowing) {
+                  feedLoadedKeyRef.current = null;
+                  if (activeNav !== 'feed' || sort !== 'following') {
+                    changeFeedSort('following');
+                  } else {
+                    void loadPosts();
+                  }
                 }
-              }
-              if (followedCount > 0) {
-                showToast(`已关注 ${followedCount} 位创作者，欢迎来到社区！`);
-              }
-            }}
-            onToast={showToast}
-          />
-        </React.Suspense>
+                if (followedCount > 0) {
+                  showToast(`已关注 ${followedCount} 位创作者，欢迎来到社区！`);
+                }
+              }}
+              onToast={showToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {composeOpen && (
-        <React.Suspense fallback={null}>
-          <ComposeDialog
-            open={composeOpen}
-            currentUser={user}
-            quotedPost={quotingPost}
-            initialTag={quotingPost ? undefined : activeTag || undefined}
-            onOpenChange={(open) => {
-              setComposeOpen(open);
-              if (!open) setQuotingPost(null);
-            }}
-            onCreated={handlePostCreated}
-          />
-        </React.Suspense>
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[composeOpen, quotingPost?.id]}
+          onClose={() => {
+            setComposeOpen(false);
+            setQuotingPost(null);
+          }}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ComposeDialog
+              open={composeOpen}
+              currentUser={user}
+              quotedPost={quotingPost}
+              initialTag={quotingPost ? undefined : activeTag || undefined}
+              onOpenChange={(open) => {
+                setComposeOpen(open);
+                if (!open) setQuotingPost(null);
+              }}
+              onCreated={handlePostCreated}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {Boolean(shareDmPost) && (
-        <React.Suspense fallback={null}>
-          <ShareViaDmDialog
-            post={shareDmPost}
-            open={Boolean(shareDmPost)}
-            onOpenChange={(open) => {
-              if (!open) setShareDmPost(null);
-            }}
-            onShared={(postId, sharesCount) => {
-              handlePostSharedCount(postId, sharesCount);
-            }}
-            onToast={showToast}
-          />
-        </React.Suspense>
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[shareDmPost?.id]}
+          onClose={() => setShareDmPost(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ShareViaDmDialog
+              post={shareDmPost}
+              open={Boolean(shareDmPost)}
+              onOpenChange={(open) => {
+                if (!open) setShareDmPost(null);
+              }}
+              onShared={(postId, sharesCount) => {
+                handlePostSharedCount(postId, sharesCount);
+              }}
+              onToast={showToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {profileOpen && (
-        <React.Suspense fallback={null}>
-          <ProfileDialog
-            open={profileOpen}
-            user={user}
-            onOpenChange={setProfileOpen}
-            onUpdated={(updated) => {
-              setUser(updated);
-              refreshAccounts();
-              setProfileRefreshKey((k) => k + 1);
-              setDiscoverRefreshKey((k) => k + 1);
-              setAuthRevision((r) => r + 1);
-            }}
-          />
-        </React.Suspense>
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[profileOpen, user?.id]}
+          onClose={() => setProfileOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ProfileDialog
+              open={profileOpen}
+              user={user}
+              onOpenChange={setProfileOpen}
+              onUpdated={(updated) => {
+                setUser(updated);
+                refreshAccounts();
+                setProfileRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+                setAuthRevision((r) => r + 1);
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {mobileAccountOpen && (
-        <React.Suspense fallback={null}>
-          <MobileAccountDialog
-            open={mobileAccountOpen}
-            onOpenChange={setMobileAccountOpen}
-            user={user}
-            accounts={accounts}
-            switchingAccountId={switchingAccountId}
-            onSwitchAccount={handleSwitchAccount}
-            onAddAccount={() => {
-              setAuthMode('add');
-              setAuthOpen(true);
-            }}
-            onViewProfile={goMyProfile}
-            onEditProfile={() => setProfileOpen(true)}
-            onLogout={handleLogout}
-          />
-        </React.Suspense>
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[mobileAccountOpen, user?.id]}
+          onClose={() => setMobileAccountOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <MobileAccountDialog
+              open={mobileAccountOpen}
+              onOpenChange={setMobileAccountOpen}
+              user={user}
+              accounts={accounts}
+              switchingAccountId={switchingAccountId}
+              onSwitchAccount={handleSwitchAccount}
+              onAddAccount={() => {
+                setAuthMode('add');
+                setAuthOpen(true);
+              }}
+              onViewProfile={goMyProfile}
+              onEditProfile={() => setProfileOpen(true)}
+              onOpenSafetyLists={() => setSafetyListsOpen(true)}
+              onLogout={handleLogout}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && safetyListsOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[safetyListsOpen, user.id]}
+          onClose={() => setSafetyListsOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <SafetyListsDialog
+              open={safetyListsOpen}
+              onOpenChange={setSafetyListsOpen}
+              onOpenUser={goUserProfile}
+              onChanged={showToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       <MobileDiscoverDrawer
@@ -2972,62 +3281,68 @@ export function CommunityPage() {
           if (!open) setFeedMuteTarget(null);
         }}
         onMuted={(result) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== result.userId));
-          setBookmarksRefreshKey((k) => k + 1);
-          setDiscoverRefreshKey((k) => k + 1);
           showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
         }}
       />
 
       {feedBlockTarget && (
-        <React.Suspense fallback={null}>
-          <ConfirmDialog
-            open={Boolean(feedBlockTarget)}
-            onOpenChange={(open) => {
-              if (!feedBlocking && !open) {
-                setFeedBlockTarget(null);
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[feedBlockTarget.userId]}
+          onClose={() => {
+            setFeedBlockTarget(null);
+            setFeedBlockError(null);
+          }}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ConfirmDialog
+              open={Boolean(feedBlockTarget)}
+              onOpenChange={(open) => {
+                if (!feedBlocking && !open) {
+                  setFeedBlockTarget(null);
+                  setFeedBlockError(null);
+                }
+              }}
+              title={
+                feedBlockTarget
+                  ? `确认拉黑 ${feedBlockTarget.nickname}？`
+                  : '确认拉黑该用户？'
+              }
+              description="拉黑后将自动解除双方关注，隐藏其所有动态与评论，并禁止互相私信和互动。对方不会收到拉黑通知。"
+              confirmLabel="确认拉黑"
+              cancelLabel="取消"
+              variant="destructive"
+              loading={feedBlocking}
+              error={feedBlockError}
+              onConfirm={async () => {
+                if (!feedBlockTarget || feedBlocking) return;
+                setFeedBlocking(true);
                 setFeedBlockError(null);
-              }
-            }}
-            title={
-              feedBlockTarget
-                ? `确认拉黑 ${feedBlockTarget.nickname}？`
-                : '确认拉黑该用户？'
-            }
-            description="拉黑后将自动解除双方关注，隐藏其所有动态与评论，并禁止互相私信和互动。对方不会收到拉黑通知。"
-            confirmLabel="确认拉黑"
-            cancelLabel="取消"
-            variant="destructive"
-            loading={feedBlocking}
-            error={feedBlockError}
-            onConfirm={async () => {
-              if (!feedBlockTarget || feedBlocking) return;
-              setFeedBlocking(true);
-              setFeedBlockError(null);
-              try {
-                await api.blockUser(feedBlockTarget.userId);
-                const blockedId = feedBlockTarget.userId;
-                const blockedName = feedBlockTarget.nickname;
-                setPosts((prev) =>
-                  prev.filter((p) => p.author.id !== blockedId),
-                );
-                setBookmarksRefreshKey((k) => k + 1);
-                setDiscoverRefreshKey((k) => k + 1);
-                setFeedBlockTarget(null);
-                showToast(`已拉黑 ${blockedName}`);
-              } catch (err) {
-                setFeedBlockError(
-                  err instanceof ApiError
-                    ? err.message
-                    : '拉黑失败，请稍后重试',
-                );
-              } finally {
-                setFeedBlocking(false);
-              }
-            }}
-            testId="feed-block-confirm-dialog"
-          />
-        </React.Suspense>
+                try {
+                  await api.blockUser(feedBlockTarget.userId);
+                  const blockedId = feedBlockTarget.userId;
+                  const blockedName = feedBlockTarget.nickname;
+                  emitSafetySync({
+                    userId: blockedId,
+                    action: 'block',
+                    nickname: blockedName,
+                  });
+                  setFeedBlockTarget(null);
+                  showToast(`已拉黑 ${blockedName}`);
+                } catch (err) {
+                  setFeedBlockError(
+                    err instanceof ApiError
+                      ? err.message
+                      : '拉黑失败，请稍后重试',
+                  );
+                } finally {
+                  setFeedBlocking(false);
+                }
+              }}
+              testId="feed-block-confirm-dialog"
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       <ReportDialog
@@ -3037,99 +3352,116 @@ export function CommunityPage() {
           if (!open) setFeedReportTarget(null);
         }}
         onSubmitted={(msg) => showToast(msg)}
-        onQuickMuted={(authorId, nickname) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
-          setDiscoverRefreshKey((k) => k + 1);
+        onQuickMuted={(_authorId, nickname) => {
           showToast(`已屏蔽 ${nickname || '该用户'}`);
         }}
-        onQuickBlocked={(authorId, nickname) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
-          setDiscoverRefreshKey((k) => k + 1);
+        onQuickBlocked={(_authorId, nickname) => {
           showToast(`已拉黑 ${nickname || '该用户'}`);
         }}
       />
 
       {editingPost && (
-        <React.Suspense fallback={null}>
-          <EditPostDialog
-            open={Boolean(editingPost)}
-            post={editingPost}
-            onOpenChange={(open) => {
-              if (!open) setEditingPost(null);
-            }}
-            onSaved={(updated) => {
-              setPosts((prev) =>
-                prev.map((p) => (p.id === updated.id ? updated : p)),
-              );
-              emitPostSync(updated.id, {
-                content: updated.content,
-                imageUrl: updated.imageUrl,
-                tags: updated.tags,
-                mentions: updated.mentions,
-                updatedAt: updated.updatedAt,
-                editedAt: updated.editedAt,
-              });
-              setDiscoverRefreshKey((k) => k + 1);
-              showToast('动态已更新');
-            }}
-          />
-        </React.Suspense>
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[editingPost.id]}
+          onClose={() => setEditingPost(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <EditPostDialog
+              open={Boolean(editingPost)}
+              post={editingPost}
+              onOpenChange={(open) => {
+                if (!open) setEditingPost(null);
+              }}
+              onSaved={(updated) => {
+                setPosts((prev) =>
+                  prev.map((p) => (p.id === updated.id ? updated : p)),
+                );
+                emitPostSync(updated.id, {
+                  content: updated.content,
+                  imageUrl: updated.imageUrl,
+                  tags: updated.tags,
+                  mentions: updated.mentions,
+                  updatedAt: updated.updatedAt,
+                  editedAt: updated.editedAt,
+                });
+                setDiscoverRefreshKey((k) => k + 1);
+                showToast('动态已更新');
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {historyPostId && (
-        <React.Suspense fallback={null}>
-          <PostEditHistoryDialog
-            open={Boolean(historyPostId)}
-            postId={historyPostId}
-            onOpenChange={(open) => {
-              if (!open) setHistoryPostId(null);
-            }}
-          />
-        </React.Suspense>
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[historyPostId]}
+          onClose={() => setHistoryPostId(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <PostEditHistoryDialog
+              open={Boolean(historyPostId)}
+              postId={historyPostId}
+              onOpenChange={(open) => {
+                if (!open) setHistoryPostId(null);
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {deletingPost && (
-        <React.Suspense fallback={null}>
-          <ConfirmDialog
-            open={Boolean(deletingPost)}
-            onOpenChange={(open) => {
-              if (!deletingPostBusy && !open) {
-                setDeletingPost(null);
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[deletingPost.id]}
+          onClose={() => {
+            setDeletingPost(null);
+            setDeletePostError(null);
+          }}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ConfirmDialog
+              open={Boolean(deletingPost)}
+              onOpenChange={(open) => {
+                if (!deletingPostBusy && !open) {
+                  setDeletingPost(null);
+                  setDeletePostError(null);
+                }
+              }}
+              title="确认删除这条动态？"
+              description="删除后将永久移除该动态及其全部评论与互动记录，此操作无法撤销。"
+              confirmLabel="确认删除"
+              cancelLabel="取消"
+              variant="destructive"
+              loading={deletingPostBusy}
+              error={deletePostError}
+              testId="delete-post-confirm-dialog"
+              onConfirm={async () => {
+                if (!deletingPost || deletingPostBusy) return;
+                setDeletingPostBusy(true);
                 setDeletePostError(null);
-              }
-            }}
-            title="确认删除这条动态？"
-            description="删除后将永久移除该动态及其全部评论与互动记录，此操作无法撤销。"
-            confirmLabel="确认删除"
-            cancelLabel="取消"
-            variant="destructive"
-            loading={deletingPostBusy}
-            error={deletePostError}
-            testId="delete-post-confirm-dialog"
-            onConfirm={async () => {
-              if (!deletingPost || deletingPostBusy) return;
-              setDeletingPostBusy(true);
-              setDeletePostError(null);
-              try {
-                await api.deletePost(deletingPost.id);
-                removePost(deletingPost.id, true);
-                setBookmarksRefreshKey((k) => k + 1);
-                setProfileRefreshKey((k) => k + 1);
-                setDiscoverRefreshKey((k) => k + 1);
-                setDeletingPost(null);
-                showToast('动态已删除');
-              } catch (err) {
-                setDeletePostError(
-                  err instanceof ApiError
-                    ? err.message
-                    : '删除动态失败，请稍后重试',
-                );
-              } finally {
-                setDeletingPostBusy(false);
-              }
-            }}
-          />
-        </React.Suspense>
+                try {
+                  await api.deletePost(deletingPost.id);
+                  removePost(deletingPost.id, true);
+                  setBookmarksRefreshKey((k) => k + 1);
+                  setProfileRefreshKey((k) => k + 1);
+                  setDiscoverRefreshKey((k) => k + 1);
+                  setDeletingPost(null);
+                  showToast('动态已删除');
+                } catch (err) {
+                  setDeletePostError(
+                    err instanceof ApiError
+                      ? err.message
+                      : '删除动态失败，请稍后重试',
+                  );
+                } finally {
+                  setDeletingPostBusy(false);
+                }
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
       )}
 
       {toastMessage && (
