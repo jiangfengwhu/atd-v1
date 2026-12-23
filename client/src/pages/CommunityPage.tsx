@@ -729,10 +729,17 @@ export function CommunityPage() {
       nextTitle = `站内私信 - ${siteName}`;
     } else if (activeNav === 'feed') {
       if (activeTag) {
-        nextTitle =
-          page > 1
-            ? `#${activeTag} - 第 ${page} 页 - ${siteName}`
-            : `#${activeTag} - ${siteName}`;
+        if (sort === 'hot') {
+          nextTitle =
+            page > 1
+              ? `#${activeTag} - 最热动态 - 第 ${page} 页 - ${siteName}`
+              : `#${activeTag} - 最热动态 - ${siteName}`;
+        } else {
+          nextTitle =
+            page > 1
+              ? `#${activeTag} - 第 ${page} 页 - ${siteName}`
+              : `#${activeTag} - ${siteName}`;
+        }
       } else if (sort === 'hot') {
         nextTitle =
           page > 1

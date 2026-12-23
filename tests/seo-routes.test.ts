@@ -56,6 +56,7 @@ interface MockPostRow {
   id: string;
   content?: string | null;
   image_url?: string | null;
+  images_json?: string | null;
   updated_at: string | null;
   created_at: string | null;
 }
@@ -927,6 +928,173 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.equal(publicRes.status, 200);
     assert.equal(publicRes.headers.get('x-robots-tag'), null);
+  });
+
+  it('outputs up to 4 deduplicated images with XML-escaped custom alt, legacy fallback, and malformed images_json tolerance in /sitemap-posts-1.xml', async () => {
+    const { db, recordedQueries } = createMockD1({
+      posts: [
+        {
+          id: 'post-multi',
+          content: '多图动态主标题。这里是详细正文',
+          image_url: '/api/uploads/multi-01',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/multi-01', alt: '架构图 <A> & "B"' },
+            { url: 'https://cdn.example.com/m2.png?w=800&q=90', alt: '' },
+            { url: '/api/uploads/multi-03', alt: "第三张 '实拍'" },
+            { url: 'https://cdn.example.com/m4.webp', alt: '第四张图' },
+            { url: 'https://cdn.example.com/m5.webp', alt: '超出上限不应输出' },
+          ]),
+          updated_at: '2026-05-10T10:00:00Z',
+          created_at: '2026-05-10T09:00:00Z',
+        },
+        {
+          id: 'post-dedup-and-invalid',
+          content: '去重与非法过滤测试。正文',
+          image_url: '/api/uploads/dup-0001',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/dup-0001', alt: '首图描述' },
+            {
+              url: 'https://multi.example.com/api/uploads/dup-0001',
+              alt: '重复图描述',
+            },
+            { url: 'javascript:alert(1)', alt: '恶意图' },
+            { url: 'https://cdn.example.com/ok-2.png', alt: '有效第二图' },
+          ]),
+          updated_at: '2026-05-09T10:00:00Z',
+          created_at: '2026-05-09T09:00:00Z',
+        },
+        {
+          id: 'post-legacy',
+          content: '历史单图帖子标题。正文',
+          image_url: '/api/uploads/legacy-only',
+          images_json: null,
+          updated_at: '2026-05-08T10:00:00Z',
+          created_at: '2026-05-08T09:00:00Z',
+        },
+        {
+          id: 'post-broken-json',
+          content: '损坏 JSON 回退测试。正文',
+          image_url: '/api/uploads/broken-fallback',
+          images_json: '{bad-json',
+          updated_at: '2026-05-07T10:00:00Z',
+          created_at: '2026-05-07T09:00:00Z',
+        },
+      ],
+    });
+
+    const res = await app.fetch(
+      new Request('https://multi.example.com/sitemap-posts-1.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(res.status, 200);
+    assert.ok(
+      recordedQueries.some(
+        (q) => q.sql.includes('FROM posts') && q.sql.includes('images_json'),
+      ),
+    );
+
+    const xml = await res.text();
+    assert.ok(
+      xml.includes(
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
+      ),
+    );
+
+    // post-multi: 4 images (5th truncated), custom alt XML-escaped, empty alt falls back to headline
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/multi-01</image:loc>\n      <image:title>架构图 &lt;A&gt; &amp; &quot;B&quot;</image:title>\n    </image:image>',
+      ),
+    );
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://cdn.example.com/m2.png?w=800&amp;q=90</image:loc>\n      <image:title>多图动态主标题</image:title>\n    </image:image>',
+      ),
+    );
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/multi-03</image:loc>\n      <image:title>第三张 &apos;实拍&apos;</image:title>\n    </image:image>',
+      ),
+    );
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://cdn.example.com/m4.webp</image:loc>\n      <image:title>第四张图</image:title>\n    </image:image>',
+      ),
+    );
+    assert.ok(!xml.includes('m5.webp'));
+    assert.ok(!xml.includes('超出上限不应输出'));
+
+    // post-dedup-and-invalid: duplicate normalized URL appears once, javascript: filtered out
+    assert.equal(
+      (
+        xml.match(
+          /<image:loc>https:\/\/multi\.example\.com\/api\/uploads\/dup-0001<\/image:loc>/g,
+        ) ?? []
+      ).length,
+      1,
+    );
+    assert.ok(!xml.includes('javascript:alert(1)'));
+    assert.ok(
+      xml.includes(
+        '<image:loc>https://cdn.example.com/ok-2.png</image:loc>\n      <image:title>有效第二图</image:title>',
+      ),
+    );
+
+    // post-legacy: falls back to image_url and post headline
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/legacy-only</image:loc>\n      <image:title>历史单图帖子标题</image:title>\n    </image:image>',
+      ),
+    );
+
+    // post-broken-json: tolerates malformed images_json and falls back to image_url
+    assert.ok(
+      xml.includes(
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/broken-fallback</image:loc>\n      <image:title>损坏 JSON 回退测试</image:title>\n    </image:image>',
+      ),
+    );
+
+    // Total <image:image> count = 4 (post-multi) + 2 (post-dedup) + 1 (post-legacy) + 1 (post-broken) = 8
+    assert.equal((xml.match(/<image:image>/g) ?? []).length, 8);
+  });
+
+  it('serves multi-image posts stored in local D1 images_json via /sitemap-posts-1.xml', async () => {
+    const multiPostId = `${prefix}_multi_post`;
+    const createdAt = '2026-03-04T10:00:00.000Z';
+    const imagesJson = JSON.stringify([
+      { url: '/api/uploads/d1_multi_1', alt: 'D1 多图首图' },
+      { url: '/api/uploads/d1_multi_2', alt: 'D1 多图次图' },
+    ]);
+
+    await rawDb
+      .prepare(
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, 'D1 多图 Sitemap 集成验证。正文', '/api/uploads/d1_multi_1', ?, '[]', 0, 0, ?, ?)`,
+      )
+      .bind(multiPostId, seededUserId, imagesJson, createdAt, createdAt)
+      .run();
+
+    const res = await app.fetch(
+      new Request('https://community.example.com/sitemap-posts-1.xml'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(res.status, 200);
+    const xml = await res.text();
+    assert.ok(
+      xml.includes(
+        `<loc>https://community.example.com/posts/${multiPostId}</loc>`,
+      ),
+    );
+    assert.ok(
+      xml.includes(
+        '<image:loc>https://community.example.com/api/uploads/d1_multi_1</image:loc>\n      <image:title>D1 多图首图</image:title>',
+      ),
+    );
+    assert.ok(
+      xml.includes(
+        '<image:loc>https://community.example.com/api/uploads/d1_multi_2</image:loc>\n      <image:title>D1 多图次图</image:title>',
+      ),
+    );
   });
 
   it('escapes XML special characters, strips invalid control chars, preserves emoji, and selects first valid cover image', () => {

@@ -20,10 +20,12 @@ import {
   escapeHtml,
   extractPostHeadline,
   HOME_SEO_PAGE_SIZE,
+  hasNonIndexableFeedQuery,
   isCrawlerUserAgent,
   parseHomeSeoQuery,
   renderTagsHtml,
   resolvePublicImageUrl,
+  resolvePublicPostImages,
   type SeoDocument,
   serializeJsonLd,
 } from '../src/lib/edge-seo';
@@ -41,6 +43,7 @@ function createMockHomeDb(options: {
     author_id: string;
     content: string;
     image_url?: string | null;
+    images_json?: string | null;
     tags_json: string;
     likes_count: number;
     comments_count: number;
@@ -99,13 +102,17 @@ function createTopicMockD1(options: {
     author_id: string;
     content: string;
     image_url?: string;
+    images_json?: string | null;
     tags_json: string;
     likes_count: number;
     comments_count: number;
     created_at: string;
     author_nickname: string;
   }>;
-  fallbackImages?: Array<{ image_url: string }>;
+  fallbackImages?: Array<{
+    image_url?: string | null;
+    images_json?: string | null;
+  }>;
 }): {
   db: D1Database;
   batchCalls: () => number;
@@ -624,25 +631,43 @@ describe('edge-seo helpers', () => {
     assert.equal(doc.fallbackHtml.includes('rel="next"'), false);
   });
 
-  it('falls back to latest page 1 for invalid sort and page query params', async () => {
-    for (const query of ['sort=invalid&page=0', 'sort=following&page=abc']) {
-      const mock = createMockHomeDb({
-        siteName: 'dev社区',
-        totalPosts: 5,
-        posts: [],
-      });
-      const doc = await buildHomeSeoDocument(
-        mock.db,
-        'https://dev.example.com',
-        new URLSearchParams(query),
-      );
-      assert.deepEqual(mock.statements[2].params, [HOME_SEO_PAGE_SIZE, 0]);
-      assert.equal(doc.title, 'dev社区');
-      assert.equal(doc.canonicalUrl, 'https://dev.example.com/');
-      assert.equal(doc.prevUrl, undefined);
-      assert.equal(doc.nextUrl, undefined);
-      assert.equal(doc.robots, undefined);
-    }
+  it('falls back to latest page 1 for invalid sort and page query params, while setting noindex for sort=following', async () => {
+    const invalidMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 5,
+      posts: [],
+    });
+    const invalidDoc = await buildHomeSeoDocument(
+      invalidMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=invalid&page=0'),
+    );
+    assert.deepEqual(invalidMock.statements[2].params, [HOME_SEO_PAGE_SIZE, 0]);
+    assert.equal(invalidDoc.title, 'dev社区');
+    assert.equal(invalidDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(invalidDoc.prevUrl, undefined);
+    assert.equal(invalidDoc.nextUrl, undefined);
+    assert.equal(invalidDoc.robots, undefined);
+
+    const followingMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: HOME_SEO_PAGE_SIZE * 2 + 5,
+      posts: [],
+    });
+    const followingDoc = await buildHomeSeoDocument(
+      followingMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=following&page=abc'),
+    );
+    assert.deepEqual(followingMock.statements[2].params, [
+      HOME_SEO_PAGE_SIZE,
+      0,
+    ]);
+    assert.equal(followingDoc.title, 'dev社区');
+    assert.equal(followingDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(followingDoc.prevUrl, undefined);
+    assert.equal(followingDoc.nextUrl, undefined);
+    assert.equal(followingDoc.robots, 'noindex, follow');
   });
 
   it('returns empty list with noindex, follow and recovery links for out-of-range page', async () => {
@@ -1215,10 +1240,10 @@ describe('edge-seo helpers', () => {
     );
   });
 
-  it('falls back to latest page 1 for invalid topic sort and page query params', async () => {
+  it('falls back to latest page 1 for invalid topic sort and page query params, while setting noindex for sort=following', async () => {
     const tag = 'Rust';
-    for (const query of ['sort=invalid&page=0', 'sort=following&page=abc']) {
-      const mock = createTopicMockD1({
+    const makeMock = () =>
+      createTopicMockD1({
         siteName: 'dev社区',
         totalPosts: 5,
         posts: [
@@ -1236,20 +1261,255 @@ describe('edge-seo helpers', () => {
         ],
       });
 
+    const invalidMock = makeMock();
+    const invalidDoc = await buildTopicSeoDocument(
+      invalidMock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=invalid&page=0'),
+    );
+    assert.deepEqual(invalidMock.statements[2].params, [
+      tag,
+      FEED_PAGE_SIZE,
+      0,
+    ]);
+    assert.equal(invalidDoc.title, `#${tag} - dev社区`);
+    assert.equal(
+      invalidDoc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}`,
+    );
+    assert.equal(invalidDoc.prevUrl, undefined);
+    assert.equal(invalidDoc.nextUrl, undefined);
+    assert.equal(invalidDoc.robots, undefined);
+
+    const followingMock = makeMock();
+    const followingDoc = await buildTopicSeoDocument(
+      followingMock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=following&page=abc'),
+    );
+    assert.deepEqual(followingMock.statements[2].params, [
+      tag,
+      FEED_PAGE_SIZE,
+      0,
+    ]);
+    assert.equal(followingDoc.title, `#${tag} - dev社区`);
+    assert.equal(
+      followingDoc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}`,
+    );
+    assert.equal(followingDoc.prevUrl, undefined);
+    assert.equal(followingDoc.nextUrl, undefined);
+    assert.equal(followingDoc.robots, 'noindex, follow');
+  });
+
+  it('detects non-indexable structured feed filter queries and ignores whitespace-only or clean sort/page params', () => {
+    for (const query of [
+      'q=Cloudflare',
+      'author=alice',
+      'since=2026-05-01',
+      'until=2026-05-31',
+      'since=not-a-date',
+      'until=2026-02-30',
+      'sort=following',
+      'sort=hot&author=alice&page=2',
+      'author=&author=alice',
+    ]) {
+      assert.equal(
+        hasNonIndexableFeedQuery(new URLSearchParams(query)),
+        true,
+        `Expected non-indexable query: ${query}`,
+      );
+    }
+
+    for (const query of [
+      '',
+      'sort=latest',
+      'sort=hot',
+      'sort=hot&page=2',
+      'page=2',
+      'q=%20%20',
+      'author=%20%20',
+      'since=',
+      'until=%20',
+      'sort=invalid&page=0',
+    ]) {
+      assert.equal(
+        hasNonIndexableFeedQuery(new URLSearchParams(query)),
+        false,
+        `Expected indexable query: ${query}`,
+      );
+    }
+  });
+
+  it('sets noindex, follow, clean base canonical, and omits prev/next for home structured filter and following queries', async () => {
+    const makeHomeMock = () =>
+      createMockHomeDb({
+        siteName: 'dev社区',
+        totalPosts: HOME_SEO_PAGE_SIZE * 2 + 5,
+        posts: [
+          {
+            id: 'p-home-filter-1',
+            author_id: 'u-1',
+            content: '首页筛选测试帖子',
+            image_url: '',
+            tags_json: '[]',
+            likes_count: 3,
+            comments_count: 1,
+            created_at: '2026-05-01T01:00:00.000Z',
+            author_nickname: '作者A',
+          },
+        ],
+      });
+
+    for (const query of [
+      'q=Cloudflare',
+      'author=alice',
+      'since=2026-05-01',
+      'until=2026-05-31',
+      'sort=following',
+      'sort=following&page=2',
+      'sort=hot&author=alice&page=2',
+      'since=invalid-date&page=2',
+      'until=2026-02-30',
+    ]) {
+      const mock = makeHomeMock();
+      const doc = await buildHomeSeoDocument(
+        mock.db,
+        'https://dev.example.com',
+        new URLSearchParams(query),
+      );
+      assert.equal(doc.status, 200, `status for ?${query}`);
+      assert.equal(doc.robots, 'noindex, follow', `robots for ?${query}`);
+      assert.equal(
+        doc.canonicalUrl,
+        'https://dev.example.com/',
+        `canonicalUrl for ?${query}`,
+      );
+      assert.equal(doc.prevUrl, undefined, `prevUrl for ?${query}`);
+      assert.equal(doc.nextUrl, undefined, `nextUrl for ?${query}`);
+
+      const headHtml = buildHeadTagsHtml(doc);
+      assert.equal(
+        headHtml.includes('<meta name="robots" content="noindex, follow" />'),
+        true,
+        `meta robots for ?${query}`,
+      );
+      assert.equal(
+        headHtml.includes(
+          '<link rel="canonical" href="https://dev.example.com/" />',
+        ),
+        true,
+        `canonical link for ?${query}`,
+      );
+      assert.equal(headHtml.includes('<link rel="prev"'), false);
+      assert.equal(headHtml.includes('<link rel="next"'), false);
+    }
+
+    // Whitespace-only filter params with valid sort=hot&page=2 remain indexable
+    const cleanMock = makeHomeMock();
+    const cleanDoc = await buildHomeSeoDocument(
+      cleanMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
+    );
+    assert.equal(cleanDoc.robots, undefined);
+    assert.equal(
+      cleanDoc.canonicalUrl,
+      'https://dev.example.com/?sort=hot&page=2',
+    );
+    assert.equal(cleanDoc.prevUrl, 'https://dev.example.com/?sort=hot');
+    assert.equal(cleanDoc.nextUrl, 'https://dev.example.com/?sort=hot&page=3');
+  });
+
+  it('sets noindex, follow, clean base canonical, and omits prev/next for topic structured filter and following queries', async () => {
+    const tag = 'Cloudflare';
+    const makeTopicMock = () =>
+      createTopicMockD1({
+        siteName: 'dev社区',
+        totalPosts: FEED_PAGE_SIZE * 2 + 5,
+        posts: [
+          {
+            id: 'p-topic-filter-1',
+            author_id: 'u-1',
+            content: '话题筛选测试帖子',
+            image_url: '',
+            tags_json: JSON.stringify([tag]),
+            likes_count: 5,
+            comments_count: 2,
+            created_at: '2026-05-01T01:00:00.000Z',
+            author_nickname: '作者A',
+          },
+        ],
+      });
+
+    for (const query of [
+      'q=Workers',
+      'author=alice',
+      'since=2026-05-01',
+      'until=2026-05-31',
+      'sort=following',
+      'sort=following&page=2',
+      'sort=hot&author=alice&page=2',
+      'since=not-a-date&page=2',
+      'until=2026-02-30',
+    ]) {
+      const mock = makeTopicMock();
       const doc = await buildTopicSeoDocument(
         mock.db,
         'https://dev.example.com',
         tag,
         new URLSearchParams(query),
       );
+      assert.equal(doc.status, 200, `status for ?${query}`);
+      assert.equal(doc.robots, 'noindex, follow', `robots for ?${query}`);
+      assert.equal(
+        doc.canonicalUrl,
+        `https://dev.example.com/topics/${tag}`,
+        `canonicalUrl for ?${query}`,
+      );
+      assert.equal(doc.prevUrl, undefined, `prevUrl for ?${query}`);
+      assert.equal(doc.nextUrl, undefined, `nextUrl for ?${query}`);
 
-      assert.deepEqual(mock.statements[2].params, [tag, FEED_PAGE_SIZE, 0]);
-      assert.equal(doc.title, `#${tag} - dev社区`);
-      assert.equal(doc.canonicalUrl, `https://dev.example.com/topics/${tag}`);
-      assert.equal(doc.prevUrl, undefined);
-      assert.equal(doc.nextUrl, undefined);
-      assert.equal(doc.robots, undefined);
+      const headHtml = buildHeadTagsHtml(doc);
+      assert.equal(
+        headHtml.includes('<meta name="robots" content="noindex, follow" />'),
+        true,
+        `meta robots for ?${query}`,
+      );
+      assert.equal(
+        headHtml.includes(
+          `<link rel="canonical" href="https://dev.example.com/topics/${tag}" />`,
+        ),
+        true,
+        `canonical link for ?${query}`,
+      );
+      assert.equal(headHtml.includes('<link rel="prev"'), false);
+      assert.equal(headHtml.includes('<link rel="next"'), false);
     }
+
+    // Whitespace-only filter params with valid sort=hot&page=2 remain indexable
+    const cleanMock = makeTopicMock();
+    const cleanDoc = await buildTopicSeoDocument(
+      cleanMock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
+    );
+    assert.equal(cleanDoc.robots, undefined);
+    assert.equal(
+      cleanDoc.canonicalUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot&page=2`,
+    );
+    assert.equal(
+      cleanDoc.prevUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot`,
+    );
+    assert.equal(
+      cleanDoc.nextUrl,
+      `https://dev.example.com/topics/${tag}?sort=hot&page=3`,
+    );
   });
 
   it('identifies search engine and social sharing crawlers case-insensitively without false positives on browsers', () => {
@@ -1532,6 +1792,7 @@ interface MockPostDetailRow {
   author_id: string;
   content: string;
   image_url: string;
+  images_json?: string | null;
   tags_json: string;
   likes_count: number;
   comments_count: number;
@@ -1621,6 +1882,7 @@ function makeBasePostRow(
     author_id: 'user-1',
     content: '边缘 SEO 结构化数据实践总结。详细记录了 Workers 优化方案。',
     image_url: '',
+    images_json: null,
     tags_json: '[]',
     likes_count: 12,
     comments_count: 3,
@@ -2045,6 +2307,266 @@ describe('buildPostSeoDocument', () => {
       ),
       true,
     );
+  });
+
+  it('resolves multi-image lists with deduplication, scheme filtering, 4-image cap, and safe fallbacks', () => {
+    const resolved = resolvePublicPostImages(
+      JSON.stringify([
+        { url: '/api/uploads/img-0001', alt: '第一张图' },
+        { url: 'https://dev.example.com/api/uploads/img-0001', alt: '重复图' },
+        { url: 'javascript:alert(1)', alt: '恶意协议' },
+        { url: 'https://cdn.example.com/img-2.png', alt: '  第二张图  ' },
+        { url: '/api/uploads/img-0003', alt: '' },
+        { url: 'https://cdn.example.com/img-4.webp', alt: '第四张图' },
+      ]),
+      '/api/uploads/legacy-cover',
+      'https://dev.example.com',
+    );
+    // parsePostImages caps raw entries at 4: img-0001, duplicate img-0001, javascript:alert(1), img-2
+    assert.deepEqual(resolved, [
+      { url: 'https://dev.example.com/api/uploads/img-0001', alt: '第一张图' },
+      { url: 'https://cdn.example.com/img-2.png', alt: '第二张图' },
+    ]);
+
+    // Exactly 4 valid images + 5th truncated
+    const fourImages = resolvePublicPostImages(
+      JSON.stringify([
+        { url: '/api/uploads/post-img-1', alt: '图1' },
+        { url: '/api/uploads/post-img-2', alt: '图2' },
+        { url: '/api/uploads/post-img-3', alt: '图3' },
+        { url: '/api/uploads/post-img-4', alt: '图4' },
+        { url: '/api/uploads/post-img-5', alt: '图5' },
+      ]),
+      '',
+      'https://dev.example.com',
+    );
+    assert.equal(fourImages.length, 4);
+    assert.equal(
+      fourImages[3].url,
+      'https://dev.example.com/api/uploads/post-img-4',
+    );
+
+    // Malformed JSON safely falls back to image_url
+    assert.deepEqual(
+      resolvePublicPostImages(
+        '{malformed-json',
+        '/api/uploads/legacy-1',
+        'https://dev.example.com',
+      ),
+      [{ url: 'https://dev.example.com/api/uploads/legacy-1', alt: '' }],
+    );
+
+    // Invalid-only images_json safely falls back to valid image_url
+    assert.deepEqual(
+      resolvePublicPostImages(
+        JSON.stringify([{ url: 'javascript:alert(1)', alt: 'bad' }]),
+        '/api/uploads/legacy-2',
+        'https://dev.example.com',
+      ),
+      [{ url: 'https://dev.example.com/api/uploads/legacy-2', alt: '' }],
+    );
+  });
+
+  it('outputs all post images in JSON-LD, custom alt in OG/Twitter meta, and all figure images in fallbackHtml', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '多图与自定义 Alt 帖子标题。这是正文详情',
+        image_url: '/api/uploads/img-alpha',
+        images_json: JSON.stringify([
+          { url: '/api/uploads/img-alpha', alt: '封面 "架构图" & <v2>' },
+          { url: 'https://cdn.example.com/img-b.png', alt: '第二张实拍图' },
+          { url: '/api/uploads/img-gamma', alt: '   ' },
+          { url: 'https://cdn.example.com/img-d.webp', alt: '第四张总结图' },
+        ]),
+      }),
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
+    assert.ok(postQuery?.includes('p.images_json'));
+
+    assert.deepEqual(doc.jsonLd?.image, [
+      'https://dev.example.com/api/uploads/img-alpha',
+      'https://cdn.example.com/img-b.png',
+      'https://dev.example.com/api/uploads/img-gamma',
+      'https://cdn.example.com/img-d.webp',
+    ]);
+    assert.equal(doc.ogImage, 'https://dev.example.com/api/uploads/img-alpha');
+    assert.equal(doc.ogImageAlt, '封面 "架构图" & <v2>');
+    assert.equal(doc.twitterCard, 'summary_large_image');
+
+    const headHtml = buildHeadTagsHtml(doc);
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image:alt" content="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:image:alt" content="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" />',
+      ),
+      true,
+    );
+
+    // All 4 images rendered in fallbackHtml with per-image alt (3rd falls back to headline)
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" /></figure>',
+      ),
+      true,
+    );
+  });
+
+  it('preserves legacy image_url fallback and tolerates malformed images_json in post SEO', async () => {
+    const legacyMock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '历史单图帖子标题。正文',
+        image_url: '/api/uploads/legacy-single',
+        images_json: null,
+      }),
+    });
+    const legacyDoc = await buildPostSeoDocument(
+      legacyMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.deepEqual(legacyDoc.jsonLd?.image, [
+      'https://dev.example.com/api/uploads/legacy-single',
+    ]);
+    assert.equal(
+      legacyDoc.ogImage,
+      'https://dev.example.com/api/uploads/legacy-single',
+    );
+    assert.equal(legacyDoc.ogImageAlt, '历史单图帖子标题');
+    assert.equal(
+      legacyDoc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题" /></figure>',
+      ),
+      true,
+    );
+
+    const brokenMock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '损坏 JSON 容错测试。正文',
+        image_url: 'https://cdn.example.com/fallback.png',
+        images_json: '{not-valid-json',
+      }),
+    });
+    const brokenDoc = await buildPostSeoDocument(
+      brokenMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.deepEqual(brokenDoc.jsonLd?.image, [
+      'https://cdn.example.com/fallback.png',
+    ]);
+    assert.equal(brokenDoc.ogImage, 'https://cdn.example.com/fallback.png');
+    assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试');
+    assert.equal(
+      brokenDoc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试" /></figure>',
+      ),
+      true,
+    );
+  });
+
+  it('extracts cover og:image from images_json on home and topic SEO pages when image_url is empty', async () => {
+    const homeMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-multi-home',
+          author_id: 'u-1',
+          content: '首页仅含 images_json 的多图帖子',
+          image_url: '',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/home-multi-1', alt: '首页首图' },
+            { url: '/api/uploads/home-multi-2', alt: '首页次图' },
+          ]),
+          tags_json: '[]',
+          likes_count: 5,
+          comments_count: 1,
+          created_at: '2026-05-01T01:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+    });
+    const homeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+    );
+    assert.equal(homeMock.statements[2].sql.includes('p.images_json'), true);
+    assert.equal(
+      homeDoc.ogImage,
+      'https://dev.example.com/api/uploads/home-multi-1',
+    );
+    assert.equal(homeDoc.twitterCard, 'summary_large_image');
+
+    const topicMock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: FEED_PAGE_SIZE + 2,
+      posts: [
+        {
+          id: 'p-topic-text',
+          author_id: 'u-1',
+          content: '当前页无图帖子',
+          image_url: '',
+          images_json: '[]',
+          tags_json: '["SEO"]',
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-05-01T01:00:00.000Z',
+          author_nickname: '作者B',
+        },
+      ],
+      fallbackImages: [
+        {
+          image_url: '',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/topic-multi-cover', alt: '话题封面' },
+          ]),
+        },
+      ],
+    });
+    const topicDoc = await buildTopicSeoDocument(
+      topicMock.db,
+      'https://dev.example.com',
+      'SEO',
+      new URLSearchParams('page=2'),
+    );
+    assert.equal(topicMock.statements[2].sql.includes('p.images_json'), true);
+    assert.equal(topicMock.fallbackImageCalls(), 1);
+    assert.equal(
+      topicDoc.ogImage,
+      'https://dev.example.com/api/uploads/topic-multi-cover',
+    );
+    assert.equal(topicDoc.twitterCard, 'summary_large_image');
   });
 });
 
