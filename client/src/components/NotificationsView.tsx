@@ -46,6 +46,41 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'follow', label: '关注' },
 ];
 
+const EMPTY_STATE_BY_FILTER: Record<
+  FilterType,
+  { title: string; description: string }
+> = {
+  all: {
+    title: '暂无相关通知',
+    description:
+      '当有朋友点赞、评论、转发、引用、@提及你或关注你时，这里会第一时间收到提醒',
+  },
+  mention: {
+    title: '暂无 @提及通知',
+    description: '当有朋友在动态或评论中 @提及你时，这里会第一时间收到提醒',
+  },
+  comment: {
+    title: '暂无评论通知',
+    description: '当有朋友评论你的动态时，这里会第一时间收到提醒',
+  },
+  like: {
+    title: '暂无点赞通知',
+    description: '当有朋友赞了你的动态时，这里会第一时间收到提醒',
+  },
+  repost: {
+    title: '暂无转发通知',
+    description: '当有朋友转发你的动态时，这里会第一时间收到提醒',
+  },
+  quote: {
+    title: '暂无引用通知',
+    description: '当有朋友引用转发你的动态时，这里会第一时间收到提醒',
+  },
+  follow: {
+    title: '暂无关注通知',
+    description: '当有朋友关注你时，这里会第一时间收到提醒',
+  },
+};
+
 const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   comment: 0,
   like: 0,
@@ -117,6 +152,12 @@ export function NotificationsView({
   const [markingCategory, setMarkingCategory] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
   const isMountedRef = React.useRef(true);
+  const markingIdsRef = React.useRef<Set<string>>(new Set());
+  const allReadVersionRef = React.useRef(0);
+  const categoryReadVersionRef = React.useRef<
+    Partial<Record<NotificationType, number>>
+  >({});
+  const confirmedReadIdsRef = React.useRef<Set<string>>(new Set());
 
   React.useEffect(() => {
     isMountedRef.current = true;
@@ -241,10 +282,13 @@ export function NotificationsView({
         }
         onUnreadUpdated(event.unreadCount);
         if (event.all) {
+          allReadVersionRef.current += 1;
           setNotifications((prev) =>
             prev.map((item) => ({ ...item, isRead: true })),
           );
         } else if (event.category) {
+          categoryReadVersionRef.current[event.category] =
+            (categoryReadVersionRef.current[event.category] ?? 0) + 1;
           setNotifications((prev) =>
             prev.map((item) =>
               item.type === event.category ? { ...item, isRead: true } : item,
@@ -252,6 +296,9 @@ export function NotificationsView({
           );
         } else if (event.ids && event.ids.length > 0) {
           const idSet = new Set(event.ids);
+          for (const id of event.ids) {
+            confirmedReadIdsRef.current.add(id);
+          }
           setNotifications((prev) =>
             prev.map((item) =>
               idSet.has(item.id) ? { ...item, isRead: true } : item,
@@ -288,6 +335,8 @@ export function NotificationsView({
     try {
       const res = await api.markNotificationsRead({ type: targetCategory });
       if (!isMountedRef.current) return;
+      categoryReadVersionRef.current[targetCategory] =
+        (categoryReadVersionRef.current[targetCategory] ?? 0) + 1;
       setNotifications((prev) =>
         prev.map((item) =>
           item.type === targetCategory ? { ...item, isRead: true } : item,
@@ -313,6 +362,7 @@ export function NotificationsView({
     try {
       const res = await api.markNotificationsRead({ all: true });
       if (!isMountedRef.current) return;
+      allReadVersionRef.current += 1;
       setNotifications((prev) =>
         prev.map((item) => ({ ...item, isRead: true })),
       );
@@ -330,19 +380,47 @@ export function NotificationsView({
   };
 
   const markSingleNotificationRead = React.useCallback(
-    (item: NotificationItem) => {
-      if (item.isRead) return;
+    async (item: NotificationItem): Promise<boolean> => {
+      if (item.isRead) return true;
+      if (markingIdsRef.current.has(item.id)) return false;
+
+      markingIdsRef.current.add(item.id);
+      const startAllVersion = allReadVersionRef.current;
+      const startCategoryVersion =
+        categoryReadVersionRef.current[item.type] ?? 0;
+      confirmedReadIdsRef.current.delete(item.id);
+
+      setActionError(null);
       setNotifications((prev) =>
         prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)),
       );
-      api
-        .markNotificationsRead({ ids: [item.id] })
-        .then((res) => {
+
+      try {
+        const res = await api.markNotificationsRead({ ids: [item.id] });
+        if (isMountedRef.current) {
           setUnreadCount(res.unreadCount);
           if (res.unreadByType) setUnreadByType(res.unreadByType);
           onUnreadUpdated(res.unreadCount);
-        })
-        .catch(() => {});
+        }
+        return true;
+      } catch (err) {
+        if (!isMountedRef.current) return false;
+        const wasConfirmedRead =
+          allReadVersionRef.current > startAllVersion ||
+          (categoryReadVersionRef.current[item.type] ?? 0) >
+            startCategoryVersion ||
+          confirmedReadIdsRef.current.has(item.id);
+        if (wasConfirmedRead) {
+          return true;
+        }
+        setNotifications((prev) =>
+          prev.map((n) => (n.id === item.id ? { ...n, isRead: false } : n)),
+        );
+        setActionError(err instanceof ApiError ? err.message : '标记已读失败');
+        return false;
+      } finally {
+        markingIdsRef.current.delete(item.id);
+      }
     },
     [onUnreadUpdated, setNotifications],
   );
@@ -351,15 +429,17 @@ export function NotificationsView({
     const isDeletedPost = item.type !== 'follow' && !item.post;
     if (isDeletedPost) {
       if (!item.isRead) {
-        markSingleNotificationRead(item);
-        onToast?.('原动态已被删除，已标为已读');
+        const marked = await markSingleNotificationRead(item);
+        if (marked) {
+          onToast?.('原动态已被删除，已标为已读');
+        }
       } else {
         onToast?.('原动态已被删除，无法跳转查看');
       }
       return;
     }
 
-    markSingleNotificationRead(item);
+    void markSingleNotificationRead(item);
 
     if (item.type === 'follow') {
       onOpenUserProfile(item.actor.id);
@@ -497,10 +577,10 @@ export function NotificationsView({
             <Bell className="h-6 w-6" />
           </div>
           <h2 className="mt-4 text-base font-bold text-ink-primary">
-            暂无相关通知
+            {EMPTY_STATE_BY_FILTER[filter].title}
           </h2>
           <p className="mt-1 text-xs text-ink-muted">
-            当有朋友点赞、评论、@提及你或关注你时，这里会第一时间收到提醒
+            {EMPTY_STATE_BY_FILTER[filter].description}
           </p>
         </div>
       ) : (
@@ -550,7 +630,7 @@ export function NotificationsView({
                         aria-label={`查看 ${item.actor.nickname} 的主页`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          markSingleNotificationRead(item);
+                          void markSingleNotificationRead(item);
                           onOpenUserProfile(item.actor.id);
                         }}
                         className="relative shrink-0 mt-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
@@ -624,6 +704,27 @@ export function NotificationsView({
                           </p>
                         )}
 
+                        {item.type === 'repost' && (
+                          <p className="truncate text-xs text-ink-muted">
+                            {item.post?.contentPreview ||
+                              item.contentPreview ||
+                              '你的动态'}
+                          </p>
+                        )}
+
+                        {item.type === 'quote' &&
+                          (item.contentPreview || item.post?.contentPreview ? (
+                            <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
+                              {item.contentPreview || item.post?.contentPreview}
+                            </p>
+                          ) : (
+                            <p className="truncate text-xs text-ink-muted">
+                              {item.post?.imageUrl
+                                ? '引用了你的动态（含图片）'
+                                : '引用了你的动态'}
+                            </p>
+                          ))}
+
                         {item.type === 'follow' && (
                           <p className="text-xs text-ink-muted">
                             点击查看 TA 的个人主页
@@ -638,10 +739,13 @@ export function NotificationsView({
                             {!item.isRead && (
                               <button
                                 type="button"
-                                onClick={(e) => {
+                                onClick={async (e) => {
                                   e.stopPropagation();
-                                  markSingleNotificationRead(item);
-                                  onToast?.('原动态已被删除，已标为已读');
+                                  const marked =
+                                    await markSingleNotificationRead(item);
+                                  if (marked) {
+                                    onToast?.('原动态已被删除，已标为已读');
+                                  }
                                 }}
                                 className="rounded-full border border-line-strong bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                               >

@@ -336,4 +336,293 @@ test.describe
         await actorCtx.close();
       }
     });
+
+    test('4. 通知中心展示转发与引用正文预览，单条已读失败回滚且已删除动态成功后才提示', async ({
+      page,
+      browser,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      const actorCtx = await browser.newContext();
+      try {
+        await loginUser(
+          page.request,
+          makeEmail('notif-preview-author'),
+          '动态作者',
+        );
+        const actor = await loginUser(
+          actorCtx.request,
+          makeEmail('notif-preview-actor'),
+          '转发引用好友',
+        );
+
+        const origContent = `被转发和引用的原创动态内容-${Date.now()}`;
+        const origRes = await page.request.post('/api/posts', {
+          data: { content: origContent },
+        });
+        expect(origRes.status()).toBe(201);
+        const origPostId = (await origRes.json()).post.id as string;
+
+        // 1) 好友转发原动态
+        expect(
+          (
+            await actorCtx.request.post(`/api/posts/${origPostId}/repost`)
+          ).status(),
+        ).toBe(200);
+
+        // 2) 好友引用转发原动态并附上评语
+        const quoteComment = `非常有启发性的观点，强烈推荐阅读-${Date.now()}`;
+        expect(
+          (
+            await actorCtx.request.post('/api/posts', {
+              data: {
+                content: quoteComment,
+                quotedPostId: origPostId,
+              },
+            })
+          ).status(),
+        ).toBe(201);
+
+        // 3) 注入一条原动态已删除（post: null）的未读通知，模拟跨会话/历史删帖通知
+        const deletedNotifId = `notif-deleted-rollback-${Date.now()}`;
+        const deletedCommentPreview = `已删动态上的评论-${Date.now()}`;
+        await page.route('**/api/notifications?*', async (route) => {
+          const response = await route.fetch();
+          const url = new URL(route.request().url());
+          const typeParam = url.searchParams.get('type');
+          if (!typeParam || typeParam === 'all') {
+            const json = await response.json();
+            const deletedItem = {
+              id: deletedNotifId,
+              type: 'comment',
+              isRead: false,
+              contentPreview: deletedCommentPreview,
+              createdAt: new Date().toISOString(),
+              actor: {
+                id: actor.id,
+                nickname: actor.nickname,
+                avatarSeed: 'deleted-actor',
+                avatarUrl: '',
+              },
+              post: null,
+              commentId: 'deleted-comment-id',
+            };
+            json.notifications = [deletedItem, ...(json.notifications ?? [])];
+            json.total = (json.total ?? 0) + 1;
+            json.unreadCount = (json.unreadCount ?? 0) + 1;
+            await route.fulfill({
+              response,
+              contentType: 'application/json',
+              body: JSON.stringify(json),
+            });
+            return;
+          }
+          await route.fulfill({ response });
+        });
+
+        await page.goto('/notifications');
+
+        // 验证引用通知展示引用评语气泡
+        const quoteCard = page
+          .locator('article')
+          .filter({
+            has: page.getByText('引用转发了你的动态', { exact: true }),
+          })
+          .first();
+        await expect(quoteCard).toBeVisible({ timeout: 10000 });
+        await expect(quoteCard).toContainText(quoteComment);
+
+        // 验证转发通知展示被转发原动态摘要
+        const repostCard = page
+          .locator('article')
+          .filter({ has: page.getByText('转发了你的动态', { exact: true }) })
+          .first();
+        await expect(repostCard).toBeVisible();
+        await expect(repostCard).toContainText(origContent);
+
+        // 切换到「转发」与「引用」标签也能正确展示对应预览
+        await page.getByRole('tab', { name: /转发/ }).click();
+        await expect(
+          page
+            .locator('article')
+            .filter({ has: page.getByText('转发了你的动态', { exact: true }) })
+            .first(),
+        ).toContainText(origContent);
+
+        await page.getByRole('tab', { name: /引用/ }).click();
+        await expect(
+          page
+            .locator('article')
+            .filter({
+              has: page.getByText('引用转发了你的动态', { exact: true }),
+            })
+            .first(),
+        ).toContainText(quoteComment);
+
+        // 切回「全部」测试已删除动态的单条已读失败回滚与成功提示时机
+        await page.getByRole('tab', { name: /全部/ }).click();
+        const deletedCard = page
+          .locator('article[data-deleted-post="true"]')
+          .first();
+        await expect(deletedCard).toBeVisible({ timeout: 10000 });
+        await expect(
+          deletedCard.getByRole('img', { name: '未读' }),
+        ).toBeVisible();
+        await expect(
+          deletedCard.getByRole('button', { name: '标为已读' }),
+        ).toBeVisible();
+
+        // 拦截 POST /api/notifications/read 返回 500
+        await page.route('**/api/notifications/read', async (route) => {
+          if (route.request().method() === 'POST') {
+            await route.fulfill({
+              status: 500,
+              contentType: 'application/json',
+              body: JSON.stringify({ error: '通知服务暂时不可用' }),
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        await deletedCard.getByRole('button', { name: '标为已读' }).click();
+
+        // 失败后应展示错误横幅、回滚未读状态与「标为已读」按钮，且不弹出已读成功提示
+        await expect(page.getByText('通知服务暂时不可用')).toBeVisible();
+        await expect(
+          deletedCard.getByRole('img', { name: '未读' }),
+        ).toBeVisible();
+        await expect(
+          deletedCard.getByRole('button', { name: '标为已读' }),
+        ).toBeVisible();
+        await expect(page.getByText('原动态已被删除，已标为已读')).toHaveCount(
+          0,
+        );
+
+        await page.screenshot({
+          path: '/tmp/notifications-preview-and-rollback.png',
+          fullPage: false,
+        });
+
+        // 取消 500 拦截，改为可控延迟以验证请求返回前不弹出成功提示
+        await page.unroute('**/api/notifications/read');
+        let releaseRead!: () => void;
+        const readGate = new Promise<void>((resolve) => {
+          releaseRead = resolve;
+        });
+        let readRequested = false;
+
+        await page.route('**/api/notifications/read', async (route) => {
+          if (route.request().method() === 'POST') {
+            readRequested = true;
+            await readGate;
+          }
+          await route.continue();
+        });
+
+        await deletedCard.getByRole('button', { name: '标为已读' }).click();
+        await expect.poll(() => readRequested).toBe(true);
+        // 请求尚未返回，不应提前弹出成功提示
+        await expect(page.getByText('原动态已被删除，已标为已读')).toHaveCount(
+          0,
+        );
+
+        // 放行请求，成功后应弹出提示并清除未读状态与错误横幅
+        const readRespPromise = page.waitForResponse(
+          (res) =>
+            res.url().includes('/api/notifications/read') &&
+            res.request().method() === 'POST',
+        );
+        releaseRead();
+        expect((await readRespPromise).status()).toBe(200);
+        await page.unroute('**/api/notifications/read');
+
+        await expect(
+          page.getByText('原动态已被删除，已标为已读'),
+        ).toBeVisible();
+        await expect(page.getByText('通知服务暂时不可用')).toHaveCount(0);
+        await expect(
+          deletedCard.getByRole('img', { name: '未读' }),
+        ).toHaveCount(0);
+        await expect(
+          deletedCard.getByRole('button', { name: '标为已读' }),
+        ).toHaveCount(0);
+      } finally {
+        await actorCtx.close();
+      }
+    });
+
+    test('5. 通知中心按筛选标签动态渲染空状态文案并覆盖全部六类互动', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await loginUser(
+        page.request,
+        makeEmail('notif-empty-state'),
+        '空状态测试用户',
+      );
+
+      await page.goto('/notifications');
+
+      // 「全部」标签应覆盖点赞、评论、转发、引用、@提及与关注六类互动
+      await expect(page.getByText('暂无相关通知')).toBeVisible({
+        timeout: 10000,
+      });
+      await expect(
+        page.getByText(
+          '当有朋友点赞、评论、转发、引用、@提及你或关注你时，这里会第一时间收到提醒',
+        ),
+      ).toBeVisible();
+
+      const tabExpectations: Array<{
+        tabName: string;
+        title: string;
+        description: string;
+      }> = [
+        {
+          tabName: '@提及',
+          title: '暂无 @提及通知',
+          description:
+            '当有朋友在动态或评论中 @提及你时，这里会第一时间收到提醒',
+        },
+        {
+          tabName: '评论',
+          title: '暂无评论通知',
+          description: '当有朋友评论你的动态时，这里会第一时间收到提醒',
+        },
+        {
+          tabName: '点赞',
+          title: '暂无点赞通知',
+          description: '当有朋友赞了你的动态时，这里会第一时间收到提醒',
+        },
+        {
+          tabName: '转发',
+          title: '暂无转发通知',
+          description: '当有朋友转发你的动态时，这里会第一时间收到提醒',
+        },
+        {
+          tabName: '引用',
+          title: '暂无引用通知',
+          description: '当有朋友引用转发你的动态时，这里会第一时间收到提醒',
+        },
+        {
+          tabName: '关注',
+          title: '暂无关注通知',
+          description: '当有朋友关注你时，这里会第一时间收到提醒',
+        },
+      ];
+
+      for (const item of tabExpectations) {
+        await page
+          .getByRole('tab', { name: item.tabName, exact: true })
+          .click();
+        await expect(page.getByText(item.title)).toBeVisible();
+        await expect(page.getByText(item.description)).toBeVisible();
+        if (item.tabName === '引用') {
+          await page.screenshot({
+            path: '/tmp/notifications-empty-state-quote.png',
+            fullPage: false,
+          });
+        }
+      }
+    });
   });
