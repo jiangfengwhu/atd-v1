@@ -459,67 +459,38 @@ export async function buildHomeSeoDocument(
   const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
   const offset = (page - 1) * HOME_SEO_PAGE_SIZE;
 
-  let siteName = DEFAULT_SITE_NAME;
-  let totalPosts = 0;
-  let totalPages = 1;
-  let isOutOfRange = false;
-  let posts: SeoHomePostRow[] = [];
+  const orderByClause =
+    sort === 'hot'
+      ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
+      : 'ORDER BY p.created_at DESC';
 
-  if (includeFallbackHtml) {
-    const orderByClause =
-      sort === 'hot'
-        ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
-        : 'ORDER BY p.created_at DESC';
+  const [siteResult, countResult, postsResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
+    db
+      .prepare(
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+                p.likes_count, p.comments_count, p.created_at,
+                u.nickname AS author_nickname
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         ${orderByClause}
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(HOME_SEO_PAGE_SIZE, offset),
+  ]);
 
-    const [siteResult, countResult, postsResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
-      db
-        .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
-                  p.likes_count, p.comments_count, p.created_at,
-                  u.nickname AS author_nickname
-           FROM posts p
-           JOIN users u ON u.id = p.author_id
-           ${orderByClause}
-           LIMIT ? OFFSET ?`,
-        )
-        .bind(HOME_SEO_PAGE_SIZE, offset),
-    ]);
-
-    siteName = normalizeSiteName(
-      siteResult?.results?.[0] as SiteNameRow | undefined,
-    );
-    totalPosts = Number(
-      (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
-    );
-    totalPages = Math.max(1, Math.ceil(totalPosts / HOME_SEO_PAGE_SIZE));
-    isOutOfRange = page > 1 && page > totalPages;
-    posts = isOutOfRange
-      ? []
-      : ((postsResult?.results ?? []) as SeoHomePostRow[]);
-  } else if (page > 1) {
-    const [siteResult, countResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
-    ]);
-
-    siteName = normalizeSiteName(
-      siteResult?.results?.[0] as SiteNameRow | undefined,
-    );
-    totalPosts = Number(
-      (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
-    );
-    totalPages = Math.max(1, Math.ceil(totalPosts / HOME_SEO_PAGE_SIZE));
-    isOutOfRange = page > totalPages;
-  } else {
-    const [siteResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    ]);
-    siteName = normalizeSiteName(
-      siteResult?.results?.[0] as SiteNameRow | undefined,
-    );
-  }
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const totalPosts = Number(
+    (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+  );
+  const totalPages = Math.max(1, Math.ceil(totalPosts / HOME_SEO_PAGE_SIZE));
+  const isOutOfRange = page > 1 && page > totalPages;
+  const posts = isOutOfRange
+    ? []
+    : ((postsResult?.results ?? []) as SeoHomePostRow[]);
 
   const canonicalUrl = hasFilterQuery
     ? buildHomeSeoUrl(origin, 'latest', 1)
@@ -549,6 +520,18 @@ export async function buildHomeSeoDocument(
 
   let fallbackHtml = '';
   let homeOgImage: string | null = null;
+
+  for (const post of posts) {
+    const resolved = resolvePublicPostImages(
+      post.images_json,
+      post.image_url,
+      origin,
+    )[0]?.url;
+    if (resolved) {
+      homeOgImage = resolved;
+      break;
+    }
+  }
 
   if (includeFallbackHtml) {
     const postListHtml = posts
@@ -620,18 +603,6 @@ export async function buildHomeSeoDocument(
       paginationNavHtml,
       '</main>',
     ].join('');
-
-    for (const post of posts) {
-      const resolved = resolvePublicPostImages(
-        post.images_json,
-        post.image_url,
-        origin,
-      )[0]?.url;
-      if (resolved) {
-        homeOgImage = resolved;
-        break;
-      }
-    }
   }
 
   const normalizedOrigin = origin.replace(/\/+$/, '');
@@ -717,66 +688,44 @@ export async function buildPostSeoDocument(
     );
   }
 
-  let siteResult: { results?: unknown[] } | undefined;
-  let postResult: { results?: unknown[] } | undefined;
-  let commentsResult: { results?: unknown[] } | undefined;
-
-  if (includeFallbackHtml) {
-    [siteResult, postResult, commentsResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db
-        .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
-                  p.likes_count, p.comments_count, p.created_at,
-                  p.updated_at, p.edited_at, p.quoted_post_id,
-                  qp.id AS quoted_id,
-                  qp.content AS quoted_content,
-                  qp.created_at AS quoted_created_at,
-                  qp.author_id AS quoted_author_id,
-                  qu.nickname AS quoted_author_nickname,
-                  u.nickname AS author_nickname,
-                  COALESCE(up.avatar_url, '') AS author_avatar_url,
-                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                  COALESCE(oa.badge_label, '') AS author_official_badge
-           FROM posts p
-           JOIN users u ON u.id = p.author_id
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           LEFT JOIN posts qp ON qp.id = p.quoted_post_id
-           LEFT JOIN users qu ON qu.id = qp.author_id
-           WHERE p.id = ?
-           LIMIT 1`,
-        )
-        .bind(postId),
-      db
-        .prepare(
-          `SELECT c.id, c.content, c.created_at,
-                  u.id AS author_id, u.nickname AS author_nickname
-           FROM comments c
-           JOIN users u ON u.id = c.author_id
-           WHERE c.post_id = ?
-           ORDER BY c.created_at ASC
-           LIMIT 15`,
-        )
-        .bind(postId),
-    ]);
-  } else {
-    [siteResult, postResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db
-        .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
-                  p.likes_count, p.comments_count, p.created_at,
-                  p.updated_at, p.edited_at,
-                  u.nickname AS author_nickname
-           FROM posts p
-           JOIN users u ON u.id = p.author_id
-           WHERE p.id = ?
-           LIMIT 1`,
-        )
-        .bind(postId),
-    ]);
-  }
+  const [siteResult, postResult, commentsResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+                p.likes_count, p.comments_count, p.created_at,
+                p.updated_at, p.edited_at, p.quoted_post_id,
+                qp.id AS quoted_id,
+                qp.content AS quoted_content,
+                qp.created_at AS quoted_created_at,
+                qp.author_id AS quoted_author_id,
+                qu.nickname AS quoted_author_nickname,
+                u.nickname AS author_nickname,
+                COALESCE(up.avatar_url, '') AS author_avatar_url,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                COALESCE(oa.badge_label, '') AS author_official_badge
+         FROM posts p
+         JOIN users u ON u.id = p.author_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+         LEFT JOIN users qu ON qu.id = qp.author_id
+         WHERE p.id = ?
+         LIMIT 1`,
+      )
+      .bind(postId),
+    db
+      .prepare(
+        `SELECT c.id, c.content, c.created_at,
+                u.id AS author_id, u.nickname AS author_nickname
+         FROM comments c
+         JOIN users u ON u.id = c.author_id
+         WHERE c.post_id = ?
+         ORDER BY c.created_at ASC
+         LIMIT 15`,
+      )
+      .bind(postId),
+  ]);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
@@ -792,9 +741,7 @@ export async function buildPostSeoDocument(
     );
   }
 
-  const comments = includeFallbackHtml
-    ? ((commentsResult?.results ?? []) as SeoPostCommentRow[])
-    : [];
+  const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
   const tags = parseTagsJson(post.tags_json);
   const primaryTag = tags.map((tag) => tag.trim()).find(Boolean) ?? null;
   const headline = extractPostHeadline(post.content, 50);
@@ -816,15 +763,12 @@ export async function buildPostSeoDocument(
   const modifiedAt = editedAt || updatedAt || null;
 
   const hasQuotedPost = Boolean(
-    includeFallbackHtml &&
-      post.quoted_id &&
+    post.quoted_id &&
       post.quoted_content !== null &&
       post.quoted_author_id &&
       post.quoted_author_nickname,
   );
-  const hasQuotedReference = Boolean(
-    includeFallbackHtml && post.quoted_post_id?.trim(),
-  );
+  const hasQuotedReference = Boolean(post.quoted_post_id?.trim());
 
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
@@ -1119,20 +1063,29 @@ export async function buildUserSeoDocument(
         .bind(userId),
     ]);
   } else {
-    [siteResult, userResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db
-        .prepare(
-          `SELECT u.id, u.nickname, u.created_at,
-                  COALESCE(up.avatar_url, '') AS avatar_url,
-                  COALESCE(up.bio, '') AS bio
-           FROM users u
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           WHERE u.id = ?
-           LIMIT 1`,
-        )
-        .bind(userId),
-    ]);
+    [siteResult, userResult, postsCountResult, followersCountResult] =
+      await db.batch([
+        db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+        db
+          .prepare(
+            `SELECT u.id, u.nickname, u.created_at,
+                    COALESCE(up.avatar_url, '') AS avatar_url,
+                    COALESCE(up.bio, '') AS bio
+             FROM users u
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             WHERE u.id = ?
+             LIMIT 1`,
+          )
+          .bind(userId),
+        db
+          .prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?')
+          .bind(userId),
+        db
+          .prepare(
+            'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+          )
+          .bind(userId),
+      ]);
   }
 
   const siteName = normalizeSiteName(
@@ -1163,9 +1116,7 @@ export async function buildUserSeoDocument(
   const bio = profile.bio.trim();
   const description = bio
     ? makeContentPreview(bio, 160)
-    : includeFallbackHtml
-      ? `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`
-      : `${profile.nickname}在${siteName}的个人主页。`;
+    : `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`;
   const canonicalUrl = `${origin}/users/${encodeURIComponent(profile.id)}`;
   const avatarUrl = resolvePublicImageUrl(profile.avatar_url, origin);
 
@@ -1174,9 +1125,7 @@ export async function buildUserSeoDocument(
     name: profile.nickname,
     url: canonicalUrl,
     description,
-  };
-  if (includeFallbackHtml) {
-    mainEntity.interactionStatistic = [
+    interactionStatistic: [
       {
         '@type': 'InteractionCounter',
         interactionType: 'https://schema.org/FollowAction',
@@ -1187,8 +1136,8 @@ export async function buildUserSeoDocument(
         interactionType: 'https://schema.org/WriteAction',
         userInteractionCount: postsCount,
       },
-    ];
-  }
+    ],
+  };
   if (avatarUrl) {
     mainEntity.image = avatarUrl;
   }
@@ -1286,43 +1235,30 @@ export async function buildTopicSeoDocument(
   const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
   const offset = (page - 1) * FEED_PAGE_SIZE;
 
-  let siteResult: { results?: unknown[] } | undefined;
-  let countResult: { results?: unknown[] } | undefined;
-  let postsResult: { results?: unknown[] } | undefined;
+  const orderByClause =
+    sort === 'hot'
+      ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC, pt.post_id ASC'
+      : 'ORDER BY pt.post_created_at DESC, pt.post_id ASC';
 
-  if (includeFallbackHtml) {
-    const orderByClause =
-      sort === 'hot'
-        ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC, pt.post_id ASC'
-        : 'ORDER BY pt.post_created_at DESC, pt.post_id ASC';
-
-    [siteResult, countResult, postsResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db
-        .prepare('SELECT COUNT(*) AS cnt FROM post_tags WHERE tag = ?')
-        .bind(normalizedTag),
-      db
-        .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
-                  p.likes_count, p.comments_count, p.created_at,
-                  u.nickname AS author_nickname
-           FROM post_tags pt
-           JOIN posts p ON p.id = pt.post_id
-           JOIN users u ON u.id = p.author_id
-           WHERE pt.tag = ?
-           ${orderByClause}
-           LIMIT ? OFFSET ?`,
-        )
-        .bind(normalizedTag, FEED_PAGE_SIZE, offset),
-    ]);
-  } else {
-    [siteResult, countResult] = await db.batch([
-      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-      db
-        .prepare('SELECT COUNT(*) AS cnt FROM post_tags WHERE tag = ?')
-        .bind(normalizedTag),
-    ]);
-  }
+  const [siteResult, countResult, postsResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare('SELECT COUNT(*) AS cnt FROM post_tags WHERE tag = ?')
+      .bind(normalizedTag),
+    db
+      .prepare(
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+                p.likes_count, p.comments_count, p.created_at,
+                u.nickname AS author_nickname
+         FROM post_tags pt
+         JOIN posts p ON p.id = pt.post_id
+         JOIN users u ON u.id = p.author_id
+         WHERE pt.tag = ?
+         ${orderByClause}
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(normalizedTag, FEED_PAGE_SIZE, offset),
+  ]);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
@@ -1342,51 +1278,48 @@ export async function buildTopicSeoDocument(
 
   const totalPages = Math.max(1, Math.ceil(totalPosts / FEED_PAGE_SIZE));
   const isOutOfRange = page > 1 && page > totalPages;
-  const posts =
-    includeFallbackHtml && !isOutOfRange
-      ? ((postsResult?.results ?? []) as SeoTopicPostRow[])
-      : [];
+  const posts = !isOutOfRange
+    ? ((postsResult?.results ?? []) as SeoTopicPostRow[])
+    : [];
 
   let ogImage: string | null = null;
-  if (includeFallbackHtml) {
-    for (const post of posts) {
+  for (const post of posts) {
+    const resolved = resolvePublicPostImages(
+      post.images_json,
+      post.image_url,
+      origin,
+    )[0]?.url;
+    if (resolved) {
+      ogImage = resolved;
+      break;
+    }
+  }
+
+  if (!ogImage && !isOutOfRange && posts.length < totalPosts) {
+    const fallbackImageResult = await db
+      .prepare(
+        `SELECT p.image_url, p.images_json
+         FROM post_tags pt
+         JOIN posts p ON p.id = pt.post_id
+         WHERE pt.tag = ?
+           AND (
+             TRIM(COALESCE(p.image_url, '')) != ''
+             OR TRIM(COALESCE(p.images_json, '')) NOT IN ('', '[]')
+           )
+         ORDER BY pt.post_created_at DESC, pt.post_id ASC
+         LIMIT 5`,
+      )
+      .bind(normalizedTag)
+      .all<SeoTopicImageRow>();
+    for (const row of fallbackImageResult?.results ?? []) {
       const resolved = resolvePublicPostImages(
-        post.images_json,
-        post.image_url,
+        row.images_json,
+        row.image_url,
         origin,
       )[0]?.url;
       if (resolved) {
         ogImage = resolved;
         break;
-      }
-    }
-
-    if (!ogImage && !isOutOfRange && posts.length < totalPosts) {
-      const fallbackImageResult = await db
-        .prepare(
-          `SELECT p.image_url, p.images_json
-           FROM post_tags pt
-           JOIN posts p ON p.id = pt.post_id
-           WHERE pt.tag = ?
-             AND (
-               TRIM(COALESCE(p.image_url, '')) != ''
-               OR TRIM(COALESCE(p.images_json, '')) NOT IN ('', '[]')
-             )
-           ORDER BY pt.post_created_at DESC, pt.post_id ASC
-           LIMIT 5`,
-        )
-        .bind(normalizedTag)
-        .all<SeoTopicImageRow>();
-      for (const row of fallbackImageResult?.results ?? []) {
-        const resolved = resolvePublicPostImages(
-          row.images_json,
-          row.image_url,
-          origin,
-        )[0]?.url;
-        if (resolved) {
-          ogImage = resolved;
-          break;
-        }
       }
     }
   }
@@ -1676,7 +1609,7 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
 }
 
 const CRAWLER_USER_AGENT_PATTERN =
-  /googlebot|google-inspectiontool|adsbot-google|mediapartners-google|bingbot|bingpreview|msnbot|baiduspider|yandex(?:bot|mobilebot|images|media)?|duckduckbot|bytespider|sogou|360spider|yisouspider|slurp|applebot|petalbot|twitterbot|facebookexternalhit|facebot|linkedinbot|slackbot|discordbot|telegrambot|whatsapp|pinterestbot|redditbot|embedly|quora link preview|skypeuripreview|vkshare|oai-searchbot|gptbot|claudebot|perplexitybot/i;
+  /googlebot|google-inspectiontool|googleother|google-extended|feedfetcher-google|google-read-aloud|storebot-google|apis-google|adsbot-google|mediapartners-google|chrome-lighthouse|headlesschrome|bingbot|bingpreview|msnbot|baiduspider|yandex(?:bot|mobilebot|images|media)?|duckduckbot|bytespider|sogou|360spider|yisouspider|slurp|applebot|petalbot|twitterbot|facebookexternalhit|facebot|linkedinbot|slackbot|discordbot|telegrambot|whatsapp|micromessenger|wechat|qq\/|dingtalk|feishu|lark|pinterestbot|redditbot|embedly|quora link preview|skypeuripreview|vkshare|oai-searchbot|gptbot|claudebot|perplexitybot/i;
 
 export function isCrawlerUserAgent(
   userAgent: string | null | undefined,
@@ -1718,6 +1651,7 @@ export function applySeoRewriter(
 ): Response {
   const injectFallbackHtml = options?.injectFallbackHtml ?? false;
   const headers = new Headers(baseResponse.headers);
+  appendVaryHeader(headers, 'User-Agent');
   headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set('Cache-Control', doc.cacheControl);
   if (options?.cacheStatus) {
@@ -1955,6 +1889,7 @@ export async function handleEdgeSeoRequest(
       const cachedResponse = await edgeCache.match(cacheKey);
       if (cachedResponse) {
         const hitHeaders = new Headers(cachedResponse.headers);
+        appendVaryHeader(hitHeaders, 'User-Agent');
         hitHeaders.set('X-Edge-Seo-Cache', 'HIT');
         if (method === 'HEAD') {
           return new Response(null, {
@@ -2000,6 +1935,7 @@ export async function handleEdgeSeoRequest(
       docResult.err,
     );
     const fallbackHeaders = new Headers(baseResponse.headers);
+    appendVaryHeader(fallbackHeaders, 'User-Agent');
     fallbackHeaders.set('Cache-Control', 'no-store');
     fallbackHeaders.set('X-Edge-Seo-Cache', 'BYPASS');
     if (method === 'HEAD') {
