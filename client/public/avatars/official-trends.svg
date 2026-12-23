@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" fill="none" role="img" aria-label="热点观察官方头像">
+  <defs>
+    <linearGradient id="bg-grad" x1="24" y1="20" x2="232" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B132B" />
+      <stop offset="52%" stop-color="#102A56" />
+      <stop offset="100%" stop-color="#0D4F7C" />
+    </linearGradient>
+
+    <radialGradient id="top-right-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(186 78) rotate(135) scale(140)">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.34" />
+      <stop offset="55%" stop-color="#0EA5E9" stop-opacity="0.10" />
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="bottom-left-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(64 192) rotate(-45) scale(120)">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="radar-sweep" x1="128" y1="34" x2="210" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.04" />
+      <stop offset="65%" stop-color="#22D3EE" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#67E8F9" stop-opacity="0.46" />
+    </linearGradient>
+
+    <linearGradient id="trend-line" x1="56" y1="174" x2="188" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="48%" stop-color="#67E8F9" />
+      <stop offset="82%" stop-color="#FDE047" />
+      <stop offset="100%" stop-color="#FB923C" />
+    </linearGradient>
+
+    <radialGradient id="beacon-core" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(184 86) rotate(90) scale(14)">
+      <stop offset="0%" stop-color="#FFFBEB" />
+      <stop offset="55%" stop-color="#FDE047" />
+      <stop offset="100%" stop-color="#F97316" />
+    </radialGradient>
+
+    <linearGradient id="rim-grad" x1="36" y1="24" x2="220" y2="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC" stop-opacity="0.45" />
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#FB923C" stop-opacity="0.32" />
+    </linearGradient>
+
+    <filter id="soft-glow" x="32" y="54" width="188" height="152" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Base backdrop -->
+  <rect width="256" height="256" fill="url(#bg-grad)" />
+  <rect width="256" height="256" fill="url(#top-right-glow)" />
+  <rect width="256" height="256" fill="url(#bottom-left-glow)" />
+
+  <!-- Subtle radar crosshairs -->
+  <line x1="128" y1="34" x2="128" y2="222" stroke="#7DD3FC" stroke-opacity="0.18" stroke-width="2" stroke-dasharray="4 6" />
+  <line x1="34" y1="128" x2="222" y2="128" stroke="#7DD3FC" stroke-opacity="0.18" stroke-width="2" stroke-dasharray="4 6" />
+
+  <!-- Concentric radar rings -->
+  <circle cx="128" cy="128" r="94" stroke="#7DD3FC" stroke-opacity="0.28" stroke-width="2.5" />
+  <circle cx="128" cy="128" r="64" stroke="#7DD3FC" stroke-opacity="0.24" stroke-width="2.2" />
+  <circle cx="128" cy="128" r="34" stroke="#7DD3FC" stroke-opacity="0.22" stroke-width="2" />
+
+  <!-- Radar sweep wedge (12 o'clock to ~2:20) -->
+  <path d="M 128 128 L 128 34 A 94 94 0 0 1 217.4 99.0 Z" fill="url(#radar-sweep)" />
+  <line x1="128" y1="128" x2="217.4" y2="99.0" stroke="#67E8F9" stroke-opacity="0.65" stroke-width="2.5" stroke-linecap="round" />
+
+  <!-- Secondary signal blips -->
+  <circle cx="84" cy="90" r="5.5" fill="#67E8F9" fill-opacity="0.88" />
+  <circle cx="84" cy="90" r="11" stroke="#67E8F9" stroke-opacity="0.28" stroke-width="2" />
+  <circle cx="166" cy="168" r="4.5" fill="#38BDF8" fill-opacity="0.72" />
+
+  <!-- Rising trend pulse line -->
+  <g filter="url(#soft-glow)">
+    <path
+      d="M 56 172 L 99 129 L 130 149 L 184 86"
+      stroke="url(#trend-line)"
+      stroke-width="14"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Hotspot beacon at peak -->
+  <circle cx="184" cy="86" r="24" fill="#F97316" fill-opacity="0.24" />
+  <circle cx="184" cy="86" r="15.5" fill="#FDBA74" fill-opacity="0.45" />
+  <circle cx="184" cy="86" r="10.5" fill="url(#beacon-core)" />
+
+  <!-- Origin anchor node -->
+  <circle cx="56" cy="172" r="7" fill="#E0F2FE" stroke="#0EA5E9" stroke-width="3" />
+
+  <!-- Subtle circular inner rim for dark/light theme separation -->
+  <circle cx="128" cy="128" r="124" stroke="url(#rim-grad)" stroke-width="4" />
+</svg>
