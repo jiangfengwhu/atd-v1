@@ -244,9 +244,11 @@ export function LinkPreview({
     () => clientPreviewCache.get(url) ?? null,
   );
   const [imgError, setImgError] = React.useState(false);
+  const [imgLoaded, setImgLoaded] = React.useState(false);
 
   React.useEffect(() => {
     setImgError(false);
+    setImgLoaded(false);
     const cached = clientPreviewCache.get(url);
     if (cached) {
       setRemoteMeta(cached);
@@ -307,6 +309,12 @@ export function LinkPreview({
       ? url
       : remoteMeta?.imageUrl || ''
     : '';
+
+  React.useEffect(() => {
+    void coverImageUrl;
+    setImgLoaded(false);
+  }, [coverImageUrl]);
+
   const displaySite =
     remoteMeta?.siteName &&
     remoteMeta.siteName.toLowerCase() !== summary.host.toLowerCase()
@@ -329,73 +337,80 @@ export function LinkPreview({
       data-testid="link-preview-card"
       data-preview-url={url}
       className={cn(
-        'group/link block w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-subtle text-left transition-all duration-150 hover:border-accent/50 hover:bg-accent-soft/40',
+        'group/link block w-full overflow-hidden rounded-xl border border-line-subtle bg-surface-subtle text-left transition-colors duration-150 hover:border-accent/50 hover:bg-accent-soft/40',
+        compact ? 'h-[96px]' : 'h-[112px]',
         className,
       )}
     >
-      {coverImageUrl ? (
-        <div className="flex flex-col">
-          <div className="relative overflow-hidden border-b border-line-subtle bg-surface-muted">
+      <div className="flex h-full items-stretch">
+        <div
+          data-testid="link-preview-media-slot"
+          className={cn(
+            'relative flex h-full shrink-0 flex-col items-center justify-center gap-1.5 overflow-hidden border-r border-line-subtle bg-surface-muted/80 px-2 text-accent-text',
+            compact ? 'w-24 sm:w-28' : 'w-28 sm:w-36',
+          )}
+        >
+          <span
+            aria-hidden={Boolean(coverImageUrl && imgLoaded)}
+            className={cn(
+              'flex h-9 w-9 items-center justify-center rounded-xl bg-surface shadow-sm ring-1 ring-line-subtle transition-opacity duration-200',
+              coverImageUrl && imgLoaded ? 'opacity-0' : 'opacity-100',
+            )}
+          >
+            <Link2 className="h-4 w-4" />
+          </span>
+          <span
+            aria-hidden={Boolean(coverImageUrl && imgLoaded)}
+            className={cn(
+              'max-w-full truncate text-[10px] font-semibold uppercase tracking-wide text-ink-muted transition-opacity duration-200',
+              coverImageUrl && imgLoaded ? 'opacity-0' : 'opacity-100',
+            )}
+          >
+            链接
+          </span>
+
+          {coverImageUrl && (
             <img
+              key={coverImageUrl}
+              ref={(el) => {
+                if (el?.complete && el.naturalWidth > 0 && !imgLoaded) {
+                  setImgLoaded(true);
+                }
+              }}
               src={coverImageUrl}
               alt={displayTitle}
               loading="lazy"
-              onError={() => setImgError(true)}
+              onLoad={() => setImgLoaded(true)}
+              onError={() => {
+                setImgLoaded(false);
+                setImgError(true);
+              }}
               className={cn(
-                'w-full object-cover transition-transform duration-300 group-hover/link:scale-[1.01]',
-                compact ? 'max-h-48' : 'max-h-60',
+                'absolute inset-0 h-full w-full object-cover transition-all duration-300 group-hover/link:scale-[1.03]',
+                imgLoaded ? 'opacity-100' : 'opacity-0',
               )}
             />
-            <span className="absolute bottom-2 left-2.5 inline-flex items-center gap-1 rounded-full bg-black/75 px-2.5 py-0.5 text-[11px] font-medium text-white backdrop-blur-sm">
-              <Globe className="h-3 w-3 text-info-fg" />
-              <span className="max-w-[280px] truncate">{displaySite}</span>
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <p className="line-clamp-1 text-sm font-semibold text-ink-primary transition-colors group-hover/link:text-accent-text">
-                {displayTitle}
-              </p>
-              <p className="line-clamp-1 text-xs text-ink-muted">
-                {displayDescription}
-              </p>
-            </div>
-            <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition-colors group-hover/link:border-accent/40 group-hover/link:bg-accent-soft group-hover/link:text-accent-text">
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </span>
-          </div>
+          )}
         </div>
-      ) : (
-        <div className="flex items-stretch">
-          <div className="flex w-20 shrink-0 flex-col items-center justify-center gap-1.5 border-r border-line-subtle bg-surface-muted/80 px-2 py-3 text-accent-text sm:w-24">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-surface shadow-sm ring-1 ring-line-subtle">
-              <Link2 className="h-4 w-4" />
-            </span>
-            <span className="max-w-full truncate text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
-              链接
-            </span>
-          </div>
 
-          <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5 px-3.5 py-3">
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
-                <Globe className="h-3 w-3 shrink-0 text-accent-text" />
-                <span className="truncate">{displaySite}</span>
-              </div>
-              <p className="line-clamp-1 text-sm font-semibold text-ink-primary transition-colors group-hover/link:text-accent-text">
-                {displayTitle}
-              </p>
-              <p className="line-clamp-1 break-all text-xs text-ink-muted">
-                {displayDescription}
-              </p>
+        <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5 px-3.5 py-2.5">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-ink-muted">
+              <Globe className="h-3 w-3 shrink-0 text-accent-text" />
+              <span className="truncate">{displaySite}</span>
             </div>
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition-colors group-hover/link:border-accent/40 group-hover/link:bg-accent-soft group-hover/link:text-accent-text">
-              <ArrowUpRight className="h-4 w-4" />
-            </span>
+            <p className="line-clamp-1 text-sm font-semibold text-ink-primary transition-colors group-hover/link:text-accent-text">
+              {displayTitle}
+            </p>
+            <p className="line-clamp-1 break-all text-xs text-ink-muted">
+              {displayDescription}
+            </p>
           </div>
+          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-muted transition-colors group-hover/link:border-accent/40 group-hover/link:bg-accent-soft group-hover/link:text-accent-text">
+            <ArrowUpRight className="h-4 w-4" />
+          </span>
         </div>
-      )}
+      </div>
     </a>
   );
 }

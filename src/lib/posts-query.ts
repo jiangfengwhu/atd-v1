@@ -33,6 +33,7 @@ export interface QuotedPostSummary {
   unavailable: boolean;
   content: string;
   imageUrl: string;
+  images: PostImageItem[];
   tags: string[];
   author: {
     id: string;
@@ -43,6 +44,7 @@ export interface QuotedPostSummary {
     officialBadge?: string;
   } | null;
   createdAt: string | null;
+  editedAt?: string | null;
 }
 
 export interface RepostedByMeta {
@@ -58,8 +60,10 @@ export interface QuotedPostRow {
   author_id: string;
   content: string;
   image_url: string;
+  images_json?: string | null;
   tags_json: string;
   created_at: string;
+  edited_at?: string | null;
   author_nickname: string;
   author_avatar_seed: string;
   author_avatar_url?: string | null;
@@ -93,6 +97,7 @@ export interface PostRow {
   liked_by_me?: number;
   bookmarked_by_me?: number;
   reposted_by_me?: number;
+  is_pinned?: number | null;
   reposted_by_id?: string | null;
   reposted_by_nickname?: string | null;
   reposted_by_avatar_seed?: string | null;
@@ -119,6 +124,7 @@ export interface SerializedPost {
   likedByMe: boolean;
   bookmarkedByMe: boolean;
   repostedByMe: boolean;
+  isPinned: boolean;
   quotedPost: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   author: {
@@ -197,11 +203,14 @@ export function parsePostImages(
 
 export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
   const isOfficial = Boolean(row.author_is_official);
+  const images = parsePostImages(row.images_json, row.image_url);
+  const imageUrl = row.image_url || images[0]?.url || '';
   return {
     id: row.id,
     unavailable: false,
     content: row.content,
-    imageUrl: row.image_url,
+    imageUrl,
+    images,
     tags: parseTagsJson(row.tags_json),
     author: {
       id: row.author_id,
@@ -214,6 +223,7 @@ export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
         : {}),
     },
     createdAt: row.created_at,
+    editedAt: row.edited_at ?? null,
   };
 }
 
@@ -223,9 +233,11 @@ export function buildUnavailableQuotedPost(postId: string): QuotedPostSummary {
     unavailable: true,
     content: '',
     imageUrl: '',
+    images: [],
     tags: [],
     author: null,
     createdAt: null,
+    editedAt: null,
   };
 }
 
@@ -274,6 +286,7 @@ export function serializePost(
       repostedByMeOverride !== undefined
         ? repostedByMeOverride
         : Boolean(row.reposted_by_me),
+    isPinned: Boolean(row.is_pinned),
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
     author: {
@@ -393,7 +406,7 @@ export function buildQuotedPostsStatementsForIds(
     statements.push(
       db
         .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json, p.created_at,
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.created_at, p.edited_at,
                   u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                   COALESCE(up.avatar_url, '') AS author_avatar_url,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,

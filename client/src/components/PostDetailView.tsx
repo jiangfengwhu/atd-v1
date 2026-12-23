@@ -14,6 +14,8 @@ import {
   Loader2,
   MessageCircle,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Send,
@@ -195,6 +197,7 @@ export function PostDetailView({
   const [replyText, setReplyText] = React.useState('');
   const [submittingReply, setSubmittingReply] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
+  const [togglingPin, setTogglingPin] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [isEditingPost, setIsEditingPost] = React.useState(false);
@@ -624,6 +627,33 @@ export function PostDetailView({
         );
       };
     },
+    onRepostOptimistic: (targetPostId, currentlyReposted) => {
+      if (!post || post.id !== targetPostId) return undefined;
+      const prevReposted = Boolean(post.repostedByMe);
+      const prevCount = post.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      setPost((prev) =>
+        prev && prev.id === targetPostId
+          ? {
+              ...prev,
+              repostedByMe: nextReposted,
+              repostsCount: nextCount,
+            }
+          : prev,
+      );
+      return () => {
+        setPost((prev) =>
+          prev && prev.id === targetPostId
+            ? {
+                ...prev,
+                repostedByMe: prevReposted,
+                repostsCount: prevCount,
+              }
+            : prev,
+        );
+      };
+    },
     onLikeToggled: (targetPostId, res) => {
       if (!post || post.id !== targetPostId) return;
       const updated = {
@@ -685,10 +715,26 @@ export function PostDetailView({
     [post],
   );
 
+  const [failedImagesKey, setFailedImagesKey] = React.useState<string | null>(
+    null,
+  );
+  const imagesKey = React.useMemo(
+    () =>
+      post && postImages.length > 0
+        ? `${post.id}:${postImages.map((img) => img.url).join('|')}`
+        : '',
+    [post, postImages],
+  );
+  const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
+
   const primaryPreviewUrl = React.useMemo(() => {
-    if (!post || postImages.length > 0) return null;
+    if (!post) return null;
     return getPrimaryPreviewUrl(post.content);
-  }, [post, postImages.length]);
+  }, [post]);
+
+  const shouldFallbackToLinkPreview = Boolean(
+    allImagesFailed && primaryPreviewUrl,
+  );
 
   const headingTitle = React.useMemo(
     () => (post ? getPostSummaryTitle(post) : ''),
@@ -1198,6 +1244,15 @@ export function PostDetailView({
                     {post.author.isOfficial && (
                       <OfficialBadge label={post.author.officialBadge} />
                     )}
+                    {post.isPinned && (
+                      <span
+                        data-testid="post-detail-pinned-badge"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text"
+                      >
+                        <Pin className="h-2.5 w-2.5" />
+                        已置顶
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-muted">
                     <time dateTime={post.createdAt}>
@@ -1232,6 +1287,57 @@ export function PostDetailView({
                     type="button"
                     size="sm"
                     variant="ghost"
+                    data-testid="pin-post-button"
+                    onClick={async () => {
+                      if (togglingPin) return;
+                      const nextPinned = !post.isPinned;
+                      setTogglingPin(true);
+                      try {
+                        if (nextPinned) {
+                          await api.pinMyPost(post.id);
+                        } else {
+                          await api.unpinMyPost();
+                        }
+                        const updatedPost: PostItem = {
+                          ...post,
+                          isPinned: nextPinned,
+                        };
+                        setPost(updatedPost);
+                        onPostUpdated(updatedPost);
+                        onToast?.(
+                          nextPinned ? '已置顶到个人主页' : '已取消置顶',
+                        );
+                      } catch (err) {
+                        onToast?.(
+                          err instanceof ApiError
+                            ? err.message
+                            : '置顶操作失败，请稍后重试',
+                        );
+                      } finally {
+                        setTogglingPin(false);
+                      }
+                    }}
+                    disabled={deleting || savingPost || togglingPin}
+                    className={cn(
+                      'shrink-0',
+                      post.isPinned
+                        ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                        : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                    )}
+                  >
+                    {togglingPin ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : post.isPinned ? (
+                      <PinOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Pin className="h-3.5 w-3.5" />
+                    )}
+                    {post.isPinned ? '取消置顶' : '置顶到主页'}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
                     data-testid="edit-post-button"
                     onClick={() => {
                       if (isEditingPost) {
@@ -1241,7 +1347,7 @@ export function PostDetailView({
                         openEditMode(post);
                       }
                     }}
-                    disabled={deleting || savingPost}
+                    disabled={deleting || savingPost || togglingPin}
                     className={cn(
                       'shrink-0',
                       isEditingPost
@@ -1507,12 +1613,13 @@ export function PostDetailView({
                       }}
                       onToast={onToast}
                     />
-                  ) : postImages.length > 0 ? (
+                  ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
                     <PostImagesGrid
-                      key={post.id}
+                      key={imagesKey || post.id}
                       images={postImages}
                       fallbackAlt={headingTitle || '动态配图'}
                       variant="detail"
+                      onAllImagesError={() => setFailedImagesKey(imagesKey)}
                     />
                   ) : primaryPreviewUrl ? (
                     <LinkPreview url={primaryPreviewUrl} />

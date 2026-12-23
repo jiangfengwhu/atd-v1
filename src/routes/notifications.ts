@@ -1,10 +1,13 @@
 import { Hono } from 'hono';
 import {
+  getNotificationPreferences,
   getNotificationsUnreadByType,
+  type NotificationPreferences,
   type NotificationRow,
   type NotificationType,
   serializeNotification,
   sumUnreadByType,
+  upsertNotificationPreferences,
 } from '../lib/notifications';
 import { pushUserEvent } from '../lib/realtime';
 import { buildNotificationVisibilityFilter } from '../lib/safety';
@@ -217,4 +220,54 @@ notificationRoutes.post('/read', async (c) => {
   });
 
   return c.json({ ok: true, unreadCount, unreadByType });
+});
+
+notificationRoutes.get('/preferences', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const preferences = await getNotificationPreferences(c.env.DB, user.id);
+  return c.json({ preferences });
+});
+
+notificationRoutes.put('/preferences', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<Record<string, unknown>>().catch(() => null);
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    Array.isArray(body) ||
+    typeof body.like !== 'boolean' ||
+    typeof body.comment !== 'boolean' ||
+    typeof body.mention !== 'boolean' ||
+    typeof body.repost !== 'boolean' ||
+    typeof body.quote !== 'boolean' ||
+    typeof body.follow !== 'boolean' ||
+    typeof body.onlyFromFollowing !== 'boolean'
+  ) {
+    return c.json({ error: '通知偏好参数无效' }, 400);
+  }
+
+  const nextPreferences: NotificationPreferences = {
+    like: body.like,
+    comment: body.comment,
+    mention: body.mention,
+    repost: body.repost,
+    quote: body.quote,
+    follow: body.follow,
+    onlyFromFollowing: body.onlyFromFollowing,
+  };
+
+  const preferences = await upsertNotificationPreferences(
+    c.env.DB,
+    user.id,
+    nextPreferences,
+  );
+  return c.json({ ok: true, preferences });
 });
