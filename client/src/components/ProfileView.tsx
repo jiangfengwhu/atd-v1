@@ -22,6 +22,7 @@ import * as React from 'react';
 import { AddToListDialog } from '@/components/AddToListDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import {
   MuteOptionsDialog,
@@ -1590,9 +1591,12 @@ export function ProfileView({
                         onActivate={() => onOpenPost(item.postId)}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-                          <span className="font-medium text-ink-secondary truncate">
-                            评论了动态：{item.postContentPreview}
-                          </span>
+                          <ProtectedSummaryText
+                            prefix="评论了动态："
+                            text={item.postContentPreview}
+                            contentWarning={item.postContentWarning}
+                            className="min-w-0 font-medium text-ink-secondary truncate"
+                          />
                           <span className="shrink-0">
                             {formatRelativeTime(item.createdAt)}
                           </span>
@@ -1660,9 +1664,12 @@ export function ProfileView({
                           <span className="line-clamp-1">
                             原评论：{item.parentCommentContent}
                           </span>
-                          <span className="mt-0.5 block font-medium text-ink-primary truncate">
-                            来源动态：{item.postContentPreview}
-                          </span>
+                          <ProtectedSummaryText
+                            prefix="来源动态："
+                            text={item.postContentPreview}
+                            contentWarning={item.postContentWarning}
+                            className="mt-0.5 block font-medium text-ink-primary truncate"
+                          />
                         </div>
                       </KeyboardActivatableActivityItem>
                     ))}

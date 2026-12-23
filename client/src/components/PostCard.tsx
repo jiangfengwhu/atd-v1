@@ -497,12 +497,15 @@ export const PostCard = React.memo(function PostCard({
                   className="relative z-[1]"
                 />
               ) : null}
-            </>
-          )}
 
-          {/* Embedded Quoted Post (Single-level) */}
-          {post.quotedPost && (
-            <QuotedPostCard quotedPost={post.quotedPost} onOpenPost={onOpen} />
+              {/* Embedded Quoted Post (Single-level) */}
+              {post.quotedPost && (
+                <QuotedPostCard
+                  quotedPost={post.quotedPost}
+                  onOpenPost={onOpen}
+                />
+              )}
+            </>
           )}
 
           {/* X.com Style Bottom Action Bar */}

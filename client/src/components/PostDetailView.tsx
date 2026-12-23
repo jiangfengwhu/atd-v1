@@ -27,6 +27,7 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
@@ -114,6 +115,11 @@ function mergeCommentsChronologically(
 }
 
 export function getPostSummaryTitle(post: PostItem): string {
+  const warning = (post.contentWarning ?? '').trim();
+  if (warning) {
+    return `内容警告：${warning}`;
+  }
+
   const firstNonEmptyLine = post.content
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -2348,9 +2354,11 @@ export function PostDetailView({
                             onClick={(e) => handleRelatedPostClick(item.id, e)}
                             className="group block rounded-xl px-2 py-1.5 -mx-2 transition-colors hover:bg-surface-subtle"
                           >
-                            <p className="line-clamp-2 text-sm font-semibold text-ink-primary transition-colors group-hover:text-accent-text">
-                              {itemTitle}
-                            </p>
+                            <ProtectedSummaryText
+                              text={itemTitle}
+                              contentWarning={item.contentWarning}
+                              className="line-clamp-2 text-sm font-semibold text-ink-primary transition-colors group-hover:text-accent-text"
+                            />
                             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
                               <span>{item.author.nickname}</span>
                               <span>·</span>

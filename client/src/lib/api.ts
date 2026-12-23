@@ -356,6 +356,8 @@ export interface CommentActivityItem {
   id: string;
   postId: string;
   postContentPreview: string;
+  postContentWarning?: string;
+  postIsSensitive?: boolean;
   content: string;
   author: PostAuthor;
   createdAt: string;
@@ -366,6 +368,8 @@ export interface ReplyActivityItem {
   commentId: string;
   postId: string;
   postContentPreview: string;
+  postContentWarning?: string;
+  postIsSensitive?: boolean;
   parentCommentContent: string;
   content: string;
   direction: 'sent' | 'received';
@@ -463,6 +467,8 @@ export interface NotificationItem {
     content: string;
     contentPreview: string;
     imageUrl: string;
+    contentWarning?: string;
+    isSensitive?: boolean;
   } | null;
   commentId: string | null;
 }
@@ -936,6 +942,8 @@ export const api = {
     requestJson<{
       postId: string;
       editedAt: string | null;
+      contentWarning?: string;
+      isSensitive?: boolean;
       history: PostEditHistoryItem[];
     }>(`/api/posts/${encodeURIComponent(id)}/history?limit=${limit}`),
 

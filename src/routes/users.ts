@@ -1,6 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
+import { projectProtectedContent } from '../lib/content-protection';
 import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
 import {
   clearUnreadFollowNotification,
@@ -24,7 +25,7 @@ import {
   normalizeMutedWordKeyword,
   serializeMutedWordRow,
 } from '../lib/safety';
-import { escapeSqlLike, makeContentPreview } from '../lib/validation';
+import { escapeSqlLike } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -156,7 +157,10 @@ JOIN comments cm ON cm.id = cr.comment_id`,
  FROM comments cm
  JOIN posts p ON p.id = cm.post_id
  WHERE cm.author_id = ?`,
-  activityCommentsList: `SELECT cm.id, cm.post_id, p.content AS post_content, cm.content, cm.created_at,
+  activityCommentsList: `SELECT cm.id, cm.post_id, p.content AS post_content,
+        COALESCE(p.content_warning, '') AS post_content_warning,
+        COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+        cm.content, cm.created_at,
         u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
         COALESCE(up.avatar_url, '') AS author_avatar_url
  FROM comments cm
@@ -174,6 +178,8 @@ JOIN comments cm ON cm.id = cr.comment_id
 JOIN posts p ON p.id = cr.post_id`,
   activityRepliesList: `${MATCHED_REPLIES_CTE}
 SELECT cr.id, cr.comment_id, cr.post_id, p.content AS post_content,
+       COALESCE(p.content_warning, '') AS post_content_warning,
+       COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
        cm.content AS parent_comment_content,
        cr.content, cr.created_at,
        u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
@@ -360,6 +366,8 @@ interface CommentActivityRow {
   id: string;
   post_id: string;
   post_content: string;
+  post_content_warning?: string | null;
+  post_is_sensitive?: number | boolean | null;
   content: string;
   created_at: string;
   author_id: string;
@@ -373,6 +381,8 @@ interface ReplyActivityRow {
   comment_id: string;
   post_id: string;
   post_content: string;
+  post_content_warning?: string | null;
+  post_is_sensitive?: number | boolean | null;
   parent_comment_content: string;
   content: string;
   created_at: string;
@@ -1795,19 +1805,29 @@ userRoutes.get('/:id/activity', async (c) => {
 
     return c.json({
       tab,
-      items: rows.map((cm) => ({
-        id: cm.id,
-        postId: cm.post_id,
-        postContentPreview: makeContentPreview(cm.post_content, 80),
-        content: cm.content,
-        author: {
-          id: cm.author_id,
-          nickname: cm.author_nickname,
-          avatarSeed: cm.author_avatar_seed,
-          avatarUrl: cm.author_avatar_url ?? '',
-        },
-        createdAt: cm.created_at,
-      })),
+      items: rows.map((cm) => {
+        const projection = projectProtectedContent({
+          content: cm.post_content,
+          contentWarning: cm.post_content_warning,
+          isSensitive: cm.post_is_sensitive,
+          maxLength: 80,
+        });
+        return {
+          id: cm.id,
+          postId: cm.post_id,
+          postContentPreview: projection.summaryText,
+          postContentWarning: projection.contentWarning,
+          postIsSensitive: projection.isSensitive,
+          content: cm.content,
+          author: {
+            id: cm.author_id,
+            nickname: cm.author_nickname,
+            avatarSeed: cm.author_avatar_seed,
+            avatarUrl: cm.author_avatar_url ?? '',
+          },
+          createdAt: cm.created_at,
+        };
+      }),
       total: Number(countRow?.total ?? 0),
     });
   }
@@ -1839,27 +1859,37 @@ userRoutes.get('/:id/activity', async (c) => {
 
   return c.json({
     tab,
-    items: rows.map((r) => ({
-      id: r.id,
-      commentId: r.comment_id,
-      postId: r.post_id,
-      postContentPreview: makeContentPreview(r.post_content, 80),
-      parentCommentContent: r.parent_comment_content,
-      content: r.content,
-      direction:
-        r.author_id === targetId ? ('sent' as const) : ('received' as const),
-      author: {
-        id: r.author_id,
-        nickname: r.author_nickname,
-        avatarSeed: r.author_avatar_seed,
-        avatarUrl: r.author_avatar_url ?? '',
-      },
-      replyToUser:
-        r.reply_to_user_id && r.reply_to_nickname
-          ? { id: r.reply_to_user_id, nickname: r.reply_to_nickname }
-          : null,
-      createdAt: r.created_at,
-    })),
+    items: rows.map((r) => {
+      const projection = projectProtectedContent({
+        content: r.post_content,
+        contentWarning: r.post_content_warning,
+        isSensitive: r.post_is_sensitive,
+        maxLength: 80,
+      });
+      return {
+        id: r.id,
+        commentId: r.comment_id,
+        postId: r.post_id,
+        postContentPreview: projection.summaryText,
+        postContentWarning: projection.contentWarning,
+        postIsSensitive: projection.isSensitive,
+        parentCommentContent: r.parent_comment_content,
+        content: r.content,
+        direction:
+          r.author_id === targetId ? ('sent' as const) : ('received' as const),
+        author: {
+          id: r.author_id,
+          nickname: r.author_nickname,
+          avatarSeed: r.author_avatar_seed,
+          avatarUrl: r.author_avatar_url ?? '',
+        },
+        replyToUser:
+          r.reply_to_user_id && r.reply_to_nickname
+            ? { id: r.reply_to_user_id, nickname: r.reply_to_nickname }
+            : null,
+        createdAt: r.created_at,
+      };
+    }),
     total: Number(countRow?.total ?? 0),
   });
 });

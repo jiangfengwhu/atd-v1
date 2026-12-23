@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
+import { projectProtectedContent } from './content-protection';
 import { pushUserEvent } from './realtime';
 import {
   buildNotificationMutedWordsFilter,
@@ -7,7 +8,6 @@ import {
   hasActiveMutedWords,
   shouldSuppressNotification,
 } from './safety';
-import { makeContentPreview } from './validation';
 
 export type NotificationType =
   'comment' | 'like' | 'follow' | 'mention' | 'repost' | 'quote';
@@ -168,15 +168,36 @@ export interface NotificationRow {
   joined_post_id: string | null;
   post_content: string | null;
   post_image_url: string | null;
+  post_content_warning?: string | null;
+  post_is_sensitive?: number | boolean | null;
 }
 
 export function serializeNotification(row: NotificationRow) {
   const postContent = row.post_content ?? '';
+  const projection = row.joined_post_id
+    ? projectProtectedContent({
+        content: postContent,
+        imageUrl: row.post_image_url,
+        contentWarning: row.post_content_warning,
+        isSensitive: row.post_is_sensitive,
+        maxLength: 80,
+      })
+    : null;
+  const isPostDerivedPreview =
+    row.type === 'like' ||
+    row.type === 'repost' ||
+    row.type === 'quote' ||
+    (row.type === 'mention' && !row.comment_id);
+  const contentPreview =
+    projection?.hasContentWarning && isPostDerivedPreview
+      ? projection.warningNotice
+      : row.content_preview;
+
   return {
     id: row.id,
     type: row.type,
     isRead: Boolean(row.is_read),
-    contentPreview: row.content_preview,
+    contentPreview,
     createdAt: row.created_at,
     actor: {
       id: row.actor_id,
@@ -184,14 +205,19 @@ export function serializeNotification(row: NotificationRow) {
       avatarSeed: row.actor_avatar_seed,
       avatarUrl: row.actor_avatar_url ?? '',
     },
-    post: row.joined_post_id
-      ? {
-          id: row.joined_post_id,
-          content: postContent,
-          contentPreview: makeContentPreview(postContent, 80),
-          imageUrl: row.post_image_url ?? '',
-        }
-      : null,
+    post:
+      row.joined_post_id && projection
+        ? {
+            id: row.joined_post_id,
+            content: projection.hasContentWarning
+              ? projection.warningNotice
+              : postContent,
+            contentPreview: projection.summaryText,
+            imageUrl: projection.imageUrl,
+            contentWarning: projection.contentWarning,
+            isSensitive: projection.isSensitive,
+          }
+        : null,
     commentId: row.comment_id ?? null,
   };
 }
@@ -280,7 +306,9 @@ export async function fetchSerializedNotification(
               n.content_preview, n.is_read, n.created_at,
               u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
-              p.id AS joined_post_id, p.content AS post_content, p.image_url AS post_image_url
+              p.id AS joined_post_id, p.content AS post_content, p.image_url AS post_image_url,
+              COALESCE(p.content_warning, '') AS post_content_warning,
+              COALESCE(p.is_sensitive, 0) AS post_is_sensitive
        FROM notifications n
        JOIN users u ON u.id = n.actor_id
        LEFT JOIN user_profiles up ON up.user_id = u.id

@@ -11,6 +11,7 @@ import {
   setCachedSiteName,
 } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
+import { projectProtectedContent } from '../lib/content-protection';
 import { sha256Hex } from '../lib/crypto';
 import { checkDmPermissionsBatch } from '../lib/dm-privacy';
 import {
@@ -1502,7 +1503,11 @@ postRoutes.post('/', async (c) => {
       : null;
 
   if (postMentionRecipients.length > 0 || quotedAuthorId) {
-    const contentPreview = makeContentPreview(content, 160);
+    const contentPreview = projectProtectedContent({
+      content,
+      contentWarning,
+      maxLength: 160,
+    }).summaryText;
     runInBackground(
       c,
       async () => {
@@ -1851,10 +1856,18 @@ postRoutes.get('/:id/history', async (c) => {
   }
 
   const post = await c.env.DB.prepare(
-    'SELECT id, edited_at FROM posts WHERE id = ? LIMIT 1',
+    `SELECT id, edited_at, COALESCE(content_warning, '') AS content_warning, COALESCE(is_sensitive, 0) AS is_sensitive
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
   )
     .bind(postId)
-    .first<{ id: string; edited_at: string | null }>();
+    .first<{
+      id: string;
+      edited_at: string | null;
+      content_warning: string;
+      is_sensitive: number;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
@@ -1921,6 +1934,8 @@ postRoutes.get('/:id/history', async (c) => {
   return c.json({
     postId: post.id,
     editedAt: post.edited_at ?? null,
+    contentWarning: (post.content_warning ?? '').trim(),
+    isSensitive: Boolean(post.is_sensitive),
     history,
   });
 });
@@ -2156,7 +2171,11 @@ postRoutes.patch('/:id', async (c) => {
         !m.isFeedbackAccount,
     );
     if (newMentionRecipients.length > 0) {
-      const mentionPreview = makeContentPreview(content, 160);
+      const mentionPreview = projectProtectedContent({
+        content,
+        contentWarning,
+        maxLength: 160,
+      }).summaryText;
       runInBackground(
         c,
         async () => {
@@ -2412,7 +2431,10 @@ postRoutes.post('/:id/like', async (c) => {
   const postId = c.req.param('id');
   const [postRes, delRes] = await c.env.DB.batch([
     c.env.DB.prepare(
-      'SELECT id, author_id, content, likes_count FROM posts WHERE id = ? LIMIT 1',
+      `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning, likes_count
+       FROM posts
+       WHERE id = ?
+       LIMIT 1`,
     ).bind(postId),
     c.env.DB.prepare(
       'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
@@ -2421,7 +2443,13 @@ postRoutes.post('/:id/like', async (c) => {
 
   const post =
     (postRes.results?.[0] as
-      | { id: string; author_id: string; content: string; likes_count: number }
+      | {
+          id: string;
+          author_id: string;
+          content: string;
+          content_warning: string;
+          likes_count: number;
+        }
       | undefined) ?? null;
 
   if (!post) {
@@ -2484,7 +2512,11 @@ postRoutes.post('/:id/like', async (c) => {
         | undefined;
       likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
       if (post.author_id !== user.id) {
-        const preview = makeContentPreview(post.content, 80);
+        const preview = projectProtectedContent({
+          content: post.content,
+          contentWarning: post.content_warning,
+          maxLength: 80,
+        }).summaryText;
         runInBackground(
           c,
           () =>
@@ -2646,10 +2678,18 @@ postRoutes.post('/:id/repost', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
+    `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
   )
     .bind(postId)
-    .first<{ id: string; author_id: string; content: string }>();
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      content_warning: string;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
@@ -2680,7 +2720,11 @@ postRoutes.post('/:id/repost', async (c) => {
     ]);
 
     if (post.author_id !== user.id) {
-      const preview = makeContentPreview(post.content, 80);
+      const preview = projectProtectedContent({
+        content: post.content,
+        contentWarning: post.content_warning,
+        maxLength: 80,
+      }).summaryText;
       runInBackground(
         c,
         () =>
