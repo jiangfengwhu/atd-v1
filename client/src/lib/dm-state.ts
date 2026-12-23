@@ -1,7 +1,184 @@
-import type { PublicUserProfile } from '@/lib/api';
+import type { ConversationItem, PublicUserProfile } from '@/lib/api';
 
 export const NEAR_BOTTOM_THRESHOLD_PX = 120;
 export const DEFAULT_DM_BLOCKED_REASON = '对方暂不接收私信';
+
+export interface LocalReadResult {
+  conversations: ConversationItem[];
+  found: boolean;
+  unreadCleared: boolean;
+  totalUnread: number;
+}
+
+export function computeTotalUnread(
+  conversations: readonly Pick<ConversationItem, 'unreadCount'>[],
+): number {
+  let total = 0;
+  for (const conv of conversations) {
+    if (conv.unreadCount > 0) {
+      total += conv.unreadCount;
+    }
+  }
+  return total;
+}
+
+export function markConversationReadLocally(
+  conversations: ConversationItem[],
+  peerId: string,
+): LocalReadResult {
+  const index = conversations.findIndex((conv) => conv.peer.id === peerId);
+  if (index === -1) {
+    return {
+      conversations,
+      found: false,
+      unreadCleared: false,
+      totalUnread: computeTotalUnread(conversations),
+    };
+  }
+
+  const target = conversations[index];
+  if (target.unreadCount === 0) {
+    return {
+      conversations,
+      found: true,
+      unreadCleared: false,
+      totalUnread: computeTotalUnread(conversations),
+    };
+  }
+
+  const nextConversations = conversations.map((conv) =>
+    conv.peer.id === peerId ? { ...conv, unreadCount: 0 } : conv,
+  );
+  return {
+    conversations: nextConversations,
+    found: true,
+    unreadCleared: true,
+    totalUnread: computeTotalUnread(nextConversations),
+  };
+}
+
+export function applyPendingReadPeers(
+  conversations: ConversationItem[],
+  serverTotalUnread: number,
+  readPeerIds: ReadonlySet<string>,
+): {
+  conversations: ConversationItem[];
+  totalUnread: number;
+} {
+  if (readPeerIds.size === 0) {
+    return {
+      conversations,
+      totalUnread: serverTotalUnread,
+    };
+  }
+
+  let clearedUnread = 0;
+  let changed = false;
+  const nextConversations = conversations.map((conv) => {
+    if (readPeerIds.has(conv.peer.id) && conv.unreadCount > 0) {
+      clearedUnread += conv.unreadCount;
+      changed = true;
+      return { ...conv, unreadCount: 0 };
+    }
+    return conv;
+  });
+
+  return {
+    conversations: changed ? nextConversations : conversations,
+    totalUnread: Math.max(0, serverTotalUnread - clearedUnread),
+  };
+}
+
+export function shouldRefreshConversationsAfterThreadLoad(params: {
+  foundInConversations: boolean;
+  messagesCount: number;
+  hasInFlightConversations: boolean;
+}): boolean {
+  return (
+    !params.foundInConversations &&
+    params.messagesCount > 0 &&
+    !params.hasInFlightConversations
+  );
+}
+
+export function shouldFetchDmPrivacy(params: {
+  privacyOpen: boolean;
+  currentUserId: string;
+  fetchedForUserId: string | null;
+}): boolean {
+  return params.privacyOpen && params.fetchedForUserId !== params.currentUserId;
+}
+
+export interface ConversationsFetchEntry<T> {
+  seq: number;
+  promise: Promise<T>;
+  isOwner: boolean;
+}
+
+export interface ConversationsFetchDeduper<T> {
+  acquire: (fetcher: () => Promise<T>) => ConversationsFetchEntry<T>;
+  release: (seq: number) => void;
+  isCurrentSeq: (seq: number) => boolean;
+  isInFlight: () => boolean;
+  markPeerReadWhileInFlight: (peerId: string) => void;
+  consumePendingReadPeers: () => Set<string>;
+  invalidate: () => void;
+}
+
+export function createConversationsFetchDeduper<
+  T,
+>(): ConversationsFetchDeduper<T> {
+  let currentSeq = 0;
+  let inFlight: { seq: number; promise: Promise<T> } | null = null;
+  let pendingReadPeers = new Set<string>();
+
+  return {
+    acquire(fetcher) {
+      if (inFlight) {
+        return {
+          seq: inFlight.seq,
+          promise: inFlight.promise,
+          isOwner: false,
+        };
+      }
+      const seq = ++currentSeq;
+      pendingReadPeers = new Set<string>();
+      const promise = fetcher();
+      inFlight = { seq, promise };
+      return {
+        seq,
+        promise,
+        isOwner: true,
+      };
+    },
+    release(seq) {
+      if (inFlight?.seq === seq) {
+        inFlight = null;
+      }
+    },
+    isCurrentSeq(seq) {
+      return seq === currentSeq;
+    },
+    isInFlight() {
+      return inFlight !== null;
+    },
+    markPeerReadWhileInFlight(peerId) {
+      if (inFlight !== null) {
+        pendingReadPeers.add(peerId);
+      }
+    },
+    consumePendingReadPeers() {
+      const snapshot = pendingReadPeers;
+      pendingReadPeers = new Set<string>();
+      return snapshot;
+    },
+    invalidate() {
+      currentSeq += 1;
+      inFlight = null;
+      pendingReadPeers = new Set<string>();
+    },
+  };
+}
 
 export interface ScrollMetrics {
   scrollHeight: number;
