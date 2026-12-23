@@ -145,6 +145,10 @@ export interface PostItem {
   replyPolicy?: ReplyPolicy;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  threadRootId?: string | null;
+  parentPostId?: string | null;
+  threadPosition?: number;
+  threadCount?: number;
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
@@ -300,6 +304,26 @@ export interface UserListItem {
   isMember?: boolean;
 }
 
+export interface BookmarkCollectionItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  itemsCount: number;
+  createdAt: string;
+  updatedAt: string;
+  hasPost?: boolean;
+}
+
+export interface BookmarkActivityFilters {
+  q?: string;
+  tag?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+  collectionId?: string;
+}
+
 export interface UserListMemberItem {
   id: string;
   nickname: string;
@@ -401,6 +425,12 @@ export interface SharedPostSummary {
   createdAt: string | null;
 }
 
+export interface DmReactionItem {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
 export interface ConversationItem {
   peer: {
     id: string;
@@ -413,7 +443,9 @@ export interface ConversationItem {
     id: string;
     senderId: string;
     content: string;
+    imagesCount?: number;
     sharedPostId?: string | null;
+    recalledAt?: string | null;
     createdAt: string;
   };
   unreadCount: number;
@@ -424,7 +456,10 @@ export interface DirectMessageItem {
   senderId: string;
   receiverId: string;
   content: string;
+  images?: string[];
   sharedPost?: SharedPostSummary | null;
+  recalledAt?: string | null;
+  reactions?: DmReactionItem[];
   isRead: boolean;
   createdAt: string;
 }
@@ -460,7 +495,6 @@ export interface NotificationItem {
   actor: PostAuthor;
   post: {
     id: string;
-    content: string;
     contentPreview: string;
     imageUrl: string;
   } | null;
@@ -792,14 +826,26 @@ export const api = {
     tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks',
     limit = 24,
     offset = 0,
-  ) =>
-    requestJson<{
+    filters?: BookmarkActivityFilters,
+  ) => {
+    const sp = new URLSearchParams({
+      tab,
+      limit: String(limit),
+      offset: String(offset),
+    });
+    if (filters?.q) sp.set('q', filters.q);
+    if (filters?.tag) sp.set('tag', filters.tag);
+    if (filters?.author) sp.set('author', filters.author);
+    if (filters?.since) sp.set('since', filters.since);
+    if (filters?.until) sp.set('until', filters.until);
+    if (filters?.collectionId) sp.set('collectionId', filters.collectionId);
+    return requestJson<{
       tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks';
       items: T[];
       total: number;
-    }>(
-      `/api/users/${encodeURIComponent(userId)}/activity?tab=${tab}&limit=${limit}&offset=${offset}`,
-    ),
+      collectionIdsByPost?: Record<string, string[]>;
+    }>(`/api/users/${encodeURIComponent(userId)}/activity?${sp.toString()}`);
+  },
 
   // Discover
   getDiscoverTopics: (limit = 6) =>
@@ -871,6 +917,7 @@ export const api = {
       post: PostItem;
       comments: CommentItem[];
       commentPagination?: CommentPagination;
+      threadPosts?: PostItem[];
     }>(`/api/posts/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
   },
 
@@ -900,6 +947,29 @@ export const api = {
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createThread: (payload: {
+    posts: Array<{
+      content: string;
+      imageUrl?: string;
+      images?: Array<{ url: string; alt?: string }>;
+      tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
+      quotedPostId?: string;
+      poll?: CreatePollPayload;
+    }>;
+    replyPolicy?: ReplyPolicy;
+  }) =>
+    requestJson<{
+      ok: true;
+      threadRootId: string;
+      post: PostItem;
+      posts: PostItem[];
+    }>('/api/posts/threads', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -1133,13 +1203,54 @@ export const api = {
       `/api/messages/with/${encodeURIComponent(peerId)}?limit=${limit}&offset=${offset}`,
     ),
 
-  sendMessage: (peerId: string, content: string) =>
+  sendMessage: (peerId: string, content: string, images?: string[]) =>
     requestJson<{
       ok: true;
       message: DirectMessageItem & { conversationKey: string };
     }>(`/api/messages/with/${encodeURIComponent(peerId)}`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({
+        content,
+        ...(images && images.length > 0 ? { images } : {}),
+      }),
+    }),
+
+  addMessageReaction: (messageId: string, emoji: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      reactions: DmReactionItem[];
+    }>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, {
+      method: 'PUT',
+      body: JSON.stringify({ emoji }),
+    }),
+
+  removeMessageReaction: (messageId: string, emoji: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      reactions: DmReactionItem[];
+    }>(`/api/messages/${encodeURIComponent(messageId)}/reactions`, {
+      method: 'DELETE',
+      body: JSON.stringify({ emoji }),
+    }),
+
+  recallMessage: (messageId: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      recalledAt: string;
+    }>(`/api/messages/${encodeURIComponent(messageId)}/recall`, {
+      method: 'POST',
+    }),
+
+  deleteMessageForSelf: (messageId: string) =>
+    requestJson<{
+      ok: true;
+      messageId: string;
+      totalUnread: number;
+    }>(`/api/messages/${encodeURIComponent(messageId)}`, {
+      method: 'DELETE',
     }),
 
   markConversationRead: (peerId: string) =>
@@ -1367,6 +1478,73 @@ export const api = {
   removeUserListMember: (listId: string, userId: string) =>
     requestJson<{ ok: true; removed: boolean; membersCount: number }>(
       `/api/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  // Private Bookmark Collections
+  listBookmarkCollections: (postId?: string) => {
+    const qs = postId ? `?postId=${encodeURIComponent(postId)}` : '';
+    return requestJson<{
+      collections: BookmarkCollectionItem[];
+      totalBookmarks: number;
+      uncategorizedCount: number;
+    }>(`/api/bookmark-collections${qs}`);
+  },
+
+  getBookmarkCollectionMemberships: (postId: string) =>
+    requestJson<{
+      postId: string;
+      isBookmarked: boolean;
+      collectionIds: string[];
+      collections: Array<BookmarkCollectionItem & { hasPost: boolean }>;
+    }>(`/api/bookmark-collections/memberships/${encodeURIComponent(postId)}`),
+
+  createBookmarkCollection: (payload: { name: string; description?: string }) =>
+    requestJson<{ ok: true; collection: BookmarkCollectionItem }>(
+      '/api/bookmark-collections',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateBookmarkCollection: (
+    collectionId: string,
+    payload: { name?: string; description?: string },
+  ) =>
+    requestJson<{ ok: true; collection: BookmarkCollectionItem }>(
+      `/api/bookmark-collections/${encodeURIComponent(collectionId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteBookmarkCollection: (collectionId: string) =>
+    requestJson<{ ok: true }>(
+      `/api/bookmark-collections/${encodeURIComponent(collectionId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  addPostToBookmarkCollection: (collectionId: string, postId: string) =>
+    requestJson<{
+      ok: true;
+      added: boolean;
+      autoBookmarked: boolean;
+      itemsCount: number;
+      bookmarksCount?: number;
+    }>(`/api/bookmark-collections/${encodeURIComponent(collectionId)}/items`, {
+      method: 'POST',
+      body: JSON.stringify({ postId }),
+    }),
+
+  removePostFromBookmarkCollection: (collectionId: string, postId: string) =>
+    requestJson<{ ok: true; removed: boolean; itemsCount: number }>(
+      `/api/bookmark-collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(postId)}`,
       {
         method: 'DELETE',
       },

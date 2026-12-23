@@ -3,7 +3,7 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
   ensureAdminConfig,
@@ -51,6 +51,7 @@ import {
   type PostPollOptionRow,
   type PostPollRow,
   type PostPollVoteRow,
+  type SanitizedPollInput,
   sanitizePollInput,
   serializePoll,
 } from '../lib/polls';
@@ -69,13 +70,13 @@ import {
   buildPostSelectQuery,
   buildQuotedPostsStatementsForIds,
   buildUnavailableQuotedPost,
-  fetchPostEnrichments,
   hydratePosts,
   type PostImageItem,
   type PostRow,
   parsePostImages,
   type QuotedPostRow,
   type QuotedPostSummary,
+  type SerializedPost,
   serializePost,
   serializeQuotedPost,
 } from '../lib/posts-query';
@@ -109,8 +110,6 @@ import { isValidAdminSession } from './admin';
 import { getSessionUser, getSessionUserForFeed } from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
 import { tryPushToAutoDevStudio } from './signals';
-
-export { fetchPostEnrichments, type PostRow, serializePost };
 
 interface CommentRow {
   id: string;
@@ -599,6 +598,172 @@ export function invalidatePublicPostCountCache(): void {
   cachedPublicPostCount = null;
 }
 
+function buildDedupedEventsCteSuffix(
+  sourceCteName: 'list_events' | 'following_events',
+): string {
+  return `ranked_events AS (
+      SELECT post_id, event_at, repost_user_id,
+             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+      FROM ${sourceCteName}
+    ),
+    deduped_events AS (
+      SELECT post_id, event_at, repost_user_id
+      FROM ranked_events
+      WHERE rn = 1
+    )`;
+}
+
+function buildDedupedRepostFeedQuery(options: {
+  cteSql: string;
+  fromClause: string;
+  whereClause: string;
+  useWindowCount: boolean;
+}): string {
+  const { cteSql, fromClause, whereClause, useWindowCount } = options;
+  return `${cteSql}\n${buildPostSelectQuery({
+    fromClause,
+    includeViewerState: true,
+    extraSelectSql: [
+      'de.repost_user_id AS reposted_by_id,',
+      'ru.nickname AS reposted_by_nickname,',
+      'ru.avatar_seed AS reposted_by_avatar_seed,',
+      "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
+      `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
+      ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
+    ].join('\n       '),
+    extraJoinSql: [
+      'LEFT JOIN users ru ON ru.id = de.repost_user_id',
+      'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+    ].join('\n'),
+    whereClause,
+    orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+    limitClause: 'LIMIT ? OFFSET ?',
+  })}`;
+}
+
+type PostMetricCounterType = 'view' | 'share';
+
+interface PostMetricCounterConfig {
+  upsertSql: string;
+  selectSql: string;
+  heatWeight: number;
+}
+
+const POST_METRIC_COUNTER_CONFIGS: Record<
+  PostMetricCounterType,
+  PostMetricCounterConfig
+> = {
+  view: {
+    upsertSql: `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
+       VALUES (?, 1, 0, 0, ?)
+       ON CONFLICT(post_id) DO UPDATE SET
+         views_count = post_metrics.views_count + 1,
+         updated_at = excluded.updated_at`,
+    selectSql:
+      'SELECT views_count AS count FROM post_metrics WHERE post_id = ? LIMIT 1',
+    heatWeight: TOPIC_HEAT_WEIGHTS.view,
+  },
+  share: {
+    upsertSql: `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
+       VALUES (?, 0, 0, 1, ?)
+       ON CONFLICT(post_id) DO UPDATE SET
+         shares_count = post_metrics.shares_count + 1,
+         updated_at = excluded.updated_at`,
+    selectSql:
+      'SELECT shares_count AS count FROM post_metrics WHERE post_id = ? LIMIT 1',
+    heatWeight: TOPIC_HEAT_WEIGHTS.share,
+  },
+};
+
+async function incrementPostMetricCounter(
+  db: D1Database,
+  postId: string,
+  metric: PostMetricCounterType,
+): Promise<number | null> {
+  const post = await db
+    .prepare('SELECT id FROM posts WHERE id = ? LIMIT 1')
+    .bind(postId)
+    .first<{ id: string }>();
+
+  if (!post) {
+    return null;
+  }
+
+  const config = POST_METRIC_COUNTER_CONFIGS[metric];
+  const nowIso = new Date().toISOString();
+  await db.batch([
+    db.prepare(config.upsertSql).bind(postId, nowIso),
+    buildTopicHeatDeltaStatement(db, postId, config.heatWeight, nowIso),
+  ]);
+
+  const metrics = await db
+    .prepare(config.selectSql)
+    .bind(postId)
+    .first<{ count: number }>();
+
+  return Number(metrics?.count ?? 1);
+}
+
+function enqueueCommentNotifications(
+  c: Context<AppEnv>,
+  params: {
+    postId: string;
+    postAuthorId: string;
+    actorId: string;
+    commentId: string;
+    contentPreview: string;
+    mentionRecipients: ReadonlyArray<Pick<ResolvedMention, 'userId'>>;
+    label: string;
+  },
+): void {
+  const {
+    postId,
+    postAuthorId,
+    actorId,
+    commentId,
+    contentPreview,
+    mentionRecipients,
+    label,
+  } = params;
+  const shouldNotifyAuthor = postAuthorId !== actorId;
+  if (!shouldNotifyAuthor && mentionRecipients.length === 0) {
+    return;
+  }
+
+  runInBackground(
+    c,
+    async () => {
+      const tasks: Array<Promise<void>> = [];
+      if (shouldNotifyAuthor) {
+        tasks.push(
+          createOrUpdateNotification(c.env, {
+            recipientId: postAuthorId,
+            actorId,
+            type: 'comment',
+            postId,
+            commentId,
+            contentPreview,
+          }),
+        );
+      }
+      for (const recipient of mentionRecipients) {
+        tasks.push(
+          createOrUpdateNotification(c.env, {
+            recipientId: recipient.userId,
+            actorId,
+            type: 'mention',
+            postId,
+            commentId,
+            contentPreview,
+          }),
+        );
+      }
+      await Promise.all(tasks);
+    },
+    label,
+  );
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -651,6 +816,12 @@ postRoutes.get('/', async (c) => {
   }
   if (parsedSearch.requireCurrentUser && !user) {
     return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
+  }
+  if (parsedSearch.inBookmarks && !user) {
+    return c.json(
+      { error: '请先登录后再使用 in:bookmarks 筛选个人收藏动态' },
+      401,
+    );
   }
 
   if (listId && user) {
@@ -802,7 +973,7 @@ postRoutes.get('/', async (c) => {
   }
 
   const tag = parsedSearch.explicitTag;
-  const conditions: string[] = [];
+  const conditions: string[] = ['p.parent_post_id IS NULL'];
   const filterParams: (string | number)[] = [];
 
   if (resolvedAuthorIds !== null) {
@@ -853,6 +1024,13 @@ postRoutes.get('/', async (c) => {
     filterParams.push(inlineTag);
   }
 
+  if (parsedSearch.inBookmarks && user) {
+    conditions.push(
+      'EXISTS (SELECT 1 FROM post_bookmarks pb_scope WHERE pb_scope.post_id = p.id AND pb_scope.user_id = ?)',
+    );
+    filterParams.push(user.id);
+  }
+
   const viewerSafety = user
     ? buildAuthorVisibilityFilter('p.author_id', user.id, nowIso)
     : null;
@@ -869,7 +1047,8 @@ postRoutes.get('/', async (c) => {
 
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const useWindowCount = parsedSearch.keywords.length > 0;
+  const useWindowCount =
+    parsedSearch.keywords.length > 0 || parsedSearch.inBookmarks;
   const fetchLimit = limit + 1;
 
   let countQuery: string | null = null;
@@ -898,16 +1077,7 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.id = pr.post_id
       WHERE ${reposterSafety.clauses.join(' AND ')}
     ),
-    ranked_events AS (
-      SELECT post_id, event_at, repost_user_id,
-             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-      FROM list_events
-    ),
-    deduped_events AS (
-      SELECT post_id, event_at, repost_user_id
-      FROM ranked_events
-      WHERE rn = 1
-    )`;
+    ${buildDedupedEventsCteSuffix('list_events')}`;
 
     const listFromSql = tag
       ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
@@ -922,25 +1092,12 @@ postRoutes.get('/', async (c) => {
       ];
     }
 
-    listQuery = `${listCte}\n${buildPostSelectQuery({
+    listQuery = buildDedupedRepostFeedQuery({
+      cteSql: listCte,
       fromClause: listFromSql,
-      includeViewerState: true,
-      extraSelectSql: [
-        'de.repost_user_id AS reposted_by_id,',
-        'ru.nickname AS reposted_by_nickname,',
-        'ru.avatar_seed AS reposted_by_avatar_seed,',
-        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
-        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
-      ].join('\n       '),
-      extraJoinSql: [
-        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
-        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
-      ].join('\n'),
       whereClause: whereSql,
-      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
-      limitClause: 'LIMIT ? OFFSET ?',
-    })}`;
+      useWindowCount,
+    });
     listBindings = [
       listId,
       listId,
@@ -975,7 +1132,7 @@ postRoutes.get('/', async (c) => {
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
         FROM user_follows uf
         JOIN posts p ON p.author_id = uf.following_id
-        WHERE uf.follower_id = ? AND ${safetyClauseSql}
+        WHERE uf.follower_id = ? AND p.parent_post_id IS NULL AND ${safetyClauseSql}
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT ?
       )
@@ -991,16 +1148,7 @@ postRoutes.get('/', async (c) => {
         LIMIT ?
       )
     ),
-    ranked_events AS (
-      SELECT post_id, event_at, repost_user_id,
-             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-      FROM following_events
-    ),
-    deduped_events AS (
-      SELECT post_id, event_at, repost_user_id
-      FROM ranked_events
-      WHERE rn = 1
-    )`;
+    ${buildDedupedEventsCteSuffix('following_events')}`;
       followingCteBindings = [
         user.id,
         ...viewerSafety.params,
@@ -1024,16 +1172,7 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.id = pr.post_id
       WHERE uf.follower_id = ?
     ),
-    ranked_events AS (
-      SELECT post_id, event_at, repost_user_id,
-             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-      FROM following_events
-    ),
-    deduped_events AS (
-      SELECT post_id, event_at, repost_user_id
-      FROM ranked_events
-      WHERE rn = 1
-    )`;
+    ${buildDedupedEventsCteSuffix('following_events')}`;
       followingCteBindings = [user.id, user.id];
       followingWhereSql = whereSql;
       followingOuterFilterParams = filterParams;
@@ -1050,25 +1189,12 @@ postRoutes.get('/', async (c) => {
       ];
     }
 
-    listQuery = `${followingCte}\n${buildPostSelectQuery({
+    listQuery = buildDedupedRepostFeedQuery({
+      cteSql: followingCte,
       fromClause: followingFromSql,
-      includeViewerState: true,
-      extraSelectSql: [
-        'de.repost_user_id AS reposted_by_id,',
-        'ru.nickname AS reposted_by_nickname,',
-        'ru.avatar_seed AS reposted_by_avatar_seed,',
-        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
-        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
-      ].join('\n       '),
-      extraJoinSql: [
-        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
-        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
-      ].join('\n'),
       whereClause: followingWhereSql,
-      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
-      limitClause: 'LIMIT ? OFFSET ?',
-    })}`;
+      useWindowCount,
+    });
     listBindings = [
       ...followingCteBindings,
       user.id,
@@ -1105,13 +1231,14 @@ postRoutes.get('/', async (c) => {
     if (isPublicUnfilteredFirstPage) {
       cachedCountValue = getCachedPublicPostCount();
       if (cachedCountValue === null) {
-        countQuery = 'SELECT COUNT(*) AS total FROM posts';
+        countQuery =
+          'SELECT COUNT(*) AS total FROM posts WHERE parent_post_id IS NULL';
         countBindings = [];
         cachePublicCountResult = true;
       }
     } else if (isTagOnlyFirstPage && tag) {
       countQuery =
-        'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?';
+        'SELECT COUNT(*) AS total FROM post_tags pt JOIN posts p ON p.id = pt.post_id WHERE pt.tag = ? AND p.parent_post_id IS NULL';
       countBindings = [tag];
     }
 
@@ -1219,7 +1346,8 @@ postRoutes.get('/', async (c) => {
     (sort === 'latest' || sort === 'hot') &&
     !tag &&
     !parsedSearch.hasFilters &&
-    !parsedSearch.requireCurrentUser;
+    !parsedSearch.requireCurrentUser &&
+    !parsedSearch.inBookmarks;
 
   c.header('Vary', 'Cookie');
   c.header(
@@ -1578,6 +1706,10 @@ postRoutes.post('/', async (c) => {
         replyPolicy,
         canReply: true,
         replyDisabledReason: null,
+        threadRootId: null,
+        parentPostId: null,
+        threadPosition: 0,
+        threadCount: 1,
         author: {
           id: user.id,
           nickname: user.nickname,
@@ -1589,6 +1721,503 @@ postRoutes.post('/', async (c) => {
         updatedAt: nowIso,
         editedAt: null,
       },
+    },
+    201,
+  );
+});
+
+const MIN_THREAD_POSTS = 2;
+const MAX_THREAD_POSTS = 10;
+
+postRoutes.post('/threads', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再发布串联动态' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      posts?: unknown;
+      replyPolicy?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  let replyPolicy: ReplyPolicy = 'everyone';
+  if (
+    body.replyPolicy !== undefined &&
+    body.replyPolicy !== null &&
+    body.replyPolicy !== ''
+  ) {
+    if (!isValidReplyPolicy(body.replyPolicy)) {
+      return c.json({ error: '评论权限参数无效' }, 400);
+    }
+    replyPolicy = body.replyPolicy;
+  }
+
+  if (
+    !Array.isArray(body.posts) ||
+    body.posts.length < MIN_THREAD_POSTS ||
+    body.posts.length > MAX_THREAD_POSTS
+  ) {
+    return c.json(
+      {
+        error: `串联动态条数需在 ${MIN_THREAD_POSTS} 到 ${MAX_THREAD_POSTS} 条之间`,
+      },
+      400,
+    );
+  }
+
+  type ValidatedThreadItem = {
+    content: string;
+    images: PostImageItem[];
+    imageUrl: string;
+    tags: string[];
+    contentWarning: string;
+    isSensitive: boolean;
+    quotedPostId: string | null;
+    pollInput: SanitizedPollInput | null;
+    mentionTokens: string[];
+  };
+
+  const validatedItems: ValidatedThreadItem[] = [];
+  for (let i = 0; i < body.posts.length; i += 1) {
+    const rawItem = body.posts[i];
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      return c.json({ error: `第 ${i + 1} 条动态格式无效` }, 400);
+    }
+    const item = rawItem as {
+      content?: unknown;
+      imageUrl?: unknown;
+      images?: unknown;
+      tags?: unknown;
+      contentWarning?: unknown;
+      isSensitive?: unknown;
+      quotedPostId?: unknown;
+      poll?: unknown;
+    };
+
+    const content = typeof item.content === 'string' ? item.content.trim() : '';
+    if (content.length < 1 || content.length > 5000) {
+      return c.json(
+        { error: `第 ${i + 1} 条动态正文长度需在 1 到 5000 个字符之间` },
+        400,
+      );
+    }
+
+    const cwResult = sanitizeContentWarning(item.contentWarning);
+    if (!cwResult.ok) {
+      return c.json({ error: `第 ${i + 1} 条动态：${cwResult.error}` }, 400);
+    }
+
+    const sensitiveResult = sanitizeIsSensitive(item.isSensitive);
+    if (!sensitiveResult.ok) {
+      return c.json(
+        { error: `第 ${i + 1} 条动态：${sensitiveResult.error}` },
+        400,
+      );
+    }
+
+    const imagesResult = sanitizePostImages(item.images, item.imageUrl);
+    if (!imagesResult.ok) {
+      return c.json(
+        { error: `第 ${i + 1} 条动态：${imagesResult.error}` },
+        400,
+      );
+    }
+
+    const pollResult = sanitizePollInput(item.poll);
+    if (!pollResult.ok) {
+      return c.json({ error: `第 ${i + 1} 条动态：${pollResult.error}` }, 400);
+    }
+    if (
+      pollResult.poll &&
+      (imagesResult.images.length > 0 ||
+        imagesResult.primaryImageUrl.length > 0)
+    ) {
+      return c.json(
+        {
+          error: `第 ${i + 1} 条动态的图片与投票不能同时添加，请仅选择其一`,
+        },
+        400,
+      );
+    }
+
+    const extraTags = sanitizeTags(item.tags);
+    if (extraTags === null) {
+      return c.json({ error: `第 ${i + 1} 条动态的话题标签格式无效` }, 400);
+    }
+
+    let quotedPostId: string | null = null;
+    if (
+      item.quotedPostId !== undefined &&
+      item.quotedPostId !== null &&
+      item.quotedPostId !== ''
+    ) {
+      if (i > 0) {
+        return c.json({ error: '引用动态仅支持附加在串联首帖' }, 400);
+      }
+      if (typeof item.quotedPostId !== 'string' || !item.quotedPostId.trim()) {
+        return c.json({ error: '引用动态参数无效' }, 400);
+      }
+      quotedPostId = item.quotedPostId.trim();
+    }
+
+    const tags = mergePostTags(content, extraTags);
+    const mentionTokens = extractMentionTokens(content);
+
+    validatedItems.push({
+      content,
+      images: imagesResult.images,
+      imageUrl: imagesResult.primaryImageUrl,
+      tags,
+      contentWarning: cwResult.value,
+      isSensitive: sensitiveResult.value,
+      quotedPostId,
+      pollInput: pollResult.poll,
+      mentionTokens,
+    });
+  }
+
+  const rootQuotedPostId = validatedItems[0]?.quotedPostId ?? null;
+  let quotedPostRow: QuotedPostRow | null = null;
+  let quotedPostSummary: QuotedPostSummary | null = null;
+  if (rootQuotedPostId) {
+    quotedPostRow = await c.env.DB.prepare(
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.created_at, p.edited_at,
+              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+              COALESCE(up.avatar_url, '') AS author_avatar_url,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+              COALESCE(oa.badge_label, '') AS author_official_badge
+       FROM posts p
+       JOIN users u ON u.id = p.author_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE p.id = ?
+       LIMIT 1`,
+    )
+      .bind(rootQuotedPostId)
+      .first<QuotedPostRow>();
+    if (!quotedPostRow) {
+      return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
+    }
+    quotedPostSummary = serializeQuotedPost(quotedPostRow);
+  }
+
+  const allMentionTokens = Array.from(
+    new Set(validatedItems.flatMap((item) => item.mentionTokens)),
+  );
+  const allResolvedMentions =
+    allMentionTokens.length > 0
+      ? await resolveMentionedUsers(c.env.DB, allMentionTokens)
+      : [];
+  const mentionByMatchedLower = new Map<string, ResolvedMention>();
+  for (const m of allResolvedMentions) {
+    mentionByMatchedLower.set(m.matchedText.toLowerCase(), m);
+    mentionByMatchedLower.set(m.nickname.toLowerCase(), m);
+  }
+
+  const authorIsOfficial = await isOfficialUserId(c.env.DB, user.id);
+  const postIds = validatedItems.map(() => crypto.randomUUID());
+  const rootId = postIds[0];
+  const nowIso = new Date().toISOString();
+  const threadCount = validatedItems.length;
+
+  let cachedUserHash: string | null = null;
+  const statements: D1PreparedStatement[] = [];
+  const createdPosts: SerializedPost[] = [];
+  const feedbackQueuePushes: Array<{
+    rowId: string;
+    payload: Record<string, unknown>;
+  }> = [];
+  const notificationTasksData: Array<{
+    postId: string;
+    content: string;
+    mentionRecipients: ResolvedMention[];
+    quotedAuthorId: string | null;
+  }> = [];
+
+  for (let i = 0; i < validatedItems.length; i += 1) {
+    const item = validatedItems[i];
+    const postId = postIds[i];
+    const parentPostId = i === 0 ? null : postIds[i - 1];
+
+    const seenMentionUserIds = new Set<string>();
+    const itemMentions: ResolvedMention[] = [];
+    for (const token of item.mentionTokens) {
+      const resolved = mentionByMatchedLower.get(token.toLowerCase());
+      if (resolved && !seenMentionUserIds.has(resolved.userId)) {
+        seenMentionUserIds.add(resolved.userId);
+        itemMentions.push({ ...resolved, matchedText: token });
+      }
+    }
+
+    statements.push(
+      c.env.DB.prepare(
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      ).bind(
+        postId,
+        user.id,
+        item.content,
+        item.imageUrl,
+        JSON.stringify(item.images),
+        JSON.stringify(item.tags),
+        item.contentWarning,
+        item.isSensitive ? 1 : 0,
+        item.quotedPostId,
+        replyPolicy,
+        rootId,
+        parentPostId,
+        i,
+        nowIso,
+        nowIso,
+      ),
+      ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso),
+      ...itemMentions.map((m) =>
+        c.env.DB.prepare(
+          `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
+           VALUES (?, ?, ?, ?)`,
+        ).bind(postId, m.userId, m.matchedText, nowIso),
+      ),
+    );
+
+    let createdPoll: PollSummary | null = null;
+    if (item.pollInput) {
+      const builtPoll = buildCreatePollStatements(
+        c.env.DB,
+        postId,
+        item.pollInput,
+        nowIso,
+      );
+      createdPoll = builtPoll.summary;
+      statements.push(...builtPoll.statements);
+    }
+
+    if (i === 0 && rootQuotedPostId) {
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, reposts_count, quotes_count, updated_at)
+           VALUES (?, 0, 0, 0, 0, 1, ?)
+           ON CONFLICT(post_id) DO UPDATE SET
+             quotes_count = post_metrics.quotes_count + 1,
+             updated_at = excluded.updated_at`,
+        ).bind(rootQuotedPostId, nowIso),
+        buildTopicHeatDeltaStatement(
+          c.env.DB,
+          rootQuotedPostId,
+          TOPIC_HEAT_WEIGHTS.quote,
+          nowIso,
+        ),
+      );
+    }
+
+    let createdTicket: FeedbackTicketSummary | null = null;
+    const officialFeedbackMention = itemMentions.find(
+      (m) =>
+        m.isOfficial && m.isFeedbackAccount !== false && m.userId !== user.id,
+    );
+    if (officialFeedbackMention) {
+      if (!cachedUserHash) {
+        cachedUserHash = (await sha256Hex(`user:${user.id}`)).slice(0, 24);
+      }
+      const feedbackQueueId = `fb_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const ticketId = `tkt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const feedbackContent = item.content.slice(0, 1500);
+      const pageRoute = `/posts/${postId}`;
+      const metadata = {
+        sourceApp: 'atd-v1-community',
+        source: 'post_mention',
+        postId,
+        ticketId,
+        feedbackQueueId,
+        authorId: user.id,
+        authorNickname: user.nickname,
+      };
+
+      statements.push(
+        c.env.DB.prepare(
+          `INSERT INTO autodev_feedback_queue
+            (id, content, category, page_route, user_hash, app_version, metadata_json, synced, created_at)
+           VALUES (?, ?, 'feature', ?, ?, '1.0.0', ?, 0, ?)`,
+        ).bind(
+          feedbackQueueId,
+          feedbackContent,
+          pageRoute,
+          cachedUserHash,
+          JSON.stringify(metadata),
+          nowIso,
+        ),
+        c.env.DB.prepare(
+          `INSERT INTO feedback_tickets
+            (id, post_id, author_id, official_user_id, feedback_queue_id, content, status, status_note, last_reply_comment_id, updated_by_admin, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'pending', '', NULL, 0, ?, ?)`,
+        ).bind(
+          ticketId,
+          postId,
+          user.id,
+          officialFeedbackMention.userId,
+          feedbackQueueId,
+          feedbackContent,
+          nowIso,
+          nowIso,
+        ),
+      );
+
+      createdTicket = serializeFeedbackTicket({
+        id: ticketId,
+        post_id: postId,
+        feedback_queue_id: feedbackQueueId,
+        status: 'pending',
+        status_note: '',
+        updated_by_admin: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+      });
+
+      feedbackQueuePushes.push({
+        rowId: feedbackQueueId,
+        payload: {
+          content: feedbackContent,
+          category: 'feature',
+          pageRoute,
+          userId: cachedUserHash,
+          appVersion: '1.0.0',
+          metadata,
+        },
+      });
+    }
+
+    const postMentionRecipients = itemMentions.filter(
+      (m) => m.userId !== user.id && !m.isOfficial && !m.isFeedbackAccount,
+    );
+    const itemQuotedAuthorId =
+      i === 0 && quotedPostRow && quotedPostRow.author_id !== user.id
+        ? quotedPostRow.author_id
+        : null;
+    if (postMentionRecipients.length > 0 || itemQuotedAuthorId) {
+      notificationTasksData.push({
+        postId,
+        content: item.content,
+        mentionRecipients: postMentionRecipients,
+        quotedAuthorId: itemQuotedAuthorId,
+      });
+    }
+
+    createdPosts.push({
+      id: postId,
+      content: item.content,
+      imageUrl: item.imageUrl,
+      images: item.images,
+      tags: item.tags,
+      contentWarning: item.contentWarning,
+      isSensitive: item.isSensitive,
+      mentions: itemMentions,
+      feedbackTicket: createdTicket,
+      ...(createdPoll ? { poll: createdPoll } : {}),
+      likesCount: 0,
+      commentsCount: 0,
+      viewsCount: 0,
+      bookmarksCount: 0,
+      sharesCount: 0,
+      repostsCount: 0,
+      quotesCount: 0,
+      likedByMe: false,
+      bookmarkedByMe: false,
+      repostedByMe: false,
+      isPinned: false,
+      quotedPost: i === 0 ? quotedPostSummary : null,
+      replyPolicy,
+      canReply: true,
+      replyDisabledReason: null,
+      threadRootId: rootId,
+      parentPostId,
+      threadPosition: i,
+      threadCount,
+      author: {
+        id: user.id,
+        nickname: user.nickname,
+        avatarSeed: user.avatarSeed,
+        avatarUrl: user.avatarUrl,
+        isOfficial: authorIsOfficial,
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      editedAt: null,
+    });
+  }
+
+  statements.push(
+    c.env.DB.prepare(
+      'UPDATE users SET posts_count = posts_count + ? WHERE id = ?',
+    ).bind(threadCount, user.id),
+  );
+
+  await c.env.DB.batch(statements);
+  invalidatePublicPostCountCache();
+
+  if (notificationTasksData.length > 0) {
+    runInBackground(
+      c,
+      async () => {
+        const tasks: Array<Promise<void>> = [];
+        for (const item of notificationTasksData) {
+          const contentPreview = makeContentPreview(item.content, 160);
+          for (const m of item.mentionRecipients) {
+            tasks.push(
+              createOrUpdateNotification(c.env, {
+                recipientId: m.userId,
+                actorId: user.id,
+                type: 'mention',
+                postId: item.postId,
+                commentId: null,
+                contentPreview,
+              }),
+            );
+          }
+          if (item.quotedAuthorId) {
+            tasks.push(
+              createOrUpdateNotification(c.env, {
+                recipientId: item.quotedAuthorId,
+                actorId: user.id,
+                type: 'quote',
+                postId: item.postId,
+                commentId: null,
+                contentPreview,
+              }),
+            );
+          }
+        }
+        await Promise.all(tasks);
+      },
+      'thread-create-notifications',
+    );
+  }
+
+  for (const pushItem of feedbackQueuePushes) {
+    try {
+      c.executionCtx.waitUntil(
+        tryPushToAutoDevStudio({
+          env: c.env,
+          endpointPath: '/api/ingest/feedback',
+          table: 'autodev_feedback_queue',
+          rowId: pushItem.rowId,
+          payload: pushItem.payload,
+        }),
+      );
+    } catch {
+      // executionCtx unavailable in test environments
+    }
+  }
+
+  return c.json(
+    {
+      ok: true,
+      threadRootId: rootId,
+      post: createdPosts[0],
+      posts: createdPosts,
     },
     201,
   );
@@ -1794,6 +2423,28 @@ postRoutes.get('/:id', async (c) => {
   const replyPermissionStart = followUpStmts.length;
   followUpStmts.push(...replyPermissionPlan.statements);
 
+  const threadRootId = row.thread_root_id ?? null;
+  let threadPostsStart = -1;
+  if (threadRootId) {
+    const threadQuery = buildPostSelectQuery({
+      includeViewerState: Boolean(user),
+      extraSelectSql:
+        'CASE WHEN up.pinned_post_id = p.id THEN 1 ELSE 0 END AS is_pinned',
+      whereClause: 'WHERE p.thread_root_id = ?',
+      orderByClause: 'ORDER BY p.thread_position ASC, p.created_at ASC',
+    });
+    const threadStmt = user
+      ? c.env.DB.prepare(threadQuery).bind(
+          user.id,
+          user.id,
+          user.id,
+          threadRootId,
+        )
+      : c.env.DB.prepare(threadQuery).bind(threadRootId);
+    threadPostsStart = followUpStmts.length;
+    followUpStmts.push(threadStmt);
+  }
+
   const followUpResults =
     followUpStmts.length > 0 ? await c.env.DB.batch(followUpStmts) : [];
 
@@ -1823,21 +2474,36 @@ postRoutes.get('/:id', async (c) => {
     ),
   );
 
+  const serializedMainPost = serializePost(
+    row,
+    postMentions,
+    ticketsMap.get(postId) ?? null,
+    quotedPost,
+    repostedByMe,
+    pollsMap.get(postId) ?? null,
+    {
+      canReply: replyPermission.canReply,
+      replyDisabledReason: replyPermission.reason,
+    },
+  );
+
+  let threadPosts: SerializedPost[] = [];
+  if (threadPostsStart >= 0) {
+    const threadRows = (followUpResults[threadPostsStart]?.results ??
+      []) as PostRow[];
+    if (threadRows.length > 0) {
+      const hydratedThread = await hydratePosts(c.env.DB, threadRows, user?.id);
+      threadPosts = hydratedThread.map((item) =>
+        item.id === postId ? serializedMainPost : item,
+      );
+    }
+  }
+
   return c.json({
-    post: serializePost(
-      row,
-      postMentions,
-      ticketsMap.get(postId) ?? null,
-      quotedPost,
-      repostedByMe,
-      pollsMap.get(postId) ?? null,
-      {
-        canReply: replyPermission.canReply,
-        replyDisabledReason: replyPermission.reason,
-      },
-    ),
+    post: serializedMainPost,
     comments: hydratedComments,
     commentPagination,
+    threadPosts,
   });
 });
 
@@ -2542,42 +3208,14 @@ postRoutes.post('/:id/like', async (c) => {
 
 postRoutes.post('/:id/view', async (c) => {
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ id: string }>();
-
-  if (!post) {
+  const viewsCount = await incrementPostMetricCounter(c.env.DB, postId, 'view');
+  if (viewsCount === null) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const nowIso = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-       VALUES (?, 1, 0, 0, ?)
-       ON CONFLICT(post_id) DO UPDATE SET
-         views_count = post_metrics.views_count + 1,
-         updated_at = excluded.updated_at`,
-    ).bind(postId, nowIso),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      postId,
-      TOPIC_HEAT_WEIGHTS.view,
-      nowIso,
-    ),
-  ]);
-
-  const metrics = await c.env.DB.prepare(
-    'SELECT views_count FROM post_metrics WHERE post_id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ views_count: number }>();
-
   return c.json({
     ok: true,
-    viewsCount: Number(metrics?.views_count ?? 1),
+    viewsCount,
   });
 });
 
@@ -2607,11 +3245,14 @@ postRoutes.post('/:id/bookmark', async (c) => {
   const nowIso = new Date().toISOString();
   let bookmarkDelta = 0;
   if (existing) {
-    const delRes = await c.env.DB.prepare(
-      'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
-    )
-      .bind(postId, user.id)
-      .run();
+    const [delRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'DELETE FROM post_bookmarks WHERE post_id = ? AND user_id = ?',
+      ).bind(postId, user.id),
+      c.env.DB.prepare(
+        'DELETE FROM bookmark_collection_items WHERE user_id = ? AND post_id = ?',
+      ).bind(user.id, postId),
+    ]);
     if (delRes.meta.changes && delRes.meta.changes > 0) {
       bookmarkDelta = -1;
     }
@@ -2840,42 +3481,18 @@ postRoutes.post('/:id/share', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ id: string }>();
-
-  if (!post) {
+  const sharesCount = await incrementPostMetricCounter(
+    c.env.DB,
+    postId,
+    'share',
+  );
+  if (sharesCount === null) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const nowIso = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-       VALUES (?, 0, 0, 1, ?)
-       ON CONFLICT(post_id) DO UPDATE SET
-         shares_count = post_metrics.shares_count + 1,
-         updated_at = excluded.updated_at`,
-    ).bind(postId, nowIso),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      postId,
-      TOPIC_HEAT_WEIGHTS.share,
-      nowIso,
-    ),
-  ]);
-
-  const metrics = await c.env.DB.prepare(
-    'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ shares_count: number }>();
-
   return c.json({
     ok: true,
-    sharesCount: Number(metrics?.shares_count ?? 1),
+    sharesCount,
     sharePath: `/posts/${postId}`,
     channel,
   });
@@ -3035,7 +3652,10 @@ postRoutes.post('/:id/share-dm', async (c) => {
     senderId: string;
     receiverId: string;
     content: string;
+    images: string[];
     sharedPost: SharedPostSummary;
+    recalledAt: null;
+    reactions: [];
     isRead: false;
     createdAt: string;
   }> = [];
@@ -3060,7 +3680,10 @@ postRoutes.post('/:id/share-dm', async (c) => {
       senderId: user.id,
       receiverId: recipientId,
       content: note,
+      images: [],
       sharedPost,
+      recalledAt: null,
+      reactions: [],
       isRead: false,
       createdAt: nowIso,
     });
@@ -3278,41 +3901,15 @@ postRoutes.post('/:id/comments', async (c) => {
         ),
     });
 
-    const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
-    if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
-      runInBackground(
-        c,
-        async () => {
-          const tasks: Array<Promise<void>> = [];
-          if (shouldNotifyAuthor) {
-            tasks.push(
-              createOrUpdateNotification(c.env, {
-                recipientId: post.author_id,
-                actorId: commentAuthor.id,
-                type: 'comment',
-                postId,
-                commentId: transition.commentId,
-                contentPreview: transition.notificationPreview,
-              }),
-            );
-          }
-          for (const m of commentMentionRecipients) {
-            tasks.push(
-              createOrUpdateNotification(c.env, {
-                recipientId: m.userId,
-                actorId: commentAuthor.id,
-                type: 'mention',
-                postId,
-                commentId: transition.commentId,
-                contentPreview: transition.notificationPreview,
-              }),
-            );
-          }
-          await Promise.all(tasks);
-        },
-        'feedback-ticket-comment-notifications',
-      );
-    }
+    enqueueCommentNotifications(c, {
+      postId,
+      postAuthorId: post.author_id,
+      actorId: commentAuthor.id,
+      commentId: transition.commentId,
+      contentPreview: transition.notificationPreview,
+      mentionRecipients: commentMentionRecipients,
+      label: 'feedback-ticket-comment-notifications',
+    });
 
     return c.json(
       {
@@ -3359,41 +3956,15 @@ postRoutes.post('/:id/comments', async (c) => {
     ),
   ]);
 
-  const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
-  if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
-    runInBackground(
-      c,
-      async () => {
-        const tasks: Array<Promise<void>> = [];
-        if (shouldNotifyAuthor) {
-          tasks.push(
-            createOrUpdateNotification(c.env, {
-              recipientId: post.author_id,
-              actorId: commentAuthor.id,
-              type: 'comment',
-              postId,
-              commentId,
-              contentPreview: content,
-            }),
-          );
-        }
-        for (const m of commentMentionRecipients) {
-          tasks.push(
-            createOrUpdateNotification(c.env, {
-              recipientId: m.userId,
-              actorId: commentAuthor.id,
-              type: 'mention',
-              postId,
-              commentId,
-              contentPreview: content,
-            }),
-          );
-        }
-        await Promise.all(tasks);
-      },
-      'comment-notifications',
-    );
-  }
+  enqueueCommentNotifications(c, {
+    postId,
+    postAuthorId: post.author_id,
+    actorId: commentAuthor.id,
+    commentId,
+    contentPreview: content,
+    mentionRecipients: commentMentionRecipients,
+    label: 'comment-notifications',
+  });
 
   return c.json(
     {

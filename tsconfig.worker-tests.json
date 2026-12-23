@@ -23,7 +23,9 @@
     "tests/dm-permissions-and-scroll.test.ts",
     "tests/dm-recipient-search.test.ts",
     "tests/draft-storage.test.ts",
+    "tests/post-actions-optimistic.test.ts",
     "tests/post-detail-orchestration.test.ts",
+    "tests/post-image-utils.test.ts",
     "tests/realtime-client.test.ts",
     "tests/safety-sync.test.ts",
     "tests/shared-parsing.test.ts"
