@@ -1,14 +1,15 @@
-import { Wifi, WifiOff, X } from 'lucide-react';
-import { useNetworkStatus } from '@/lib/networkStatus';
-import { cn } from '@/lib/utils';
+import * as React from 'react';
+import { type NetworkBannerState, useNetworkStatus } from '@/lib/networkStatus';
 
-export function NetworkStatusBanner() {
-  const { bannerState, dismiss } = useNetworkStatus();
+interface InlineBannerProps {
+  bannerState: Exclude<NetworkBannerState, 'hidden'>;
+  dismiss: () => void;
+}
 
-  if (bannerState === 'hidden') {
-    return null;
-  }
-
+function InlineNetworkStatusBannerFallback({
+  bannerState,
+  dismiss,
+}: InlineBannerProps) {
   const isOffline = bannerState === 'offline';
 
   return (
@@ -20,32 +21,50 @@ export function NetworkStatusBanner() {
       className="pointer-events-none fixed inset-x-0 top-3 z-50 flex justify-center px-4"
     >
       <div
-        className={cn(
-          'pointer-events-auto flex max-w-md items-center gap-2.5 rounded-full border border-line-subtle bg-surface px-4 py-2 text-xs font-medium text-ink-primary shadow-lg backdrop-blur-md transition-all',
-          isOffline
-            ? 'border-warning-border/80 bg-surface'
-            : 'border-success-border/80 bg-surface',
-        )}
+        className={`pointer-events-auto flex items-center gap-2 rounded-full border bg-surface px-4 py-2 text-xs font-medium text-ink-primary shadow-lg ${
+          isOffline ? 'border-warning-border/80' : 'border-success-border/80'
+        }`}
       >
-        {isOffline ? (
-          <WifiOff className="h-3.5 w-3.5 shrink-0 text-warning-fg" />
-        ) : (
-          <Wifi className="h-3.5 w-3.5 shrink-0 text-success-fg" />
-        )}
-        <span>
-          {isOffline
-            ? '当前处于离线状态，部分操作暂不可用，恢复联网后将自动重连'
-            : '网络已恢复连接，正在同步最新状态'}
-        </span>
+        <span>{isOffline ? '当前处于离线状态' : '网络已恢复连接'}</span>
         <button
           type="button"
           onClick={dismiss}
           aria-label="关闭网络状态提示"
-          className="ml-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+          className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-full text-ink-muted"
         >
-          <X className="h-3.5 w-3.5" />
+          ×
         </button>
       </div>
     </div>
+  );
+}
+
+const LazyNetworkStatusBannerView = React.lazy(() =>
+  import('./NetworkStatusBannerView')
+    .then((m) => ({ default: m.NetworkStatusBannerView }))
+    .catch(() => ({ default: InlineNetworkStatusBannerFallback })),
+);
+
+export function NetworkStatusBanner() {
+  const { bannerState, dismiss } = useNetworkStatus();
+
+  if (bannerState === 'hidden') {
+    return null;
+  }
+
+  return (
+    <React.Suspense
+      fallback={
+        <InlineNetworkStatusBannerFallback
+          bannerState={bannerState}
+          dismiss={dismiss}
+        />
+      }
+    >
+      <LazyNetworkStatusBannerView
+        bannerState={bannerState}
+        dismiss={dismiss}
+      />
+    </React.Suspense>
   );
 }

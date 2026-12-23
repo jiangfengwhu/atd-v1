@@ -43,6 +43,11 @@ jobs:
       - name: Apply local D1 migrations
         run: npm run db:migrate:local
 
+      - name: Validate trend seed migrations
+        run: |
+          npm run check:trends-migrations
+          node --test tests/validate-trend-migrations.test.mjs
+
   e2e:
     name: e2e
     needs: verify
