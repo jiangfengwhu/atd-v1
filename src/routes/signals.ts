@@ -1,3 +1,4 @@
+import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
 import { isClientNoiseError } from '../../shared/clientErrorNoise';
 import { constantTimeEqual, sha256Hex } from '../lib/crypto';
@@ -17,6 +18,25 @@ export { isClientNoiseError };
 export const signalsRoutes = new Hono<AppEnv>();
 
 const APP_VERSION = '1.0.0';
+const SIGNAL_ACK_CHUNK_SIZE = 50;
+
+function buildSyncedUpdateStatements(
+  db: Bindings['DB'],
+  table: 'autodev_feedback_queue' | 'autodev_error_queue',
+  ids: string[],
+): D1PreparedStatement[] {
+  const statements: D1PreparedStatement[] = [];
+  for (let i = 0; i < ids.length; i += SIGNAL_ACK_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + SIGNAL_ACK_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    statements.push(
+      db
+        .prepare(`UPDATE ${table} SET synced = 1 WHERE id IN (${placeholders})`)
+        .bind(...chunk),
+    );
+  }
+  return statements;
+}
 
 function isAuthorizedSyncRequest(
   env: Bindings,
@@ -403,51 +423,73 @@ signalsRoutes.post('/signals/ack', async (c) => {
   }
 
   const feedbackIds = Array.isArray(body.feedbackIds)
-    ? body.feedbackIds
-        .filter(
-          (id): id is string =>
-            typeof id === 'string' && id.length > 0 && id.length <= 64,
-        )
-        .slice(0, 100)
+    ? Array.from(
+        new Set(
+          body.feedbackIds
+            .filter(
+              (id): id is string =>
+                typeof id === 'string' && id.length > 0 && id.length <= 64,
+            )
+            .slice(0, 100),
+        ),
+      )
     : [];
   const errorIds = Array.isArray(body.errorIds)
-    ? body.errorIds
-        .filter(
-          (id): id is string =>
-            typeof id === 'string' && id.length > 0 && id.length <= 64,
-        )
-        .slice(0, 100)
+    ? Array.from(
+        new Set(
+          body.errorIds
+            .filter(
+              (id): id is string =>
+                typeof id === 'string' && id.length > 0 && id.length <= 64,
+            )
+            .slice(0, 100),
+        ),
+      )
     : [];
 
-  for (const id of feedbackIds) {
-    await c.env.DB.prepare(
-      'UPDATE autodev_feedback_queue SET synced = 1 WHERE id = ?',
-    )
-      .bind(id)
-      .run();
-  }
-  for (const id of errorIds) {
-    await c.env.DB.prepare(
-      'UPDATE autodev_error_queue SET synced = 1 WHERE id = ?',
-    )
-      .bind(id)
-      .run();
-  }
+  const updateStatements: D1PreparedStatement[] = [
+    ...buildSyncedUpdateStatements(
+      c.env.DB,
+      'autodev_feedback_queue',
+      feedbackIds,
+    ),
+    ...buildSyncedUpdateStatements(c.env.DB, 'autodev_error_queue', errorIds),
+  ];
 
   // Opportunistic retention cleanup: delete synced rows older than 14 days
   const cutoffIso = new Date(
     Date.now() - 14 * 24 * 60 * 60 * 1000,
   ).toISOString();
-  await c.env.DB.prepare(
-    'DELETE FROM autodev_feedback_queue WHERE synced = 1 AND created_at < ?',
-  )
-    .bind(cutoffIso)
-    .run();
-  await c.env.DB.prepare(
-    'DELETE FROM autodev_error_queue WHERE synced = 1 AND created_at < ?',
-  )
-    .bind(cutoffIso)
-    .run();
+  const cleanupStatements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      'DELETE FROM autodev_feedback_queue WHERE synced = 1 AND created_at < ?',
+    ).bind(cutoffIso),
+    c.env.DB.prepare(
+      'DELETE FROM autodev_error_queue WHERE synced = 1 AND created_at < ?',
+    ).bind(cutoffIso),
+  ];
+
+  let executionCtx: { waitUntil(promise: Promise<unknown>): void } | undefined;
+  try {
+    executionCtx = c.executionCtx;
+  } catch {
+    // executionCtx unavailable in test environments without a 3rd fetch arg
+  }
+
+  if (executionCtx && typeof executionCtx.waitUntil === 'function') {
+    if (updateStatements.length > 0) {
+      await c.env.DB.batch(updateStatements);
+    }
+    executionCtx.waitUntil(
+      Promise.resolve()
+        .then(() => c.env.DB.batch(cleanupStatements))
+        .catch((err) => {
+          console.error('[signals/ack] retention cleanup failed:', err);
+        }),
+    );
+  } else {
+    await c.env.DB.batch([...updateStatements, ...cleanupStatements]);
+  }
 
   return c.json({
     ok: true,
