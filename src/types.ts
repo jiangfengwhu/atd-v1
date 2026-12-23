@@ -3,6 +3,7 @@ import type {
   DurableObjectNamespace,
   Fetcher,
 } from '@cloudflare/workers-types';
+import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
 
 export interface Bindings {
@@ -14,6 +15,10 @@ export interface Bindings {
   ALLOW_DEV_OTP_FALLBACK?: string;
   AUTODEV_STUDIO_URL?: string;
   AUTODEV_INGEST_TOKEN?: string;
+  EXPORT_JSON_COOLDOWN_SECONDS?: string;
+  EXPORT_CSV_WINDOW_SECONDS?: string;
+  EXPORT_CSV_MAX_PER_WINDOW?: string;
+  EXPORT_MAX_RECORDS_PER_CATEGORY?: string;
 }
 
 export interface AuthUser {
@@ -23,6 +28,8 @@ export interface AuthUser {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  bannerUrl: string;
+  links: ProfileLink[];
   dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;

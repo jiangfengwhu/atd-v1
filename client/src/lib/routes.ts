@@ -50,6 +50,21 @@ const EMPTY_SEARCH_FILTERS = {
   until: '',
 };
 
+function createRouteState(overrides?: Partial<RouteState>): RouteState {
+  return {
+    view: 'feed',
+    profileUserId: null,
+    detailPostId: null,
+    detailCommentId: null,
+    activeTag: '',
+    listId: '',
+    ...EMPTY_SEARCH_FILTERS,
+    sort: 'latest',
+    page: 1,
+    ...overrides,
+  };
+}
+
 export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const params = new URLSearchParams(search);
   const sort = parseFeedSort(params.get('sort'));
@@ -61,72 +76,22 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const until = params.get('until')?.trim() ?? '';
 
   if (pathname === '/bookmarks') {
-    return {
-      view: 'bookmarks',
-      profileUserId: null,
-      detailPostId: null,
-      detailCommentId: null,
-      activeTag: '',
-      listId: '',
-      ...EMPTY_SEARCH_FILTERS,
-      sort: 'latest',
-      page: 1,
-    };
+    return createRouteState({ view: 'bookmarks' });
   }
   if (pathname === '/notifications') {
-    return {
-      view: 'notifications',
-      profileUserId: null,
-      detailPostId: null,
-      detailCommentId: null,
-      activeTag: '',
-      listId: '',
-      ...EMPTY_SEARCH_FILTERS,
-      sort: 'latest',
-      page: 1,
-    };
+    return createRouteState({ view: 'notifications' });
   }
   if (pathname === '/messages') {
-    return {
-      view: 'messages',
-      profileUserId: null,
-      detailPostId: null,
-      detailCommentId: null,
-      activeTag: '',
-      listId: '',
-      ...EMPTY_SEARCH_FILTERS,
-      sort: 'latest',
-      page: 1,
-    };
+    return createRouteState({ view: 'messages' });
   }
   if (pathname === '/profile') {
-    return {
-      view: 'profile',
-      profileUserId: 'me',
-      detailPostId: null,
-      detailCommentId: null,
-      activeTag: '',
-      listId: '',
-      ...EMPTY_SEARCH_FILTERS,
-      sort: 'latest',
-      page: 1,
-    };
+    return createRouteState({ view: 'profile', profileUserId: 'me' });
   }
   if (pathname.startsWith('/users/')) {
     const rawSegment = pathname.slice('/users/'.length).split('/')[0] ?? '';
     const decoded = safeDecodeURIComponent(rawSegment)?.trim();
     if (decoded) {
-      return {
-        view: 'profile',
-        profileUserId: decoded,
-        detailPostId: null,
-        detailCommentId: null,
-        activeTag: '',
-        listId: '',
-        ...EMPTY_SEARCH_FILTERS,
-        sort: 'latest',
-        page: 1,
-      };
+      return createRouteState({ view: 'profile', profileUserId: decoded });
     }
   }
   if (pathname.startsWith('/posts/')) {
@@ -134,28 +99,18 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     const decoded = safeDecodeURIComponent(rawSegment)?.trim();
     if (decoded) {
       const commentId = params.get('commentId')?.trim() || null;
-      return {
+      return createRouteState({
         view: 'post',
-        profileUserId: null,
         detailPostId: decoded,
         detailCommentId: commentId,
-        activeTag: '',
-        listId: '',
-        ...EMPTY_SEARCH_FILTERS,
-        sort: 'latest',
-        page: 1,
-      };
+      });
     }
   }
   if (pathname.startsWith('/topics/')) {
     const rawSegment = pathname.slice('/topics/'.length).split('/')[0] ?? '';
     const decoded = safeDecodeURIComponent(rawSegment)?.trim();
     if (decoded) {
-      return {
-        view: 'feed',
-        profileUserId: null,
-        detailPostId: null,
-        detailCommentId: null,
+      return createRouteState({
         activeTag: decoded,
         listId,
         query,
@@ -164,27 +119,13 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         until,
         sort,
         page,
-      };
+      });
     }
-    return {
-      view: 'feed',
-      profileUserId: null,
-      detailPostId: null,
-      detailCommentId: null,
-      activeTag: '',
-      listId: '',
-      ...EMPTY_SEARCH_FILTERS,
-      sort: 'latest',
-      page: 1,
-    };
+    return createRouteState();
   }
 
   const legacyTag = params.get('tag')?.trim() ?? '';
-  return {
-    view: 'feed',
-    profileUserId: null,
-    detailPostId: null,
-    detailCommentId: null,
+  return createRouteState({
     activeTag: legacyTag,
     listId,
     query,
@@ -193,57 +134,10 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     until,
     sort,
     page,
-  };
+  });
 }
 
-export interface FeedHrefOptions {
-  tag?: string;
-  listId?: string;
-  sort?: FeedSort;
-  page?: number;
-  q?: string;
-  author?: string;
-  since?: string;
-  until?: string;
-}
-
-export function buildFeedHref(options?: FeedHrefOptions): string {
-  const tag = options?.tag?.trim() ?? '';
-  const listId = options?.listId?.trim() ?? '';
-  const sort = options?.sort ?? 'latest';
-  const page = options?.page ?? 1;
-  const q = options?.q?.trim() ?? '';
-  const author = options?.author?.trim() ?? '';
-  const since = options?.since?.trim() ?? '';
-  const until = options?.until?.trim() ?? '';
-
-  const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
-  const params = new URLSearchParams();
-  if (listId) {
-    params.set('listId', listId);
-  } else if (sort === 'hot') {
-    params.set('sort', 'hot');
-  }
-  if (q) {
-    params.set('q', q);
-  }
-  if (author) {
-    params.set('author', author);
-  }
-  if (since) {
-    params.set('since', since);
-  }
-  if (until) {
-    params.set('until', until);
-  }
-  if (Number.isInteger(page) && page > 1) {
-    params.set('page', String(page));
-  }
-  const query = params.toString();
-  return query ? `${basePath}?${query}` : basePath;
-}
-
-export interface FeedBrowserUrlOptions {
+interface SerializeFeedUrlOptions {
   tag?: string;
   listId?: string;
   sort?: FeedSort;
@@ -252,23 +146,27 @@ export interface FeedBrowserUrlOptions {
   since?: string;
   until?: string;
   page?: number;
+  includeFollowingSort: boolean;
 }
 
-export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
-  const tag = options?.tag?.trim() ?? '';
-  const listId = options?.listId?.trim() ?? '';
-  const sort = options?.sort ?? 'latest';
-  const query = options?.query?.trim() ?? '';
-  const author = options?.author?.trim() ?? '';
-  const since = options?.since?.trim() ?? '';
-  const until = options?.until?.trim() ?? '';
-  const page = options?.page ?? 1;
+function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
+  const tag = options.tag?.trim() ?? '';
+  const listId = options.listId?.trim() ?? '';
+  const sort = options.sort ?? 'latest';
+  const query = options.query?.trim() ?? '';
+  const author = options.author?.trim() ?? '';
+  const since = options.since?.trim() ?? '';
+  const until = options.until?.trim() ?? '';
+  const page = options.page ?? 1;
 
   const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
   const params = new URLSearchParams();
   if (listId) {
     params.set('listId', listId);
-  } else if (sort === 'hot' || sort === 'following') {
+  } else if (
+    sort === 'hot' ||
+    (options.includeFollowingSort && sort === 'following')
+  ) {
     params.set('sort', sort);
   }
   if (query) {
@@ -288,6 +186,56 @@ export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
   }
   const search = params.toString();
   return search ? `${basePath}?${search}` : basePath;
+}
+
+export interface FeedHrefOptions {
+  tag?: string;
+  listId?: string;
+  sort?: FeedSort;
+  page?: number;
+  q?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+}
+
+export function buildFeedHref(options?: FeedHrefOptions): string {
+  return serializeFeedUrl({
+    tag: options?.tag,
+    listId: options?.listId,
+    sort: options?.sort,
+    query: options?.q,
+    author: options?.author,
+    since: options?.since,
+    until: options?.until,
+    page: options?.page,
+    includeFollowingSort: false,
+  });
+}
+
+export interface FeedBrowserUrlOptions {
+  tag?: string;
+  listId?: string;
+  sort?: FeedSort;
+  query?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+  page?: number;
+}
+
+export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
+  return serializeFeedUrl({
+    tag: options?.tag,
+    listId: options?.listId,
+    sort: options?.sort,
+    query: options?.query,
+    author: options?.author,
+    since: options?.since,
+    until: options?.until,
+    page: options?.page,
+    includeFollowingSort: true,
+  });
 }
 
 export function buildTopicHref(
@@ -323,6 +271,35 @@ export function buildPostHref(
 
 export function buildUserHref(userId: string): string {
   return `/users/${encodeURIComponent(userId)}`;
+}
+
+export type AdminTab = 'reports' | 'tickets' | 'posts' | 'trends' | 'settings';
+
+export const ADMIN_TABS: readonly AdminTab[] = [
+  'reports',
+  'tickets',
+  'posts',
+  'trends',
+  'settings',
+] as const;
+
+export const DEFAULT_ADMIN_TAB: AdminTab = 'reports';
+
+export function isAdminTab(value: string | null): value is AdminTab {
+  return value !== null && (ADMIN_TABS as readonly string[]).includes(value);
+}
+
+export function parseAdminTab(search = ''): AdminTab {
+  const params = new URLSearchParams(search);
+  const raw = params.get('tab')?.trim() ?? null;
+  return isAdminTab(raw) ? raw : DEFAULT_ADMIN_TAB;
+}
+
+export function buildAdminTabHref(tab: AdminTab, pathname = '/admin'): string {
+  const basePath = pathname === '/admin/' ? '/admin' : pathname || '/admin';
+  const params = new URLSearchParams();
+  params.set('tab', tab);
+  return `${basePath}?${params.toString()}`;
 }
 
 export function isModifiedClick(e: React.MouseEvent): boolean {

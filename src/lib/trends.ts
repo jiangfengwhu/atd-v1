@@ -16,7 +16,11 @@ import {
   OFFICIAL_TRENDS_USER_ID,
 } from './official';
 import { buildInsertPostTagsStatements } from './post-tags';
-import { mergePostTags } from './validation';
+import {
+  MAX_IMAGE_ALT_LENGTH,
+  mergePostTags,
+  type PostImageItem,
+} from './validation';
 
 export { isBlockedSsrfHost };
 
@@ -1174,11 +1178,43 @@ export function scoreAndFilterTrendItems(
   return scored;
 }
 
+export function buildTrendImageAlt(
+  item: Pick<ScoredTrendItem, 'title' | 'newsItems'>,
+): string {
+  const title = item.title.trim();
+  const base = title ? `「${title}」相关新闻配图` : '热点观察相关新闻配图';
+  const firstNews = item.newsItems.find((news) => news.title.trim().length > 0);
+  if (!firstNews) {
+    return base.slice(0, MAX_IMAGE_ALT_LENGTH);
+  }
+  const newsTitle = firstNews.title.trim();
+  const source = firstNews.source.trim();
+  const sourceSuffix = source ? `（${source}）` : '';
+  return `${base}：${newsTitle}${sourceSuffix}`.slice(0, MAX_IMAGE_ALT_LENGTH);
+}
+
+export function buildTrendImagesJson(
+  imageUrl: string,
+  item: Pick<ScoredTrendItem, 'title' | 'newsItems'>,
+): string {
+  const trimmedUrl = imageUrl.trim();
+  if (!trimmedUrl) {
+    return '[]';
+  }
+  const images: PostImageItem[] = [
+    {
+      url: trimmedUrl,
+      alt: buildTrendImageAlt(item),
+    },
+  ];
+  return JSON.stringify(images);
+}
+
 export function buildTrendPostDraft(
   item: ScoredTrendItem,
   geo: TrendGeo,
   imageUrlOverride?: string,
-): { content: string; imageUrl: string; tags: string[] } {
+): { content: string; imageUrl: string; imagesJson: string; tags: string[] } {
   const geoLabel = GEO_LABELS[geo] ?? geo;
   const trafficText = item.approxTraffic || '热度飙升';
   const rawTags = ['热点观察', item.normalizedTag, item.categoryTag];
@@ -1237,6 +1273,7 @@ export function buildTrendPostDraft(
   return {
     content: finalContent,
     imageUrl,
+    imagesJson: buildTrendImagesJson(imageUrl, item),
     tags: finalTags,
   };
 }
@@ -1271,6 +1308,52 @@ export async function fetchGoogleTrendsRss(
     }
     throw err;
   }
+}
+
+type InsertTrendTopicMode =
+  { status: 'observed' } | { status: 'published'; postId: string };
+
+function buildInsertTrendTopicStatement(
+  db: D1Database,
+  params: {
+    topicId: string;
+    trendKey: string;
+    geo: TrendGeo;
+    item: ScoredTrendItem;
+    newsJson: string;
+    itemNowIso: string;
+  },
+  mode: InsertTrendTopicMode,
+): D1PreparedStatement {
+  const isObserved = mode.status === 'observed';
+  const insertClause = isObserved
+    ? 'INSERT OR IGNORE INTO trend_topics'
+    : 'INSERT INTO trend_topics';
+  const postId = isObserved ? null : mode.postId;
+
+  return db
+    .prepare(
+      `${insertClause}
+       (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      params.topicId,
+      params.trendKey,
+      params.geo,
+      params.item.normalizedSlug,
+      params.item.title,
+      params.item.normalizedTag,
+      params.item.approxTraffic,
+      params.item.approxTrafficNum,
+      params.item.relevanceScore,
+      params.newsJson,
+      mode.status,
+      postId,
+      params.itemNowIso,
+      params.itemNowIso,
+      params.itemNowIso,
+    );
 }
 
 export async function runTrendsSync(
@@ -1337,6 +1420,53 @@ export async function runTrendsSync(
   let publishedCount = 0;
   let updatedCount = 0;
   const publishedPostIds: string[] = [];
+
+  const finalizeRun = async (
+    status: 'success' | 'failed',
+    errorMessage: string,
+  ): Promise<RunTrendsSyncResult> => {
+    const finishedAt = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE trend_runs
+         SET status = ?,
+             fetched_count = ?,
+             matched_count = ?,
+             published_count = ?,
+             updated_count = ?,
+             error_message = ?,
+             finished_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        status,
+        fetchedCount,
+        matchedCount,
+        publishedCount,
+        updatedCount,
+        errorMessage,
+        finishedAt,
+        runId,
+      )
+      .run();
+
+    return {
+      run: {
+        id: runId,
+        triggerSource: options.triggerSource,
+        geo,
+        status,
+        fetchedCount,
+        matchedCount,
+        publishedCount,
+        updatedCount,
+        errorMessage,
+        startedAt,
+        finishedAt,
+      },
+      publishedPostIds,
+    };
+  };
 
   try {
     await ensureOfficialTrendsAccount(db);
@@ -1613,22 +1743,31 @@ export async function runTrendsSync(
           if (plan.needsCoverFetch && plan.postId) {
             const resolved = resolvedCovers.get(plan.trendKey);
             if (resolved?.imageUrl) {
+              const nextImagesJson = buildTrendImagesJson(
+                resolved.imageUrl,
+                plan.item,
+              );
               if (plan.isCurrentEmpty) {
                 statements.push(
                   db
                     .prepare(
                       `UPDATE posts
-                       SET image_url = ?, updated_at = ?
+                       SET image_url = ?, images_json = ?, updated_at = ?
                        WHERE id = ? AND (image_url IS NULL OR trim(image_url) = '')`,
                     )
-                    .bind(resolved.imageUrl, itemNowIso, plan.postId),
+                    .bind(
+                      resolved.imageUrl,
+                      nextImagesJson,
+                      itemNowIso,
+                      plan.postId,
+                    ),
                 );
               } else if (plan.isCurrentLowRes && resolved.isHdCover) {
                 statements.push(
                   db
                     .prepare(
                       `UPDATE posts
-                       SET image_url = ?, updated_at = ?
+                       SET image_url = ?, images_json = ?, updated_at = ?
                        WHERE id = ?
                          AND (
                            image_url IS NULL
@@ -1636,7 +1775,12 @@ export async function runTrendsSync(
                            OR lower(image_url) LIKE '%encrypted-tbn%'
                          )`,
                     )
-                    .bind(resolved.imageUrl, itemNowIso, plan.postId),
+                    .bind(
+                      resolved.imageUrl,
+                      nextImagesJson,
+                      itemNowIso,
+                      plan.postId,
+                    ),
                 );
               }
             }
@@ -1651,27 +1795,18 @@ export async function runTrendsSync(
           writeGroups.push({
             kind: 'observed',
             statements: [
-              db
-                .prepare(
-                  `INSERT OR IGNORE INTO trend_topics
-                   (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', 'observed', NULL, ?, ?, ?)`,
-                )
-                .bind(
+              buildInsertTrendTopicStatement(
+                db,
+                {
                   topicId,
-                  plan.trendKey,
+                  trendKey: plan.trendKey,
                   geo,
-                  plan.item.normalizedSlug,
-                  plan.item.title,
-                  plan.item.normalizedTag,
-                  plan.item.approxTraffic,
-                  plan.item.approxTrafficNum,
-                  plan.item.relevanceScore,
+                  item: plan.item,
                   newsJson,
                   itemNowIso,
-                  itemNowIso,
-                  itemNowIso,
-                ),
+                },
+                { status: 'observed' },
+              ),
             ],
           });
           continue;
@@ -1692,14 +1827,15 @@ export async function runTrendsSync(
           statements: [
             db
               .prepare(
-                `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+                `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
               )
               .bind(
                 postId,
                 OFFICIAL_TRENDS_USER_ID,
                 draft.content,
                 draft.imageUrl,
+                draft.imagesJson,
                 JSON.stringify(draft.tags),
                 itemNowIso,
                 itemNowIso,
@@ -1715,28 +1851,18 @@ export async function runTrendsSync(
               draft.tags,
               itemNowIso,
             ),
-            db
-              .prepare(
-                `INSERT INTO trend_topics
-                 (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Google Trends RSS', 'published', ?, ?, ?, ?)`,
-              )
-              .bind(
+            buildInsertTrendTopicStatement(
+              db,
+              {
                 topicId,
-                plan.trendKey,
+                trendKey: plan.trendKey,
                 geo,
-                plan.item.normalizedSlug,
-                plan.item.title,
-                plan.item.normalizedTag,
-                plan.item.approxTraffic,
-                plan.item.approxTrafficNum,
-                plan.item.relevanceScore,
+                item: plan.item,
                 newsJson,
-                postId,
                 itemNowIso,
-                itemNowIso,
-                itemNowIso,
-              ),
+              },
+              { status: 'published', postId },
+            ),
           ],
         });
       }
@@ -1773,88 +1899,11 @@ export async function runTrendsSync(
       await flushChunk();
     }
 
-    const finishedAt = new Date().toISOString();
-    await db
-      .prepare(
-        `UPDATE trend_runs
-         SET status = 'success',
-             fetched_count = ?,
-             matched_count = ?,
-             published_count = ?,
-             updated_count = ?,
-             error_message = '',
-             finished_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        finishedAt,
-        runId,
-      )
-      .run();
-
-    return {
-      run: {
-        id: runId,
-        triggerSource: options.triggerSource,
-        geo,
-        status: 'success',
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage: '',
-        startedAt,
-        finishedAt,
-      },
-      publishedPostIds,
-    };
+    return await finalizeRun('success', '');
   } catch (err) {
     const errorMessage =
       err instanceof Error ? err.message.slice(0, 500) : '未知同步错误';
-    const finishedAt = new Date().toISOString();
-    await db
-      .prepare(
-        `UPDATE trend_runs
-         SET status = 'failed',
-             fetched_count = ?,
-             matched_count = ?,
-             published_count = ?,
-             updated_count = ?,
-             error_message = ?,
-             finished_at = ?
-         WHERE id = ?`,
-      )
-      .bind(
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage,
-        finishedAt,
-        runId,
-      )
-      .run();
-
-    return {
-      run: {
-        id: runId,
-        triggerSource: options.triggerSource,
-        geo,
-        status: 'failed',
-        fetchedCount,
-        matchedCount,
-        publishedCount,
-        updatedCount,
-        errorMessage,
-        startedAt,
-        finishedAt,
-      },
-      publishedPostIds,
-    };
+    return await finalizeRun('failed', errorMessage);
   }
 }
 

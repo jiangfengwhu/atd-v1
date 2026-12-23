@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { runInBackground } from '../lib/background';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   detectImageMimeFromMagicBytes,
@@ -6,6 +7,47 @@ import {
 } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
+
+export interface EdgeCacheLike {
+  match(request: Request): Promise<Response | undefined>;
+  put(request: Request, response: Response): Promise<void>;
+}
+
+function getDefaultEdgeCache(): EdgeCacheLike | null {
+  const cacheStorage = (
+    globalThis as unknown as { caches?: { default?: EdgeCacheLike } }
+  ).caches;
+  const defaultCache = cacheStorage?.default;
+  if (
+    defaultCache &&
+    typeof defaultCache.match === 'function' &&
+    typeof defaultCache.put === 'function'
+  ) {
+    return defaultCache;
+  }
+  return null;
+}
+
+export function buildUploadCacheKey(reqUrl: string, id: string): Request {
+  const origin = new URL(reqUrl).origin;
+  return new Request(`${origin}/api/uploads/${encodeURIComponent(id)}`, {
+    method: 'GET',
+  });
+}
+
+export function toResponseBody(bytes: Uint8Array): ArrayBuffer | Uint8Array {
+  if (
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength &&
+    bytes.buffer instanceof ArrayBuffer
+  ) {
+    return bytes;
+  }
+  return bytes.buffer.slice(
+    bytes.byteOffset,
+    bytes.byteOffset + bytes.byteLength,
+  ) as ArrayBuffer;
+}
 
 function decodeBase64(base64Input: string): Uint8Array | null {
   try {
@@ -133,6 +175,20 @@ uploadRoutes.post('/', async (c) => {
 
 uploadRoutes.get('/:id', async (c) => {
   const id = c.req.param('id');
+  const cache = c.req.method === 'GET' ? getDefaultEdgeCache() : null;
+  const cacheKey = cache ? buildUploadCacheKey(c.req.url, id) : null;
+
+  if (cache && cacheKey) {
+    try {
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        return cached;
+      }
+    } catch (err) {
+      console.error('Upload edge cache match failed:', err);
+    }
+  }
+
   const row = await c.env.DB.prepare(
     'SELECT mime_type, data FROM media_assets WHERE id = ? LIMIT 1',
   )
@@ -148,11 +204,7 @@ uploadRoutes.get('/:id', async (c) => {
     return c.json({ error: '图片数据损坏' }, 500);
   }
 
-  const arrayBuf = bytes.buffer.slice(
-    bytes.byteOffset,
-    bytes.byteOffset + bytes.byteLength,
-  ) as ArrayBuffer;
-  return new Response(arrayBuf, {
+  const response = new Response(toResponseBody(bytes), {
     status: 200,
     headers: {
       'Content-Type': row.mime_type,
@@ -161,4 +213,15 @@ uploadRoutes.get('/:id', async (c) => {
       'Content-Security-Policy': "default-src 'none'; sandbox",
     },
   });
+
+  if (cache && cacheKey) {
+    const responseToCache = response.clone();
+    runInBackground(
+      c,
+      () => cache.put(cacheKey, responseToCache),
+      'upload-edge-cache-put',
+    );
+  }
+
+  return response;
 });
