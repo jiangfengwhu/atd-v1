@@ -1,0 +1,743 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type { D1Database } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
+import { USER_SESSION_COOKIE } from '../src/lib/cookies';
+import { sha256Hex } from '../src/lib/crypto';
+import { escapeCsvCell, serializeCsv, UTF8_BOM } from '../src/lib/csv';
+import type { PersonalDataArchive } from '../src/lib/data-export';
+import { exportRoutes } from '../src/routes/exports';
+import type { AppEnv, Bindings } from '../src/types';
+
+function createTestApp() {
+  const app = new Hono<AppEnv>();
+  app.route('/api/exports', exportRoutes);
+  return app;
+}
+
+async function seedUserWithSession(
+  db: D1Database,
+  id: string,
+  nickname: string,
+  bio = '',
+): Promise<{ cookie: string; tokenHash: string; email: string }> {
+  const now = new Date().toISOString();
+  const email = `${id}@test.local`;
+  const token = `tok_${id}_${crypto.randomUUID()}`;
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = new Date(Date.now() + 86400 * 1000).toISOString();
+
+  await db.batch([
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(id, email, nickname, id, now, now),
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO user_profiles (user_id, avatar_url, bio, dm_policy, updated_at)
+         VALUES (?, '', ?, 'following', ?)`,
+      )
+      .bind(id, bio, now),
+    db
+      .prepare(
+        `INSERT OR REPLACE INTO sessions (id, user_id, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .bind(`sess_${id}`, id, tokenHash, expiresAt, now),
+  ]);
+
+  return { cookie: `${USER_SESSION_COOKIE}=${token}`, tokenHash, email };
+}
+
+describe('CSV serializer unit tests', () => {
+  it('escapes formula injection prefixes and applies RFC 4180 quoting with UTF-8 BOM', () => {
+    assert.equal(escapeCsvCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+    assert.equal(escapeCsvCell('+cmd'), "'+cmd");
+    assert.equal(escapeCsvCell('-2+3'), "'-2+3");
+    assert.equal(escapeCsvCell('@mention'), "'@mention");
+    assert.equal(escapeCsvCell('  =1+1'), "'  =1+1");
+    assert.equal(
+      escapeCsvCell('hello, "world"\nline2'),
+      '"hello, ""world""\nline2"',
+    );
+    assert.equal(escapeCsvCell('=1,2'), `"'=1,2"`);
+
+    const csv = serializeCsv(['a', 'b'], [['=1+1', 'hello, "csv"']]);
+    assert.ok(csv.startsWith(UTF8_BOM));
+    assert.equal(csv, `${UTF8_BOM}a,b\r\n'=1+1,"hello, ""csv"""\r\n`);
+  });
+});
+
+describe('Personal Data Export Center API integration', () => {
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ DB: D1Database }>>>;
+  let db: D1Database;
+  const app = createTestApp();
+  const runId = crypto.randomUUID().slice(0, 8);
+
+  const mainUserId = `exp_main_${runId}`;
+  const peerUserId = `exp_peer_${runId}`;
+  const followerUserId = `exp_follower_${runId}`;
+  const secretOtherUserId = `exp_secret_${runId}`;
+  const bulkUserId = `exp_bulk_${runId}`;
+  const truncUserId = `exp_trunc_${runId}`;
+
+  let mainAuth!: { cookie: string; tokenHash: string; email: string };
+  let peerAuth!: { cookie: string; tokenHash: string; email: string };
+  let bulkAuth!: { cookie: string; tokenHash: string; email: string };
+  let truncAuth!: { cookie: string; tokenHash: string; email: string };
+
+  const secretOtpHash = `otp_secret_hash_${runId}`;
+  const secretDmContent = `PRIVATE_DM_FROM_PEER_${runId}`;
+
+  before(async () => {
+    proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+      persist: { path: path.resolve(process.cwd(), '.wrangler/state/v3') },
+    });
+    db = proxy.env.DB;
+
+    const now = new Date().toISOString();
+    const futureIso = new Date(Date.now() + 7 * 86400 * 1000).toISOString();
+
+    mainAuth = await seedUserWithSession(
+      db,
+      mainUserId,
+      `Creator_${runId}`,
+      'Creator bio line 1',
+    );
+    peerAuth = await seedUserWithSession(
+      db,
+      peerUserId,
+      `=Peer, "Quoted"\nName_${runId}`,
+      '+bio_formula, with comma',
+    );
+    await seedUserWithSession(
+      db,
+      followerUserId,
+      `Follower_${runId}`,
+      'Follower bio',
+    );
+    await seedUserWithSession(
+      db,
+      secretOtherUserId,
+      `SecretBlocker_${runId}`,
+      'Should not leak',
+    );
+    bulkAuth = await seedUserWithSession(db, bulkUserId, `BulkUser_${runId}`);
+    truncAuth = await seedUserWithSession(
+      db,
+      truncUserId,
+      `TruncUser_${runId}`,
+    );
+
+    // Seed OTP & private DM from peer & block from secretOtherUser -> mainUser (none of these should leak!)
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO email_otps (id, email, code_hash, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(`otp_${runId}`, mainAuth.email, secretOtpHash, futureIso, now),
+      db
+        .prepare(
+          `INSERT INTO direct_messages (id, conversation_key, sender_id, receiver_id, content, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          `dm_${runId}`,
+          `${mainUserId}:${peerUserId}`,
+          peerUserId,
+          mainUserId,
+          secretDmContent,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(secretOtherUserId, mainUserId, now),
+      db
+        .prepare(
+          `INSERT OR REPLACE INTO user_notification_preferences
+           (user_id, allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following, updated_at)
+           VALUES (?, 1, 1, 0, 1, 0, 1, 1, ?)`,
+        )
+        .bind(mainUserId, now),
+    ]);
+
+    // Seed content assets for mainUser
+    const postId = `exp_post_${runId}`;
+    const peerPostId = `exp_peer_post_${runId}`;
+    const commentId = `exp_comment_${runId}`;
+    const replyId = `exp_reply_${runId}`;
+    const listWithMemberId = `exp_list_1_${runId}`;
+    const emptyListId = `exp_list_2_${runId}`;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, created_at, updated_at, edited_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'following', ?, ?, ?)`,
+        )
+        .bind(
+          postId,
+          mainUserId,
+          'My exported post content #export',
+          '/api/uploads/img1',
+          JSON.stringify([{ url: '/api/uploads/img1', alt: 'Alt 1' }]),
+          JSON.stringify(['export', 'backup']),
+          '剧透警告',
+          now,
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', ?, ?)`,
+        )
+        .bind(
+          peerPostId,
+          peerUserId,
+          'Peer post for bookmark/like/repost',
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO post_edit_history (id, post_id, editor_id, previous_content, previous_image_url, previous_images_json, previous_tags_json, edited_at)
+           VALUES (?, ?, ?, ?, '', '[]', ?, ?)`,
+        )
+        .bind(
+          `exp_edit_${runId}`,
+          postId,
+          mainUserId,
+          'Original content before edit',
+          JSON.stringify(['export']),
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO comments (id, post_id, author_id, content, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          commentId,
+          peerPostId,
+          mainUserId,
+          'My comment on peer post',
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          replyId,
+          commentId,
+          peerPostId,
+          mainUserId,
+          peerUserId,
+          'My reply content',
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO post_bookmarks (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(peerPostId, mainUserId, now),
+      db
+        .prepare(
+          `INSERT INTO post_likes (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(peerPostId, mainUserId, now),
+      db
+        .prepare(
+          `INSERT INTO post_reposts (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(peerPostId, mainUserId, now),
+      // Social & Safety
+      db
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(mainUserId, peerUserId, now),
+      db
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(followerUserId, mainUserId, now),
+      db
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          listWithMemberId,
+          mainUserId,
+          '=Tech, "AI"',
+          'Curated list\nline2',
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          emptyListId,
+          mainUserId,
+          'Empty List',
+          'No members yet',
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO user_list_members (list_id, member_user_id, added_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(listWithMemberId, peerUserId, now),
+      db
+        .prepare(
+          `INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(mainUserId, peerUserId, now),
+      db
+        .prepare(
+          `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, 1, ?, ?)`,
+        )
+        .bind(mainUserId, followerUserId, futureIso, now),
+      db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, ?, 'both', 'exclude_following', 1, ?, ?)`,
+        )
+        .bind(`mw_${runId}`, mainUserId, '@spoiler,alert', futureIso, now),
+    ]);
+
+    // Seed 215 dummy target users for bulkUser (>200 blocks and >50 follows)
+    const bulkUsersStmts = [];
+    const bulkBlockStmts = [];
+    const bulkFollowStmts = [];
+    const truncFollowStmts = [];
+
+    for (let i = 0; i < 215; i += 1) {
+      const targetId = `exp_target_${runId}_${String(i).padStart(3, '0')}`;
+      bulkUsersStmts.push(
+        db
+          .prepare(
+            `INSERT OR REPLACE INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            targetId,
+            `${targetId}@test.local`,
+            `Target_${i}`,
+            targetId,
+            now,
+            now,
+          ),
+      );
+      bulkBlockStmts.push(
+        db
+          .prepare(
+            `INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(bulkUserId, targetId, now),
+      );
+      if (i < 60) {
+        bulkFollowStmts.push(
+          db
+            .prepare(
+              `INSERT INTO user_follows (follower_id, following_id, created_at)
+               VALUES (?, ?, ?)`,
+            )
+            .bind(bulkUserId, targetId, now),
+        );
+      }
+      if (i < 15) {
+        truncFollowStmts.push(
+          db
+            .prepare(
+              `INSERT INTO user_follows (follower_id, following_id, created_at)
+               VALUES (?, ?, ?)`,
+            )
+            .bind(truncUserId, targetId, now),
+        );
+      }
+    }
+
+    // Execute in batches of 50 statements
+    const allBulkStmts = [
+      ...bulkUsersStmts,
+      ...bulkBlockStmts,
+      ...bulkFollowStmts,
+      ...truncFollowStmts,
+    ];
+    for (let i = 0; i < allBulkStmts.length; i += 50) {
+      await db.batch(allBulkStmts.slice(i, i + 50));
+    }
+  });
+
+  after(async () => {
+    try {
+      await db.batch([
+        db
+          .prepare(`DELETE FROM user_export_logs WHERE user_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM user_muted_words WHERE user_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM user_mutes WHERE muter_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(
+            `DELETE FROM user_blocks WHERE blocker_id LIKE ? OR blocked_id LIKE ?`,
+          )
+          .bind(`exp_%_${runId}%`, `exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM user_list_members WHERE list_id LIKE ?`)
+          .bind(`exp_list_%_${runId}`),
+        db
+          .prepare(`DELETE FROM user_lists WHERE owner_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(
+            `DELETE FROM user_follows WHERE follower_id LIKE ? OR following_id LIKE ?`,
+          )
+          .bind(`exp_%_${runId}%`, `exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM post_reposts WHERE user_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM post_likes WHERE user_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM post_bookmarks WHERE user_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM comment_replies WHERE id = ?`)
+          .bind(`exp_reply_${runId}`),
+        db
+          .prepare(`DELETE FROM comments WHERE id = ?`)
+          .bind(`exp_comment_${runId}`),
+        db
+          .prepare(`DELETE FROM post_edit_history WHERE id = ?`)
+          .bind(`exp_edit_${runId}`),
+        db.prepare(`DELETE FROM posts WHERE id LIKE ?`).bind(`exp_%_${runId}`),
+        db
+          .prepare(`DELETE FROM direct_messages WHERE id = ?`)
+          .bind(`dm_${runId}`),
+        db.prepare(`DELETE FROM email_otps WHERE id = ?`).bind(`otp_${runId}`),
+        db
+          .prepare(
+            `DELETE FROM user_notification_preferences WHERE user_id LIKE ?`,
+          )
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM sessions WHERE user_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM user_profiles WHERE user_id LIKE ?`)
+          .bind(`exp_%_${runId}%`),
+        db.prepare(`DELETE FROM users WHERE id LIKE ?`).bind(`exp_%_${runId}%`),
+      ]);
+    } finally {
+      await proxy.dispose();
+    }
+  });
+
+  function makeEnv(overrides?: Partial<Bindings>): Bindings {
+    return {
+      DB: db,
+      ...overrides,
+    };
+  }
+
+  it('rejects unauthenticated requests with 401', async () => {
+    const statusRes = await app.request('/api/exports/status', {}, makeEnv());
+    assert.equal(statusRes.status, 401);
+
+    const archiveRes = await app.request('/api/exports/archive', {}, makeEnv());
+    assert.equal(archiveRes.status, 401);
+
+    const csvRes = await app.request('/api/exports/csv/follows', {}, makeEnv());
+    assert.equal(csvRes.status, 401);
+  });
+
+  it('exports complete personal JSON archive without sensitive credentials or private third-party data', async () => {
+    const res = await app.request(
+      '/api/exports/archive',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(res.status, 200);
+    assert.match(
+      res.headers.get('content-type') ?? '',
+      /^application\/json; charset=utf-8/i,
+    );
+    assert.match(
+      res.headers.get('content-disposition') ?? '',
+      /^attachment; filename="atd-personal-archive-\d{8}-\d{6}\.json"$/,
+    );
+    assert.equal(res.headers.get('x-export-schema-version'), '1.0');
+    assert.equal(res.headers.get('x-export-truncated'), 'false');
+
+    const rawText = await res.text();
+    // Privacy & security assertions on raw serialized payload
+    assert.ok(
+      !rawText.includes(mainAuth.tokenHash),
+      'must not leak session token_hash',
+    );
+    assert.ok(!rawText.includes(secretOtpHash), 'must not leak email_otps');
+    assert.ok(
+      !rawText.includes(secretDmContent),
+      'must not leak incoming DM content',
+    );
+    assert.ok(
+      !rawText.includes(secretOtherUserId),
+      'must not leak who blocked the user',
+    );
+    assert.ok(
+      !rawText.includes(peerAuth.email),
+      'must not leak other users emails',
+    );
+
+    const archive = JSON.parse(rawText) as PersonalDataArchive;
+    assert.equal(archive.schemaVersion, '1.0');
+    assert.ok(archive.exportedAt);
+    assert.equal(archive.truncated, false);
+    assert.deepEqual(archive.summary.truncatedCategories, []);
+
+    // Account & preferences
+    assert.equal(archive.account.profile.id, mainUserId);
+    assert.equal(archive.account.profile.email, mainAuth.email);
+    assert.equal(archive.account.profile.bio, 'Creator bio line 1');
+    assert.equal(archive.account.preferences.dmPolicy, 'following');
+    assert.equal(archive.account.preferences.notifications.allowMention, false);
+    assert.equal(
+      archive.account.preferences.notifications.onlyFromFollowing,
+      true,
+    );
+
+    // Content assets
+    assert.equal(archive.content.posts.length, 1);
+    assert.equal(archive.content.posts[0].contentWarning, '剧透警告');
+    assert.equal(archive.content.posts[0].isSensitive, true);
+    assert.deepEqual(archive.content.posts[0].tags, ['export', 'backup']);
+    assert.equal(archive.content.posts[0].images.length, 1);
+    assert.equal(archive.content.postEditHistory.length, 1);
+    assert.equal(archive.content.comments.length, 1);
+    assert.equal(archive.content.commentReplies.length, 1);
+    assert.equal(archive.content.bookmarks.length, 1);
+    assert.equal(archive.content.likes.length, 1);
+    assert.equal(archive.content.reposts.length, 1);
+
+    // Social & safety
+    assert.equal(archive.social.follows.length, 1);
+    assert.equal(archive.social.followers.length, 1);
+    assert.equal(archive.social.lists.length, 2);
+    const techList = archive.social.lists.find((l) => l.name === '=Tech, "AI"');
+    assert.ok(techList);
+    assert.equal(techList.members.length, 1);
+    assert.equal(archive.safety.blocks.length, 1);
+    assert.equal(archive.safety.mutes.length, 1);
+    assert.equal(archive.safety.mutes[0].muteNotifications, true);
+    assert.equal(archive.safety.mutedWords.length, 1);
+    assert.equal(archive.safety.mutedWords[0].keyword, '@spoiler,alert');
+  });
+
+  it('enforces full JSON cooldown (429) while still allowing CSV exports', async () => {
+    const statusRes = await app.request(
+      '/api/exports/status',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(statusRes.status, 200);
+    const statusBody = (await statusRes.json()) as {
+      fullJson: {
+        available: boolean;
+        retryAfterSeconds: number;
+        nextAvailableAt: string | null;
+      };
+    };
+    assert.equal(statusBody.fullJson.available, false);
+    assert.ok(statusBody.fullJson.retryAfterSeconds > 0);
+    assert.ok(statusBody.fullJson.nextAvailableAt);
+
+    const secondArchiveRes = await app.request(
+      '/api/exports/archive',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(secondArchiveRes.status, 429);
+    assert.ok(Number(secondArchiveRes.headers.get('retry-after')) > 0);
+    const errBody = (await secondArchiveRes.json()) as {
+      code: string;
+      retryAfterSeconds: number;
+    };
+    assert.equal(errBody.code, 'EXPORT_COOLDOWN');
+    assert.ok(errBody.retryAfterSeconds > 0);
+
+    // CSV export should still succeed during full JSON cooldown
+    const csvRes = await app.request(
+      '/api/exports/csv/follows',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(csvRes.status, 200);
+    assert.match(
+      csvRes.headers.get('content-disposition') ?? '',
+      /^attachment; filename="atd-follows-\d{8}-\d{6}\.csv"$/,
+    );
+    const csvBytes = new Uint8Array(await csvRes.arrayBuffer());
+    assert.deepEqual(Array.from(csvBytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+    const csvText = new TextDecoder('utf-8').decode(csvBytes);
+    assert.ok(csvText.includes('user_id,nickname,bio,followed_at'));
+    // Formula injection & RFC 4180 escaping on peer nickname & bio
+    assert.ok(csvText.includes(`"'=Peer, ""Quoted""\nName_${runId}"`));
+    assert.ok(csvText.includes(`"'+bio_formula, with comma"`));
+  });
+
+  it('exports all 5 CSV categories with proper escaping and rejects invalid category', async () => {
+    const badRes = await app.request(
+      '/api/exports/csv/invalid_cat',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(badRes.status, 400);
+
+    const mutedWordsRes = await app.request(
+      '/api/exports/csv/muted_words',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(mutedWordsRes.status, 200);
+    const mwBytes = new Uint8Array(await mutedWordsRes.arrayBuffer());
+    assert.deepEqual(Array.from(mwBytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+    const mwCsv = new TextDecoder('utf-8').decode(mwBytes);
+    assert.ok(
+      mwCsv.includes(
+        'keyword,target,actor_scope,mute_notifications,expires_at,created_at',
+      ),
+    );
+    assert.ok(mwCsv.includes(`"'@spoiler,alert"`));
+
+    const listsRes = await app.request(
+      '/api/exports/csv/lists',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(listsRes.status, 200);
+    const listsBytes = new Uint8Array(await listsRes.arrayBuffer());
+    assert.deepEqual(Array.from(listsBytes.slice(0, 3)), [0xef, 0xbb, 0xbf]);
+    const listsCsv = new TextDecoder('utf-8').decode(listsBytes);
+    assert.ok(
+      listsCsv.includes(
+        'list_id,list_name,list_description,member_user_id,member_nickname,added_at',
+      ),
+    );
+    assert.ok(listsCsv.includes(`"'=Tech, ""AI"""`));
+    assert.ok(listsCsv.includes('Empty List'));
+
+    const mutesRes = await app.request(
+      '/api/exports/csv/mutes',
+      { headers: { Cookie: mainAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(mutesRes.status, 200);
+    const mutesCsv = await mutesRes.text();
+    assert.ok(
+      mutesCsv.includes(
+        'user_id,nickname,mute_notifications,expires_at,muted_at',
+      ),
+    );
+    assert.ok(mutesCsv.includes(followerUserId));
+  });
+
+  it('bypasses LIMIT 200 / page 50 truncation via batched pagination', async () => {
+    const archiveRes = await app.request(
+      '/api/exports/archive',
+      { headers: { Cookie: bulkAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(archiveRes.status, 200);
+    const archive = (await archiveRes.json()) as PersonalDataArchive;
+    assert.equal(archive.truncated, false);
+    assert.equal(archive.safety.blocks.length, 215);
+    assert.equal(archive.social.follows.length, 60);
+
+    const blocksCsvRes = await app.request(
+      '/api/exports/csv/blocks',
+      { headers: { Cookie: bulkAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(blocksCsvRes.status, 200);
+    assert.equal(blocksCsvRes.headers.get('x-export-record-count'), '215');
+    assert.equal(blocksCsvRes.headers.get('x-export-truncated'), 'false');
+
+    const followsCsvRes = await app.request(
+      '/api/exports/csv/follows',
+      { headers: { Cookie: bulkAuth.cookie } },
+      makeEnv(),
+    );
+    assert.equal(followsCsvRes.status, 200);
+    assert.equal(followsCsvRes.headers.get('x-export-record-count'), '60');
+  });
+
+  it('sets truncated metadata when safety cap is exceeded and enforces CSV short-window rate limit', async () => {
+    const truncRes = await app.request(
+      '/api/exports/archive',
+      { headers: { Cookie: truncAuth.cookie } },
+      makeEnv({ EXPORT_MAX_RECORDS_PER_CATEGORY: '10' }),
+    );
+    assert.equal(truncRes.status, 200);
+    assert.equal(truncRes.headers.get('x-export-truncated'), 'true');
+    const archive = (await truncRes.json()) as PersonalDataArchive;
+    assert.equal(archive.truncated, true);
+    assert.equal(archive.social.follows.length, 10);
+    assert.ok(archive.summary.truncatedCategories.includes('follows'));
+
+    // CSV short-window rate limit with maxPerWindow = 2
+    const csvEnv = makeEnv({
+      EXPORT_CSV_WINDOW_SECONDS: '60',
+      EXPORT_CSV_MAX_PER_WINDOW: '2',
+    });
+    const r1 = await app.request(
+      '/api/exports/csv/blocks',
+      { headers: { Cookie: truncAuth.cookie } },
+      csvEnv,
+    );
+    assert.equal(r1.status, 200);
+    const r2 = await app.request(
+      '/api/exports/csv/blocks',
+      { headers: { Cookie: truncAuth.cookie } },
+      csvEnv,
+    );
+    assert.equal(r2.status, 200);
+    const r3 = await app.request(
+      '/api/exports/csv/blocks',
+      { headers: { Cookie: truncAuth.cookie } },
+      csvEnv,
+    );
+    assert.equal(r3.status, 429);
+    assert.ok(Number(r3.headers.get('retry-after')) > 0);
+  });
+});
