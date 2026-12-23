@@ -73,6 +73,7 @@ interface SeoHomePostRow {
   id: string;
   author_id: string;
   content: string;
+  image_url?: string | null;
   tags_json: string;
   likes_count: number;
   comments_count: number;
@@ -366,9 +367,9 @@ export async function buildHomeSeoDocument(
   origin: string,
   searchParams?: URLSearchParams,
 ): Promise<SeoDocument> {
-  const { sort, page } = parseHomeSeoQuery(
-    searchParams ?? new URLSearchParams(),
-  );
+  const effectiveParams = searchParams ?? new URLSearchParams();
+  const { sort, page } = parseHomeSeoQuery(effectiveParams);
+  const hasSearchQuery = (effectiveParams.get('q')?.trim() ?? '').length > 0;
   const offset = (page - 1) * HOME_SEO_PAGE_SIZE;
   const orderByClause =
     sort === 'hot'
@@ -380,7 +381,7 @@ export async function buildHomeSeoDocument(
     db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
     db
       .prepare(
-        `SELECT p.id, p.author_id, p.content, p.tags_json,
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM posts p
@@ -497,6 +498,16 @@ export async function buildHomeSeoDocument(
     '</main>',
   ].join('');
 
+  let homeOgImage: string | null = null;
+  for (const post of posts) {
+    const resolved = resolvePublicImageUrl(post.image_url, origin);
+    if (resolved) {
+      homeOgImage = resolved;
+      break;
+    }
+  }
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+
   return {
     status: 200,
     title,
@@ -504,16 +515,22 @@ export async function buildHomeSeoDocument(
     canonicalUrl,
     prevUrl,
     nextUrl,
-    robots: isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots: isOutOfRange || hasSearchQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'website',
     ogSiteName: siteName,
-    twitterCard: 'summary',
+    ogImage: homeOgImage,
+    twitterCard: homeOgImage ? 'summary_large_image' : 'summary',
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'WebSite',
       name: siteName,
       url: canonicalUrl,
       description,
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${normalizedOrigin}/?q={search_term_string}`,
+        'query-input': 'required name=search_term_string',
+      },
     },
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,

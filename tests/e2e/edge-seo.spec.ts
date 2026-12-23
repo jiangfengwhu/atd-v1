@@ -117,13 +117,35 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     );
     expect(homeHtml).toContain('<meta property="og:type" content="website" />');
     expect(homeHtml).toContain(
-      '<meta name="twitter:card" content="summary" />',
+      `<meta property="og:image" content="http://127.0.0.1:8787${imageUrl}" />`,
+    );
+    expect(homeHtml).toContain(
+      `<meta name="twitter:image" content="http://127.0.0.1:8787${imageUrl}" />`,
+    );
+    expect(homeHtml).toContain(
+      '<meta name="twitter:card" content="summary_large_image" />',
     );
     expect(homeHtml).toContain('<div id="root"></div>');
     expect(homeHtml).not.toContain('data-edge-seo="home"');
     expect(homeHtml).not.toContain(secretEmail);
     const homeLd = extractJsonLd(homeHtml);
     expect(homeLd['@type']).toBe('WebSite');
+    expect(homeLd.potentialAction).toEqual({
+      '@type': 'SearchAction',
+      target: 'http://127.0.0.1:8787/?q={search_term_string}',
+      'query-input': 'required name=search_term_string',
+    });
+
+    // Verify /?q= returns noindex, follow on edge SEO response
+    const homeSearchRes = await request.get('/?q=Cloudflare', {
+      headers: { 'User-Agent': BROWSER_UA },
+    });
+    expect(homeSearchRes.status()).toBe(200);
+    expect(homeSearchRes.headers()['x-robots-tag']).toBe('noindex, follow');
+    const homeSearchHtml = await homeSearchRes.text();
+    expect(homeSearchHtml).toContain(
+      '<meta name="robots" content="noindex, follow" />',
+    );
 
     const homeCrawlerRes = await request.get('/', {
       headers: { 'User-Agent': CRAWLER_UA },
@@ -303,13 +325,51 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     expect(topicHtml).not.toContain('<script>window.__SEO_XSS__=1</script>');
     expect(topicHtml).not.toContain(secretEmail);
 
-    // Verify /sitemap.xml includes the topic URL
+    // Verify /sitemap.xml returns <sitemapindex> and sharded sitemaps include topic & image post
     const sitemapRes = await request.get('/sitemap.xml');
     expect(sitemapRes.status()).toBe(200);
     const sitemapXml = await sitemapRes.text();
+    expect(sitemapXml).toContain('<sitemapindex ');
     expect(sitemapXml).toContain(
+      '<loc>http://127.0.0.1:8787/sitemap-static.xml</loc>',
+    );
+    expect(sitemapXml).toContain(
+      '<loc>http://127.0.0.1:8787/sitemap-topics.xml</loc>',
+    );
+    expect(sitemapXml).toContain(
+      '<loc>http://127.0.0.1:8787/sitemap-users-1.xml</loc>',
+    );
+    expect(sitemapXml).toContain(
+      '<loc>http://127.0.0.1:8787/sitemap-posts-1.xml</loc>',
+    );
+
+    const topicsSitemapRes = await request.get('/sitemap-topics.xml');
+    expect(topicsSitemapRes.status()).toBe(200);
+    const topicsSitemapXml = await topicsSitemapRes.text();
+    expect(topicsSitemapXml).toContain(
       `<loc>http://127.0.0.1:8787/topics/${encodedTopicTag}</loc>`,
     );
+
+    const postsSitemapRes = await request.get('/sitemap-posts-1.xml');
+    expect(postsSitemapRes.status()).toBe(200);
+    const postsSitemapXml = await postsSitemapRes.text();
+    expect(postsSitemapXml).toContain(
+      'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"',
+    );
+    expect(postsSitemapXml).toContain(
+      `<loc>http://127.0.0.1:8787/posts/${encodeURIComponent(postId)}</loc>`,
+    );
+    expect(postsSitemapXml).toContain(
+      `<image:loc>http://127.0.0.1:8787${imageUrl}</image:loc>`,
+    );
+
+    const invalidShardRes = await request.get('/sitemap-posts-abc.xml');
+    expect(invalidShardRes.status()).toBe(404);
+    expect(invalidShardRes.headers()['cache-control']).toBe('no-store');
+
+    const outOfRangeShardRes = await request.get('/sitemap-posts-9999.xml');
+    expect(outOfRangeShardRes.status()).toBe(404);
+    expect(outOfRangeShardRes.headers()['cache-control']).toBe('no-store');
 
     // 4. Verify real HTTP 404 + noindex + Vary for non-existent post, user, and topic
     for (const missingPath of [
@@ -457,6 +517,21 @@ test.describe('Edge SEO HTMLRewriter injection', () => {
     ).toBeVisible();
     await page.screenshot({
       path: '/tmp/edge-seo-topic.png',
+      fullPage: false,
+    });
+
+    // Navigate directly to /?q=... -> SearchAction target initializes search input & results
+    await page.goto('/?q=HTMLRewriter', {
+      waitUntil: 'networkidle',
+    });
+    await expect(
+      page.getByPlaceholder(/搜索/).filter({ visible: true }).first(),
+    ).toHaveValue('HTMLRewriter');
+    await expect(
+      page.getByText('Workers HTMLRewriter 边缘 SEO 实践分享').first(),
+    ).toBeVisible();
+    await page.screenshot({
+      path: '/tmp/edge-seo-home-search.png',
       fullPage: false,
     });
 

@@ -10,11 +10,17 @@ import type {
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
+  buildSitemapIndexXml,
   buildSitemapXml,
   escapeXml,
   handleAdminAsset,
   noIndexApiMiddleware,
   normalizeIsoDate,
+  parseSitemapPageParam,
+  SITEMAP_ARCHIVE_CACHE_CONTROL,
+  SITEMAP_INDEX_CACHE_CONTROL,
+  SITEMAP_LATEST_CACHE_CONTROL,
+  SITEMAP_PAGE_SIZE,
   seoRoutes,
 } from '../src/routes/seo';
 import type { AppEnv } from '../src/types';
@@ -37,38 +43,147 @@ app.all('*', async (c) => {
   return c.text('Not Found', 404);
 });
 
+interface MockPostRow {
+  id: string;
+  content?: string | null;
+  image_url?: string | null;
+  updated_at: string | null;
+  created_at: string | null;
+}
+
+interface MockUserRow {
+  id: string;
+  updated_at: string | null;
+  created_at: string | null;
+}
+
+interface MockTopicRow {
+  tag: string;
+  updated_at: string | null;
+}
+
+function computeLatest(
+  values: Array<string | null | undefined>,
+): string | null {
+  let latest: string | null = null;
+  for (const raw of values) {
+    const trimmed = raw?.trim();
+    if (trimmed && (!latest || trimmed > latest)) {
+      latest = trimmed;
+    }
+  }
+  return latest;
+}
+
 function createMockD1(options: {
-  posts?: Array<{
-    id: string;
-    updated_at: string | null;
-    created_at: string | null;
-  }>;
-  users?: Array<{
-    id: string;
-    updated_at: string | null;
-    created_at: string | null;
-  }>;
-  topics?: Array<{
-    tag: string;
-    updated_at: string | null;
-  }>;
+  posts?: MockPostRow[];
+  users?: MockUserRow[];
+  topics?: MockTopicRow[];
+  postsTotal?: number;
+  usersTotal?: number;
+  topicsTotal?: number;
+  postsLatest?: string | null;
+  usersLatest?: string | null;
+  topicsLatest?: string | null;
   shouldFail?: boolean;
-}): { db: D1Database; batchCalls: () => number } {
+}): {
+  db: D1Database;
+  batchCalls: () => number;
+  recordedQueries: Array<{ sql: string; params: unknown[] }>;
+} {
   let batchCount = 0;
+  const recordedQueries: Array<{ sql: string; params: unknown[] }> = [];
+
+  const posts = options.posts ?? [];
+  const users = options.users ?? [];
+  const validTopics = (options.topics ?? []).filter((t) => t.tag.trim() !== '');
+
+  const resolveQuery = (sql: string, params: unknown[]): unknown[] => {
+    if (
+      sql.includes('COUNT(*) AS total') ||
+      sql.includes('AS latest_lastmod')
+    ) {
+      if (sql.includes('FROM posts')) {
+        const latest =
+          options.postsLatest !== undefined
+            ? options.postsLatest
+            : computeLatest(posts.map((p) => p.updated_at || p.created_at));
+        return [
+          {
+            total: options.postsTotal ?? posts.length,
+            latest_lastmod: latest,
+          },
+        ];
+      }
+      if (sql.includes('FROM users')) {
+        const latest =
+          options.usersLatest !== undefined
+            ? options.usersLatest
+            : computeLatest(users.map((u) => u.updated_at || u.created_at));
+        return [
+          {
+            total: options.usersTotal ?? users.length,
+            latest_lastmod: latest,
+          },
+        ];
+      }
+      if (sql.includes('FROM topic_stats')) {
+        const latest =
+          options.topicsLatest !== undefined
+            ? options.topicsLatest
+            : computeLatest(validTopics.map((t) => t.updated_at));
+        return [
+          {
+            total: options.topicsTotal ?? validTopics.length,
+            latest_lastmod: latest,
+          },
+        ];
+      }
+    }
+
+    const limit = typeof params[0] === 'number' ? params[0] : SITEMAP_PAGE_SIZE;
+    const offset = typeof params[1] === 'number' ? params[1] : 0;
+
+    if (sql.includes('FROM posts')) {
+      return posts.slice(offset, offset + limit);
+    }
+    if (sql.includes('FROM users')) {
+      return users.slice(offset, offset + limit);
+    }
+    if (sql.includes('FROM topic_stats')) {
+      return validTopics.slice(offset, offset + limit);
+    }
+    return [];
+  };
 
   const db = {
     prepare(query: string) {
-      const stmt = {
+      const makeStmt = (params: unknown[]) => ({
         query,
-        params: [] as unknown[],
+        params,
         bind(...values: unknown[]) {
-          return { ...stmt, params: values };
+          return makeStmt(values);
         },
         async first() {
-          return { ok: 1 };
+          if (options.shouldFail) {
+            throw new Error('Simulated D1 failure');
+          }
+          recordedQueries.push({ sql: query, params });
+          return resolveQuery(query, params)[0] ?? null;
         },
-      };
-      return stmt as unknown as D1PreparedStatement;
+        async all<T = unknown>(): Promise<D1Result<T>> {
+          if (options.shouldFail) {
+            throw new Error('Simulated D1 failure');
+          }
+          recordedQueries.push({ sql: query, params });
+          return {
+            results: resolveQuery(query, params) as T[],
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
+        },
+      });
+      return makeStmt([]) as unknown as D1PreparedStatement;
     },
     async batch<T = unknown>(
       statements: D1PreparedStatement[],
@@ -78,17 +193,12 @@ function createMockD1(options: {
         throw new Error('Simulated D1 failure');
       }
       return statements.map((s) => {
-        const sql = (s as unknown as { query?: string }).query ?? '';
-        let results: unknown[] = [];
-        if (sql.includes('FROM posts')) {
-          results = options.posts ?? [];
-        } else if (sql.includes('FROM users')) {
-          results = options.users ?? [];
-        } else if (sql.includes('FROM topic_stats')) {
-          results = options.topics ?? [];
-        }
+        const typed = s as unknown as { query?: string; params?: unknown[] };
+        const sql = typed.query ?? '';
+        const params = typed.params ?? [];
+        recordedQueries.push({ sql, params });
         return {
-          results: results as unknown as T[],
+          results: resolveQuery(sql, params) as T[],
           success: true,
           meta: {} as D1Result['meta'],
         };
@@ -99,6 +209,7 @@ function createMockD1(options: {
   return {
     db,
     batchCalls: () => batchCount,
+    recordedQueries,
   };
 }
 
@@ -134,6 +245,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
   const prefix = `seo_${Date.now()}`;
   const seededUserId = `${prefix}_user_1`;
   const seededPostId = `${prefix}_post_1`;
+  const seededNoImagePostId = `${prefix}_post_2`;
   const seededTopicTag = `专题SEO_${prefix}`;
   const seededZeroTopicTag = `零帖专题_${prefix}`;
 
@@ -163,9 +275,15 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       rawDb
         .prepare(
           `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
-           VALUES (?, ?, 'SEO sitemap integration test post', '', '[]', 0, 0, ?, ?)`,
+           VALUES (?, ?, '高清图文热点帖标题。这是更多正文描述', '/api/uploads/seo_img_1', '[]', 0, 0, ?, ?)`,
         )
         .bind(seededPostId, seededUserId, createdAt, updatedAt),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '无图纯文本测试帖', 'javascript:alert(1)', '[]', 0, 0, ?, ?)`,
+        )
+        .bind(seededNoImagePostId, seededUserId, createdAt, updatedAt),
       rawDb
         .prepare(
           `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
@@ -243,54 +361,304 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
   });
 
-  it('GET /sitemap.xml queries D1 via batch and outputs valid XML with public URLs', async () => {
-    const res = await app.fetch(
+  it('GET /sitemap.xml returns valid <sitemapindex> and shard routes serve D1 posts with images, users, and topics', async () => {
+    const indexRes = await app.fetch(
       new Request('https://community.example.com/sitemap.xml'),
       { DB: rawDb } as never,
     );
 
-    assert.equal(res.status, 200);
+    assert.equal(indexRes.status, 200);
     assert.equal(
-      res.headers.get('content-type'),
+      indexRes.headers.get('content-type'),
       'application/xml; charset=utf-8',
     );
     assert.equal(
-      res.headers.get('cache-control'),
-      'public, max-age=300, s-maxage=900',
+      indexRes.headers.get('cache-control'),
+      SITEMAP_INDEX_CACHE_CONTROL,
     );
 
-    const xml = await res.text();
-    assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+    const indexXml = await indexRes.text();
+    assert.ok(indexXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
     assert.ok(
-      xml.includes(
-        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+      indexXml.includes(
+        '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
       ),
     );
-    assert.ok(xml.trimEnd().endsWith('</urlset>'));
-    assert.ok(xml.includes('<loc>https://community.example.com/</loc>'));
+    assert.ok(indexXml.trimEnd().endsWith('</sitemapindex>'));
     assert.ok(
-      xml.includes(
+      indexXml.includes(
+        '<loc>https://community.example.com/sitemap-static.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://community.example.com/sitemap-topics.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://community.example.com/sitemap-users-1.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://community.example.com/sitemap-posts-1.xml</loc>',
+      ),
+    );
+
+    // Static shard
+    const staticRes = await app.fetch(
+      new Request('https://community.example.com/sitemap-static.xml'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(staticRes.status, 200);
+    assert.equal(
+      staticRes.headers.get('cache-control'),
+      SITEMAP_LATEST_CACHE_CONTROL,
+    );
+    const staticXml = await staticRes.text();
+    assert.ok(staticXml.includes('<loc>https://community.example.com/</loc>'));
+    assert.ok(!staticXml.includes('xmlns:image'));
+
+    // Posts shard with Google Image Sitemap extension
+    const postsRes = await app.fetch(
+      new Request('https://community.example.com/sitemap-posts-1.xml'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(postsRes.status, 200);
+    assert.equal(
+      postsRes.headers.get('content-type'),
+      'application/xml; charset=utf-8',
+    );
+    assert.equal(
+      postsRes.headers.get('cache-control'),
+      SITEMAP_LATEST_CACHE_CONTROL,
+    );
+    const postsXml = await postsRes.text();
+    assert.ok(
+      postsXml.includes(
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">',
+      ),
+    );
+    assert.ok(
+      postsXml.includes(
         `<loc>https://community.example.com/posts/${seededPostId}</loc>`,
       ),
     );
     assert.ok(
-      xml.includes(
-        `<loc>https://community.example.com/users/${seededUserId}</loc>`,
+      postsXml.includes(
+        '<image:loc>https://community.example.com/api/uploads/seo_img_1</image:loc>',
       ),
     );
     assert.ok(
-      xml.includes(
+      postsXml.includes('<image:title>高清图文热点帖标题</image:title>'),
+    );
+    // Post with invalid image_url still outputs <url> without <image:image>
+    assert.ok(
+      postsXml.includes(
+        `<loc>https://community.example.com/posts/${seededNoImagePostId}</loc>`,
+      ),
+    );
+    assert.ok(!postsXml.includes('javascript:alert(1)'));
+
+    // Users shard
+    const usersRes = await app.fetch(
+      new Request('https://community.example.com/sitemap-users-1.xml'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(usersRes.status, 200);
+    const usersXml = await usersRes.text();
+    assert.ok(
+      usersXml.includes(
+        `<loc>https://community.example.com/users/${seededUserId}</loc>`,
+      ),
+    );
+
+    // Topics shard
+    const topicsRes = await app.fetch(
+      new Request('https://community.example.com/sitemap-topics.xml'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(topicsRes.status, 200);
+    const topicsXml = await topicsRes.text();
+    assert.ok(
+      topicsXml.includes(
         `<loc>https://community.example.com/topics/${encodeURIComponent(seededTopicTag)}</loc>`,
       ),
     );
     assert.ok(
-      !xml.includes(`/topics/${encodeURIComponent(seededZeroTopicTag)}`),
+      !topicsXml.includes(`/topics/${encodeURIComponent(seededZeroTopicTag)}`),
     );
-    assert.ok(xml.includes('<lastmod>2026-03-02T12:30:00.000Z</lastmod>'));
-    assert.ok(xml.includes('<lastmod>2026-03-03T15:45:00.000Z</lastmod>'));
   });
 
-  it('escapes XML special characters and URL-encodes dynamic IDs', async () => {
+  it('shards >5000 posts across multiple sitemap-posts-:page.xml pages with tiered caching and 404 boundaries', async () => {
+    const totalSimulatedPosts = 5200;
+    const expectedPostPages = Math.ceil(
+      totalSimulatedPosts / SITEMAP_PAGE_SIZE,
+    );
+    assert.equal(expectedPostPages, 3);
+
+    const mockPosts: MockPostRow[] = Array.from(
+      { length: totalSimulatedPosts },
+      (_, idx) => ({
+        id: `post-${idx + 1}`,
+        content: `热点图文第 ${idx + 1} 篇。详细技术解读`,
+        image_url:
+          idx % 2 === 0 ? `https://cdn.example.com/img-${idx + 1}.jpg` : '',
+        updated_at: '2026-05-01T12:00:00.000Z',
+        created_at: '2026-05-01T11:00:00.000Z',
+      }),
+    );
+
+    const { db, batchCalls } = createMockD1({
+      posts: mockPosts,
+      usersTotal: 2500,
+      usersLatest: '2026-05-02T00:00:00.000Z',
+      topicsTotal: 2100,
+      topicsLatest: '2026-05-03T00:00:00.000Z',
+    });
+
+    const indexRes = await app.fetch(
+      new Request('https://scale.example.com/sitemap.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(indexRes.status, 200);
+    assert.equal(batchCalls(), 1);
+    const indexXml = await indexRes.text();
+
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-static.xml</loc>',
+      ),
+    );
+    // >2000 topics -> paginated /sitemap-topics-1.xml and /sitemap-topics-2.xml
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-topics-1.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-topics-2.xml</loc>',
+      ),
+    );
+    // >2000 users -> /sitemap-users-1.xml and /sitemap-users-2.xml
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-users-1.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-users-2.xml</loc>',
+      ),
+    );
+    // 5200 posts -> /sitemap-posts-1.xml, /sitemap-posts-2.xml, /sitemap-posts-3.xml
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-posts-1.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-posts-2.xml</loc>',
+      ),
+    );
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://scale.example.com/sitemap-posts-3.xml</loc>',
+      ),
+    );
+    assert.ok(!indexXml.includes('/sitemap-posts-4.xml'));
+
+    // Page 1 has latest cache control and first 2000 posts
+    const p1Res = await app.fetch(
+      new Request('https://scale.example.com/sitemap-posts-1.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(p1Res.status, 200);
+    assert.equal(
+      p1Res.headers.get('cache-control'),
+      SITEMAP_LATEST_CACHE_CONTROL,
+    );
+    const p1Xml = await p1Res.text();
+    assert.ok(
+      p1Xml.includes('<loc>https://scale.example.com/posts/post-1</loc>'),
+    );
+    assert.ok(
+      p1Xml.includes('<loc>https://scale.example.com/posts/post-2000</loc>'),
+    );
+    assert.ok(
+      !p1Xml.includes('<loc>https://scale.example.com/posts/post-2001</loc>'),
+    );
+
+    // Page 3 has archive cache control and covers posts 4001..5200 (no 5000-post truncation!)
+    const p3Res = await app.fetch(
+      new Request('https://scale.example.com/sitemap-posts-3.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(p3Res.status, 200);
+    assert.equal(
+      p3Res.headers.get('cache-control'),
+      SITEMAP_ARCHIVE_CACHE_CONTROL,
+    );
+    const p3Xml = await p3Res.text();
+    assert.ok(
+      p3Xml.includes('<loc>https://scale.example.com/posts/post-4001</loc>'),
+    );
+    assert.ok(
+      p3Xml.includes('<loc>https://scale.example.com/posts/post-5200</loc>'),
+    );
+
+    // Out-of-range page 4 returns 404 + no-store
+    const p4Res = await app.fetch(
+      new Request('https://scale.example.com/sitemap-posts-4.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(p4Res.status, 404);
+    assert.equal(p4Res.headers.get('cache-control'), 'no-store');
+  });
+
+  it('rejects invalid page parameters and unknown sitemap shards with HTTP 404 and Cache-Control: no-store', async () => {
+    assert.equal(parseSitemapPageParam('1'), 1);
+    assert.equal(parseSitemapPageParam('42'), 42);
+    assert.equal(parseSitemapPageParam('0'), null);
+    assert.equal(parseSitemapPageParam('-1'), null);
+    assert.equal(parseSitemapPageParam('01'), null);
+    assert.equal(parseSitemapPageParam('1.5'), null);
+    assert.equal(parseSitemapPageParam('abc'), null);
+    assert.equal(parseSitemapPageParam(''), null);
+
+    const { db } = createMockD1({ posts: [], users: [], topics: [] });
+    const invalidPaths = [
+      '/sitemap-posts-0.xml',
+      '/sitemap-posts--1.xml',
+      '/sitemap-posts-01.xml',
+      '/sitemap-posts-abc.xml',
+      '/sitemap-posts-1.5.xml',
+      '/sitemap-posts-.xml',
+      '/sitemap-users-0.xml',
+      '/sitemap-users-xyz.xml',
+      '/sitemap-topics-0.xml',
+      '/sitemap-topics-bad.xml',
+      '/sitemap-unknown.xml',
+    ];
+
+    for (const badPath of invalidPaths) {
+      const res = await app.fetch(
+        new Request(`https://example.com${badPath}`),
+        { DB: db } as never,
+      );
+      assert.equal(res.status, 404, `Expected 404 for ${badPath}`);
+      assert.equal(
+        res.headers.get('cache-control'),
+        'no-store',
+        `Expected no-store for ${badPath}`,
+      );
+    }
+  });
+
+  it('escapes XML special characters across index, URLs, and Image Sitemap tags', async () => {
     assert.equal(escapeXml(`a&b<c>d"e'f`), 'a&amp;b&lt;c&gt;d&quot;e&apos;f');
     assert.equal(
       normalizeIsoDate('2026-03-01 08:15:00Z'),
@@ -298,12 +666,21 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.equal(normalizeIsoDate('not-a-date'), null);
 
-    const { db, batchCalls } = createMockD1({
+    const { db } = createMockD1({
       posts: [
         {
           id: 'post&1<script>"\' ',
+          content: '深入分析 <Rust> & "Wasm" 性能实战。更多内容',
+          image_url: 'https://cdn.example.com/cover.png?w=1200&q=80',
           updated_at: '2026-04-10T05:00:00Z',
           created_at: '2026-04-09T05:00:00Z',
+        },
+        {
+          id: 'post-no-img',
+          content: '没有图片的帖子',
+          image_url: 'data:image/png;base64,abc',
+          updated_at: null,
+          created_at: '2026-04-08T01:02:03Z',
         },
       ],
       users: [
@@ -325,40 +702,74 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       ],
     });
 
-    const res = await app.fetch(
-      new Request('https://example.com/sitemap.xml'),
+    const postsRes = await app.fetch(
+      new Request('https://example.com/sitemap-posts-1.xml'),
       { DB: db } as never,
     );
-
-    assert.equal(res.status, 200);
-    assert.equal(batchCalls(), 1);
-    const xml = await res.text();
+    assert.equal(postsRes.status, 200);
+    const postsXml = await postsRes.text();
     const encodedPostId = escapeXml(encodeURIComponent(`post&1<script>"' `));
-    const encodedTopicTag = escapeXml(encodeURIComponent(`架构 & 'Rust'`));
     assert.ok(encodedPostId.includes('&apos;'));
     assert.ok(
-      xml.includes(`<loc>https://example.com/posts/${encodedPostId}</loc>`),
+      postsXml.includes(
+        `<loc>https://example.com/posts/${encodedPostId}</loc>`,
+      ),
     );
     assert.ok(
-      xml.includes(
+      postsXml.includes(
+        '<image:loc>https://cdn.example.com/cover.png?w=1200&amp;q=80</image:loc>',
+      ),
+    );
+    assert.ok(
+      postsXml.includes(
+        '<image:title>深入分析 &lt;Rust&gt; &amp; &quot;Wasm&quot; 性能实战</image:title>',
+      ),
+    );
+    assert.ok(!postsXml.includes('<script>'));
+    assert.ok(!postsXml.includes('data:image/png'));
+    assert.equal((postsXml.match(/<image:image>/g) ?? []).length, 1);
+
+    const usersRes = await app.fetch(
+      new Request('https://example.com/sitemap-users-1.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(usersRes.status, 200);
+    const usersXml = await usersRes.text();
+    assert.ok(
+      usersXml.includes(
         `<loc>https://example.com/users/${escapeXml(encodeURIComponent('user/a&b'))}</loc>`,
       ),
     );
-    assert.ok(
-      xml.includes(`<loc>https://example.com/topics/${encodedTopicTag}</loc>`),
+    assert.ok(!usersXml.includes('xmlns:image'));
+
+    const topicsRes = await app.fetch(
+      new Request('https://example.com/sitemap-topics.xml'),
+      { DB: db } as never,
     );
-    // Homepage lastmod should reflect the newest valid topic timestamp (2026-04-11) and ignore blank tag (2026-04-12)
+    assert.equal(topicsRes.status, 200);
+    const topicsXml = await topicsRes.text();
+    const encodedTopicTag = escapeXml(encodeURIComponent(`架构 & 'Rust'`));
     assert.ok(
-      xml.includes(
+      topicsXml.includes(
+        `<loc>https://example.com/topics/${encodedTopicTag}</loc>`,
+      ),
+    );
+    assert.ok(!topicsXml.includes('2026-04-12T00:00:00.000Z'));
+
+    // Static shard reflects latest valid timestamp (2026-04-11) and ignores blank topic
+    const staticRes = await app.fetch(
+      new Request('https://example.com/sitemap-static.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(staticRes.status, 200);
+    const staticXml = await staticRes.text();
+    assert.ok(
+      staticXml.includes(
         `<url>\n    <loc>https://example.com/</loc>\n    <lastmod>2026-04-11T09:00:00.000Z</lastmod>\n  </url>`,
       ),
     );
-    assert.ok(!xml.includes('2026-04-12T00:00:00.000Z'));
-    assert.ok(xml.includes('<lastmod>2026-04-10T05:00:00.000Z</lastmod>'));
-    assert.ok(xml.includes('<lastmod>2026-04-08T01:02:03.000Z</lastmod>'));
-    assert.ok(!xml.includes('<script>'));
 
-    // Also verify buildSitemapXml escapes raw & in query strings if ever passed
+    // Direct XML helper checks
     const rawXml = buildSitemapXml([
       {
         loc: 'https://example.com/?a=1&b=2',
@@ -366,54 +777,97 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       },
     ]);
     assert.ok(rawXml.includes('<loc>https://example.com/?a=1&amp;b=2</loc>'));
+    assert.ok(!rawXml.includes('xmlns:image'));
+
+    const rawIndexXml = buildSitemapIndexXml([
+      {
+        loc: 'https://example.com/sitemap-static.xml?a=1&b=2',
+        lastmod: '2026-01-01T00:00:00.000Z',
+      },
+    ]);
+    assert.ok(
+      rawIndexXml.includes(
+        '<loc>https://example.com/sitemap-static.xml?a=1&amp;b=2</loc>',
+      ),
+    );
   });
 
-  it('falls back to homepage-only XML when database has no posts or users', async () => {
-    const { db } = createMockD1({ posts: [], users: [] });
+  it('falls back to static-only sitemap index when database has no posts, users, or topics', async () => {
+    const { db } = createMockD1({ posts: [], users: [], topics: [] });
 
-    const res = await app.fetch(
+    const indexRes = await app.fetch(
       new Request('https://empty.example.com/sitemap.xml'),
       { DB: db } as never,
     );
-
-    assert.equal(res.status, 200);
+    assert.equal(indexRes.status, 200);
     assert.equal(
-      res.headers.get('content-type'),
+      indexRes.headers.get('content-type'),
       'application/xml; charset=utf-8',
     );
-    const xml = await res.text();
-    assert.ok(xml.includes('<loc>https://empty.example.com/</loc>'));
-    assert.equal((xml.match(/<url>/g) ?? []).length, 1);
-    assert.ok(xml.trimEnd().endsWith('</urlset>'));
+    const indexXml = await indexRes.text();
+    assert.ok(
+      indexXml.includes(
+        '<loc>https://empty.example.com/sitemap-static.xml</loc>',
+      ),
+    );
+    assert.equal((indexXml.match(/<sitemap>/g) ?? []).length, 1);
+    assert.ok(indexXml.trimEnd().endsWith('</sitemapindex>'));
+
+    // Empty shard returns 404 + no-store
+    const emptyPostsRes = await app.fetch(
+      new Request('https://empty.example.com/sitemap-posts-1.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(emptyPostsRes.status, 404);
+    assert.equal(emptyPostsRes.headers.get('cache-control'), 'no-store');
   });
 
-  it('degrades gracefully with HTTP 503 and valid homepage XML when D1 fails', async () => {
+  it('degrades gracefully with HTTP 503 and valid fallback XML when D1 fails', async () => {
     const { db } = createMockD1({ shouldFail: true });
     const originalConsoleError = console.error;
-    let loggedError = false;
+    let errorLogs = 0;
     console.error = () => {
-      loggedError = true;
+      errorLogs += 1;
     };
 
     try {
-      const res = await app.fetch(
+      const indexRes = await app.fetch(
         new Request('https://degraded.example.com/sitemap.xml'),
         { DB: db } as never,
       );
-
-      assert.equal(res.status, 503);
+      assert.equal(indexRes.status, 503);
       assert.equal(
-        res.headers.get('content-type'),
+        indexRes.headers.get('content-type'),
         'application/xml; charset=utf-8',
       );
-      assert.equal(res.headers.get('cache-control'), 'no-store');
-      assert.equal(loggedError, true);
+      assert.equal(indexRes.headers.get('cache-control'), 'no-store');
+      const indexXml = await indexRes.text();
+      assert.ok(indexXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+      assert.ok(
+        indexXml.includes(
+          '<loc>https://degraded.example.com/sitemap-static.xml</loc>',
+        ),
+      );
+      assert.ok(indexXml.trimEnd().endsWith('</sitemapindex>'));
 
-      const xml = await res.text();
-      assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-      assert.ok(xml.includes('<loc>https://degraded.example.com/</loc>'));
-      assert.ok(xml.trimEnd().endsWith('</urlset>'));
-      assert.equal((xml.match(/<url>/g) ?? []).length, 1);
+      const postsRes = await app.fetch(
+        new Request('https://degraded.example.com/sitemap-posts-1.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(postsRes.status, 503);
+      assert.equal(postsRes.headers.get('cache-control'), 'no-store');
+      const postsXml = await postsRes.text();
+      assert.ok(postsXml.includes('<loc>https://degraded.example.com/</loc>'));
+      assert.ok(postsXml.trimEnd().endsWith('</urlset>'));
+
+      const staticRes = await app.fetch(
+        new Request('https://degraded.example.com/sitemap-static.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(staticRes.status, 503);
+      assert.equal(staticRes.headers.get('cache-control'), 'no-store');
+
+      assert.equal(errorLogs, 3);
     } finally {
       console.error = originalConsoleError;
     }
