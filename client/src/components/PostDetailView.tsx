@@ -72,6 +72,10 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import {
+  loadRelatedPostsParallel,
+  type PostDetailUpdateMeta,
+} from '@/lib/postDetailOrchestration';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
@@ -133,6 +137,8 @@ interface PostDetailViewProps {
   postId: string;
   targetCommentId?: string | null;
   currentUser: UserProfile | null;
+  authRevision?: number;
+  isAdmin?: boolean;
   initialEditMode?: boolean;
   onEditModeConsumed?: () => void;
   shareSync?: ShareSyncState | null;
@@ -142,7 +148,7 @@ interface PostDetailViewProps {
   onGoFeed: () => void;
   onOpenPost: (postId: string) => void;
   onRequireAuth: () => void;
-  onPostUpdated: (post: PostItem) => void;
+  onPostUpdated: (post: PostItem, meta?: PostDetailUpdateMeta) => void;
   onPostDeleted: (postId: string) => void;
   onQuotePost?: (post: PostItem) => void;
   onShareViaDm?: (post: PostItem) => void;
@@ -165,6 +171,8 @@ export function PostDetailView({
   postId,
   targetCommentId,
   currentUser,
+  authRevision = 0,
+  isAdmin: controlledIsAdmin,
   initialEditMode = false,
   onEditModeConsumed,
   shareSync,
@@ -228,7 +236,9 @@ export function PostDetailView({
   const [deleteReplyError, setDeleteReplyError] = React.useState<string | null>(
     null,
   );
-  const [isAdmin, setIsAdmin] = React.useState(false);
+  const [localIsAdmin, setLocalIsAdmin] = React.useState(false);
+  const isAdminControlled = controlledIsAdmin !== undefined;
+  const isAdmin = isAdminControlled ? controlledIsAdmin : localIsAdmin;
   const [selectedTicketStatus, setSelectedTicketStatus] = React.useState<
     '' | FeedbackTicketStatus
   >('');
@@ -279,7 +289,28 @@ export function PostDetailView({
   const currentUserId = currentUser?.id ?? null;
 
   React.useEffect(() => {
-    void currentUserId;
+    void authRevision;
+    if (isAdminControlled) return;
+    if (!currentUserId) {
+      setLocalIsAdmin(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .adminMe()
+      .then((res) => {
+        if (!cancelled) setLocalIsAdmin(Boolean(res.authenticated));
+      })
+      .catch(() => {
+        if (!cancelled) setLocalIsAdmin(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminControlled, currentUserId, authRevision]);
+
+  React.useEffect(() => {
+    void authRevision;
     void reloadKey;
     let cancelled = false;
     setLoading(true);
@@ -302,15 +333,6 @@ export function PostDetailView({
     setReplyText('');
     setSelectedTicketStatus('');
     setRelatedPosts([]);
-
-    api
-      .adminMe()
-      .then((res) => {
-        if (!cancelled) setIsAdmin(Boolean(res.authenticated));
-      })
-      .catch(() => {
-        if (!cancelled) setIsAdmin(false);
-      });
 
     api
       .getPost(postId)
@@ -341,7 +363,7 @@ export function PostDetailView({
                   ? { ...prev, viewsCount: viewRes.viewsCount }
                   : prev,
               );
-              onPostUpdatedRef.current(nextPost);
+              onPostUpdatedRef.current(nextPost, { kind: 'view' });
             })
             .catch(() => {});
         }
@@ -369,7 +391,7 @@ export function PostDetailView({
     return () => {
       cancelled = true;
     };
-  }, [postId, currentUserId, reloadKey]);
+  }, [postId, authRevision, reloadKey]);
 
   React.useEffect(() => {
     void postId;
@@ -582,45 +604,29 @@ export function PostDetailView({
 
     const loadRelated = async () => {
       try {
-        let collected: PostItem[] = [];
-        let heading = `${loadedAuthorNickname} 的更多动态`;
-
-        if (loadedPrimaryTag) {
-          heading = `#${loadedPrimaryTag} 相关动态`;
-          const tagRes = await api
-            .listPosts({ tag: loadedPrimaryTag, limit: 5 })
-            .catch(() => null);
-          if (tagRes) {
-            collected = tagRes.posts.filter((item) => item.id !== loadedPostId);
-          }
-        }
-
-        if (collected.length < 3) {
-          const authorRes = await api
-            .getUserActivity<PostItem>(loadedAuthorId, 'posts', 5, 0)
-            .catch(() => null);
-          if (authorRes) {
-            const seen = new Set(collected.map((item) => item.id));
-            seen.add(loadedPostId);
-            for (const item of authorRes.items) {
-              if (!seen.has(item.id)) {
-                seen.add(item.id);
-                collected.push(item);
-              }
-            }
-            if (!loadedPrimaryTag || collected.length > 0) {
-              heading =
-                loadedPrimaryTag &&
-                collected.some((item) => item.tags.includes(loadedPrimaryTag))
-                  ? `#${loadedPrimaryTag} 与作者相关动态`
-                  : `${loadedAuthorNickname} 的更多动态`;
-            }
-          }
-        }
+        const merged = await loadRelatedPostsParallel({
+          loadedPostId,
+          loadedAuthorId,
+          loadedAuthorNickname,
+          loadedPrimaryTag,
+          fetchTagPosts: async (tag) => {
+            const res = await api.listPosts({ tag, limit: 5 });
+            return res.posts;
+          },
+          fetchAuthorPosts: async (authorId) => {
+            const res = await api.getUserActivity<PostItem>(
+              authorId,
+              'posts',
+              5,
+              0,
+            );
+            return res.items;
+          },
+        });
 
         if (!cancelled) {
-          setRelatedPosts(collected.slice(0, 4));
-          setRelatedLabel(heading);
+          setRelatedPosts(merged.posts);
+          setRelatedLabel(merged.label);
         }
       } catch {
         // Ignore non-critical recommendation failures
@@ -750,7 +756,7 @@ export function PostDetailView({
         likesCount: res.likesCount,
       };
       setPost(updated);
-      onPostUpdated(updated);
+      onPostUpdated(updated, { kind: 'engagement' });
     },
     onBookmarkToggled: (targetPostId, res) => {
       if (!post || post.id !== targetPostId) return;
@@ -760,7 +766,7 @@ export function PostDetailView({
         bookmarksCount: res.bookmarksCount,
       };
       setPost(updated);
-      onPostUpdated(updated);
+      onPostUpdated(updated, { kind: 'engagement' });
     },
     onRepostToggled: (targetPostId, res) => {
       if (!post || post.id !== targetPostId) return;
@@ -771,7 +777,7 @@ export function PostDetailView({
         quotesCount: res.quotesCount,
       };
       setPost(updated);
-      onPostUpdated(updated);
+      onPostUpdated(updated, { kind: 'engagement' });
       onToast?.(res.reposted ? '已转发到主页' : '已取消转发');
     },
     onShareSynced: (sharedPostId, sharesCount) => {
@@ -786,7 +792,7 @@ export function PostDetailView({
     },
     onPostShared: (sharedPostId, sharesCount, channel) => {
       if (post && post.id === sharedPostId) {
-        onPostUpdated({ ...post, sharesCount });
+        onPostUpdated({ ...post, sharesCount }, { kind: 'engagement' });
       }
       onPostShared?.(sharedPostId, sharesCount, channel);
     },
@@ -923,7 +929,7 @@ export function PostDetailView({
         ...(res.feedbackTicket ? { feedbackTicket: res.feedbackTicket } : {}),
       };
       setPost(updated);
-      onPostUpdated(updated);
+      onPostUpdated(updated, { kind: 'engagement' });
       setCommentText('');
       setSelectedTicketStatus('');
     } catch (err) {
@@ -1035,7 +1041,7 @@ export function PostDetailView({
       );
       const updated = { ...post, commentsCount: post.commentsCount + 1 };
       setPost(updated);
-      onPostUpdated(updated);
+      onPostUpdated(updated, { kind: 'engagement' });
       setReplyTarget(null);
       setReplyText('');
     } catch (err) {
@@ -1121,7 +1127,7 @@ export function PostDetailView({
       }
       const updated = { ...post, commentsCount: res.commentsCount };
       setPost(updated);
-      onPostUpdated(updated);
+      onPostUpdated(updated, { kind: 'engagement' });
       setDeleteCommentTarget(null);
       onToast?.('评论已删除');
     } catch (err) {
@@ -1157,7 +1163,7 @@ export function PostDetailView({
       );
       const updated = { ...post, commentsCount: res.commentsCount };
       setPost(updated);
-      onPostUpdated(updated);
+      onPostUpdated(updated, { kind: 'engagement' });
       setDeleteReplyTarget(null);
       onToast?.('回复已删除');
     } catch (err) {
@@ -1332,7 +1338,7 @@ export function PostDetailView({
                           isPinned: nextPinned,
                         };
                         setPost(updatedPost);
-                        onPostUpdated(updatedPost);
+                        onPostUpdated(updatedPost, { kind: 'engagement' });
                         onToast?.(
                           nextPinned ? '已置顶到个人主页' : '已取消置顶',
                         );
@@ -1472,7 +1478,7 @@ export function PostDetailView({
                   onCancel={() => setIsEditingPost(false)}
                   onSaved={(updated) => {
                     setPost(updated);
-                    onPostUpdated(updated);
+                    onPostUpdated(updated, { kind: 'content' });
                     setIsEditingPost(false);
                     onToast?.('动态已更新');
                   }}
@@ -1605,7 +1611,7 @@ export function PostDetailView({
                             setPost((prev) => {
                               if (!prev) return prev;
                               const nextPost = { ...prev, poll: updatedPoll };
-                              onPostUpdated(nextPost);
+                              onPostUpdated(nextPost, { kind: 'engagement' });
                               return nextPost;
                             });
                           }}

@@ -79,6 +79,10 @@ import {
   type UserListItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  getAdminSessionCacheKey,
+  shouldRefreshDiscoverForPostUpdate,
+} from '@/lib/postDetailOrchestration';
 import { realtimeClient } from '@/lib/realtime';
 import {
   type ActiveNav,
@@ -222,6 +226,9 @@ export function CommunityPage() {
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [authRevision, setAuthRevision] = React.useState(0);
+  const [isAdmin, setIsAdmin] = React.useState(false);
+  const adminCheckKeyRef = React.useRef<string | null>(null);
+  const lastLoadedDiscoverTopicsKeyRef = React.useRef<number | null>(null);
   const [editingPost, setEditingPost] = React.useState<PostItem | null>(null);
   const [deletingPost, setDeletingPost] = React.useState<PostItem | null>(null);
   const [deletingPostBusy, setDeletingPostBusy] = React.useState(false);
@@ -569,10 +576,43 @@ export function CommunityPage() {
     }
   }, []);
 
+  const isDiscoverVisible = activeNav === 'feed' || discoverDrawerOpen;
+
   React.useEffect(() => {
-    void discoverRefreshKey;
-    loadDiscoverTopics();
-  }, [loadDiscoverTopics, discoverRefreshKey]);
+    if (!isDiscoverVisible) return;
+    if (lastLoadedDiscoverTopicsKeyRef.current === discoverRefreshKey) return;
+    lastLoadedDiscoverTopicsKeyRef.current = discoverRefreshKey;
+    void loadDiscoverTopics();
+  }, [isDiscoverVisible, loadDiscoverTopics, discoverRefreshKey]);
+
+  const adminSessionKey = getAdminSessionCacheKey(user?.id, authRevision);
+
+  React.useEffect(() => {
+    if (!adminSessionKey) {
+      adminCheckKeyRef.current = null;
+      setIsAdmin(false);
+      return;
+    }
+    if (activeNav !== 'post') return;
+    if (adminCheckKeyRef.current === adminSessionKey) return;
+
+    let cancelled = false;
+    api
+      .adminMe()
+      .then((res) => {
+        if (cancelled) return;
+        adminCheckKeyRef.current = adminSessionKey;
+        setIsAdmin(Boolean(res.authenticated));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        adminCheckKeyRef.current = adminSessionKey;
+        setIsAdmin(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNav, adminSessionKey]);
 
   const closeAccountMenu = React.useCallback(() => {
     setAccountMenuOpen(false);
@@ -974,6 +1014,7 @@ export function CommunityPage() {
       realtimeClient.disconnect();
       setUser(null);
       setAccounts([]);
+      setAuthRevision((r) => r + 1);
       setMessagesUnread(0);
       setNotificationsUnread(0);
       showToast('登录状态已过期，请重新登录');
@@ -3180,6 +3221,8 @@ export function CommunityPage() {
                       postId={detailPostId}
                       targetCommentId={detailCommentId}
                       currentUser={user}
+                      authRevision={authRevision}
+                      isAdmin={isAdmin}
                       initialEditMode={detailInitialEditMode}
                       onEditModeConsumed={() => setDetailInitialEditMode(false)}
                       shareSync={shareSync}
@@ -3189,7 +3232,7 @@ export function CommunityPage() {
                       onGoFeed={() => goFeed()}
                       onOpenPost={openPostDetail}
                       onRequireAuth={() => requireAuthThen()}
-                      onPostUpdated={(updated) => {
+                      onPostUpdated={(updated, meta) => {
                         setPosts((prev) =>
                           prev.map((p) => (p.id === updated.id ? updated : p)),
                         );
@@ -3213,7 +3256,9 @@ export function CommunityPage() {
                           repostedByMe: updated.repostedByMe,
                           feedbackTicket: updated.feedbackTicket,
                         });
-                        setDiscoverRefreshKey((k) => k + 1);
+                        if (shouldRefreshDiscoverForPostUpdate(meta)) {
+                          setDiscoverRefreshKey((k) => k + 1);
+                        }
                       }}
                       onPostDeleted={(deletedId) => {
                         removePost(deletedId, true);

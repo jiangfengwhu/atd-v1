@@ -47,6 +47,7 @@ import {
 import { cn } from '@/lib/utils';
 
 export interface DiscoverCardsProps {
+  hidden?: boolean;
   currentUser: UserProfile | null;
   activeTag: string;
   sort?: FeedSort;
@@ -64,6 +65,7 @@ export interface DiscoverCardsProps {
 }
 
 export function DiscoverCards({
+  hidden = false,
   currentUser,
   activeTag,
   sort = 'latest',
@@ -94,6 +96,8 @@ export function DiscoverCards({
   );
   const [batchFollowing, setBatchFollowing] = React.useState(false);
   const followInFlightRef = React.useRef<Set<string>>(new Set());
+  const lastLoadedTopicsRefreshKeyRef = React.useRef<number | null>(null);
+  const lastLoadedUsersRefreshKeyRef = React.useRef<number | null>(null);
 
   const loadLocalTopics = React.useCallback(async () => {
     setLocalTopicsLoading(true);
@@ -124,15 +128,18 @@ export function DiscoverCards({
   }, []);
 
   React.useEffect(() => {
-    if (isTopicsControlled) return;
-    void refreshKey;
-    loadLocalTopics();
-  }, [isTopicsControlled, loadLocalTopics, refreshKey]);
+    if (isTopicsControlled || hidden) return;
+    if (lastLoadedTopicsRefreshKeyRef.current === refreshKey) return;
+    lastLoadedTopicsRefreshKeyRef.current = refreshKey;
+    void loadLocalTopics();
+  }, [isTopicsControlled, hidden, loadLocalTopics, refreshKey]);
 
   React.useEffect(() => {
-    void refreshKey;
-    loadUsers();
-  }, [loadUsers, refreshKey]);
+    if (hidden) return;
+    if (lastLoadedUsersRefreshKeyRef.current === refreshKey) return;
+    lastLoadedUsersRefreshKeyRef.current = refreshKey;
+    void loadUsers();
+  }, [hidden, loadUsers, refreshKey]);
 
   const topics = isTopicsControlled ? sharedTopics : localTopics;
   const topicsLoading = isTopicsControlled
@@ -640,7 +647,7 @@ export function DiscoverSidebar({
         />
       </div>
 
-      <DiscoverCards {...cardProps} />
+      <DiscoverCards {...cardProps} hidden={hidden} />
 
       <div className="flex items-center justify-between px-2 pt-1 text-[11px] text-ink-muted">
         <span>订阅更新</span>
@@ -694,6 +701,7 @@ export function MobileDiscoverDrawer({
         <div className="mt-4">
           <DiscoverCards
             {...cardProps}
+            hidden={!open}
             onSelectTag={(tag) => {
               onSelectTag(tag);
               onOpenChange(false);
