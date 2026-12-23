@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -118,7 +119,14 @@ export const PostCard = React.memo(function PostCard({
   );
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
+    null,
+  );
   const menuRef = React.useRef<HTMLDivElement | null>(null);
+
+  const contentWarning = (post.contentWarning ?? '').trim();
+  const hasContentWarning = contentWarning.length > 0;
+  const cwExpanded = cwExpandedPostId === post.id;
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
@@ -410,62 +418,81 @@ export const PostCard = React.memo(function PostCard({
             </div>
           </div>
 
-          {/* Post Body with inline clickable #hashtags and @mentions */}
-          <p className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary">
-            <HashtagText
-              content={post.content}
-              mentions={post.mentions}
-              onSelectTag={onSelectTag}
-              onSelectMention={onOpenAuthor ? handleSelectMention : undefined}
+          {hasContentWarning && (
+            <ContentWarningBanner
+              warning={contentWarning}
+              expanded={cwExpanded}
+              onToggle={() =>
+                setCwExpandedPostId((prev) =>
+                  prev === post.id ? null : post.id,
+                )
+              }
             />
-          </p>
-
-          {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}
-          {fallbackTags.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {fallbackTags.slice(0, 4).map((tag) => (
-                <a
-                  key={tag}
-                  href={buildTopicHref(tag)}
-                  onClick={(e) => {
-                    if (!onSelectTag) return;
-                    e.stopPropagation();
-                    handleClientNavigation(e, () => onSelectTag(tag, e));
-                  }}
-                  className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
-                >
-                  <Hash className="h-2.5 w-2.5" />
-                  {tag}
-                </a>
-              ))}
-            </div>
           )}
 
-          {/* Media Images or Poll */}
-          {post.poll ? (
-            <PostPollCard
-              postId={post.id}
-              poll={post.poll}
-              isAuthenticated={Boolean(currentUserId)}
-              onRequireAuth={onRequireAuth}
-              onPollUpdated={onPollUpdated}
-              onToast={onToast}
-            />
-          ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
-            <PostImagesGrid
-              key={imagesKey || post.id}
-              images={postImages}
-              fallbackAlt={post.content.slice(0, 40) || '动态配图'}
-              variant="card"
-              onAllImagesError={() => setFailedImagesKey(imagesKey)}
-            />
-          ) : primaryPreviewUrl ? (
-            <LinkPreview
-              url={primaryPreviewUrl}
-              compact
-              className="relative z-[1]"
-            />
-          ) : null}
+          {(!hasContentWarning || cwExpanded) && (
+            <>
+              {/* Post Body with inline clickable #hashtags and @mentions */}
+              <p className="line-clamp-5 whitespace-pre-wrap text-[14px] leading-relaxed text-ink-primary">
+                <HashtagText
+                  content={post.content}
+                  mentions={post.mentions}
+                  onSelectTag={onSelectTag}
+                  onSelectMention={
+                    onOpenAuthor ? handleSelectMention : undefined
+                  }
+                />
+              </p>
+
+              {/* Fallback Tags (for legacy posts whose tags weren't written inline) */}
+              {fallbackTags.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {fallbackTags.slice(0, 4).map((tag) => (
+                    <a
+                      key={tag}
+                      href={buildTopicHref(tag)}
+                      onClick={(e) => {
+                        if (!onSelectTag) return;
+                        e.stopPropagation();
+                        handleClientNavigation(e, () => onSelectTag(tag, e));
+                      }}
+                      className="relative z-[1] inline-flex items-center gap-0.5 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-accent-text transition hover:bg-accent-soft"
+                    >
+                      <Hash className="h-2.5 w-2.5" />
+                      {tag}
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {/* Media Images or Poll */}
+              {post.poll ? (
+                <PostPollCard
+                  postId={post.id}
+                  poll={post.poll}
+                  isAuthenticated={Boolean(currentUserId)}
+                  onRequireAuth={onRequireAuth}
+                  onPollUpdated={onPollUpdated}
+                  onToast={onToast}
+                />
+              ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
+                <PostImagesGrid
+                  key={imagesKey || post.id}
+                  images={postImages}
+                  fallbackAlt={post.content.slice(0, 40) || '动态配图'}
+                  variant="card"
+                  isSensitive={Boolean(post.isSensitive)}
+                  onAllImagesError={() => setFailedImagesKey(imagesKey)}
+                />
+              ) : primaryPreviewUrl ? (
+                <LinkPreview
+                  url={primaryPreviewUrl}
+                  compact
+                  className="relative z-[1]"
+                />
+              ) : null}
+            </>
+          )}
 
           {/* Embedded Quoted Post (Single-level) */}
           {post.quotedPost && (

@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
@@ -26,7 +27,7 @@ import {
 } from '@/components/QuotedPostCard';
 import { UserHoverCard } from '@/components/UserHoverCard';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/input';
+import { Input, Textarea } from '@/components/ui/input';
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import {
   ApiError,
@@ -282,6 +283,10 @@ export function PostComposer({
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>('everyone');
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [cwEnabled, setCwEnabled] = React.useState(false);
+  const [contentWarning, setContentWarning] = React.useState('');
+  const [isSensitive, setIsSensitive] = React.useState(false);
+  const sensitiveManualOverrideRef = React.useRef(false);
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
     Map<string, MentionCandidateItem>
   >(() => createInitialMentionLookup());
@@ -768,12 +773,31 @@ export function PostComposer({
     [images, editingAltItem],
   );
 
+  const hasComposerImages = images.length > 0 || Boolean(autoImageUrl);
+
+  React.useEffect(() => {
+    if (!hasComposerImages) {
+      setIsSensitive(false);
+      sensitiveManualOverrideRef.current = false;
+      return;
+    }
+    if (sensitiveManualOverrideRef.current) {
+      return;
+    }
+    const hasNonEmptyCw = cwEnabled && contentWarning.trim().length > 0;
+    setIsSensitive(hasNonEmptyCw);
+  }, [hasComposerImages, cwEnabled, contentWarning]);
+
   const resetForm = () => {
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
     compressionSeqRef.current += 1;
     setContent('');
+    setCwEnabled(false);
+    setContentWarning('');
+    setIsSensitive(false);
+    sensitiveManualOverrideRef.current = false;
     setRestoredDraft(false);
     for (const item of imagesRef.current) {
       revokeTrackedObjectUrl(item.previewUrl);
@@ -1257,6 +1281,13 @@ export function PostComposer({
         });
       }
 
+      const trimmedCw = cwEnabled ? contentWarning.trim() : '';
+      if (trimmedCw.length > 100) {
+        setError('内容警告长度不能超过 100 个字符');
+        setSubmitting(false);
+        return;
+      }
+
       const res = await api.createPost({
         content: trimmedContent,
         ...(payloadImages.length > 0
@@ -1264,6 +1295,10 @@ export function PostComposer({
               images: payloadImages,
               imageUrl: payloadImages[0].url,
             }
+          : {}),
+        ...(trimmedCw ? { contentWarning: trimmedCw } : {}),
+        ...(payloadImages.length > 0 && isSensitive
+          ? { isSensitive: true }
           : {}),
         ...(pollPayload ? { poll: pollPayload } : {}),
         ...(quotedPost ? { quotedPostId: quotedPost.id } : {}),
@@ -1379,6 +1414,42 @@ export function PostComposer({
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+
+            {cwEnabled && (
+              <div
+                data-testid="composer-cw-panel"
+                className="space-y-1 rounded-xl border border-warning-border bg-warning-bg px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={`composer-cw-input-${instanceId}`}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-warning-fg"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>内容警告（默认折叠正文）</span>
+                  </label>
+                  <span
+                    data-testid="composer-cw-counter"
+                    className="text-[11px] text-ink-muted tabular-nums"
+                  >
+                    {contentWarning.length}/100
+                  </span>
+                </div>
+                <Input
+                  id={`composer-cw-input-${instanceId}`}
+                  data-testid="composer-cw-input"
+                  type="text"
+                  maxLength={100}
+                  value={contentWarning}
+                  onChange={(e) =>
+                    setContentWarning(e.target.value.slice(0, 100))
+                  }
+                  disabled={submitting}
+                  placeholder="输入内容警告提示（如：电影剧透、长报错截图等，最多 100 字）..."
+                  className="h-8 border-warning-border/70 bg-surface text-xs"
+                />
               </div>
             )}
 
@@ -2119,6 +2190,25 @@ export function PostComposer({
               </div>
             )}
 
+            {hasComposerImages && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2">
+                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-ink-secondary select-none">
+                  <input
+                    type="checkbox"
+                    data-testid="composer-sensitive-checkbox"
+                    checked={isSensitive}
+                    disabled={submitting}
+                    onChange={(e) => {
+                      sensitiveManualOverrideRef.current = true;
+                      setIsSensitive(e.target.checked);
+                    }}
+                    className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
+                  />
+                  <span>标记为敏感图片（默认模糊遮罩）</span>
+                </label>
+              </div>
+            )}
+
             <div className="space-y-2 pt-0.5">
               <p className="text-[11px] leading-relaxed text-ink-muted">
                 支持 @提及 · 图片（最多 {MAX_POST_IMAGES} 张）或投票（2–4
@@ -2167,6 +2257,37 @@ export function PostComposer({
                         ? ` (${images.length}/${MAX_POST_IMAGES})`
                         : ''}
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="composer-cw-toggle-button"
+                    aria-pressed={cwEnabled}
+                    aria-expanded={cwEnabled}
+                    aria-label="切换内容警告"
+                    disabled={submitting}
+                    onClick={() => {
+                      setCwEnabled((prev) => {
+                        const next = !prev;
+                        if (!next) {
+                          setContentWarning('');
+                        }
+                        return next;
+                      });
+                    }}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50',
+                      cwEnabled
+                        ? 'border-warning-border bg-warning-bg text-warning-fg'
+                        : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
+                    )}
+                  >
+                    <AlertTriangle
+                      className={cn(
+                        'h-3.5 w-3.5',
+                        cwEnabled ? 'text-warning-fg' : 'text-ink-secondary',
+                      )}
+                    />
+                    <span>CW / 内容警告</span>
                   </button>
 
                   <button
