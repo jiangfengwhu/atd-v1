@@ -210,12 +210,14 @@ export function selectPostCoverImage(
   imagesJson: string | null | undefined,
   imageUrl: string | null | undefined,
   origin: string,
+  fallbackAlt?: string | null,
 ): RssMediaAttachment | null {
+  const normalizedFallbackAlt = fallbackAlt?.trim() || undefined;
   const images = parsePostImages(imagesJson, imageUrl);
   for (const img of images) {
     const resolved = resolvePublicImageUrl(img.url, origin);
     if (resolved) {
-      const alt = img.alt?.trim();
+      const alt = img.alt?.trim() || normalizedFallbackAlt;
       return {
         url: resolved,
         mimeType: inferImageMimeType(resolved),
@@ -228,6 +230,7 @@ export function selectPostCoverImage(
     return {
       url: fallback,
       mimeType: inferImageMimeType(fallback),
+      ...(normalizedFallbackAlt ? { alt: normalizedFallbackAlt } : {}),
     };
   }
   return null;
@@ -376,16 +379,22 @@ function mapPostRowsToRssItems(
       continue;
     }
     const content = post.content ?? '';
+    const title = extractPostHeadline(content, 80);
     const postUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
     items.push({
-      title: extractPostHeadline(content, 80),
+      title,
       link: postUrl,
       guid: postUrl,
       pubDate: formatRfc2822Date(post.created_at),
       author: post.author_nickname?.trim() || null,
       description: buildRssItemDescription(content),
       categories: parseRssPostTags(post.tags_json),
-      media: selectPostCoverImage(post.images_json, post.image_url, origin),
+      media: selectPostCoverImage(
+        post.images_json,
+        post.image_url,
+        origin,
+        title,
+      ),
     });
   }
   return items;

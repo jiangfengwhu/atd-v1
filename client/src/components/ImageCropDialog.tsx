@@ -23,10 +23,16 @@ const ASPECT_OPTIONS: Array<{ label: string; value: number }> = [
 interface ImageCropDialogProps {
   open: boolean;
   imageSrc: string | null;
-  mode?: 'post' | 'avatar';
+  mode?: 'post' | 'avatar' | 'banner';
   fileName?: string;
   onClose: () => void;
   onConfirm: (croppedFile: File) => void;
+}
+
+function getDefaultAspect(mode: 'post' | 'avatar' | 'banner'): number {
+  if (mode === 'avatar') return 1;
+  if (mode === 'banner') return 3;
+  return 4 / 3;
 }
 
 export function ImageCropDialog({
@@ -40,8 +46,8 @@ export function ImageCropDialog({
   const [crop, setCrop] = React.useState<Point>({ x: 0, y: 0 });
   const [zoom, setZoom] = React.useState(1);
   const [rotation, setRotation] = React.useState(0);
-  const [aspect, setAspect] = React.useState<number>(
-    mode === 'avatar' ? 1 : 4 / 3,
+  const [aspect, setAspect] = React.useState<number>(() =>
+    getDefaultAspect(mode),
   );
   const [croppedAreaPixels, setCroppedAreaPixels] = React.useState<Area | null>(
     null,
@@ -55,7 +61,7 @@ export function ImageCropDialog({
       setCrop({ x: 0, y: 0 });
       setZoom(1);
       setRotation(0);
-      setAspect(mode === 'avatar' ? 1 : 4 / 3);
+      setAspect(getDefaultAspect(mode));
       setCroppedAreaPixels(null);
       setError(null);
     }
@@ -65,7 +71,7 @@ export function ImageCropDialog({
     setCrop({ x: 0, y: 0 });
     setZoom(1);
     setRotation(0);
-    setAspect(mode === 'avatar' ? 1 : 4 / 3);
+    setAspect(getDefaultAspect(mode));
   };
 
   const handleConfirm = async () => {
@@ -88,18 +94,26 @@ export function ImageCropDialog({
     }
   };
 
+  const lockedAspect = mode === 'avatar' ? 1 : mode === 'banner' ? 3 : aspect;
+  const dialogTitle =
+    mode === 'avatar'
+      ? '裁剪个人头像'
+      : mode === 'banner'
+        ? '裁剪主页封面'
+        : '编辑与裁剪图片';
+  const dialogDescription =
+    mode === 'avatar'
+      ? '拖拽与缩放调整头像构图，保存后自动压缩至 2MB 以内。'
+      : mode === 'banner'
+        ? '拖拽与缩放调整 3:1 横幅封面构图，保存后自动压缩至 2MB 以内。'
+        : '支持拖拽构图、缩放、90° 旋转与常见比例切换。';
+
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>
-            {mode === 'avatar' ? '裁剪个人头像' : '编辑与裁剪图片'}
-          </DialogTitle>
-          <DialogDescription>
-            {mode === 'avatar'
-              ? '拖拽与缩放调整头像构图，保存后自动压缩至 2MB 以内。'
-              : '支持拖拽构图、缩放、90° 旋转与常见比例切换。'}
-          </DialogDescription>
+          <DialogTitle>{dialogTitle}</DialogTitle>
+          <DialogDescription>{dialogDescription}</DialogDescription>
         </DialogHeader>
 
         <div className="mt-4 space-y-4">
@@ -110,7 +124,7 @@ export function ImageCropDialog({
                 crop={crop}
                 zoom={zoom}
                 rotation={rotation}
-                aspect={mode === 'avatar' ? 1 : aspect}
+                aspect={lockedAspect}
                 cropShape={mode === 'avatar' ? 'round' : 'rect'}
                 showGrid={mode !== 'avatar'}
                 onCropChange={setCrop}
@@ -123,7 +137,7 @@ export function ImageCropDialog({
             )}
           </div>
 
-          {mode !== 'avatar' && (
+          {mode === 'post' && (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="mr-1 text-xs font-semibold text-ink-muted">
                 比例

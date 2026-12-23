@@ -56,7 +56,9 @@ import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   applyOptimisticToggleInList,
+  applyPostSyncToList,
   type PostSyncPatch,
+  type PostSyncPinContext,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
@@ -402,10 +404,11 @@ export function CommunityPage() {
   untilFilterRef.current = untilFilter;
 
   const emitPostSync = React.useCallback(
-    (postId: string, patch: PostSyncPatch) => {
+    (postId: string, patch: PostSyncPatch, pinContext?: PostSyncPinContext) => {
       setPostSync((prev) => ({
         postId,
         patch,
+        pinContext,
         seq: (prev?.seq ?? 0) + 1,
       }));
     },
@@ -1618,13 +1621,26 @@ export function CommunityPage() {
 
   const handlePollUpdated = React.useCallback(
     (postId: string, updatedPoll: PollSummary) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          poll: updatedPoll,
-        }),
-      );
+      const patch: PostSyncPatch = {
+        poll: updatedPoll,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
     },
-    [setPosts],
+    [setPosts, emitPostSync],
+  );
+
+  const handleProfilePinChanged = React.useCallback(
+    (postId: string, pinned: boolean, authorId: string) => {
+      const patch: PostSyncPatch = { isPinned: pinned };
+      const pinContext: PostSyncPinContext = {
+        authorId,
+        pinnedPostId: pinned ? postId : null,
+      };
+      setPosts((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
+      emitPostSync(postId, patch, pinContext);
+    },
+    [setPosts, emitPostSync],
   );
 
   const handleMuteAuthor = React.useCallback(
@@ -1723,17 +1739,40 @@ export function CommunityPage() {
       updated: PostItem,
       options?: {
         includeEngagement?: boolean;
+        pinChanged?: boolean;
         refreshDiscover?: boolean;
         toastMessage?: string;
       },
     ) => {
-      setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      const pinContext: PostSyncPinContext | undefined = options?.pinChanged
+        ? {
+            authorId: updated.author.id,
+            pinnedPostId: updated.isPinned ? updated.id : null,
+          }
+        : undefined;
+      setPosts((prev) => {
+        const withUpdated = prev.map((p) =>
+          p.id === updated.id ? updated : p,
+        );
+        return pinContext
+          ? applyPostSyncToList(
+              withUpdated,
+              updated.id,
+              { isPinned: updated.isPinned },
+              pinContext,
+            )
+          : withUpdated;
+      });
       const patch: PostSyncPatch = {
         content: updated.content,
         imageUrl: updated.imageUrl,
         images: updated.images,
         tags: updated.tags,
         mentions: updated.mentions,
+        contentWarning: updated.contentWarning,
+        isSensitive: updated.isSensitive,
+        poll: updated.poll,
+        isPinned: updated.isPinned,
         updatedAt: updated.updatedAt,
         editedAt: updated.editedAt,
       };
@@ -1750,7 +1789,7 @@ export function CommunityPage() {
         patch.repostedByMe = updated.repostedByMe;
         patch.feedbackTicket = updated.feedbackTicket;
       }
-      emitPostSync(updated.id, patch);
+      emitPostSync(updated.id, patch, pinContext);
       if (options?.refreshDiscover) {
         setDiscoverRefreshKey((k) => k + 1);
       }
@@ -3240,6 +3279,7 @@ export function CommunityPage() {
                       onPostUpdated={(updated, meta) => {
                         syncUpdatedPost(updated, {
                           includeEngagement: true,
+                          pinChanged: meta?.pinChanged,
                           refreshDiscover:
                             shouldRefreshDiscoverForPostUpdate(meta),
                         });
@@ -3296,6 +3336,7 @@ export function CommunityPage() {
                           onGoFeed={handleGoFeed}
                           onBookmarkChanged={handlePostBookmarkChanged}
                           onLikeChanged={handlePostLikeChanged}
+                          onPollUpdated={handlePollUpdated}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
@@ -3401,6 +3442,8 @@ export function CommunityPage() {
                           }}
                           onLikeChanged={handlePostLikeChanged}
                           onBookmarkChanged={handlePostBookmarkChanged}
+                          onPollUpdated={handlePollUpdated}
+                          onPinChanged={handleProfilePinChanged}
                           onCurrentUserUpdated={(updated) => {
                             setUser(updated);
                             setProfileRefreshKey((k) => k + 1);
@@ -3515,10 +3558,18 @@ export function CommunityPage() {
                 : 'text-ink-secondary',
             )}
           >
-            <Bell className="h-4 w-4" />
+            <Bell className="h-4 w-4" aria-hidden="true" />
             <span>通知</span>
             {notificationsUnread > 0 && (
-              <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">
+                  （{notificationsUnread} 条未读通知）
+                </span>
+              </>
             )}
           </a>
           <a
@@ -3532,10 +3583,16 @@ export function CommunityPage() {
                 : 'text-ink-secondary',
             )}
           >
-            <MessageSquare className="h-4 w-4" />
+            <MessageSquare className="h-4 w-4" aria-hidden="true" />
             <span>私信</span>
             {messagesUnread > 0 && (
-              <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">（{messagesUnread} 条未读私信）</span>
+              </>
             )}
           </a>
           <a
