@@ -20,6 +20,7 @@ import { Input } from '@/components/ui/input';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyOptimisticToggleInList,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
@@ -224,72 +225,19 @@ export const BookmarksView = React.memo(function BookmarksView({
     postSync,
     onRequireAuth,
     onActionError: handleActionError,
-    onLikeOptimistic: (postId) => {
-      const target = items.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevLiked = target.likedByMe;
-      const prevCount = target.likesCount;
-      const nextLiked = !prevLiked;
-      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-      setItems((prev) =>
-        patchPostInList(prev, postId, {
-          likedByMe: nextLiked,
-          likesCount: nextCount,
-        }),
-      );
-      return () => {
-        setItems((prev) =>
-          patchPostInList(prev, postId, {
-            likedByMe: prevLiked,
-            likesCount: prevCount,
-          }),
-        );
-      };
-    },
-    onBookmarkOptimistic: (postId) => {
-      const target = items.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevBookmarked = target.bookmarkedByMe;
-      const prevCount = target.bookmarksCount;
-      const nextBookmarked = !prevBookmarked;
-      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
-      setItems((prev) =>
-        patchPostInList(prev, postId, {
-          bookmarkedByMe: nextBookmarked,
-          bookmarksCount: nextCount,
-        }),
-      );
-      return () => {
-        setItems((prev) =>
-          patchPostInList(prev, postId, {
-            bookmarkedByMe: prevBookmarked,
-            bookmarksCount: prevCount,
-          }),
-        );
-      };
-    },
-    onRepostOptimistic: (postId, currentlyReposted) => {
-      const target = items.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevReposted = Boolean(target.repostedByMe);
-      const prevCount = target.repostsCount ?? 0;
-      const nextReposted = !currentlyReposted;
-      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
-      setItems((prev) =>
-        patchPostInList(prev, postId, {
-          repostedByMe: nextReposted,
-          repostsCount: nextCount,
-        }),
-      );
-      return () => {
-        setItems((prev) =>
-          patchPostInList(prev, postId, {
-            repostedByMe: prevReposted,
-            repostsCount: prevCount,
-          }),
-        );
-      };
-    },
+    onLikeOptimistic: (postId) =>
+      applyOptimisticToggleInList(items, setItems, postId, 'like')?.rollback,
+    onBookmarkOptimistic: (postId) =>
+      applyOptimisticToggleInList(items, setItems, postId, 'bookmark')
+        ?.rollback,
+    onRepostOptimistic: (postId, currentlyReposted) =>
+      applyOptimisticToggleInList(
+        items,
+        setItems,
+        postId,
+        'repost',
+        currentlyReposted,
+      )?.rollback,
     onLikeToggled: (postId, res) => {
       setItems((prev) =>
         patchPostInList(prev, postId, {
