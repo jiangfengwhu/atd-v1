@@ -3,6 +3,7 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { FEED_PAGE_SIZE } from '../../shared/feed';
 import { ensureAdminConfig } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
 import { sha256Hex } from '../lib/crypto';
@@ -357,7 +358,7 @@ postRoutes.get('/', async (c) => {
   const limitRaw = c.req.query('limit');
   const offsetRaw = c.req.query('offset');
 
-  const limit = limitRaw !== undefined ? Number(limitRaw) : 24;
+  const limit = limitRaw !== undefined ? Number(limitRaw) : FEED_PAGE_SIZE;
   const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
 
   if (
