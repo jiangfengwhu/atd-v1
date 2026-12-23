@@ -79,9 +79,11 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       const listPane = page.getByTestId('messages-conversation-list');
       const chatPane = page.getByTestId('messages-chat-pane');
 
-      // 1. Initially on mobile, only the conversation list is visible and empty chat placeholder is hidden
+      // 1. Initially on mobile, only the conversation list is visible, bottom nav is visible, and empty chat placeholder is hidden
+      const bottomNav = page.getByRole('navigation', { name: '移动端导航' });
       await expect(listPane).toBeVisible();
       await expect(listPane.getByText('Bob林')).toBeVisible();
+      await expect(bottomNav).toBeVisible();
       await expect(chatPane).toBeHidden();
       await expect(page.getByText('选择一个会话开始聊天')).toBeHidden();
 
@@ -89,11 +91,12 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
         await page.screenshot({ path: '/tmp/mobile-messages-list-light.png' });
       }
 
-      // 2. Tap conversation -> hides list, shows chat pane with back button, unclipped bubbles, input above bottom nav
+      // 2. Tap conversation -> hides list & mobile bottom nav, shows immersive chat pane with back button, unclipped bubbles, input inside viewport
       await listPane.getByRole('button', { name: /Bob林/ }).click();
 
       await expect(listPane).toBeHidden();
       await expect(chatPane).toBeVisible();
+      await expect(bottomNav).toBeHidden();
 
       const backButton = page.getByTestId('messages-back-button');
       await expect(backButton).toBeVisible();
@@ -105,9 +108,16 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       await expect(firstBubble).toBeVisible();
       await expect(chatPane.getByText('查看动态')).toBeVisible();
 
-      // Verify outer window did not scroll
-      const scrollYAfterOpen = await page.evaluate(() => window.scrollY);
-      expect(scrollYAfterOpen).toBe(0);
+      // Verify outer window did not scroll and has no excess bottom padding scroll gap
+      const scrollMetrics = await page.evaluate(() => ({
+        scrollY: window.scrollY,
+        docScrollHeight: document.documentElement.scrollHeight,
+        innerHeight: window.innerHeight,
+      }));
+      expect(scrollMetrics.scrollY).toBe(0);
+      expect(scrollMetrics.docScrollHeight).toBeLessThanOrEqual(
+        scrollMetrics.innerHeight + 2,
+      );
 
       // Verify top message bubble is fully below the peer header / inside scroll container (unclipped)
       const scrollContainer = page.getByTestId('messages-scroll-container');
@@ -117,16 +127,11 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       expect(firstBubbleBox).not.toBeNull();
       expect(firstBubbleBox!.y).toBeGreaterThanOrEqual(containerBox!.y - 1);
 
-      // Verify message input bar sits above mobile bottom nav
-      const input = chatPane.getByPlaceholder('输入私信内容，按回车发送...');
-      const bottomNav = page.getByRole('navigation', { name: '移动端导航' });
+      // Verify message composer sits cleanly at the bottom of the mobile viewport
+      const input = chatPane.getByPlaceholder(/输入私信内容/);
       const inputBox = await input.boundingBox();
-      const bottomNavBox = await bottomNav.boundingBox();
       expect(inputBox).not.toBeNull();
-      expect(bottomNavBox).not.toBeNull();
-      expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(
-        bottomNavBox!.y + 1,
-      );
+      expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(844 + 1);
 
       if (shouldCapture) {
         await page.screenshot({ path: '/tmp/mobile-messages-chat-light.png' });
@@ -147,10 +152,11 @@ test.describe('Mobile master-detail MessagesView & sticky feed offset', () => {
       const scrollYAfterSend = await page.evaluate(() => window.scrollY);
       expect(scrollYAfterSend).toBe(0);
 
-      // 4. Tap back button -> clears active peer and restores conversation list
+      // 4. Tap back button -> clears active peer, restores conversation list & mobile bottom nav
       await backButton.click();
       await expect(listPane).toBeVisible();
       await expect(chatPane).toBeHidden();
+      await expect(bottomNav).toBeVisible();
 
       expect(pageErrors).toEqual([]);
     } finally {

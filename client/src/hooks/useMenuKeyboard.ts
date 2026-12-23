@@ -8,13 +8,17 @@ interface UseMenuKeyboardOptions {
   triggerRef: React.RefObject<HTMLElement | null>;
 }
 
+const MENU_ITEM_SELECTOR = [
+  '[role="menuitem"]',
+  '[role="menuitemradio"]',
+  '[role="menuitemcheckbox"]',
+]
+  .map((role) => `${role}:not([disabled]):not([aria-disabled="true"])`)
+  .join(', ');
+
 function getEnabledMenuItems(menuEl: HTMLElement | null): HTMLElement[] {
   if (!menuEl) return [];
-  return Array.from(
-    menuEl.querySelectorAll<HTMLElement>(
-      '[role="menuitem"]:not([disabled]):not([aria-disabled="true"])',
-    ),
-  );
+  return Array.from(menuEl.querySelectorAll<HTMLElement>(MENU_ITEM_SELECTOR));
 }
 
 export function useMenuKeyboard({
@@ -32,7 +36,12 @@ export function useMenuKeyboard({
 
     const rafId = window.requestAnimationFrame(() => {
       const items = getEnabledMenuItems(menuRef.current);
-      items[0]?.focus();
+      const checkedRadioItem = items.find(
+        (item) =>
+          item.getAttribute('role') === 'menuitemradio' &&
+          item.getAttribute('aria-checked') === 'true',
+      );
+      (checkedRadioItem ?? items[0])?.focus();
     });
 
     const handlePointerDown = (e: MouseEvent) => {

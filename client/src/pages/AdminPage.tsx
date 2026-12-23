@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Settings,
   ShieldAlert,
   Ticket,
   Trash2,
@@ -59,7 +60,16 @@ import {
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
 } from '@/lib/api';
-import { buildPostHref, buildUserHref } from '@/lib/routes';
+import {
+  ADMIN_TABS,
+  type AdminTab,
+  buildAdminTabHref,
+  buildPostHref,
+  buildUserHref,
+  DEFAULT_ADMIN_TAB,
+  isAdminTab,
+  parseAdminTab,
+} from '@/lib/routes';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const ADMIN_POSTS_PAGE_SIZE = 20;
@@ -120,9 +130,56 @@ const TICKET_REPLY_TEMPLATES: Partial<Record<FeedbackTicketStatus, string>> = {
   closed: '感谢你的反馈，该工单已归档关闭。',
 };
 
+const ADMIN_TAB_ITEMS: ReadonlyArray<{
+  key: AdminTab;
+  label: string;
+  Icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { key: 'reports', label: '审核队列', Icon: Flag },
+  { key: 'tickets', label: '反馈工单', Icon: Ticket },
+  { key: 'posts', label: '内容管理', Icon: FileText },
+  { key: 'trends', label: '热点采集', Icon: TrendingUp },
+  { key: 'settings', label: '系统设置', Icon: Settings },
+];
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = React.useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(query).matches
+      : true,
+  );
+
+  React.useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return;
+    }
+    const mql = window.matchMedia(query);
+    setMatches(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setMatches(event.matches);
+    };
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, [query]);
+
+  return matches;
+}
+
 export function AdminPage() {
   const { theme, resolvedTheme, setTheme } = useTheme();
   const { showToast } = useToast();
+  const isWideHeader = useMediaQuery('(min-width: 640px)');
+  const [activeTab, setActiveTab] = React.useState<AdminTab>(() =>
+    parseAdminTab(window.location.search),
+  );
+  const tabRefs = React.useRef<
+    Partial<Record<AdminTab, HTMLButtonElement | null>>
+  >({});
+  const currentPasswordInputRef = React.useRef<HTMLInputElement | null>(null);
+  const pendingPasswordFocusRef = React.useRef(false);
   const [checking, setChecking] = React.useState(true);
   const [authenticated, setAuthenticated] = React.useState(false);
   const [mustChangeDefault, setMustChangeDefault] = React.useState(false);
@@ -477,6 +534,96 @@ export function AdminPage() {
     },
     [reportStatusFilter, reportTypeFilter, reportsOffset],
   );
+
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const rawTab = params.get('tab');
+    if (rawTab !== null && !isAdminTab(rawTab.trim())) {
+      window.history.replaceState(
+        null,
+        '',
+        buildAdminTabHref(DEFAULT_ADMIN_TAB, window.location.pathname),
+      );
+      setActiveTab(DEFAULT_ADMIN_TAB);
+    }
+
+    const onPopState = () => {
+      setActiveTab(parseAdminTab(window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const selectTab = React.useCallback(
+    (
+      nextTab: AdminTab,
+      options?: { replace?: boolean; focusTab?: boolean },
+    ) => {
+      setActiveTab(nextTab);
+      const nextHref = buildAdminTabHref(nextTab, window.location.pathname);
+      const currentHref = `${window.location.pathname}${window.location.search}`;
+      if (currentHref !== nextHref) {
+        if (options?.replace) {
+          window.history.replaceState(null, '', nextHref);
+        } else {
+          window.history.pushState(null, '', nextHref);
+        }
+      }
+      if (options?.focusTab) {
+        tabRefs.current[nextTab]?.focus();
+      }
+    },
+    [],
+  );
+
+  const handleTabKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
+      let nextIndex: number | null = null;
+      if (e.key === 'ArrowRight') {
+        nextIndex = (currentIndex + 1) % ADMIN_TABS.length;
+      } else if (e.key === 'ArrowLeft') {
+        nextIndex = (currentIndex - 1 + ADMIN_TABS.length) % ADMIN_TABS.length;
+      } else if (e.key === 'Home') {
+        nextIndex = 0;
+      } else if (e.key === 'End') {
+        nextIndex = ADMIN_TABS.length - 1;
+      }
+      if (nextIndex === null) return;
+      e.preventDefault();
+      selectTab(ADMIN_TABS[nextIndex], { focusTab: true });
+    },
+    [selectTab],
+  );
+
+  const handleJumpToPasswordSettings = React.useCallback(() => {
+    pendingPasswordFocusRef.current = true;
+    if (activeTab === 'settings' && currentPasswordInputRef.current) {
+      pendingPasswordFocusRef.current = false;
+      currentPasswordInputRef.current.focus();
+      currentPasswordInputRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+      return;
+    }
+    selectTab('settings');
+  }, [activeTab, selectTab]);
+
+  React.useEffect(() => {
+    if (
+      !pendingPasswordFocusRef.current ||
+      activeTab !== 'settings' ||
+      !authenticated ||
+      (loadingDashboard && !hasLoadedDashboardOnce)
+    ) {
+      return;
+    }
+    const inputEl = currentPasswordInputRef.current;
+    if (!inputEl) return;
+    pendingPasswordFocusRef.current = false;
+    inputEl.focus();
+    inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [activeTab, authenticated, loadingDashboard, hasLoadedDashboardOnce]);
 
   React.useEffect(() => {
     return subscribeUnauthorized('admin', () => {
@@ -963,28 +1110,29 @@ export function AdminPage() {
   return (
     <div className="min-h-screen bg-canvas text-ink-primary">
       <header className="border-b border-line-subtle bg-surface">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent text-accent-foreground">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground">
               <Lock className="h-4 w-4" />
             </span>
-            <div>
-              <h1 className="text-base font-bold text-ink-primary">
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-bold text-ink-primary">
                 社区管理后台
               </h1>
-              <p className="text-xs text-ink-muted">
-                Resend 邮件配置 · 安全改密 · 内容治理
+              <p className="truncate text-xs text-ink-muted">
+                审核队列 · 工单处理 · 内容治理 · 系统设置
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <ThemeSwitcher
               theme={theme}
               resolvedTheme={resolvedTheme}
               setTheme={setTheme}
               testId="admin-theme-toggle"
-              variant="segmented"
+              variant={isWideHeader ? 'segmented' : 'menu'}
+              align="right"
             />
             <Button
               type="button"
@@ -1010,7 +1158,7 @@ export function AdminPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+      <main className="mx-auto max-w-5xl space-y-4 px-4 py-5 sm:space-y-5 sm:px-6">
         {loadingDashboard && !hasLoadedDashboardOnce ? (
           <div
             role="status"
@@ -1093,1514 +1241,1665 @@ export function AdminPage() {
             {mustChangeDefault && (
               <Banner
                 variant="warning"
-                className="flex items-start gap-3 rounded-2xl p-4"
+                data-testid="admin-default-pwd-banner"
+                className="flex-wrap items-center rounded-2xl p-3.5 sm:p-4"
+                action={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="admin-default-pwd-cta"
+                    onClick={handleJumpToPasswordSettings}
+                    className="shrink-0 rounded-xl border-warning-border bg-surface text-warning-fg hover:bg-warning-bg"
+                  >
+                    <Key className="h-3.5 w-3.5" />
+                    前往修改密码
+                  </Button>
+                }
               >
-                <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-warning" />
-                <div className="text-xs leading-relaxed">
-                  <p className="text-sm font-bold text-warning-fg">
-                    安全提醒：当前仍在使用默认初始密码 admin
-                  </p>
-                  <p className="mt-0.5 text-warning-fg/90">
-                    为防止后台被未授权访问，请尽快在下方「修改管理员密码」卡片中设置高强度密码。
-                  </p>
+                <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                  <div>
+                    <p className="text-sm font-bold text-warning-fg">
+                      安全提醒：当前仍在使用默认初始密码 admin
+                    </p>
+                    <p className="mt-0.5 text-warning-fg/90">
+                      为防止后台被未授权访问，请尽快前往「系统设置」修改高强度管理员密码。
+                    </p>
+                  </div>
                 </div>
               </Banner>
             )}
 
-            {/* Stats */}
+            {/* Compact Site Overview Metrics */}
             {settings && (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                <div className="rounded-2xl border border-line-subtle bg-surface p-5">
-                  <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
-                    <span>注册用户</span>
-                    <Users className="h-4 w-4 text-ink-muted" />
+              <div
+                data-testid="admin-stats-bar"
+                className="grid grid-cols-3 gap-2.5 sm:gap-4"
+              >
+                <div className="rounded-2xl border border-line-subtle bg-surface px-3 py-2.5 sm:px-4 sm:py-3">
+                  <div className="flex items-center justify-between gap-1 text-xs font-medium text-ink-muted">
+                    <span className="truncate">注册用户</span>
+                    <Users className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                   </div>
-                  <p className="mt-2 text-2xl font-extrabold text-ink-primary">
+                  <p className="mt-1 text-lg font-extrabold text-ink-primary sm:text-xl">
                     {settings.stats.usersCount}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-line-subtle bg-surface p-5">
-                  <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
-                    <span>图文帖子</span>
-                    <FileText className="h-4 w-4 text-ink-muted" />
+                <div className="rounded-2xl border border-line-subtle bg-surface px-3 py-2.5 sm:px-4 sm:py-3">
+                  <div className="flex items-center justify-between gap-1 text-xs font-medium text-ink-muted">
+                    <span className="truncate">图文帖子</span>
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                   </div>
-                  <p className="mt-2 text-2xl font-extrabold text-ink-primary">
+                  <p className="mt-1 text-lg font-extrabold text-ink-primary sm:text-xl">
                     {settings.stats.postsCount}
                   </p>
                 </div>
-                <div className="rounded-2xl border border-line-subtle bg-surface p-5">
-                  <div className="flex items-center justify-between text-xs font-medium text-ink-muted">
-                    <span>互动评论</span>
-                    <MessageSquare className="h-4 w-4 text-ink-muted" />
+                <div className="rounded-2xl border border-line-subtle bg-surface px-3 py-2.5 sm:px-4 sm:py-3">
+                  <div className="flex items-center justify-between gap-1 text-xs font-medium text-ink-muted">
+                    <span className="truncate">互动评论</span>
+                    <MessageSquare className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
                   </div>
-                  <p className="mt-2 text-2xl font-extrabold text-ink-primary">
+                  <p className="mt-1 text-lg font-extrabold text-ink-primary sm:text-xl">
                     {settings.stats.commentsCount}
                   </p>
                 </div>
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-              {/* Resend & Site Settings */}
-              <section className="rounded-2xl border border-line-subtle bg-surface p-6">
-                <div className="mb-4 flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Key className="h-4 w-4 text-accent-text" />
-                    <h2 className="text-base font-bold text-ink-primary">
-                      Resend 邮件与站点配置
-                    </h2>
-                  </div>
-                  {settings?.hasResendApiKey && (
-                    <Badge variant="success">
-                      <CheckCircle2 className="h-3 w-3" />
-                      已配置 ({settings.resendApiKeyMasked})
-                    </Badge>
-                  )}
-                </div>
+            {/* Workflow Tab Navigation */}
+            <div
+              role="tablist"
+              aria-label="管理后台功能分栏"
+              aria-orientation="horizontal"
+              data-testid="admin-tabs-nav"
+              className="flex items-center gap-1 overflow-x-auto rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-card"
+            >
+              {ADMIN_TAB_ITEMS.map(({ key, label, Icon }, idx) => {
+                const isActive = activeTab === key;
+                const badgeCount =
+                  key === 'reports'
+                    ? reportCounts.pending
+                    : key === 'tickets'
+                      ? tickets.length
+                      : key === 'posts'
+                        ? postsTotal
+                        : null;
+                const hasTabError =
+                  (key === 'reports' && Boolean(reportErr)) ||
+                  (key === 'tickets' && Boolean(ticketsLoadErr)) ||
+                  (key === 'posts' && Boolean(postsErr)) ||
+                  (key === 'trends' && Boolean(trendsLoadErr));
 
-                <form onSubmit={handleSaveSettings} className="space-y-4">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="resend-api-key"
-                      className="text-xs font-semibold text-ink-secondary"
-                    >
-                      Resend API Key
-                    </label>
-                    <Input
-                      id="resend-api-key"
-                      type="password"
-                      value={resendApiKey}
-                      onChange={(e) => setResendApiKey(e.target.value)}
-                      placeholder="re_...（留空则保持当前配置）"
-                    />
-                    {settings?.hasResendApiKey && (
-                      <div className="flex items-center justify-between text-[11px] text-ink-muted">
-                        <span>当前脱敏密钥：{settings.resendApiKeyMasked}</span>
-                        <button
-                          type="button"
-                          data-testid="admin-clear-resend-key-btn"
-                          onClick={() => {
-                            setClearKeyError(null);
-                            setClearKeyConfirmOpen(true);
-                          }}
-                          className="text-danger-fg hover:underline"
-                        >
-                          清空密钥
-                        </button>
-                      </div>
+                return (
+                  <button
+                    key={key}
+                    ref={(el) => {
+                      tabRefs.current[key] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    id={`admin-tab-${key}`}
+                    aria-selected={isActive}
+                    aria-controls={`admin-tabpanel-${key}`}
+                    tabIndex={isActive ? 0 : -1}
+                    data-testid={`admin-tab-${key}`}
+                    onClick={() => selectTab(key)}
+                    onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
+                      isActive
+                        ? 'bg-accent text-accent-foreground shadow-sm'
+                        : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
                     )}
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="resend-from-email"
-                      className="text-xs font-semibold text-ink-secondary"
-                    >
-                      发件人邮箱（From Email）
-                    </label>
-                    <Input
-                      id="resend-from-email"
-                      value={resendFromEmail}
-                      onChange={(e) => setResendFromEmail(e.target.value)}
-                      placeholder="onboarding@resend.dev"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="site-name"
-                      className="text-xs font-semibold text-ink-secondary"
-                    >
-                      社区名称
-                    </label>
-                    <Input
-                      id="site-name"
-                      value={siteName}
-                      onChange={(e) => setSiteName(e.target.value)}
-                      placeholder="dev社区"
-                    />
-                  </div>
-
-                  {settingsErr && (
-                    <Banner
-                      variant="danger"
-                      onDismiss={() => setSettingsErr(null)}
-                    >
-                      {settingsErr}
-                    </Banner>
-                  )}
-
-                  <Button
-                    type="submit"
-                    disabled={savingSettings}
-                    className="w-full rounded-xl"
                   >
-                    {savingSettings && (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span>{label}</span>
+                    {badgeCount !== null && (
+                      <span
+                        data-testid={`admin-tab-badge-${key}`}
+                        className={cn(
+                          'inline-flex min-w-[1.25rem] items-center justify-center rounded-full px-1.5 py-0.5 text-[11px] font-bold leading-none',
+                          isActive
+                            ? 'bg-white/20 text-accent-foreground'
+                            : key === 'reports' && badgeCount > 0
+                              ? 'bg-warning-bg text-warning-fg ring-1 ring-inset ring-warning-border/60'
+                              : 'bg-surface-muted text-ink-secondary',
+                        )}
+                      >
+                        {badgeCount}
+                      </span>
                     )}
-                    保存配置
-                  </Button>
-                </form>
-              </section>
-
-              {/* Change Admin Password */}
-              <section className="rounded-2xl border border-line-subtle bg-surface p-6">
-                <div className="mb-4 flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-mention-fg" />
-                  <h2 className="text-base font-bold text-ink-primary">
-                    修改管理员密码
-                  </h2>
-                </div>
-
-                <form
-                  onSubmit={handleChangePassword}
-                  noValidate
-                  className="space-y-4"
-                >
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="cur-pwd"
-                      className="text-xs font-semibold text-ink-secondary"
-                    >
-                      当前密码
-                    </label>
-                    <Input
-                      id="cur-pwd"
-                      type="password"
-                      required
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      placeholder="输入当前管理员密码"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="new-pwd"
-                      className="text-xs font-semibold text-ink-secondary"
-                    >
-                      新密码（至少 6 位）
-                    </label>
-                    <Input
-                      id="new-pwd"
-                      type="password"
-                      required
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="输入新密码"
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="confirm-pwd"
-                      className="text-xs font-semibold text-ink-secondary"
-                    >
-                      确认新密码
-                    </label>
-                    <Input
-                      id="confirm-pwd"
-                      type="password"
-                      required
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="再次输入新密码"
-                    />
-                  </div>
-
-                  {pwdErr && (
-                    <Banner variant="danger" onDismiss={() => setPwdErr(null)}>
-                      {pwdErr}
-                    </Banner>
-                  )}
-
-                  <Button
-                    type="submit"
-                    variant="outline"
-                    disabled={savingPwd}
-                    className="w-full rounded-xl"
-                  >
-                    {savingPwd && <Loader2 className="h-4 w-4 animate-spin" />}
-                    更新管理员密码
-                  </Button>
-                </form>
-              </section>
+                    {hasTabError && !isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
+                      />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Google Trends Auto-Post Control Panel */}
-            <section
-              data-testid="admin-trends-section"
-              className="rounded-2xl border border-line-subtle bg-surface p-6"
+            <div
+              role="tabpanel"
+              id={`admin-tabpanel-${activeTab}`}
+              aria-labelledby={`admin-tab-${activeTab}`}
+              data-testid={`admin-tabpanel-${activeTab}`}
             >
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4 text-success" />
-                  <h2 className="text-base font-bold text-ink-primary">
-                    Google Trends 热点自动采集与发帖（@热点观察）
-                  </h2>
-                  <Badge variant={trendEnabled ? 'success' : 'neutral'}>
-                    {trendEnabled ? '定时采集已开启' : '定时采集已暂停'}
-                  </Badge>
-                </div>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={syncingTrends}
-                  data-testid="trends-manual-sync-btn"
-                  onClick={handleManualTrendsSync}
-                  className="rounded-xl"
+              {activeTab === 'settings' && (
+                <div
+                  data-testid="admin-settings-section"
+                  className="grid grid-cols-1 gap-6 lg:grid-cols-2"
                 >
-                  {syncingTrends ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3.5 w-3.5" />
-                  )}
-                  立即同步一次
-                </Button>
-              </div>
-
-              <form
-                onSubmit={handleSaveTrendsConfig}
-                className="grid grid-cols-1 gap-4 rounded-xl border border-line-subtle bg-surface-subtle p-4 sm:grid-cols-2 lg:grid-cols-5"
-              >
-                <div className="space-y-1.5">
-                  <span className="text-xs font-semibold text-ink-secondary">
-                    Cron 自动发帖
-                  </span>
-                  <button
-                    type="button"
-                    data-testid="trends-enabled-toggle"
-                    onClick={() => setTrendEnabled((prev) => !prev)}
-                    className={cn(
-                      'flex h-9 w-full items-center justify-center rounded-xl border text-xs font-semibold transition',
-                      trendEnabled
-                        ? 'border-success bg-success text-white'
-                        : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted',
-                    )}
-                  >
-                    {trendEnabled ? '已开启（每 4 小时）' : '已暂停'}
-                  </button>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="trends-geo"
-                    className="text-xs font-semibold text-ink-secondary"
-                  >
-                    目标地区
-                  </label>
-                  <select
-                    id="trends-geo"
-                    data-testid="trends-geo-select"
-                    value={trendGeo}
-                    onChange={(e) => setTrendGeo(e.target.value as TrendGeo)}
-                    className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                  >
-                    <option value="US">美国 (US)</option>
-                    <option value="TW">中国台湾 (TW)</option>
-                    <option value="HK">中国香港 (HK)</option>
-                    <option value="JP">日本 (JP)</option>
-                    <option value="SG">新加坡 (SG)</option>
-                    <option value="GB">英国 (GB)</option>
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="trends-max-posts"
-                    className="text-xs font-semibold text-ink-secondary"
-                  >
-                    单次发帖上限 (1-10)
-                  </label>
-                  <Input
-                    id="trends-max-posts"
-                    data-testid="trends-max-posts-input"
-                    type="number"
-                    min={1}
-                    max={10}
-                    value={trendMaxPosts}
-                    onChange={(e) => {
-                      const next = Number.parseInt(e.target.value, 10);
-                      setTrendMaxPosts(
-                        Number.isFinite(next)
-                          ? Math.max(1, Math.min(10, next))
-                          : 3,
-                      );
-                    }}
-                    className="h-9"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="trends-filter-mode"
-                    className="text-xs font-semibold text-ink-secondary"
-                  >
-                    关键词过滤策略
-                  </label>
-                  <select
-                    id="trends-filter-mode"
-                    data-testid="trends-filter-mode-select"
-                    value={trendFilterMode}
-                    onChange={(e) =>
-                      setTrendFilterMode(e.target.value as TrendFilterMode)
-                    }
-                    className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                  >
-                    <option value="tech_only">仅开发者/科技热点</option>
-                    <option value="balanced">科技优先 + 高热度均衡</option>
-                    <option value="all">全部热点（排除黑名单）</option>
-                  </select>
-                </div>
-
-                <div className="flex items-end">
-                  <Button
-                    type="submit"
-                    variant="outline"
-                    disabled={savingTrendsConfig}
-                    data-testid="trends-save-config-btn"
-                    className="h-9 w-full rounded-xl"
-                  >
-                    {savingTrendsConfig && (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    )}
-                    保存趋势配置
-                  </Button>
-                </div>
-              </form>
-
-              {trendsLoadErr && (
-                <Banner
-                  variant="danger"
-                  data-testid="admin-trends-error-banner"
-                  onDismiss={() => setTrendsLoadErr(null)}
-                  className="mt-3 flex-wrap items-center"
-                  action={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={loadingTrends}
-                      data-testid="admin-trends-retry-btn"
-                      onClick={() => {
-                        void reloadTrends();
-                      }}
-                      className="shrink-0 rounded-xl"
-                    >
-                      {loadingTrends ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
+                  {/* Resend & Site Settings */}
+                  <section className="rounded-2xl border border-line-subtle bg-surface p-6">
+                    <div className="mb-4 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <Key className="h-4 w-4 text-accent-text" />
+                        <h2 className="text-base font-bold text-ink-primary">
+                          Resend 邮件与站点配置
+                        </h2>
+                      </div>
+                      {settings?.hasResendApiKey && (
+                        <Badge variant="success">
+                          <CheckCircle2 className="h-3 w-3" />
+                          已配置 ({settings.resendApiKeyMasked})
+                        </Badge>
                       )}
-                      重试
-                    </Button>
-                  }
-                >
-                  <span>{trendsLoadErr}</span>
-                </Banner>
-              )}
-              {trendsErr && (
-                <Banner
-                  variant="danger"
-                  onDismiss={() => setTrendsErr(null)}
-                  className="mt-3"
-                >
-                  {trendsErr}
-                </Banner>
-              )}
-
-              {trendsStatus && (
-                <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  <div>
-                    <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
-                      <span>
-                        最近同步批次日志 ({trendsStatus.stats.totalRuns})
-                      </span>
-                      <span>
-                        累计发帖 {trendsStatus.stats.totalPublished} 篇
-                      </span>
                     </div>
-                    {trendsStatus.recentRuns.length === 0 ? (
-                      <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
-                        暂无同步记录，可点击右上角「立即同步一次」或等待 Cron
-                        触发
-                      </p>
-                    ) : (
-                      <div
-                        data-testid="trends-runs-list"
-                        className="space-y-2 max-h-64 overflow-y-auto pr-1"
-                      >
-                        {trendsStatus.recentRuns.map((run) => (
-                          <div
-                            key={run.id}
-                            className="rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
-                                <Badge
-                                  variant={
-                                    run.status === 'success'
-                                      ? 'success'
-                                      : run.status === 'failed'
-                                        ? 'danger'
-                                        : run.status === 'running'
-                                          ? 'info'
-                                          : 'neutral'
-                                  }
-                                  className="px-2 text-[10px]"
-                                >
-                                  {run.status === 'success'
-                                    ? '成功'
-                                    : run.status === 'failed'
-                                      ? '失败'
-                                      : run.status === 'skipped'
-                                        ? '已跳过'
-                                        : '执行中'}
-                                </Badge>
-                                <span className="font-semibold text-ink-primary">
-                                  {run.triggerSource === 'cron'
-                                    ? '定时'
-                                    : '手动'}{' '}
-                                  · {run.geo}
-                                </span>
-                              </div>
-                              <span className="text-[11px] text-ink-muted">
-                                {formatRelativeTime(run.startedAt)}
-                              </span>
-                            </div>
-                            <p className="mt-1 text-[11px] text-ink-muted">
-                              抓取 {run.fetchedCount} · 命中 {run.matchedCount}{' '}
-                              · 发帖 {run.publishedCount} · 更新{' '}
-                              {run.updatedCount}
-                            </p>
-                            {run.errorMessage && (
-                              <p className="mt-1 break-all text-[11px] text-danger-fg">
-                                {run.errorMessage}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
 
-                  <div>
-                    <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
-                      <span>最近追踪趋势词</span>
-                      <span>
-                        去重窗口 {trendsStatus.config.dedupWindowHours}h
-                      </span>
-                    </div>
-                    {trendsStatus.recentTopics.length === 0 ? (
-                      <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
-                        暂无趋势词快照
-                      </p>
-                    ) : (
-                      <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                        {trendsStatus.recentTopics.map((topic) => (
-                          <div
-                            key={topic.id}
-                            className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-ink-primary">
-                                {topic.rawTitle}{' '}
-                                <span className="font-normal text-ink-muted">
-                                  #{topic.normalizedTag}
-                                </span>
-                              </p>
-                              <p className="text-[11px] text-ink-muted">
-                                {topic.geo} · 热度{' '}
-                                {topic.approxTraffic || 'N/A'} · 状态{' '}
-                                {topic.status}
-                              </p>
-                            </div>
-                            {topic.postId && (
-                              <a
-                                href={`/posts/${encodeURIComponent(topic.postId)}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline"
-                              >
-                                查看帖子
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* Content Reports Moderation Queue */}
-            <section
-              data-testid="admin-reports-section"
-              className="rounded-2xl border border-line-subtle bg-surface p-6"
-            >
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <Flag className="h-4 w-4 text-danger-fg" />
-                  <h2 className="text-base font-bold text-ink-primary">
-                    举报审核队列
-                  </h2>
-                  <Badge
-                    variant={reportCounts.pending > 0 ? 'warning' : 'neutral'}
-                    className="px-2 text-xs"
-                  >
-                    待处理 {reportCounts.pending}
-                  </Badge>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        { key: 'all', label: '全部状态' },
-                        {
-                          key: 'pending',
-                          label: `待处理 (${reportCounts.pending})`,
-                        },
-                        {
-                          key: 'resolved',
-                          label: `已处理 (${reportCounts.resolved})`,
-                        },
-                        {
-                          key: 'dismissed',
-                          label: `已驳回 (${reportCounts.dismissed})`,
-                        },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        data-testid={`report-status-filter-${item.key}`}
-                        onClick={() => {
-                          setReportStatusFilter(item.key);
-                          setReportsOffset(0);
-                          void reloadReports(item.key, reportTypeFilter, 0);
-                        }}
-                        className={cn(
-                          'rounded-full px-3 py-1 text-xs font-semibold transition',
-                          reportStatusFilter === item.key
-                            ? 'bg-accent text-accent-foreground shadow-sm'
-                            : 'bg-surface-muted text-ink-secondary hover:bg-surface-muted/80 hover:text-ink-primary',
-                        )}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {(
-                      [
-                        { key: 'all', label: '全部类型' },
-                        { key: 'post', label: '动态' },
-                        { key: 'comment', label: '评论' },
-                        { key: 'user', label: '用户' },
-                        { key: 'message', label: '私信' },
-                      ] as const
-                    ).map((item) => (
-                      <button
-                        key={item.key}
-                        type="button"
-                        data-testid={`report-type-filter-${item.key}`}
-                        onClick={() => {
-                          setReportTypeFilter(item.key);
-                          setReportsOffset(0);
-                          void reloadReports(reportStatusFilter, item.key, 0);
-                        }}
-                        className={cn(
-                          'rounded-full px-2.5 py-1 text-xs font-medium transition',
-                          reportTypeFilter === item.key
-                            ? 'border border-accent bg-accent-soft text-accent-text'
-                            : 'border border-line-subtle bg-surface-subtle text-ink-secondary hover:text-ink-primary',
-                        )}
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {reportErr && (
-                <Banner
-                  variant="danger"
-                  data-testid="admin-reports-error-banner"
-                  onDismiss={() => setReportErr(null)}
-                  className="mb-4 flex-wrap items-center"
-                  action={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={loadingReports}
-                      data-testid="admin-reports-retry-btn"
-                      onClick={() => {
-                        void reloadReports(
-                          reportStatusFilter,
-                          reportTypeFilter,
-                          reportsOffset,
-                        );
-                      }}
-                      className="shrink-0 rounded-xl"
-                    >
-                      {loadingReports ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      重试
-                    </Button>
-                  }
-                >
-                  <span>{reportErr}</span>
-                </Banner>
-              )}
-
-              {loadingReports ? (
-                <div className="flex justify-center py-8 text-ink-muted">
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                </div>
-              ) : reports.length === 0 ? (
-                <p className="py-8 text-center text-xs text-ink-muted">
-                  当前筛选条件下暂无举报记录
-                </p>
-              ) : (
-                <div className="space-y-4">
-                  {reports.map((report) => {
-                    const isHandling = handlingReportId === report.id;
-                    const noteValue =
-                      reportNoteDrafts[report.id] ??
-                      report.resolutionNote ??
-                      '';
-                    const targetTypeLabel =
-                      report.targetType === 'post'
-                        ? '动态'
-                        : report.targetType === 'comment'
-                          ? '评论'
-                          : report.targetType === 'user'
-                            ? '用户'
-                            : '私信';
-                    const snapshotContent =
-                      typeof report.snapshot?.content === 'string'
-                        ? report.snapshot.content
-                        : typeof report.snapshot?.bio === 'string'
-                          ? `${String(report.snapshot?.nickname || '')}：${report.snapshot.bio}`
-                          : typeof report.snapshot?.nickname === 'string'
-                            ? `用户：${report.snapshot.nickname}`
-                            : report.contentSnapshot;
-                    const snapshotImages = extractSnapshotImages(
-                      report.snapshot,
-                    );
-                    const snapshotIsLong = isLongSnapshotText(snapshotContent);
-                    const isSnapshotExpanded = Boolean(
-                      expandedReportSnapshots[report.id],
-                    );
-                    const relatedPostId =
-                      report.targetType === 'post'
-                        ? report.targetId
-                        : typeof report.snapshot?.postId === 'string'
-                          ? report.snapshot.postId
-                          : null;
-                    const targetPostHref =
-                      relatedPostId && report.targetExists
-                        ? buildPostHref(
-                            relatedPostId,
-                            report.targetType === 'comment'
-                              ? { commentId: report.targetId }
-                              : undefined,
-                          )
-                        : null;
-                    const targetUserHref =
-                      report.targetType === 'user'
-                        ? buildUserHref(report.targetId)
-                        : null;
-                    const targetAuthorHref = report.targetAuthor.id
-                      ? buildUserHref(report.targetAuthor.id)
-                      : null;
-                    const handledFullTime = report.handledAt
-                      ? formatFullTimestamp(report.handledAt)
-                      : null;
-
-                    return (
-                      <div
-                        key={report.id}
-                        data-testid={`admin-report-card-${report.id}`}
-                        className="rounded-2xl border border-line-subtle bg-surface-subtle/60 p-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <Badge
-                              variant={
-                                report.status === 'pending'
-                                  ? 'warning'
-                                  : report.status === 'resolved'
-                                    ? 'success'
-                                    : 'neutral'
-                              }
-                            >
-                              {report.statusLabel}
-                            </Badge>
-                            <Badge variant="neutral">{targetTypeLabel}</Badge>
-                            <Badge variant="danger">{report.reasonLabel}</Badge>
-                            {!report.targetExists && (
-                              <Badge variant="neutral">原内容已删除</Badge>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
-                            <span title={formatFullTimestamp(report.createdAt)}>
-                              举报于 {formatRelativeTime(report.createdAt)}
-                            </span>
-                            {report.handledAt && handledFullTime && (
-                              <span
-                                data-testid={`report-handled-at-${report.id}`}
-                                title={`结案时间：${handledFullTime}`}
-                                className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
-                              >
-                                <Clock className="h-3 w-3 text-ink-muted" />
-                                结案于 {formatRelativeTime(report.handledAt)}
-                                <span className="hidden sm:inline">
-                                  （{handledFullTime}）
-                                </span>
-                              </span>
-                            )}
-                            {targetPostHref && (
-                              <a
-                                href={targetPostHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                data-testid={`report-target-link-${report.id}`}
-                                className="inline-flex items-center gap-1 font-semibold text-accent-text hover:underline"
-                              >
-                                {report.targetType === 'comment'
-                                  ? '定位原评论'
-                                  : '查看原帖'}
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                            {targetUserHref && (
-                              <a
-                                href={targetUserHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                data-testid={`report-user-link-${report.id}`}
-                                className="inline-flex items-center gap-1 font-semibold text-accent-text hover:underline"
-                              >
-                                查看用户主页
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-secondary">
-                          <span>
-                            举报人：
-                            <strong className="text-ink-primary">
-                              {report.reporter.nickname}
-                            </strong>
-                            {report.reporter.email
-                              ? ` (${report.reporter.email})`
-                              : ''}
-                          </span>
-                          <span>
-                            被举报作者：
-                            {targetAuthorHref ? (
-                              <a
-                                href={targetAuthorHref}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                data-testid={`report-author-link-${report.id}`}
-                                className="inline-flex items-center gap-0.5 font-bold text-accent-text hover:underline"
-                              >
-                                {report.targetAuthor.nickname}
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            ) : (
-                              <strong className="text-ink-primary">
-                                {report.targetAuthor.nickname}
-                              </strong>
-                            )}
-                            {report.targetAuthor.email
-                              ? ` (${report.targetAuthor.email})`
-                              : ''}
-                          </span>
-                        </div>
-
-                        {report.details && (
-                          <p className="mt-2 text-xs text-ink-primary">
-                            <span className="font-semibold text-ink-muted">
-                              补充说明：
-                            </span>
-                            {report.details}
-                          </p>
-                        )}
-
-                        {(snapshotContent || snapshotImages.length > 0) && (
-                          <div className="mt-2.5 rounded-xl border border-line-subtle bg-surface px-3.5 py-2.5 text-xs">
-                            <div className="mb-1 text-[11px] font-semibold text-ink-muted">
-                              举报时内容快照（即使原内容已删除仍保留）
-                            </div>
-                            {snapshotContent && (
-                              <div>
-                                <p
-                                  data-testid={`report-snapshot-content-${report.id}`}
-                                  className={cn(
-                                    'whitespace-pre-wrap break-words text-ink-secondary',
-                                    snapshotIsLong &&
-                                      !isSnapshotExpanded &&
-                                      'line-clamp-4',
-                                  )}
-                                >
-                                  {snapshotContent}
-                                </p>
-                                {snapshotIsLong && (
-                                  <button
-                                    type="button"
-                                    data-testid={`report-snapshot-expand-${report.id}`}
-                                    onClick={() =>
-                                      setExpandedReportSnapshots((prev) => ({
-                                        ...prev,
-                                        [report.id]: !prev[report.id],
-                                      }))
-                                    }
-                                    className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline"
-                                  >
-                                    {isSnapshotExpanded ? (
-                                      <>
-                                        <ChevronUp className="h-3 w-3" />
-                                        收起
-                                      </>
-                                    ) : (
-                                      <>
-                                        <ChevronDown className="h-3 w-3" />
-                                        展开全文
-                                      </>
-                                    )}
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                            {snapshotImages.length > 0 && (
-                              <div
-                                data-testid={`report-snapshot-images-${report.id}`}
-                                className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4"
-                              >
-                                {snapshotImages.map((img, idx) => (
-                                  <button
-                                    key={img.url}
-                                    type="button"
-                                    data-testid={`report-snapshot-image-${report.id}-${idx}`}
-                                    aria-label={`查看大图 ${idx + 1} / ${snapshotImages.length}`}
-                                    onClick={() =>
-                                      setLightboxState({
-                                        images: snapshotImages,
-                                        initialIndex: idx,
-                                      })
-                                    }
-                                    className="group relative overflow-hidden rounded-lg border border-line-subtle bg-surface-subtle focus:outline-none focus:ring-2 focus:ring-accent"
-                                  >
-                                    <img
-                                      src={img.url}
-                                      alt={img.alt || `举报快照图片 ${idx + 1}`}
-                                      loading="lazy"
-                                      className="h-24 w-full object-cover transition duration-150 group-hover:scale-105"
-                                    />
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
-                          <Textarea
-                            rows={2}
-                            value={noteValue}
-                            onChange={(e) =>
-                              setReportNoteDrafts((prev) => ({
-                                ...prev,
-                                [report.id]: e.target.value,
-                              }))
-                            }
-                            placeholder="填写处理备注（可选）..."
-                            className="min-h-[56px] flex-1 text-xs"
-                          />
-                          <div className="flex flex-wrap items-center gap-2">
-                            {(report.status === 'resolved' ||
-                              report.status === 'dismissed') && (
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={isHandling}
-                                data-testid={`report-reopen-btn-${report.id}`}
-                                onClick={() => {
-                                  void handleReportAction(
-                                    report,
-                                    'pending',
-                                    false,
-                                  ).catch(() => {});
-                                }}
-                              >
-                                {isHandling ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                ) : (
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                )}
-                                重新打开
-                              </Button>
-                            )}
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              disabled={
-                                isHandling || report.status === 'dismissed'
-                              }
-                              data-testid={`report-dismiss-btn-${report.id}`}
-                              onClick={() => {
-                                void handleReportAction(
-                                  report,
-                                  'dismissed',
-                                  false,
-                                ).catch(() => {});
-                              }}
-                            >
-                              <XCircle className="h-3.5 w-3.5" />
-                              驳回忽略
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={
-                                isHandling || report.status === 'resolved'
-                              }
-                              data-testid={`report-resolve-btn-${report.id}`}
-                              onClick={() => {
-                                void handleReportAction(
-                                  report,
-                                  'resolved',
-                                  false,
-                                ).catch(() => {});
-                              }}
-                            >
-                              {isHandling ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                              )}
-                              标记已处理
-                            </Button>
-                            {(report.targetType === 'post' ||
-                              report.targetType === 'comment') &&
-                              report.targetExists && (
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="destructive"
-                                  disabled={isHandling}
-                                  data-testid={`report-delete-resolve-btn-${report.id}`}
-                                  onClick={() => {
-                                    setDeleteReportError(null);
-                                    setDeleteReportTarget(report);
-                                  }}
-                                >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  {report.targetType === 'post'
-                                    ? '删帖并结案'
-                                    : '删评并结案'}
-                                </Button>
-                              )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {reportsTotal > 0 && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
-                  <span data-testid="admin-reports-pagination-info">
-                    第 {Math.floor(reportsOffset / ADMIN_REPORTS_PAGE_SIZE) + 1}{' '}
-                    /{' '}
-                    {Math.max(
-                      1,
-                      Math.ceil(reportsTotal / ADMIN_REPORTS_PAGE_SIZE),
-                    )}{' '}
-                    页 · 共 {reportsTotal} 条
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={reportsOffset === 0 || loadingReports}
-                      data-testid="admin-reports-prev-btn"
-                      onClick={() => {
-                        void reloadReports(
-                          reportStatusFilter,
-                          reportTypeFilter,
-                          Math.max(0, reportsOffset - ADMIN_REPORTS_PAGE_SIZE),
-                        );
-                      }}
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                      上一页
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={
-                        reportsOffset + reports.length >= reportsTotal ||
-                        loadingReports
-                      }
-                      data-testid="admin-reports-next-btn"
-                      onClick={() => {
-                        void reloadReports(
-                          reportStatusFilter,
-                          reportTypeFilter,
-                          reportsOffset + ADMIN_REPORTS_PAGE_SIZE,
-                        );
-                      }}
-                    >
-                      下一页
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* Feedback Tickets Management */}
-            <section
-              data-testid="admin-feedback-tickets-section"
-              className="rounded-2xl border border-line-subtle bg-surface p-6"
-            >
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <Ticket className="h-4 w-4 text-accent-text" />
-                  <h2 className="text-base font-bold text-ink-primary">
-                    反馈工单管理（@官方反馈）
-                  </h2>
-                  <Badge variant="neutral" className="px-2 text-xs">
-                    {tickets.length}
-                  </Badge>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      'all',
-                      'pending',
-                      'confirmed',
-                      'in_progress',
-                      'launched',
-                      'closed',
-                    ] as const
-                  ).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setTicketFilter(st)}
-                      className={cn(
-                        'rounded-full px-3 py-1 text-xs font-semibold transition',
-                        ticketFilter === st
-                          ? 'bg-accent text-accent-foreground shadow-sm'
-                          : 'bg-surface-muted text-ink-secondary hover:bg-surface-muted/80 hover:text-ink-primary',
-                      )}
-                    >
-                      {st === 'all' ? '全部' : TICKET_STATUS_META[st].label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {ticketsLoadErr && (
-                <Banner
-                  variant="danger"
-                  data-testid="admin-tickets-error-banner"
-                  onDismiss={() => setTicketsLoadErr(null)}
-                  className="mb-4 flex-wrap items-center"
-                  action={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={loadingTickets}
-                      data-testid="admin-tickets-retry-btn"
-                      onClick={() => {
-                        void reloadTickets();
-                      }}
-                      className="shrink-0 rounded-xl"
-                    >
-                      {loadingTickets ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      重试
-                    </Button>
-                  }
-                >
-                  <span>{ticketsLoadErr}</span>
-                </Banner>
-              )}
-              {ticketErr && (
-                <Banner
-                  variant="danger"
-                  onDismiss={() => setTicketErr(null)}
-                  className="mb-4"
-                >
-                  {ticketErr}
-                </Banner>
-              )}
-
-              {filteredTickets.length === 0 ? (
-                <p className="py-8 text-center text-xs text-ink-muted">
-                  暂无匹配的反馈工单
-                </p>
-              ) : (
-                <div className="space-y-4">
-                  {filteredTickets.map((ticket) => {
-                    const targetStatus = getTicketTargetStatus(ticket);
-                    const draftText =
-                      ticketReplyDrafts[ticket.id] ??
-                      TICKET_REPLY_TEMPLATES[targetStatus] ??
-                      '';
-                    const isSubmitting = replyingTicketId === ticket.id;
-
-                    return (
-                      <div
-                        key={ticket.id}
-                        data-testid={`admin-ticket-${ticket.id}`}
-                        className="space-y-3 rounded-2xl border border-line-subtle bg-surface-subtle p-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <TicketStatusBadge
-                              status={ticket.status}
-                              prefix=""
-                            />
-                            <span className="text-xs font-semibold text-ink-primary">
-                              {ticket.author.nickname}
-                            </span>
-                            <span className="text-[11px] text-ink-muted">
-                              ({ticket.author.email})
-                            </span>
-                            <span className="text-[11px] text-ink-muted">
-                              · {formatRelativeTime(ticket.createdAt)}
-                            </span>
-                          </div>
-
-                          <a
-                            href={`/posts/${encodeURIComponent(ticket.postId)}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-accent-text hover:underline"
-                          >
-                            查看原帖 ({ticket.post.commentsCount} 评论)
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        </div>
-
-                        <p className="whitespace-pre-wrap rounded-xl border border-line-subtle bg-surface px-3.5 py-2.5 text-sm text-ink-primary">
-                          {ticket.post.content}
-                        </p>
-
-                        {ticket.statusNote && (
-                          <p className="text-xs text-ink-muted">
-                            最新官方答复：
-                            <span className="text-ink-secondary">
-                              {ticket.statusNote}
-                            </span>
-                          </p>
-                        )}
-
-                        <div className="flex flex-col gap-2.5 pt-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="mr-1 text-xs font-semibold text-ink-secondary">
-                              流转至状态：
-                            </span>
-                            {(
-                              [
-                                'confirmed',
-                                'in_progress',
-                                'launched',
-                                'closed',
-                              ] as const
-                            ).map((st) => (
-                              <button
-                                key={st}
-                                type="button"
-                                data-testid={`ticket-status-btn-${ticket.id}-${st}`}
-                                onClick={() =>
-                                  handleSelectTicketStatus(ticket.id, st)
-                                }
-                                className={cn(
-                                  'rounded-full border px-3 py-1 text-xs font-semibold transition',
-                                  targetStatus === st
-                                    ? 'border-accent bg-accent text-accent-foreground'
-                                    : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
-                                )}
-                              >
-                                {TICKET_STATUS_META[st].label}
-                              </button>
-                            ))}
-                          </div>
-
-                          <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-                            <Textarea
-                              rows={2}
-                              value={draftText}
-                              onChange={(e) =>
-                                setTicketReplyDrafts((prev) => ({
-                                  ...prev,
-                                  [ticket.id]: e.target.value,
-                                }))
-                              }
-                              placeholder="输入官方回复内容，将同步评论到原帖下并通知反馈者..."
-                              className="min-h-[64px] flex-1 text-xs"
-                            />
-                            <Button
-                              type="button"
-                              size="sm"
-                              disabled={isSubmitting || !draftText.trim()}
-                              data-testid={`ticket-reply-submit-${ticket.id}`}
-                              onClick={() => handleReplyTicket(ticket)}
-                              className="h-9 shrink-0 rounded-xl px-4"
-                            >
-                              {isSubmitting ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : (
-                                <Send className="h-3.5 w-3.5" />
-                              )}
-                              确认并回复原帖
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
-
-            {/* Posts Moderation */}
-            <section
-              data-testid="admin-posts-section"
-              className="rounded-2xl border border-line-subtle bg-surface p-6"
-            >
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base font-bold text-ink-primary">
-                    内容管理
-                  </h2>
-                  <Badge
-                    variant="neutral"
-                    data-testid="admin-posts-total-badge"
-                    className="px-2 text-xs"
-                  >
-                    共 {postsTotal} 条
-                  </Badge>
-                </div>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void loadPosts(0, postsSearchInput.trim());
-                  }}
-                  className="flex w-full flex-wrap items-center gap-2 sm:w-auto"
-                >
-                  <div className="relative flex-1 sm:w-64">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
-                    <Input
-                      data-testid="admin-posts-search-input"
-                      value={postsSearchInput}
-                      onChange={(e) => setPostsSearchInput(e.target.value)}
-                      placeholder="搜索正文、作者昵称或邮箱..."
-                      className="h-9 pl-8 pr-8 text-xs"
-                    />
-                    {(postsSearchInput || postsQuery) && (
-                      <button
-                        type="button"
-                        aria-label="清空搜索"
-                        data-testid="admin-posts-search-clear"
-                        onClick={() => {
-                          setPostsSearchInput('');
-                          void loadPosts(0, '');
-                        }}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                  </div>
-                  <Button
-                    type="submit"
-                    size="sm"
-                    variant="outline"
-                    disabled={loadingPosts}
-                    data-testid="admin-posts-search-submit"
-                    className="h-9 rounded-xl"
-                  >
-                    {loadingPosts ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Search className="h-3.5 w-3.5" />
-                    )}
-                    搜索
-                  </Button>
-                </form>
-              </div>
-
-              {postsErr && (
-                <Banner
-                  variant="danger"
-                  data-testid="admin-posts-error-banner"
-                  onDismiss={() => setPostsErr(null)}
-                  className="mb-4 flex-wrap items-center"
-                  action={
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={loadingPosts}
-                      data-testid="admin-posts-retry-btn"
-                      onClick={() => {
-                        void loadPosts(postsOffset, postsQuery);
-                      }}
-                      className="shrink-0 rounded-xl"
-                    >
-                      {loadingPosts ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      重试
-                    </Button>
-                  }
-                >
-                  <span>{postsErr}</span>
-                </Banner>
-              )}
-
-              {loadingPosts ? (
-                <div className="flex justify-center py-8 text-ink-muted">
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                </div>
-              ) : posts.length === 0 ? (
-                <p className="py-8 text-center text-xs text-ink-muted">
-                  {postsQuery
-                    ? `未找到包含「${postsQuery}」的帖子`
-                    : '暂无社区图文'}
-                </p>
-              ) : (
-                <div className="divide-y divide-line-subtle">
-                  {posts.map((post) => (
-                    <div
-                      key={post.id}
-                      data-testid={`admin-post-row-${post.id}`}
-                      className="flex items-center justify-between gap-4 py-3.5 first:pt-0 last:pb-0"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-semibold text-ink-primary">
-                          {post.contentPreview || post.content}
-                        </p>
-                        <p className="mt-0.5 truncate text-xs text-ink-muted">
-                          {post.author.nickname} ({post.author.email}) ·{' '}
-                          {formatRelativeTime(post.createdAt)} · 点赞{' '}
-                          {post.likesCount} · 评论 {post.commentsCount}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        <a
-                          href={`/posts/${encodeURIComponent(post.id)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          data-testid={`admin-post-view-link-${post.id}`}
-                          className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-accent-text transition hover:bg-accent-soft hover:underline"
+                    <form onSubmit={handleSaveSettings} className="space-y-4">
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="resend-api-key"
+                          className="text-xs font-semibold text-ink-secondary"
                         >
-                          查看原帖
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
+                          Resend API Key
+                        </label>
+                        <Input
+                          id="resend-api-key"
+                          type="password"
+                          value={resendApiKey}
+                          onChange={(e) => setResendApiKey(e.target.value)}
+                          placeholder="re_...（留空则保持当前配置）"
+                        />
+                        {settings?.hasResendApiKey && (
+                          <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                            <span>
+                              当前脱敏密钥：{settings.resendApiKeyMasked}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid="admin-clear-resend-key-btn"
+                              onClick={() => {
+                                setClearKeyError(null);
+                                setClearKeyConfirmOpen(true);
+                              }}
+                              className="text-danger-fg hover:underline"
+                            >
+                              清空密钥
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="resend-from-email"
+                          className="text-xs font-semibold text-ink-secondary"
+                        >
+                          发件人邮箱（From Email）
+                        </label>
+                        <Input
+                          id="resend-from-email"
+                          value={resendFromEmail}
+                          onChange={(e) => setResendFromEmail(e.target.value)}
+                          placeholder="onboarding@resend.dev"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="site-name"
+                          className="text-xs font-semibold text-ink-secondary"
+                        >
+                          社区名称
+                        </label>
+                        <Input
+                          id="site-name"
+                          value={siteName}
+                          onChange={(e) => setSiteName(e.target.value)}
+                          placeholder="dev社区"
+                        />
+                      </div>
+
+                      {settingsErr && (
+                        <Banner
+                          variant="danger"
+                          onDismiss={() => setSettingsErr(null)}
+                        >
+                          {settingsErr}
+                        </Banner>
+                      )}
+
+                      <Button
+                        type="submit"
+                        disabled={savingSettings}
+                        className="w-full rounded-xl"
+                      >
+                        {savingSettings && (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        )}
+                        保存配置
+                      </Button>
+                    </form>
+                  </section>
+
+                  {/* Change Admin Password */}
+                  <section className="rounded-2xl border border-line-subtle bg-surface p-6">
+                    <div className="mb-4 flex items-center gap-2">
+                      <Lock className="h-4 w-4 text-mention-fg" />
+                      <h2 className="text-base font-bold text-ink-primary">
+                        修改管理员密码
+                      </h2>
+                    </div>
+
+                    <form
+                      onSubmit={handleChangePassword}
+                      noValidate
+                      className="space-y-4"
+                    >
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="cur-pwd"
+                          className="text-xs font-semibold text-ink-secondary"
+                        >
+                          当前密码
+                        </label>
+                        <Input
+                          ref={currentPasswordInputRef}
+                          id="cur-pwd"
+                          type="password"
+                          required
+                          value={currentPassword}
+                          onChange={(e) => setCurrentPassword(e.target.value)}
+                          placeholder="输入当前管理员密码"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="new-pwd"
+                          className="text-xs font-semibold text-ink-secondary"
+                        >
+                          新密码（至少 6 位）
+                        </label>
+                        <Input
+                          id="new-pwd"
+                          type="password"
+                          required
+                          value={newPassword}
+                          onChange={(e) => setNewPassword(e.target.value)}
+                          placeholder="输入新密码"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="confirm-pwd"
+                          className="text-xs font-semibold text-ink-secondary"
+                        >
+                          确认新密码
+                        </label>
+                        <Input
+                          id="confirm-pwd"
+                          type="password"
+                          required
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="再次输入新密码"
+                        />
+                      </div>
+
+                      {pwdErr && (
+                        <Banner
+                          variant="danger"
+                          onDismiss={() => setPwdErr(null)}
+                        >
+                          {pwdErr}
+                        </Banner>
+                      )}
+
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        disabled={savingPwd}
+                        className="w-full rounded-xl"
+                      >
+                        {savingPwd && (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        )}
+                        更新管理员密码
+                      </Button>
+                    </form>
+                  </section>
+                </div>
+              )}
+
+              {/* Google Trends Auto-Post Control Panel */}
+              {activeTab === 'trends' && (
+                <section
+                  data-testid="admin-trends-section"
+                  className="rounded-2xl border border-line-subtle bg-surface p-6"
+                >
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <TrendingUp className="h-4 w-4 text-success" />
+                      <h2 className="text-base font-bold text-ink-primary">
+                        Google Trends 热点自动采集与发帖（@热点观察）
+                      </h2>
+                      <Badge variant={trendEnabled ? 'success' : 'neutral'}>
+                        {trendEnabled ? '定时采集已开启' : '定时采集已暂停'}
+                      </Badge>
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={syncingTrends}
+                      data-testid="trends-manual-sync-btn"
+                      onClick={handleManualTrendsSync}
+                      className="rounded-xl"
+                    >
+                      {syncingTrends ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      立即同步一次
+                    </Button>
+                  </div>
+
+                  <form
+                    onSubmit={handleSaveTrendsConfig}
+                    className="grid grid-cols-1 gap-4 rounded-xl border border-line-subtle bg-surface-subtle p-4 sm:grid-cols-2 lg:grid-cols-5"
+                  >
+                    <div className="space-y-1.5">
+                      <span className="text-xs font-semibold text-ink-secondary">
+                        Cron 自动发帖
+                      </span>
+                      <button
+                        type="button"
+                        aria-pressed={trendEnabled}
+                        data-testid="trends-enabled-toggle"
+                        onClick={() => setTrendEnabled((prev) => !prev)}
+                        className={cn(
+                          'flex h-9 w-full items-center justify-center rounded-xl border text-xs font-semibold transition',
+                          trendEnabled
+                            ? 'border-success-border bg-success-bg text-success-fg hover:bg-success-bg/80'
+                            : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted',
+                        )}
+                      >
+                        {trendEnabled ? '已开启（每 4 小时）' : '已暂停'}
+                      </button>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="trends-geo"
+                        className="text-xs font-semibold text-ink-secondary"
+                      >
+                        目标地区
+                      </label>
+                      <select
+                        id="trends-geo"
+                        data-testid="trends-geo-select"
+                        value={trendGeo}
+                        onChange={(e) =>
+                          setTrendGeo(e.target.value as TrendGeo)
+                        }
+                        className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                      >
+                        <option value="US">美国 (US)</option>
+                        <option value="TW">中国台湾 (TW)</option>
+                        <option value="HK">中国香港 (HK)</option>
+                        <option value="JP">日本 (JP)</option>
+                        <option value="SG">新加坡 (SG)</option>
+                        <option value="GB">英国 (GB)</option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="trends-max-posts"
+                        className="text-xs font-semibold text-ink-secondary"
+                      >
+                        单次发帖上限 (1-10)
+                      </label>
+                      <Input
+                        id="trends-max-posts"
+                        data-testid="trends-max-posts-input"
+                        type="number"
+                        min={1}
+                        max={10}
+                        value={trendMaxPosts}
+                        onChange={(e) => {
+                          const next = Number.parseInt(e.target.value, 10);
+                          setTrendMaxPosts(
+                            Number.isFinite(next)
+                              ? Math.max(1, Math.min(10, next))
+                              : 3,
+                          );
+                        }}
+                        className="h-9"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label
+                        htmlFor="trends-filter-mode"
+                        className="text-xs font-semibold text-ink-secondary"
+                      >
+                        关键词过滤策略
+                      </label>
+                      <select
+                        id="trends-filter-mode"
+                        data-testid="trends-filter-mode-select"
+                        value={trendFilterMode}
+                        onChange={(e) =>
+                          setTrendFilterMode(e.target.value as TrendFilterMode)
+                        }
+                        className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                      >
+                        <option value="tech_only">仅开发者/科技热点</option>
+                        <option value="balanced">科技优先 + 高热度均衡</option>
+                        <option value="all">全部热点（排除黑名单）</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-end">
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        disabled={savingTrendsConfig}
+                        data-testid="trends-save-config-btn"
+                        className="h-9 w-full rounded-xl"
+                      >
+                        {savingTrendsConfig && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        保存趋势配置
+                      </Button>
+                    </div>
+                  </form>
+
+                  {trendsLoadErr && (
+                    <Banner
+                      variant="danger"
+                      data-testid="admin-trends-error-banner"
+                      onDismiss={() => setTrendsLoadErr(null)}
+                      className="mt-3 flex-wrap items-center"
+                      action={
                         <Button
                           type="button"
                           size="sm"
-                          variant="ghost"
-                          disabled={deletingId === post.id}
+                          variant="outline"
+                          disabled={loadingTrends}
+                          data-testid="admin-trends-retry-btn"
                           onClick={() => {
-                            setDeleteError(null);
-                            setDeleteTarget(post);
+                            void reloadTrends();
                           }}
-                          className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
+                          className="shrink-0 rounded-xl"
                         >
-                          {deletingId === post.id ? (
+                          {loadingTrends ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <RefreshCw className="h-3.5 w-3.5" />
                           )}
-                          下架删除
+                          重试
+                        </Button>
+                      }
+                    >
+                      <span>{trendsLoadErr}</span>
+                    </Banner>
+                  )}
+                  {trendsErr && (
+                    <Banner
+                      variant="danger"
+                      onDismiss={() => setTrendsErr(null)}
+                      className="mt-3"
+                    >
+                      {trendsErr}
+                    </Banner>
+                  )}
+
+                  {trendsStatus && (
+                    <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
+                      <div>
+                        <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
+                          <span>
+                            最近同步批次日志 ({trendsStatus.stats.totalRuns})
+                          </span>
+                          <span>
+                            累计发帖 {trendsStatus.stats.totalPublished} 篇
+                          </span>
+                        </div>
+                        {trendsStatus.recentRuns.length === 0 ? (
+                          <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
+                            暂无同步记录，可点击右上角「立即同步一次」或等待
+                            Cron 触发
+                          </p>
+                        ) : (
+                          <div
+                            data-testid="trends-runs-list"
+                            className="space-y-2 max-h-64 overflow-y-auto pr-1"
+                          >
+                            {trendsStatus.recentRuns.map((run) => (
+                              <div
+                                key={run.id}
+                                className="rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-1.5">
+                                    <Badge
+                                      variant={
+                                        run.status === 'success'
+                                          ? 'success'
+                                          : run.status === 'failed'
+                                            ? 'danger'
+                                            : run.status === 'running'
+                                              ? 'info'
+                                              : 'neutral'
+                                      }
+                                      className="px-2 text-[10px]"
+                                    >
+                                      {run.status === 'success'
+                                        ? '成功'
+                                        : run.status === 'failed'
+                                          ? '失败'
+                                          : run.status === 'skipped'
+                                            ? '已跳过'
+                                            : '执行中'}
+                                    </Badge>
+                                    <span className="font-semibold text-ink-primary">
+                                      {run.triggerSource === 'cron'
+                                        ? '定时'
+                                        : '手动'}{' '}
+                                      · {run.geo}
+                                    </span>
+                                  </div>
+                                  <span className="text-[11px] text-ink-muted">
+                                    {formatRelativeTime(run.startedAt)}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-ink-muted">
+                                  抓取 {run.fetchedCount} · 命中{' '}
+                                  {run.matchedCount} · 发帖 {run.publishedCount}{' '}
+                                  · 更新 {run.updatedCount}
+                                </p>
+                                {run.errorMessage && (
+                                  <p className="mt-1 break-all text-[11px] text-danger-fg">
+                                    {run.errorMessage}
+                                  </p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
+                          <span>最近追踪趋势词</span>
+                          <span>
+                            去重窗口 {trendsStatus.config.dedupWindowHours}h
+                          </span>
+                        </div>
+                        {trendsStatus.recentTopics.length === 0 ? (
+                          <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
+                            暂无趋势词快照
+                          </p>
+                        ) : (
+                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                            {trendsStatus.recentTopics.map((topic) => (
+                              <div
+                                key={topic.id}
+                                className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
+                              >
+                                <div className="min-w-0">
+                                  <p className="truncate font-semibold text-ink-primary">
+                                    {topic.rawTitle}{' '}
+                                    <span className="font-normal text-ink-muted">
+                                      #{topic.normalizedTag}
+                                    </span>
+                                  </p>
+                                  <p className="text-[11px] text-ink-muted">
+                                    {topic.geo} · 热度{' '}
+                                    {topic.approxTraffic || 'N/A'} · 状态{' '}
+                                    {topic.status}
+                                  </p>
+                                </div>
+                                {topic.postId && (
+                                  <a
+                                    href={`/posts/${encodeURIComponent(topic.postId)}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline"
+                                  >
+                                    查看帖子
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Content Reports Moderation Queue */}
+              {activeTab === 'reports' && (
+                <section
+                  data-testid="admin-reports-section"
+                  className="rounded-2xl border border-line-subtle bg-surface p-6"
+                >
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Flag className="h-4 w-4 text-danger-fg" />
+                      <h2 className="text-base font-bold text-ink-primary">
+                        举报审核队列
+                      </h2>
+                      <Badge
+                        variant={
+                          reportCounts.pending > 0 ? 'warning' : 'neutral'
+                        }
+                        className="px-2 text-xs"
+                      >
+                        待处理 {reportCounts.pending}
+                      </Badge>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            { key: 'all', label: '全部状态' },
+                            {
+                              key: 'pending',
+                              label: `待处理 (${reportCounts.pending})`,
+                            },
+                            {
+                              key: 'resolved',
+                              label: `已处理 (${reportCounts.resolved})`,
+                            },
+                            {
+                              key: 'dismissed',
+                              label: `已驳回 (${reportCounts.dismissed})`,
+                            },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            data-testid={`report-status-filter-${item.key}`}
+                            onClick={() => {
+                              setReportStatusFilter(item.key);
+                              setReportsOffset(0);
+                              void reloadReports(item.key, reportTypeFilter, 0);
+                            }}
+                            className={cn(
+                              'rounded-full px-3 py-1 text-xs font-semibold transition',
+                              reportStatusFilter === item.key
+                                ? 'bg-accent text-accent-foreground shadow-sm'
+                                : 'bg-surface-muted text-ink-secondary hover:bg-surface-muted/80 hover:text-ink-primary',
+                            )}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(
+                          [
+                            { key: 'all', label: '全部类型' },
+                            { key: 'post', label: '动态' },
+                            { key: 'comment', label: '评论' },
+                            { key: 'user', label: '用户' },
+                            { key: 'message', label: '私信' },
+                          ] as const
+                        ).map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            data-testid={`report-type-filter-${item.key}`}
+                            onClick={() => {
+                              setReportTypeFilter(item.key);
+                              setReportsOffset(0);
+                              void reloadReports(
+                                reportStatusFilter,
+                                item.key,
+                                0,
+                              );
+                            }}
+                            className={cn(
+                              'rounded-full px-2.5 py-1 text-xs font-medium transition',
+                              reportTypeFilter === item.key
+                                ? 'border border-accent bg-accent-soft text-accent-text'
+                                : 'border border-line-subtle bg-surface-subtle text-ink-secondary hover:text-ink-primary',
+                            )}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {reportErr && (
+                    <Banner
+                      variant="danger"
+                      data-testid="admin-reports-error-banner"
+                      onDismiss={() => setReportErr(null)}
+                      className="mb-4 flex-wrap items-center"
+                      action={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={loadingReports}
+                          data-testid="admin-reports-retry-btn"
+                          onClick={() => {
+                            void reloadReports(
+                              reportStatusFilter,
+                              reportTypeFilter,
+                              reportsOffset,
+                            );
+                          }}
+                          className="shrink-0 rounded-xl"
+                        >
+                          {loadingReports ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          )}
+                          重试
+                        </Button>
+                      }
+                    >
+                      <span>{reportErr}</span>
+                    </Banner>
+                  )}
+
+                  {loadingReports ? (
+                    <div className="flex justify-center py-8 text-ink-muted">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    </div>
+                  ) : reports.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-ink-muted">
+                      当前筛选条件下暂无举报记录
+                    </p>
+                  ) : (
+                    <div className="space-y-4">
+                      {reports.map((report) => {
+                        const isHandling = handlingReportId === report.id;
+                        const noteValue =
+                          reportNoteDrafts[report.id] ??
+                          report.resolutionNote ??
+                          '';
+                        const targetTypeLabel =
+                          report.targetType === 'post'
+                            ? '动态'
+                            : report.targetType === 'comment'
+                              ? '评论'
+                              : report.targetType === 'user'
+                                ? '用户'
+                                : '私信';
+                        const snapshotContent =
+                          typeof report.snapshot?.content === 'string'
+                            ? report.snapshot.content
+                            : typeof report.snapshot?.bio === 'string'
+                              ? `${String(report.snapshot?.nickname || '')}：${report.snapshot.bio}`
+                              : typeof report.snapshot?.nickname === 'string'
+                                ? `用户：${report.snapshot.nickname}`
+                                : report.contentSnapshot;
+                        const snapshotImages = extractSnapshotImages(
+                          report.snapshot,
+                        );
+                        const snapshotIsLong =
+                          isLongSnapshotText(snapshotContent);
+                        const isSnapshotExpanded = Boolean(
+                          expandedReportSnapshots[report.id],
+                        );
+                        const relatedPostId =
+                          report.targetType === 'post'
+                            ? report.targetId
+                            : typeof report.snapshot?.postId === 'string'
+                              ? report.snapshot.postId
+                              : null;
+                        const targetPostHref =
+                          relatedPostId && report.targetExists
+                            ? buildPostHref(
+                                relatedPostId,
+                                report.targetType === 'comment'
+                                  ? { commentId: report.targetId }
+                                  : undefined,
+                              )
+                            : null;
+                        const targetUserHref =
+                          report.targetType === 'user'
+                            ? buildUserHref(report.targetId)
+                            : null;
+                        const targetAuthorHref = report.targetAuthor.id
+                          ? buildUserHref(report.targetAuthor.id)
+                          : null;
+                        const handledFullTime = report.handledAt
+                          ? formatFullTimestamp(report.handledAt)
+                          : null;
+
+                        return (
+                          <div
+                            key={report.id}
+                            data-testid={`admin-report-card-${report.id}`}
+                            className="rounded-2xl border border-line-subtle bg-surface-subtle/60 p-4"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Badge
+                                  variant={
+                                    report.status === 'pending'
+                                      ? 'warning'
+                                      : report.status === 'resolved'
+                                        ? 'success'
+                                        : 'neutral'
+                                  }
+                                >
+                                  {report.statusLabel}
+                                </Badge>
+                                <Badge variant="neutral">
+                                  {targetTypeLabel}
+                                </Badge>
+                                <Badge variant="danger">
+                                  {report.reasonLabel}
+                                </Badge>
+                                {!report.targetExists && (
+                                  <Badge variant="neutral">原内容已删除</Badge>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                                <span
+                                  title={formatFullTimestamp(report.createdAt)}
+                                >
+                                  举报于 {formatRelativeTime(report.createdAt)}
+                                </span>
+                                {report.handledAt && handledFullTime && (
+                                  <span
+                                    data-testid={`report-handled-at-${report.id}`}
+                                    title={`结案时间：${handledFullTime}`}
+                                    className="inline-flex items-center gap-1 rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                                  >
+                                    <Clock className="h-3 w-3 text-ink-muted" />
+                                    结案于{' '}
+                                    {formatRelativeTime(report.handledAt)}
+                                    <span className="hidden sm:inline">
+                                      （{handledFullTime}）
+                                    </span>
+                                  </span>
+                                )}
+                                {targetPostHref && (
+                                  <a
+                                    href={targetPostHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid={`report-target-link-${report.id}`}
+                                    className="inline-flex items-center gap-1 font-semibold text-accent-text hover:underline"
+                                  >
+                                    {report.targetType === 'comment'
+                                      ? '定位原评论'
+                                      : '查看原帖'}
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
+                                {targetUserHref && (
+                                  <a
+                                    href={targetUserHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid={`report-user-link-${report.id}`}
+                                    className="inline-flex items-center gap-1 font-semibold text-accent-text hover:underline"
+                                  >
+                                    查看用户主页
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-secondary">
+                              <span>
+                                举报人：
+                                <strong className="text-ink-primary">
+                                  {report.reporter.nickname}
+                                </strong>
+                                {report.reporter.email
+                                  ? ` (${report.reporter.email})`
+                                  : ''}
+                              </span>
+                              <span>
+                                被举报作者：
+                                {targetAuthorHref ? (
+                                  <a
+                                    href={targetAuthorHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid={`report-author-link-${report.id}`}
+                                    className="inline-flex items-center gap-0.5 font-bold text-accent-text hover:underline"
+                                  >
+                                    {report.targetAuthor.nickname}
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                ) : (
+                                  <strong className="text-ink-primary">
+                                    {report.targetAuthor.nickname}
+                                  </strong>
+                                )}
+                                {report.targetAuthor.email
+                                  ? ` (${report.targetAuthor.email})`
+                                  : ''}
+                              </span>
+                            </div>
+
+                            {report.details && (
+                              <p className="mt-2 text-xs text-ink-primary">
+                                <span className="font-semibold text-ink-muted">
+                                  补充说明：
+                                </span>
+                                {report.details}
+                              </p>
+                            )}
+
+                            {(snapshotContent || snapshotImages.length > 0) && (
+                              <div className="mt-2.5 rounded-xl border border-line-subtle bg-surface px-3.5 py-2.5 text-xs">
+                                <div className="mb-1 text-[11px] font-semibold text-ink-muted">
+                                  举报时内容快照（即使原内容已删除仍保留）
+                                </div>
+                                {snapshotContent && (
+                                  <div>
+                                    <p
+                                      data-testid={`report-snapshot-content-${report.id}`}
+                                      className={cn(
+                                        'whitespace-pre-wrap break-words text-ink-secondary',
+                                        snapshotIsLong &&
+                                          !isSnapshotExpanded &&
+                                          'line-clamp-4',
+                                      )}
+                                    >
+                                      {snapshotContent}
+                                    </p>
+                                    {snapshotIsLong && (
+                                      <button
+                                        type="button"
+                                        data-testid={`report-snapshot-expand-${report.id}`}
+                                        onClick={() =>
+                                          setExpandedReportSnapshots(
+                                            (prev) => ({
+                                              ...prev,
+                                              [report.id]: !prev[report.id],
+                                            }),
+                                          )
+                                        }
+                                        className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline"
+                                      >
+                                        {isSnapshotExpanded ? (
+                                          <>
+                                            <ChevronUp className="h-3 w-3" />
+                                            收起
+                                          </>
+                                        ) : (
+                                          <>
+                                            <ChevronDown className="h-3 w-3" />
+                                            展开全文
+                                          </>
+                                        )}
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                                {snapshotImages.length > 0 && (
+                                  <div
+                                    data-testid={`report-snapshot-images-${report.id}`}
+                                    className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4"
+                                  >
+                                    {snapshotImages.map((img, idx) => (
+                                      <button
+                                        key={img.url}
+                                        type="button"
+                                        data-testid={`report-snapshot-image-${report.id}-${idx}`}
+                                        aria-label={`查看大图 ${idx + 1} / ${snapshotImages.length}`}
+                                        onClick={() =>
+                                          setLightboxState({
+                                            images: snapshotImages,
+                                            initialIndex: idx,
+                                          })
+                                        }
+                                        className="group relative overflow-hidden rounded-lg border border-line-subtle bg-surface-subtle focus:outline-none focus:ring-2 focus:ring-accent"
+                                      >
+                                        <img
+                                          src={img.url}
+                                          alt={
+                                            img.alt || `举报快照图片 ${idx + 1}`
+                                          }
+                                          loading="lazy"
+                                          className="h-24 w-full object-cover transition duration-150 group-hover:scale-105"
+                                        />
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
+                              <Textarea
+                                rows={2}
+                                value={noteValue}
+                                onChange={(e) =>
+                                  setReportNoteDrafts((prev) => ({
+                                    ...prev,
+                                    [report.id]: e.target.value,
+                                  }))
+                                }
+                                placeholder="填写处理备注（可选）..."
+                                className="min-h-[56px] flex-1 text-xs"
+                              />
+                              <div className="flex flex-wrap items-center gap-2">
+                                {(report.status === 'resolved' ||
+                                  report.status === 'dismissed') && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={isHandling}
+                                    data-testid={`report-reopen-btn-${report.id}`}
+                                    onClick={() => {
+                                      void handleReportAction(
+                                        report,
+                                        'pending',
+                                        false,
+                                      ).catch(() => {});
+                                    }}
+                                  >
+                                    {isHandling ? (
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    ) : (
+                                      <RotateCcw className="h-3.5 w-3.5" />
+                                    )}
+                                    重新打开
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={
+                                    isHandling || report.status === 'dismissed'
+                                  }
+                                  data-testid={`report-dismiss-btn-${report.id}`}
+                                  onClick={() => {
+                                    void handleReportAction(
+                                      report,
+                                      'dismissed',
+                                      false,
+                                    ).catch(() => {});
+                                  }}
+                                >
+                                  <XCircle className="h-3.5 w-3.5" />
+                                  驳回忽略
+                                </Button>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={
+                                    isHandling || report.status === 'resolved'
+                                  }
+                                  data-testid={`report-resolve-btn-${report.id}`}
+                                  onClick={() => {
+                                    void handleReportAction(
+                                      report,
+                                      'resolved',
+                                      false,
+                                    ).catch(() => {});
+                                  }}
+                                >
+                                  {isHandling ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                  )}
+                                  标记已处理
+                                </Button>
+                                {(report.targetType === 'post' ||
+                                  report.targetType === 'comment') &&
+                                  report.targetExists && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="destructive"
+                                      disabled={isHandling}
+                                      data-testid={`report-delete-resolve-btn-${report.id}`}
+                                      onClick={() => {
+                                        setDeleteReportError(null);
+                                        setDeleteReportTarget(report);
+                                      }}
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      {report.targetType === 'post'
+                                        ? '删帖并结案'
+                                        : '删评并结案'}
+                                    </Button>
+                                  )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {reportsTotal > 0 && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
+                      <span data-testid="admin-reports-pagination-info">
+                        第{' '}
+                        {Math.floor(reportsOffset / ADMIN_REPORTS_PAGE_SIZE) +
+                          1}{' '}
+                        /{' '}
+                        {Math.max(
+                          1,
+                          Math.ceil(reportsTotal / ADMIN_REPORTS_PAGE_SIZE),
+                        )}{' '}
+                        页 · 共 {reportsTotal} 条
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={reportsOffset === 0 || loadingReports}
+                          data-testid="admin-reports-prev-btn"
+                          onClick={() => {
+                            void reloadReports(
+                              reportStatusFilter,
+                              reportTypeFilter,
+                              Math.max(
+                                0,
+                                reportsOffset - ADMIN_REPORTS_PAGE_SIZE,
+                              ),
+                            );
+                          }}
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                          上一页
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            reportsOffset + reports.length >= reportsTotal ||
+                            loadingReports
+                          }
+                          data-testid="admin-reports-next-btn"
+                          onClick={() => {
+                            void reloadReports(
+                              reportStatusFilter,
+                              reportTypeFilter,
+                              reportsOffset + ADMIN_REPORTS_PAGE_SIZE,
+                            );
+                          }}
+                        >
+                          下一页
+                          <ChevronRight className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </div>
-                  ))}
-                </div>
+                  )}
+                </section>
               )}
 
-              {postsTotal > 0 && (
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
-                  <span data-testid="admin-posts-pagination-info">
-                    第 {Math.floor(postsOffset / ADMIN_POSTS_PAGE_SIZE) + 1} /{' '}
-                    {Math.max(1, Math.ceil(postsTotal / ADMIN_POSTS_PAGE_SIZE))}{' '}
-                    页 · 共 {postsTotal} 条
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={postsOffset === 0 || loadingPosts}
-                      data-testid="admin-posts-prev-btn"
-                      onClick={() => {
-                        void loadPosts(
-                          Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
-                          postsQuery,
-                        );
-                      }}
-                    >
-                      <ChevronLeft className="h-3.5 w-3.5" />
-                      上一页
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={!postsHasMore || loadingPosts}
-                      data-testid="admin-posts-next-btn"
-                      onClick={() => {
-                        void loadPosts(
-                          postsOffset + ADMIN_POSTS_PAGE_SIZE,
-                          postsQuery,
-                        );
-                      }}
-                    >
-                      下一页
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </Button>
+              {/* Feedback Tickets Management */}
+              {activeTab === 'tickets' && (
+                <section
+                  data-testid="admin-feedback-tickets-section"
+                  className="rounded-2xl border border-line-subtle bg-surface p-6"
+                >
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Ticket className="h-4 w-4 text-accent-text" />
+                      <h2 className="text-base font-bold text-ink-primary">
+                        反馈工单管理（@官方反馈）
+                      </h2>
+                      <Badge variant="neutral" className="px-2 text-xs">
+                        {tickets.length}
+                      </Badge>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(
+                        [
+                          'all',
+                          'pending',
+                          'confirmed',
+                          'in_progress',
+                          'launched',
+                          'closed',
+                        ] as const
+                      ).map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => setTicketFilter(st)}
+                          className={cn(
+                            'rounded-full px-3 py-1 text-xs font-semibold transition',
+                            ticketFilter === st
+                              ? 'bg-accent text-accent-foreground shadow-sm'
+                              : 'bg-surface-muted text-ink-secondary hover:bg-surface-muted/80 hover:text-ink-primary',
+                          )}
+                        >
+                          {st === 'all' ? '全部' : TICKET_STATUS_META[st].label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+
+                  {ticketsLoadErr && (
+                    <Banner
+                      variant="danger"
+                      data-testid="admin-tickets-error-banner"
+                      onDismiss={() => setTicketsLoadErr(null)}
+                      className="mb-4 flex-wrap items-center"
+                      action={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={loadingTickets}
+                          data-testid="admin-tickets-retry-btn"
+                          onClick={() => {
+                            void reloadTickets();
+                          }}
+                          className="shrink-0 rounded-xl"
+                        >
+                          {loadingTickets ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          )}
+                          重试
+                        </Button>
+                      }
+                    >
+                      <span>{ticketsLoadErr}</span>
+                    </Banner>
+                  )}
+                  {ticketErr && (
+                    <Banner
+                      variant="danger"
+                      onDismiss={() => setTicketErr(null)}
+                      className="mb-4"
+                    >
+                      {ticketErr}
+                    </Banner>
+                  )}
+
+                  {filteredTickets.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-ink-muted">
+                      暂无匹配的反馈工单
+                    </p>
+                  ) : (
+                    <div className="space-y-4">
+                      {filteredTickets.map((ticket) => {
+                        const targetStatus = getTicketTargetStatus(ticket);
+                        const draftText =
+                          ticketReplyDrafts[ticket.id] ??
+                          TICKET_REPLY_TEMPLATES[targetStatus] ??
+                          '';
+                        const isSubmitting = replyingTicketId === ticket.id;
+
+                        return (
+                          <div
+                            key={ticket.id}
+                            data-testid={`admin-ticket-${ticket.id}`}
+                            className="space-y-3 rounded-2xl border border-line-subtle bg-surface-subtle p-4"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <TicketStatusBadge
+                                  status={ticket.status}
+                                  prefix=""
+                                />
+                                <span className="text-xs font-semibold text-ink-primary">
+                                  {ticket.author.nickname}
+                                </span>
+                                <span className="text-[11px] text-ink-muted">
+                                  ({ticket.author.email})
+                                </span>
+                                <span className="text-[11px] text-ink-muted">
+                                  · {formatRelativeTime(ticket.createdAt)}
+                                </span>
+                              </div>
+
+                              <a
+                                href={`/posts/${encodeURIComponent(ticket.postId)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-accent-text hover:underline"
+                              >
+                                查看原帖 ({ticket.post.commentsCount} 评论)
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
+                            </div>
+
+                            <p className="whitespace-pre-wrap rounded-xl border border-line-subtle bg-surface px-3.5 py-2.5 text-sm text-ink-primary">
+                              {ticket.post.content}
+                            </p>
+
+                            {ticket.statusNote && (
+                              <p className="text-xs text-ink-muted">
+                                最新官方答复：
+                                <span className="text-ink-secondary">
+                                  {ticket.statusNote}
+                                </span>
+                              </p>
+                            )}
+
+                            <div className="flex flex-col gap-2.5 pt-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="mr-1 text-xs font-semibold text-ink-secondary">
+                                  流转至状态：
+                                </span>
+                                {(
+                                  [
+                                    'confirmed',
+                                    'in_progress',
+                                    'launched',
+                                    'closed',
+                                  ] as const
+                                ).map((st) => (
+                                  <button
+                                    key={st}
+                                    type="button"
+                                    data-testid={`ticket-status-btn-${ticket.id}-${st}`}
+                                    onClick={() =>
+                                      handleSelectTicketStatus(ticket.id, st)
+                                    }
+                                    className={cn(
+                                      'rounded-full border px-3 py-1 text-xs font-semibold transition',
+                                      targetStatus === st
+                                        ? 'border-accent bg-accent text-accent-foreground'
+                                        : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+                                    )}
+                                  >
+                                    {TICKET_STATUS_META[st].label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                                <Textarea
+                                  rows={2}
+                                  value={draftText}
+                                  onChange={(e) =>
+                                    setTicketReplyDrafts((prev) => ({
+                                      ...prev,
+                                      [ticket.id]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="输入官方回复内容，将同步评论到原帖下并通知反馈者..."
+                                  className="min-h-[64px] flex-1 text-xs"
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  disabled={isSubmitting || !draftText.trim()}
+                                  data-testid={`ticket-reply-submit-${ticket.id}`}
+                                  onClick={() => handleReplyTicket(ticket)}
+                                  className="h-9 shrink-0 rounded-xl px-4"
+                                >
+                                  {isSubmitting ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  ) : (
+                                    <Send className="h-3.5 w-3.5" />
+                                  )}
+                                  确认并回复原帖
+                                </Button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
               )}
-            </section>
+
+              {/* Posts Moderation */}
+              {activeTab === 'posts' && (
+                <section
+                  data-testid="admin-posts-section"
+                  className="rounded-2xl border border-line-subtle bg-surface p-6"
+                >
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base font-bold text-ink-primary">
+                        内容管理
+                      </h2>
+                      <Badge
+                        variant="neutral"
+                        data-testid="admin-posts-total-badge"
+                        className="px-2 text-xs"
+                      >
+                        共 {postsTotal} 条
+                      </Badge>
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void loadPosts(0, postsSearchInput.trim());
+                      }}
+                      className="flex w-full flex-wrap items-center gap-2 sm:w-auto"
+                    >
+                      <div className="relative flex-1 sm:w-64">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                        <Input
+                          data-testid="admin-posts-search-input"
+                          value={postsSearchInput}
+                          onChange={(e) => setPostsSearchInput(e.target.value)}
+                          placeholder="搜索正文、作者昵称或邮箱..."
+                          className="h-9 pl-8 pr-8 text-xs"
+                        />
+                        {(postsSearchInput || postsQuery) && (
+                          <button
+                            type="button"
+                            aria-label="清空搜索"
+                            data-testid="admin-posts-search-clear"
+                            onClick={() => {
+                              setPostsSearchInput('');
+                              void loadPosts(0, '');
+                            }}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <Button
+                        type="submit"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingPosts}
+                        data-testid="admin-posts-search-submit"
+                        className="h-9 rounded-xl"
+                      >
+                        {loadingPosts ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Search className="h-3.5 w-3.5" />
+                        )}
+                        搜索
+                      </Button>
+                    </form>
+                  </div>
+
+                  {postsErr && (
+                    <Banner
+                      variant="danger"
+                      data-testid="admin-posts-error-banner"
+                      onDismiss={() => setPostsErr(null)}
+                      className="mb-4 flex-wrap items-center"
+                      action={
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={loadingPosts}
+                          data-testid="admin-posts-retry-btn"
+                          onClick={() => {
+                            void loadPosts(postsOffset, postsQuery);
+                          }}
+                          className="shrink-0 rounded-xl"
+                        >
+                          {loadingPosts ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3.5 w-3.5" />
+                          )}
+                          重试
+                        </Button>
+                      }
+                    >
+                      <span>{postsErr}</span>
+                    </Banner>
+                  )}
+
+                  {loadingPosts ? (
+                    <div className="flex justify-center py-8 text-ink-muted">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                    </div>
+                  ) : posts.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-ink-muted">
+                      {postsQuery
+                        ? `未找到包含「${postsQuery}」的帖子`
+                        : '暂无社区图文'}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-line-subtle">
+                      {posts.map((post) => (
+                        <div
+                          key={post.id}
+                          data-testid={`admin-post-row-${post.id}`}
+                          className="flex items-center justify-between gap-4 py-3.5 first:pt-0 last:pb-0"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-semibold text-ink-primary">
+                              {post.contentPreview || post.content}
+                            </p>
+                            <p className="mt-0.5 truncate text-xs text-ink-muted">
+                              {post.author.nickname} ({post.author.email}) ·{' '}
+                              {formatRelativeTime(post.createdAt)} · 点赞{' '}
+                              {post.likesCount} · 评论 {post.commentsCount}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <a
+                              href={`/posts/${encodeURIComponent(post.id)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              data-testid={`admin-post-view-link-${post.id}`}
+                              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-accent-text transition hover:bg-accent-soft hover:underline"
+                            >
+                              查看原帖
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={deletingId === post.id}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget(post);
+                              }}
+                              className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
+                            >
+                              {deletingId === post.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3.5 w-3.5" />
+                              )}
+                              下架删除
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {postsTotal > 0 && (
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
+                      <span data-testid="admin-posts-pagination-info">
+                        第 {Math.floor(postsOffset / ADMIN_POSTS_PAGE_SIZE) + 1}{' '}
+                        /{' '}
+                        {Math.max(
+                          1,
+                          Math.ceil(postsTotal / ADMIN_POSTS_PAGE_SIZE),
+                        )}{' '}
+                        页 · 共 {postsTotal} 条
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={postsOffset === 0 || loadingPosts}
+                          data-testid="admin-posts-prev-btn"
+                          onClick={() => {
+                            void loadPosts(
+                              Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
+                              postsQuery,
+                            );
+                          }}
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                          上一页
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={!postsHasMore || loadingPosts}
+                          data-testid="admin-posts-next-btn"
+                          onClick={() => {
+                            void loadPosts(
+                              postsOffset + ADMIN_POSTS_PAGE_SIZE,
+                              postsQuery,
+                            );
+                          }}
+                        >
+                          下一页
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </section>
+              )}
+            </div>
           </>
         )}
       </main>
