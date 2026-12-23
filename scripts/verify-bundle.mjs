@@ -19,6 +19,12 @@ const FORBIDDEN_IN_ENTRY = [
   '已确认收到你的反馈',
   '管理后台',
   'getAdminSettings',
+  'adminGetSettings',
+  '/api/admin/settings',
+  '/api/admin/posts',
+  '/api/admin/reports',
+  '/api/admin/feedback-tickets',
+  '/api/admin/trends/',
 ];
 
 const REQUIRED_CHUNK_PREFIXES = [
@@ -27,6 +33,7 @@ const REQUIRED_CHUNK_PREFIXES = [
   'AdminPage-',
   'CommunityPage-',
   'ImageCropDialog-',
+  'ImageLightboxDialog-',
   'PostComposer-',
   'BookmarksView-',
   'NotificationsView-',
@@ -38,6 +45,10 @@ const REQUIRED_CHUNK_PREFIXES = [
   'ShareViaDmDialog-',
   'ProfileDialog-',
   'MobileAccountDialog-',
+  'MobileDiscoverDrawer-',
+  'MuteOptionsDialog-',
+  'ReportDialog-',
+  'adminApi-',
 ];
 
 function formatKb(bytes) {
@@ -115,6 +126,42 @@ for (const token of FORBIDDEN_IN_ENTRY) {
     fail(
       `CommunityPage chunk ${communityFile} must not contain "${token}". Code splitting regression detected.`,
     );
+  }
+}
+
+// Verify static import graph starting from entry and CommunityPage never statically imports vendor-radix or adminApi
+const staticImportRe = /import\s*[^"']*from\s*["']\.\/([^"']+)["']/g;
+const visitedStaticChunks = new Set();
+const staticQueue = [entryFileName, communityFile];
+while (staticQueue.length > 0) {
+  const current = staticQueue.shift();
+  if (!current || visitedStaticChunks.has(current)) continue;
+  visitedStaticChunks.add(current);
+  const currentPath = path.join(assetsDir, current);
+  if (!fs.existsSync(currentPath)) continue;
+  const currentStats = getChunkStats(currentPath);
+  for (const token of FORBIDDEN_IN_ENTRY) {
+    if (currentStats.content.includes(token)) {
+      fail(
+        `Statically imported chunk ${current} must not contain "${token}". Code splitting regression detected.`,
+      );
+    }
+  }
+  for (const match of currentStats.content.matchAll(staticImportRe)) {
+    const importedFile = match[1];
+    if (importedFile.startsWith('vendor-radix-')) {
+      fail(
+        `Initial load chunk ${current} statically imports ${importedFile}. Radix UI must be lazy-loaded on demand.`,
+      );
+    }
+    if (importedFile.startsWith('adminApi-')) {
+      fail(
+        `Initial load chunk ${current} statically imports ${importedFile}. Admin API must not be loaded on CommunityPage.`,
+      );
+    }
+    if (!visitedStaticChunks.has(importedFile)) {
+      staticQueue.push(importedFile);
+    }
   }
 }
 

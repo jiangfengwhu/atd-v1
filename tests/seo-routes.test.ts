@@ -14,10 +14,11 @@ import {
   buildRssItemDescription,
   buildSitemapIndexXml,
   buildSitemapXml,
+  type EdgeCacheLike,
   escapeXml,
   formatRfc2822Date,
-  handleAdminAsset,
   inferImageMimeType,
+  isNoIndexPath,
   noIndexApiMiddleware,
   normalizeIsoDate,
   normalizeTopicTagParam,
@@ -39,8 +40,6 @@ app.use('/api/*', noIndexApiMiddleware);
 app.route('/', seoRoutes);
 app.get('/api/health', (c) => c.json({ ok: true }));
 app.all('/api/*', (c) => c.json({ error: 'API route not found' }, 404));
-app.all('/admin', handleAdminAsset);
-app.all('/admin/*', handleAdminAsset);
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
     type AssetFetchInput = Parameters<typeof c.env.ASSETS.fetch>[0];
@@ -883,27 +882,15 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     }
   });
 
-  it('adds X-Robots-Tag: noindex, nofollow on /admin, /admin/*, and /api/* without affecting public routes', async () => {
+  it('adds X-Robots-Tag: noindex, nofollow on /api/* without affecting public routes and marks /admin paths as noindex', async () => {
     const { assets, fetchedUrls } = createMockAssets(
-      '<!doctype html><html><title>系统管理后台</title></html>',
+      '<!doctype html><html><title>首页</title></html>',
     );
 
-    const adminRes = await app.fetch(
-      new Request('https://community.example.com/admin'),
-      { DB: rawDb, ASSETS: assets } as never,
-    );
-    assert.equal(adminRes.status, 200);
-    assert.equal(adminRes.headers.get('x-robots-tag'), 'noindex, nofollow');
-    assert.equal(adminRes.headers.get('x-asset-source'), 'static');
-    assert.ok((await adminRes.text()).includes('系统管理后台'));
-
-    const adminSubRes = await app.fetch(
-      new Request('https://community.example.com/admin/settings'),
-      { DB: rawDb, ASSETS: assets } as never,
-    );
-    assert.equal(adminSubRes.status, 200);
-    assert.equal(adminSubRes.headers.get('x-robots-tag'), 'noindex, nofollow');
-    assert.equal(fetchedUrls.length, 2);
+    assert.equal(isNoIndexPath('/admin'), true);
+    assert.equal(isNoIndexPath('/admin/settings'), true);
+    assert.equal(isNoIndexPath('/api/health'), true);
+    assert.equal(isNoIndexPath('/'), false);
 
     const apiHealthRes = await app.fetch(
       new Request('https://community.example.com/api/health'),
@@ -928,6 +915,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.equal(publicRes.status, 200);
     assert.equal(publicRes.headers.get('x-robots-tag'), null);
+    assert.equal(fetchedUrls.length, 1);
   });
 
   it('outputs up to 4 deduplicated images with XML-escaped custom alt, legacy fallback, and malformed images_json tolerance in /sitemap-posts-1.xml', async () => {
@@ -1417,6 +1405,391 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.equal(errorLogs, 2);
     } finally {
       console.error = originalConsoleError;
+    }
+  });
+
+  it('projects conditional SUBSTR(content, 1, 200) only for image posts and NULL for text-only posts in /sitemap-posts-1.xml', async () => {
+    const longPrefix = `long_${Date.now()}`;
+    const imgPostId = `${longPrefix}_img`;
+    const jsonImgPostId = `${longPrefix}_json_img`;
+    const textOnlyPostId = `${longPrefix}_text`;
+    const futureTs = '2098-12-31T23:59:59.000Z';
+    const longImageContent = `\n\n   长文含图帖子核心标题。${'这是一段非常长的技术正文内容用于模拟五千字符上限。'.repeat(200)}`;
+    const longJsonImageContent = `   多图字段回退标题！${'补充说明文本内容。'.repeat(250)}`;
+    const longTextOnlyContent = `${'纯文本长帖正文内容不会用于站点地图图片标题。'.repeat(200)}`;
+
+    assert.ok(longImageContent.length > 4000);
+    assert.ok(longTextOnlyContent.length > 4000);
+
+    // 1. Verify SQL shape via mock D1
+    const { db: mockDb, recordedQueries } = createMockD1({
+      posts: [
+        {
+          id: 'sql-check-1',
+          content: '测试标题。正文',
+          image_url: '/api/uploads/sql-check',
+          updated_at: '2026-06-01T00:00:00Z',
+          created_at: '2026-06-01T00:00:00Z',
+        },
+      ],
+    });
+    const mockRes = await app.fetch(
+      new Request('https://sqlcheck.example.com/sitemap-posts-1.xml'),
+      { DB: mockDb } as never,
+    );
+    assert.equal(mockRes.status, 200);
+    const postsQuery = recordedQueries.find((q) =>
+      q.sql.includes('FROM posts'),
+    );
+    assert.ok(postsQuery, 'Expected posts shard query to be recorded');
+    assert.ok(
+      postsQuery.sql.includes('SUBSTR(content, 1, 200)'),
+      'Expected conditional SUBSTR(content, 1, 200) projection',
+    );
+    assert.ok(
+      !/SELECT\s+id,\s*content\b/i.test(postsQuery.sql),
+      'Must not select full raw content column',
+    );
+
+    // 2. Verify SQLite/D1 runtime projection & XML output on 5000-char posts
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '/api/uploads/long_img_1', '[]', '[]', 0, 0, ?, ?)`,
+        )
+        .bind(imgPostId, seededUserId, longImageContent, futureTs, futureTs),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', ?, '[]', 0, 0, ?, ?)`,
+        )
+        .bind(
+          jsonImgPostId,
+          seededUserId,
+          longJsonImageContent,
+          JSON.stringify([{ url: '/api/uploads/json_only_img_1', alt: '' }]),
+          futureTs,
+          futureTs,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', '[]', 0, 0, ?, ?)`,
+        )
+        .bind(
+          textOnlyPostId,
+          seededUserId,
+          longTextOnlyContent,
+          futureTs,
+          futureTs,
+        ),
+    ]);
+
+    try {
+      const projectionCheck = await rawDb
+        .prepare(
+          `SELECT id,
+                  CASE
+                    WHEN (image_url IS NOT NULL AND TRIM(image_url) != '')
+                      OR (images_json IS NOT NULL AND TRIM(images_json) NOT IN ('', '[]'))
+                    THEN SUBSTR(content, 1, 200)
+                    ELSE NULL
+                  END AS content
+           FROM posts
+           WHERE id IN (?, ?, ?)`,
+        )
+        .bind(imgPostId, jsonImgPostId, textOnlyPostId)
+        .all<{ id: string; content: string | null }>();
+
+      const byId = new Map(
+        (projectionCheck.results ?? []).map((row) => [row.id, row.content]),
+      );
+      assert.equal(byId.get(imgPostId)?.length, 200);
+      assert.equal(byId.get(jsonImgPostId)?.length, 200);
+      assert.equal(byId.get(textOnlyPostId), null);
+
+      const res = await app.fetch(
+        new Request('https://community.example.com/sitemap-posts-1.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(res.status, 200);
+      const xml = await res.text();
+      assert.ok(
+        xml.includes(
+          `<loc>https://community.example.com/posts/${imgPostId}</loc>`,
+        ),
+      );
+      assert.ok(
+        xml.includes('<image:title>长文含图帖子核心标题</image:title>'),
+      );
+      assert.ok(
+        xml.includes(
+          '<image:loc>https://community.example.com/api/uploads/json_only_img_1</image:loc>\n      <image:title>多图字段回退标题</image:title>',
+        ),
+      );
+      assert.ok(
+        xml.includes(
+          `<url>\n    <loc>https://community.example.com/posts/${textOnlyPostId}</loc>\n    <lastmod>${futureTs}</lastmod>\n  </url>`,
+        ),
+      );
+    } finally {
+      await rawDb
+        .prepare('DELETE FROM posts WHERE id IN (?, ?, ?)')
+        .bind(imgPostId, jsonImgPostId, textOnlyPostId)
+        .run();
+    }
+  });
+
+  it('uses index-friendly MAX queries without full table scans in /sitemap.xml and /sitemap-static.xml', async () => {
+    // 1. Verify SQL queries omit TRIM/NULLIF/COALESCE wrappers around timestamp columns
+    const { db: mockDb, recordedQueries } = createMockD1({
+      posts: [
+        {
+          id: 'p1',
+          updated_at: '2026-06-01T12:00:00Z',
+          created_at: '2026-06-01T10:00:00Z',
+        },
+      ],
+      users: [
+        {
+          id: 'u1',
+          updated_at: '2026-06-02T12:00:00Z',
+          created_at: '2026-06-02T10:00:00Z',
+        },
+      ],
+      topics: [{ tag: 'TypeScript', updated_at: '2026-06-03T12:00:00Z' }],
+    });
+
+    const indexRes = await app.fetch(
+      new Request('https://idx.example.com/sitemap.xml'),
+      { DB: mockDb } as never,
+    );
+    assert.equal(indexRes.status, 200);
+
+    const staticRes = await app.fetch(
+      new Request('https://idx.example.com/sitemap-static.xml'),
+      { DB: mockDb } as never,
+    );
+    assert.equal(staticRes.status, 200);
+
+    for (const q of recordedQueries) {
+      assert.ok(
+        !q.sql.includes('COALESCE('),
+        `Query should not wrap timestamp in COALESCE: ${q.sql}`,
+      );
+      assert.ok(
+        !q.sql.includes('NULLIF('),
+        `Query should not wrap timestamp in NULLIF: ${q.sql}`,
+      );
+      assert.ok(
+        !q.sql.includes('TRIM(updated_at)'),
+        `Query should not wrap updated_at in TRIM: ${q.sql}`,
+      );
+    }
+
+    // 2. Verify SQLite EXPLAIN QUERY PLAN uses indexes for all 5 MAX aggregations on local D1
+    const maxQueries = [
+      {
+        sql: 'SELECT MAX(updated_at) AS latest_lastmod FROM posts',
+        expectedIndex: 'idx_posts_updated_at',
+      },
+      {
+        sql: 'SELECT MAX(created_at) AS latest_lastmod FROM posts',
+        expectedIndex: 'idx_posts_created_at',
+      },
+      {
+        sql: 'SELECT MAX(updated_at) AS latest_lastmod FROM users',
+        expectedIndex: 'idx_users_updated_at',
+      },
+      {
+        sql: 'SELECT MAX(created_at) AS latest_lastmod FROM users',
+        expectedIndex: 'idx_users_created_at',
+      },
+      {
+        sql: `SELECT MAX(updated_at) AS latest_lastmod
+              FROM topic_stats
+              WHERE posts_count > 0 AND TRIM(tag) != ''`,
+        expectedIndex: 'idx_topic_stats_updated_at',
+      },
+    ];
+
+    for (const { sql, expectedIndex } of maxQueries) {
+      const plan = await rawDb
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all<{ detail: string }>();
+      const details = (plan.results ?? []).map((r) => r.detail).join(' | ');
+      assert.ok(
+        details.includes('SEARCH ') && details.includes(expectedIndex),
+        `Expected SEARCH using ${expectedIndex} for "${sql}", got: ${details}`,
+      );
+      assert.ok(
+        !details.includes('SCAN '),
+        `Expected no table/index SCAN for "${sql}", got: ${details}`,
+      );
+    }
+  });
+
+  it('caches 200 sitemap responses via caches.default with query-param normalization and never caches 404 or 503', async () => {
+    const store = new Map<string, Response>();
+    let matchCount = 0;
+    let putCount = 0;
+    const putKeys: string[] = [];
+
+    const mockCache: EdgeCacheLike = {
+      async match(request: Request): Promise<Response | undefined> {
+        matchCount += 1;
+        const found = store.get(request.url);
+        return found ? found.clone() : undefined;
+      },
+      async put(request: Request, response: Response): Promise<void> {
+        putCount += 1;
+        putKeys.push(request.url);
+        store.set(request.url, response.clone());
+      },
+    };
+
+    const globalRef = globalThis as unknown as {
+      caches?: { default?: EdgeCacheLike };
+    };
+    const originalCaches = globalRef.caches;
+    globalRef.caches = { default: mockCache };
+
+    const makeExecCtx = () => {
+      const pending: Promise<unknown>[] = [];
+      return {
+        pending,
+        ctx: {
+          waitUntil(promise: Promise<unknown>) {
+            pending.push(promise);
+          },
+          passThroughOnException() {},
+        },
+      };
+    };
+
+    try {
+      const { db, batchCalls, recordedQueries } = createMockD1({
+        posts: [
+          {
+            id: 'cache-post-1',
+            content: '边缘缓存测试标题。正文',
+            image_url: '/api/uploads/cache-img-1',
+            updated_at: '2026-06-10T10:00:00Z',
+            created_at: '2026-06-10T09:00:00Z',
+          },
+        ],
+        users: [
+          {
+            id: 'cache-user-1',
+            updated_at: '2026-06-10T10:00:00Z',
+            created_at: '2026-06-10T09:00:00Z',
+          },
+        ],
+        topics: [{ tag: 'EdgeCache', updated_at: '2026-06-10T10:00:00Z' }],
+      });
+
+      // 1. Cache miss on /sitemap.xml -> queries D1 and writes normalized key via waitUntil
+      const exec1 = makeExecCtx();
+      const missRes = await app.fetch(
+        new Request('https://edge.example.com/sitemap.xml?utm_source=bot&v=1'),
+        { DB: db } as never,
+        exec1.ctx as never,
+      );
+      assert.equal(missRes.status, 200);
+      assert.equal(batchCalls(), 1);
+      assert.equal(exec1.pending.length, 1);
+      await Promise.all(exec1.pending);
+      assert.equal(putCount, 1);
+      assert.equal(putKeys[0], 'https://edge.example.com/sitemap.xml');
+      const missBody = await missRes.text();
+
+      // 2. Cache hit with different query params -> returns cached XML without hitting D1
+      const exec2 = makeExecCtx();
+      const hitRes = await app.fetch(
+        new Request('https://edge.example.com/sitemap.xml?crawler=google&t=99'),
+        { DB: db } as never,
+        exec2.ctx as never,
+      );
+      assert.equal(hitRes.status, 200);
+      assert.equal(batchCalls(), 1, 'Cache hit must not query D1');
+      assert.equal(exec2.pending.length, 0);
+      assert.equal(await hitRes.text(), missBody);
+      assert.equal(
+        hitRes.headers.get('cache-control'),
+        SITEMAP_INDEX_CACHE_CONTROL,
+      );
+
+      // 3. Posts shard cache miss -> populate -> hit with different query params
+      const queriesBeforeShard = recordedQueries.length;
+      const exec3 = makeExecCtx();
+      const shardMissRes = await app.fetch(
+        new Request('https://edge.example.com/sitemap-posts-1.xml?ref=bing'),
+        { DB: db } as never,
+        exec3.ctx as never,
+      );
+      assert.equal(shardMissRes.status, 200);
+      assert.equal(recordedQueries.length, queriesBeforeShard + 1);
+      await Promise.all(exec3.pending);
+      assert.equal(putCount, 2);
+      assert.equal(putKeys[1], 'https://edge.example.com/sitemap-posts-1.xml');
+
+      const shardHitRes = await app.fetch(
+        new Request('https://edge.example.com/sitemap-posts-1.xml?foo=bar'),
+        { DB: db } as never,
+      );
+      assert.equal(shardHitRes.status, 200);
+      assert.equal(
+        recordedQueries.length,
+        queriesBeforeShard + 1,
+        'Posts shard cache hit must not query D1',
+      );
+      assert.equal(await shardHitRes.text(), await shardMissRes.text());
+
+      // 4. 404 out-of-range shard must NOT be cached
+      const exec4 = makeExecCtx();
+      const notFoundRes = await app.fetch(
+        new Request('https://edge.example.com/sitemap-posts-99.xml'),
+        { DB: db } as never,
+        exec4.ctx as never,
+      );
+      assert.equal(notFoundRes.status, 404);
+      await Promise.all(exec4.pending);
+      assert.equal(putCount, 2, '404 response must never be cached');
+      assert.equal(
+        store.has('https://edge.example.com/sitemap-posts-99.xml'),
+        false,
+      );
+
+      // 5. 503 degraded responses must NOT be cached
+      const { db: failingDb } = createMockD1({ shouldFail: true });
+      const originalConsoleError = console.error;
+      console.error = () => {};
+      try {
+        const exec5 = makeExecCtx();
+        const degradedRes = await app.fetch(
+          new Request('https://failing.example.com/sitemap-static.xml'),
+          { DB: failingDb } as never,
+          exec5.ctx as never,
+        );
+        assert.equal(degradedRes.status, 503);
+        await Promise.all(exec5.pending);
+        assert.equal(putCount, 2, '503 response must never be cached');
+        assert.equal(
+          store.has('https://failing.example.com/sitemap-static.xml'),
+          false,
+        );
+      } finally {
+        console.error = originalConsoleError;
+      }
+
+      assert.ok(matchCount >= 5);
+    } finally {
+      if (originalCaches === undefined) {
+        delete globalRef.caches;
+      } else {
+        globalRef.caches = originalCaches;
+      }
     }
   });
 });

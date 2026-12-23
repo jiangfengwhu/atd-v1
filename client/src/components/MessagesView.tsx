@@ -23,6 +23,7 @@ import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import {
   ApiError,
   api,
@@ -33,10 +34,15 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import {
+  applyPendingReadPeers,
+  createConversationsFetchDeduper,
   executeUnblockAndRefreshThread,
   isScrollNearBottom,
+  markConversationReadLocally,
   resolveIncomingMessagesScrollState,
+  shouldFetchDmPrivacy,
   shouldInsertSyntheticConversation,
+  shouldRefreshConversationsAfterThreadLoad,
 } from '@/lib/dm-state';
 import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
 import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
@@ -143,6 +149,7 @@ export function MessagesView({
   const [privacyStatus, setPrivacyStatus] = React.useState<string | null>(null);
   const [privacyError, setPrivacyError] = React.useState<string | null>(null);
   const privacyMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const privacyTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
@@ -152,6 +159,8 @@ export function MessagesView({
     null,
   );
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const conversationsRef = React.useRef<ConversationItem[]>([]);
+  conversationsRef.current = conversations;
   const messagesRef = React.useRef<DirectMessageItem[]>([]);
   messagesRef.current = messages;
   const isMountedRef = React.useRef(true);
@@ -159,7 +168,14 @@ export function MessagesView({
   activePeerIdRef.current = activePeerId;
   const activePeerRef = React.useRef<PeerSummary | null>(activePeer);
   activePeerRef.current = activePeer;
-  const conversationsSeqRef = React.useRef(0);
+  const conversationsDeduperRef = React.useRef(
+    createConversationsFetchDeduper<
+      Awaited<ReturnType<typeof api.listConversations>>
+    >(),
+  );
+  const privacyFetchedForUserRef = React.useRef<string | null>(null);
+  const initialDmPolicyRef = React.useRef(currentUser.dmPolicy);
+  initialDmPolicyRef.current = currentUser.dmPolicy;
   const threadSeqRef = React.useRef(0);
   const loadingOlderRef = React.useRef(false);
   const scrollActionRef = React.useRef<
@@ -195,7 +211,7 @@ export function MessagesView({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
-      conversationsSeqRef.current += 1;
+      conversationsDeduperRef.current.invalidate();
       threadSeqRef.current += 1;
     };
   }, []);
@@ -208,12 +224,33 @@ export function MessagesView({
 
   React.useEffect(() => {
     void currentUser.id;
+    setDmPolicy(initialDmPolicyRef.current ?? 'everyone');
+    privacyFetchedForUserRef.current = null;
+    setPrivacyOpen(false);
+    setPrivacyLoading(false);
+    setPrivacyError(null);
+    setPrivacyStatus(null);
+  }, [currentUser.id]);
+
+  React.useEffect(() => {
+    if (
+      !shouldFetchDmPrivacy({
+        privacyOpen,
+        currentUserId: currentUser.id,
+        fetchedForUserId: privacyFetchedForUserRef.current,
+      })
+    ) {
+      return;
+    }
     let active = true;
     setPrivacyLoading(true);
     api
       .getDmPrivacy()
       .then((res) => {
-        if (active) setDmPolicy(res.dmPolicy);
+        if (active) {
+          setDmPolicy(res.dmPolicy);
+          privacyFetchedForUserRef.current = currentUser.id;
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -221,31 +258,20 @@ export function MessagesView({
       });
     return () => {
       active = false;
+      setPrivacyLoading(false);
     };
-  }, [currentUser.id]);
+  }, [privacyOpen, currentUser.id]);
 
-  React.useEffect(() => {
-    if (!privacyOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        privacyMenuRef.current &&
-        !privacyMenuRef.current.contains(event.target as Node)
-      ) {
-        setPrivacyOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setPrivacyOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [privacyOpen]);
+  const closePrivacyPopover = React.useCallback(() => {
+    setPrivacyOpen(false);
+  }, []);
+
+  useDismissOnOutsideClickOrEscape({
+    open: privacyOpen,
+    onClose: closePrivacyPopover,
+    containerRef: privacyMenuRef,
+    triggerRef: privacyTriggerRef,
+  });
 
   const handleSelectDmPolicy = async (nextPolicy: DmPolicy) => {
     if (privacySaving || nextPolicy === dmPolicy) return;
@@ -257,6 +283,7 @@ export function MessagesView({
     try {
       const res = await api.updateDmPrivacy(nextPolicy);
       setDmPolicy(res.dmPolicy);
+      privacyFetchedForUserRef.current = currentUser.id;
       setPrivacyStatus('已保存');
     } catch (err) {
       setDmPolicy(previousPolicy);
@@ -270,21 +297,33 @@ export function MessagesView({
 
   const loadConversations = React.useCallback(
     async (silent = false) => {
-      const seq = ++conversationsSeqRef.current;
       if (!silent) {
         setLoadingList(true);
         setListError(null);
       }
+      const deduper = conversationsDeduperRef.current;
+      const { seq, promise, isOwner } = deduper.acquire(() =>
+        api.listConversations(),
+      );
       try {
-        const res = await api.listConversations();
-        if (!isMountedRef.current || seq !== conversationsSeqRef.current) {
+        const res = await promise;
+        if (!isMountedRef.current || !deduper.isCurrentSeq(seq)) {
           return;
         }
-        setConversations(res.conversations);
-        setListError(null);
-        onUnreadUpdated(res.totalUnread);
+        if (isOwner) {
+          const pendingReadPeers = deduper.consumePendingReadPeers();
+          const applied = applyPendingReadPeers(
+            res.conversations,
+            res.totalUnread,
+            pendingReadPeers,
+          );
+          conversationsRef.current = applied.conversations;
+          setConversations(applied.conversations);
+          setListError(null);
+          onUnreadUpdated(applied.totalUnread);
+        }
       } catch (err) {
-        if (!isMountedRef.current || seq !== conversationsSeqRef.current) {
+        if (!isMountedRef.current || !deduper.isCurrentSeq(seq)) {
           return;
         }
         if (!silent) {
@@ -293,11 +332,10 @@ export function MessagesView({
           );
         }
       } finally {
-        if (
-          !silent &&
-          isMountedRef.current &&
-          seq === conversationsSeqRef.current
-        ) {
+        if (isOwner) {
+          deduper.release(seq);
+        }
+        if (!silent && isMountedRef.current && deduper.isCurrentSeq(seq)) {
           setLoadingList(false);
         }
       }
@@ -307,9 +345,11 @@ export function MessagesView({
 
   useSafetySync((event) => {
     if (event.action === 'block') {
-      setConversations((prev) =>
-        prev.filter((c) => c.peer.id !== event.userId),
-      );
+      setConversations((prev) => {
+        const next = prev.filter((c) => c.peer.id !== event.userId);
+        conversationsRef.current = next;
+        return next;
+      });
       if (activePeerId === event.userId || activePeer?.id === event.userId) {
         setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
       }
@@ -400,16 +440,27 @@ export function MessagesView({
               messagesRef.current.length < res.total,
           ),
         );
-        // Clear unread badge for this conversation and refresh global unread count
-        setConversations((prev) =>
-          prev.map((conv) =>
-            conv.peer.id === peerId ? { ...conv, unreadCount: 0 } : conv,
-          ),
+        // Clear unread badge for this conversation locally and update global unread count
+        const deduper = conversationsDeduperRef.current;
+        deduper.markPeerReadWhileInFlight(peerId);
+        const localRead = markConversationReadLocally(
+          conversationsRef.current,
+          peerId,
         );
-        const refreshed = await api.listConversations().catch(() => null);
-        if (refreshed && isMountedRef.current && seq === threadSeqRef.current) {
-          setConversations(refreshed.conversations);
-          onUnreadUpdated(refreshed.totalUnread);
+        if (localRead.found) {
+          if (localRead.unreadCleared) {
+            conversationsRef.current = localRead.conversations;
+            setConversations(localRead.conversations);
+          }
+          onUnreadUpdated(localRead.totalUnread);
+        } else if (
+          shouldRefreshConversationsAfterThreadLoad({
+            foundInConversations: localRead.found,
+            messagesCount: res.messages.length,
+            hasInFlightConversations: deduper.isInFlight(),
+          })
+        ) {
+          void loadConversations(true);
         }
       } catch (err) {
         if (!isMountedRef.current || seq !== threadSeqRef.current) return;
@@ -424,7 +475,7 @@ export function MessagesView({
         }
       }
     },
-    [currentUser.id, onUnreadUpdated],
+    [currentUser.id, loadConversations, onUnreadUpdated],
   );
 
   const handleLoadOlder = React.useCallback(async () => {
@@ -564,7 +615,7 @@ export function MessagesView({
           if (idx === -1) {
             if (isIncoming && event.sender) {
               foundPeer = true;
-              return [
+              const next = [
                 {
                   peer: event.sender,
                   lastMessage: {
@@ -578,6 +629,8 @@ export function MessagesView({
                 },
                 ...prev,
               ];
+              conversationsRef.current = next;
+              return next;
             }
             return prev;
           }
@@ -600,7 +653,9 @@ export function MessagesView({
                   : existing.unreadCount,
           };
           const rest = prev.filter((c) => c.peer.id !== peerId);
-          return [updatedItem, ...rest];
+          const next = [updatedItem, ...rest];
+          conversationsRef.current = next;
+          return next;
         });
 
         if (!foundPeer && !isIncoming) {
@@ -611,11 +666,13 @@ export function MessagesView({
           onUnreadUpdated(event.totalUnread);
         }
       } else if (event.type === 'dm:read') {
-        setConversations((prev) =>
-          prev.map((conv) =>
+        setConversations((prev) => {
+          const next = prev.map((conv) =>
             conv.peer.id === event.peerId ? { ...conv, unreadCount: 0 } : conv,
-          ),
-        );
+          );
+          conversationsRef.current = next;
+          return next;
+        });
         onUnreadUpdated(event.totalUnread);
       }
     });
@@ -835,6 +892,7 @@ export function MessagesView({
             <span>发起私信</span>
           </Button>
           <Button
+            ref={privacyTriggerRef}
             type="button"
             variant="outline"
             size="sm"

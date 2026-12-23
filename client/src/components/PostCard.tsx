@@ -32,6 +32,7 @@ import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import type { ShowToastFn } from '@/components/ui/toast';
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import type {
   PollSummary,
   PostItem,
@@ -107,7 +108,14 @@ export const PostCard = React.memo(function PostCard({
   onPollUpdated,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
-  const postImages = React.useMemo(() => normalizePostImages(post), [post]);
+  const postImages = React.useMemo(
+    () =>
+      normalizePostImages({
+        images: post.images,
+        imageUrl: post.imageUrl,
+      }),
+    [post.images, post.imageUrl],
+  );
   const [failedImagesKey, setFailedImagesKey] = React.useState<string | null>(
     null,
   );
@@ -118,12 +126,17 @@ export const PostCard = React.memo(function PostCard({
         : '',
     [post.id, postImages],
   );
+  const handleAllImagesError = React.useCallback(() => {
+    setFailedImagesKey(imagesKey);
+  }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
     null,
   );
+  const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const menuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
@@ -134,29 +147,17 @@ export const PostCard = React.memo(function PostCard({
   const hasAuthorActions =
     isAuthor && Boolean(onEditPost || onDeletePost || canTogglePin);
 
-  React.useEffect(() => {
-    if (!menuOpen) return;
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        menuRef.current &&
-        event.target instanceof Node &&
-        !menuRef.current.contains(event.target)
-      ) {
-        setMenuOpen(false);
-      }
-    };
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [menuOpen]);
+  const closeMenu = React.useCallback(() => {
+    setMenuOpen(false);
+  }, []);
+
+  const { handleMenuKeyDown } = useMenuKeyboard({
+    open: menuOpen,
+    onClose: closeMenu,
+    containerRef: menuContainerRef,
+    menuRef,
+    triggerRef: menuTriggerRef,
+  });
 
   const handleSelectMention = React.useCallback(
     (mention: PostMentionItem) => {
@@ -334,8 +335,9 @@ export const PostCard = React.memo(function PostCard({
                 <TicketStatusBadge status={post.feedbackTicket.status} />
               )}
               {hasAuthorActions && (
-                <div ref={menuRef} className="relative">
+                <div ref={menuContainerRef} className="relative">
                   <button
+                    ref={menuTriggerRef}
                     type="button"
                     data-testid="post-card-more-menu"
                     aria-label="更多操作"
@@ -351,8 +353,11 @@ export const PostCard = React.memo(function PostCard({
                   </button>
                   {menuOpen && (
                     <div
+                      ref={menuRef}
                       role="menu"
                       data-testid="post-card-more-dropdown"
+                      onClick={(e) => e.stopPropagation()}
+                      onKeyDown={handleMenuKeyDown}
                       className="absolute right-0 top-full z-20 mt-1 w-32 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
                     >
                       {canTogglePin && onTogglePin && (
@@ -483,7 +488,7 @@ export const PostCard = React.memo(function PostCard({
                   fallbackAlt={post.content.slice(0, 40) || '动态配图'}
                   variant="card"
                   isSensitive={Boolean(post.isSensitive)}
-                  onAllImagesError={() => setFailedImagesKey(imagesKey)}
+                  onAllImagesError={handleAllImagesError}
                 />
               ) : primaryPreviewUrl ? (
                 <LinkPreview

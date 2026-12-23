@@ -60,6 +60,7 @@ import {
   type ShareSyncState,
   usePostActions,
 } from '@/hooks/usePostActions';
+import { adminMe } from '@/lib/adminApi';
 import {
   ApiError,
   api,
@@ -303,8 +304,7 @@ export function PostDetailView({
     setSelectedTicketStatus('');
     setRelatedPosts([]);
 
-    api
-      .adminMe()
+    adminMe()
       .then((res) => {
         if (!cancelled) setIsAdmin(Boolean(res.authenticated));
       })

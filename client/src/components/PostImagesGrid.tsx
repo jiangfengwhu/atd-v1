@@ -1,9 +1,15 @@
 import { Eye, EyeOff, ImageOff, RotateCw, X, ZoomIn } from 'lucide-react';
 import * as React from 'react';
-import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
+import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import type { PostImageItem } from '@/lib/api';
 import { buildRetryImageUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
+
+const ImageLightboxDialog = React.lazy(() =>
+  import('@/components/ImageLightboxDialog').then((m) => ({
+    default: m.ImageLightboxDialog,
+  })),
+);
 
 export function normalizePostImages(post: {
   images?: PostImageItem[];
@@ -33,7 +39,7 @@ export interface PostImagesGridProps {
   onAllImagesError?: () => void;
 }
 
-export function PostImagesGrid({
+export const PostImagesGrid = React.memo(function PostImagesGrid({
   images,
   fallbackAlt,
   variant,
@@ -60,7 +66,9 @@ export function PostImagesGrid({
   );
   const [sensitiveRevealed, setSensitiveRevealed] = React.useState(false);
   const activeTriggerRef = React.useRef<HTMLElement | null>(null);
+  const wasLightboxOpenRef = React.useRef(false);
   const altPopoverRef = React.useRef<HTMLDivElement | null>(null);
+  const altTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const onAllImagesErrorRef = React.useRef(onAllImagesError);
   onAllImagesErrorRef.current = onAllImagesError;
 
@@ -89,29 +97,26 @@ export function PostImagesGrid({
     }
   }, [images.length, failedIndices.size]);
 
+  const closeAltPopover = React.useCallback(() => {
+    setActiveAltIndex(null);
+  }, []);
+
+  useDismissOnOutsideClickOrEscape({
+    open: activeAltIndex !== null,
+    onClose: closeAltPopover,
+    containerRef: altPopoverRef,
+    triggerRef: altTriggerRef,
+  });
+
   React.useEffect(() => {
-    if (activeAltIndex === null) return;
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        altPopoverRef.current &&
-        event.target instanceof Node &&
-        !altPopoverRef.current.contains(event.target)
-      ) {
-        setActiveAltIndex(null);
+    if (wasLightboxOpenRef.current && !lightboxOpen) {
+      const triggerEl = activeTriggerRef.current;
+      if (triggerEl?.isConnected) {
+        triggerEl.focus();
       }
-    };
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setActiveAltIndex(null);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [activeAltIndex]);
+    }
+    wasLightboxOpenRef.current = lightboxOpen;
+  }, [lightboxOpen]);
 
   if (images.length === 0) {
     return null;
@@ -306,6 +311,7 @@ export function PostImagesGrid({
                   aria-expanded={isAltOpen}
                   onClick={(e) => {
                     e.stopPropagation();
+                    altTriggerRef.current = e.currentTarget;
                     setActiveAltIndex((prev) =>
                       prev === index ? null : index,
                     );
@@ -504,14 +510,18 @@ export function PostImagesGrid({
         )}
       </div>
 
-      <ImageLightboxDialog
-        open={lightboxOpen}
-        onOpenChange={setLightboxOpen}
-        images={images}
-        initialIndex={lightboxIndex}
-        fallbackAlt={fallbackAlt}
-        returnFocusRef={activeTriggerRef}
-      />
+      {lightboxOpen && (
+        <React.Suspense fallback={null}>
+          <ImageLightboxDialog
+            open={lightboxOpen}
+            onOpenChange={setLightboxOpen}
+            images={images}
+            initialIndex={lightboxIndex}
+            fallbackAlt={fallbackAlt}
+            returnFocusRef={activeTriggerRef}
+          />
+        </React.Suspense>
+      )}
     </>
   );
-}
+});

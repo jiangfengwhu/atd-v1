@@ -1,6 +1,7 @@
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
@@ -80,10 +81,12 @@ import {
 } from '../lib/posts-query';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import {
+  buildReplyPermissionStatements,
   checkReplyPermission,
   isValidReplyPolicy,
   normalizeReplyPolicy,
   type ReplyPolicy,
+  resolveReplyPermissionResults,
 } from '../lib/reply-policy';
 import {
   buildAuthorVisibilityFilter,
@@ -143,6 +146,7 @@ const MAX_POST_DETAIL_COMMENT_LIMIT = 500;
 const DEFAULT_COMMENTS_PAGE_LIMIT = 30;
 const MAX_COMMENTS_PAGE_LIMIT = 100;
 const D1_REPLIES_IN_CHUNK_SIZE = 50;
+export const MAX_REPLIES_PER_COMMENT = 100;
 
 export interface CommentPaginationMeta {
   totalTopLevel: number;
@@ -201,6 +205,7 @@ function buildRepliesStatementsForCommentIds(
   db: D1Database,
   commentIds: string[],
   replySafety: { clauses: string[]; params: string[] } | null = null,
+  maxRepliesPerComment = MAX_REPLIES_PER_COMMENT,
 ): D1PreparedStatement[] {
   const uniqueIds = Array.from(new Set(commentIds));
   if (uniqueIds.length === 0) return [];
@@ -209,10 +214,15 @@ function buildRepliesStatementsForCommentIds(
     ? ` AND ${replySafety.clauses.join(' AND ')}`
     : '';
   const safetyParams = replySafety ? replySafety.params : [];
+  // Keep total bound parameters per statement <= D1_REPLIES_IN_CHUNK_SIZE (50)
+  const chunkSize = Math.max(
+    1,
+    D1_REPLIES_IN_CHUNK_SIZE - safetyParams.length - 1,
+  );
 
   const statements: D1PreparedStatement[] = [];
-  for (let i = 0; i < uniqueIds.length; i += D1_REPLIES_IN_CHUNK_SIZE) {
-    const chunk = uniqueIds.slice(i, i + D1_REPLIES_IN_CHUNK_SIZE);
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    const chunk = uniqueIds.slice(i, i + chunkSize);
     const whereClause =
       chunk.length === 1
         ? 'r.comment_id = ?'
@@ -220,35 +230,57 @@ function buildRepliesStatementsForCommentIds(
     statements.push(
       db
         .prepare(
-          `SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at,
-                  u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-                  COALESCE(up.avatar_url, '') AS author_avatar_url,
-                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                  COALESCE(oa.badge_label, '') AS author_official_badge,
-                  r.reply_to_user_id,
-                  ru.nickname AS reply_to_nickname
-           FROM comment_replies r
-           JOIN users u ON u.id = r.author_id
-           LEFT JOIN user_profiles up ON up.user_id = u.id
-           LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           LEFT JOIN users ru ON ru.id = r.reply_to_user_id
-           WHERE ${whereClause}${safetySql}
-           ORDER BY r.created_at ASC, r.id ASC`,
+          `SELECT id, comment_id, post_id, content, created_at,
+                  author_id, author_nickname, author_avatar_seed, author_avatar_url,
+                  author_is_official, author_official_badge,
+                  reply_to_user_id, reply_to_nickname
+           FROM (
+             SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at,
+                    u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+                    COALESCE(up.avatar_url, '') AS author_avatar_url,
+                    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                    COALESCE(oa.badge_label, '') AS author_official_badge,
+                    r.reply_to_user_id,
+                    ru.nickname AS reply_to_nickname,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY r.comment_id
+                      ORDER BY r.created_at ASC, r.id ASC
+                    ) AS rn
+             FROM comment_replies r
+             JOIN users u ON u.id = r.author_id
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             LEFT JOIN official_accounts oa ON oa.user_id = u.id
+             LEFT JOIN users ru ON ru.id = r.reply_to_user_id
+             WHERE ${whereClause}${safetySql}
+           )
+           WHERE rn <= ?`,
         )
-        .bind(...chunk, ...safetyParams),
+        .bind(...chunk, ...safetyParams, maxRepliesPerComment),
     );
   }
   return statements;
 }
 
-async function hydrateCommentPage(
+interface CommentHydrationPlan {
+  statements: D1PreparedStatement[];
+  replyCount: number;
+  mentionCount: number;
+  ticketEventCount: number;
+}
+
+function buildCommentHydrationStatements(
   db: D1Database,
   postId: string,
   commentList: CommentRow[],
   viewerUserId?: string | null,
-) {
+): CommentHydrationPlan {
   if (commentList.length === 0) {
-    return [];
+    return {
+      statements: [],
+      replyCount: 0,
+      mentionCount: 0,
+      ticketEventCount: 0,
+    };
   }
 
   const commentIds = commentList.map((cm) => cm.id);
@@ -270,14 +302,26 @@ async function hydrateCommentPage(
     commentIds,
   );
 
-  const batchResults = await db.batch([
-    ...replyStmts,
-    ...commentMentionStmts,
-    ...ticketEventStmts,
-  ]);
+  return {
+    statements: [...replyStmts, ...commentMentionStmts, ...ticketEventStmts],
+    replyCount: replyStmts.length,
+    mentionCount: commentMentionStmts.length,
+    ticketEventCount: ticketEventStmts.length,
+  };
+}
 
-  const replyEnd = replyStmts.length;
-  const mentionEnd = replyEnd + commentMentionStmts.length;
+function assembleHydratedComments(
+  commentList: CommentRow[],
+  plan: CommentHydrationPlan,
+  batchResults: D1Result[],
+) {
+  if (commentList.length === 0) {
+    return [];
+  }
+
+  const replyEnd = plan.replyCount;
+  const mentionEnd = replyEnd + plan.mentionCount;
+  const ticketEnd = mentionEnd + plan.ticketEventCount;
 
   const replyRows: CommentReplyRow[] = [];
   for (let i = 0; i < replyEnd; i += 1) {
@@ -292,7 +336,7 @@ async function hydrateCommentPage(
   }
 
   const ticketEventRows: CommentTicketEventRow[] = [];
-  for (let i = mentionEnd; i < batchResults.length; i += 1) {
+  for (let i = mentionEnd; i < ticketEnd; i += 1) {
     const rows = batchResults[i]?.results as
       | CommentTicketEventRow[]
       | undefined;
@@ -373,6 +417,147 @@ async function hydrateCommentPage(
       createdAt: cm.created_at,
     };
   });
+}
+
+async function hydrateCommentPage(
+  db: D1Database,
+  postId: string,
+  commentList: CommentRow[],
+  viewerUserId?: string | null,
+) {
+  if (commentList.length === 0) {
+    return [];
+  }
+  const plan = buildCommentHydrationStatements(
+    db,
+    postId,
+    commentList,
+    viewerUserId,
+  );
+  const batchResults = await db.batch(plan.statements);
+  return assembleHydratedComments(commentList, plan, batchResults);
+}
+
+interface TopLevelCommentQueryOptions {
+  db: D1Database;
+  postId: string;
+  viewerId?: string | null;
+  limit: number;
+  cursor?: DecodedCommentCursor | null;
+  offset?: number;
+}
+
+function buildTopLevelCommentStatements({
+  db,
+  postId,
+  viewerId,
+  limit,
+  cursor,
+  offset,
+}: TopLevelCommentQueryOptions): {
+  commentsStmt: D1PreparedStatement;
+  totalCommentsStmt: D1PreparedStatement;
+} {
+  const commentSafety = viewerId
+    ? buildAuthorVisibilityFilter('c.author_id', viewerId)
+    : null;
+  const commentSafetySql = commentSafety
+    ? ` AND ${commentSafety.clauses.join(' AND ')}`
+    : '';
+  const commentSafetyParams = commentSafety ? commentSafety.params : [];
+
+  const cursorSql = cursor
+    ? '\n           AND (c.created_at, c.id) > (?, ?)'
+    : '';
+  const paginationSql = offset !== undefined ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
+  const commentsParams: unknown[] = [postId, ...commentSafetyParams];
+  if (cursor) {
+    commentsParams.push(cursor.createdAt, cursor.id);
+  }
+  commentsParams.push(limit + 1);
+  if (offset !== undefined) {
+    commentsParams.push(offset);
+  }
+
+  const commentsStmt = db
+    .prepare(
+      `SELECT c.id, c.post_id, c.content, c.created_at,
+              u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+              COALESCE(up.avatar_url, '') AS author_avatar_url,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+              COALESCE(oa.badge_label, '') AS author_official_badge
+       FROM comments c
+       JOIN users u ON u.id = c.author_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE c.post_id = ?${commentSafetySql}${cursorSql}
+       ORDER BY c.created_at ASC, c.id ASC
+       ${paginationSql}`,
+    )
+    .bind(...commentsParams);
+
+  const totalCommentsStmt = db
+    .prepare(
+      `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
+    )
+    .bind(postId, ...commentSafetyParams);
+
+  return { commentsStmt, totalCommentsStmt };
+}
+
+function sliceCommentPage(
+  commentRows: CommentRow[],
+  totalRow: { total?: number } | null | undefined,
+  limit: number,
+): {
+  pageComments: CommentRow[];
+  commentPagination: CommentPaginationMeta;
+} {
+  const hasMore = commentRows.length > limit;
+  const pageComments = hasMore ? commentRows.slice(0, limit) : commentRows;
+  const lastComment = pageComments[pageComments.length - 1];
+  const nextCursor =
+    hasMore && lastComment
+      ? encodeCommentCursor(lastComment.created_at, lastComment.id)
+      : null;
+  const totalTopLevel = Number(totalRow?.total ?? 0);
+
+  return {
+    pageComments,
+    commentPagination: {
+      totalTopLevel,
+      hasMore,
+      nextCursor,
+    } satisfies CommentPaginationMeta,
+  };
+}
+
+async function finalizePostCommentPage({
+  db,
+  postId,
+  commentRows,
+  totalRow,
+  limit,
+  viewerId,
+}: {
+  db: D1Database;
+  postId: string;
+  commentRows: CommentRow[];
+  totalRow?: { total?: number } | null;
+  limit: number;
+  viewerId?: string | null;
+}) {
+  const { pageComments, commentPagination } = sliceCommentPage(
+    commentRows,
+    totalRow,
+    limit,
+  );
+  const comments = await hydrateCommentPage(db, postId, pageComments, viewerId);
+
+  return {
+    comments,
+    commentPagination,
+  };
 }
 
 const PUBLIC_POST_COUNT_CACHE_TTL_MS = 15_000;
@@ -1112,32 +1297,42 @@ postRoutes.post('/', async (c) => {
   const postMentionRecipients = mentions.filter(
     (m) => m.userId !== user.id && !m.isOfficial && !m.isFeedbackAccount,
   );
-  if (postMentionRecipients.length > 0) {
-    const mentionPreview = makeContentPreview(content, 160);
-    await Promise.all(
-      postMentionRecipients.map((m) =>
-        createOrUpdateNotification(c.env, {
-          recipientId: m.userId,
-          actorId: user.id,
-          type: 'mention',
-          postId,
-          commentId: null,
-          contentPreview: mentionPreview,
-        }),
-      ),
-    );
-  }
+  const quotedAuthorId =
+    quotedPostRow && quotedPostRow.author_id !== user.id
+      ? quotedPostRow.author_id
+      : null;
 
-  if (quotedPostRow && quotedPostRow.author_id !== user.id) {
-    const quotePreview = makeContentPreview(content, 160);
-    await createOrUpdateNotification(c.env, {
-      recipientId: quotedPostRow.author_id,
-      actorId: user.id,
-      type: 'quote',
-      postId,
-      commentId: null,
-      contentPreview: quotePreview,
-    });
+  if (postMentionRecipients.length > 0 || quotedAuthorId) {
+    const contentPreview = makeContentPreview(content, 160);
+    runInBackground(
+      c,
+      async () => {
+        const tasks: Array<Promise<void>> = postMentionRecipients.map((m) =>
+          createOrUpdateNotification(c.env, {
+            recipientId: m.userId,
+            actorId: user.id,
+            type: 'mention',
+            postId,
+            commentId: null,
+            contentPreview,
+          }),
+        );
+        if (quotedAuthorId) {
+          tasks.push(
+            createOrUpdateNotification(c.env, {
+              recipientId: quotedAuthorId,
+              actorId: user.id,
+              type: 'quote',
+              postId,
+              commentId: null,
+              contentPreview,
+            }),
+          );
+        }
+        await Promise.all(tasks);
+      },
+      'post-create-notifications',
+    );
   }
 
   if (feedbackQueuePush) {
@@ -1225,59 +1420,16 @@ postRoutes.get('/:id/comments', async (c) => {
   }
 
   const user = await getSessionUser(c);
-  const commentSafety = user
-    ? buildAuthorVisibilityFilter('c.author_id', user.id)
-    : null;
-  const commentSafetySql = commentSafety
-    ? ` AND ${commentSafety.clauses.join(' AND ')}`
-    : '';
-  const commentSafetyParams = commentSafety ? commentSafety.params : [];
-
   const postExistsStmt = c.env.DB.prepare(
     'SELECT id FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
-
-  const commentsStmt = decodedCursor
-    ? c.env.DB.prepare(
-        `SELECT c.id, c.post_id, c.content, c.created_at,
-                u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-                COALESCE(up.avatar_url, '') AS author_avatar_url,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                COALESCE(oa.badge_label, '') AS author_official_badge
-         FROM comments c
-         JOIN users u ON u.id = c.author_id
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE c.post_id = ?${commentSafetySql}
-           AND (c.created_at > ? OR (c.created_at = ? AND c.id > ?))
-         ORDER BY c.created_at ASC, c.id ASC
-         LIMIT ?`,
-      ).bind(
-        postId,
-        ...commentSafetyParams,
-        decodedCursor.createdAt,
-        decodedCursor.createdAt,
-        decodedCursor.id,
-        limit + 1,
-      )
-    : c.env.DB.prepare(
-        `SELECT c.id, c.post_id, c.content, c.created_at,
-                u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-                COALESCE(up.avatar_url, '') AS author_avatar_url,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                COALESCE(oa.badge_label, '') AS author_official_badge
-         FROM comments c
-         JOIN users u ON u.id = c.author_id
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE c.post_id = ?${commentSafetySql}
-         ORDER BY c.created_at ASC, c.id ASC
-         LIMIT ?`,
-      ).bind(postId, ...commentSafetyParams, limit + 1);
-
-  const totalCommentsStmt = c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
-  ).bind(postId, ...commentSafetyParams);
+  const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
+    db: c.env.DB,
+    postId,
+    viewerId: user?.id,
+    limit,
+    cursor: decodedCursor,
+  });
 
   const [postExistsRes, commentRowsRes, totalRes] = await c.env.DB.batch([
     postExistsStmt,
@@ -1289,33 +1441,16 @@ postRoutes.get('/:id/comments', async (c) => {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const rawComments = (commentRowsRes.results ?? []) as CommentRow[];
-  const hasMore = rawComments.length > limit;
-  const pageComments = hasMore ? rawComments.slice(0, limit) : rawComments;
-  const lastComment = pageComments[pageComments.length - 1];
-  const nextCursor =
-    hasMore && lastComment
-      ? encodeCommentCursor(lastComment.created_at, lastComment.id)
-      : null;
-  const totalTopLevel = Number(
-    (totalRes.results?.[0] as { total?: number } | undefined)?.total ?? 0,
-  );
-
-  const hydratedComments = await hydrateCommentPage(
-    c.env.DB,
+  const commentPage = await finalizePostCommentPage({
+    db: c.env.DB,
     postId,
-    pageComments,
-    user?.id,
-  );
-
-  return c.json({
-    comments: hydratedComments,
-    commentPagination: {
-      totalTopLevel,
-      hasMore,
-      nextCursor,
-    } satisfies CommentPaginationMeta,
+    commentRows: (commentRowsRes.results ?? []) as CommentRow[],
+    totalRow: totalRes.results?.[0] as { total?: number } | undefined,
+    limit,
+    viewerId: user?.id,
   });
+
+  return c.json(commentPage);
 });
 
 postRoutes.get('/:id', async (c) => {
@@ -1355,32 +1490,13 @@ postRoutes.get('/:id', async (c) => {
     ? c.env.DB.prepare(postQuery).bind(user.id, user.id, user.id, postId)
     : c.env.DB.prepare(postQuery).bind(postId);
 
-  const commentSafety = user
-    ? buildAuthorVisibilityFilter('c.author_id', user.id)
-    : null;
-  const commentSafetySql = commentSafety
-    ? ` AND ${commentSafety.clauses.join(' AND ')}`
-    : '';
-  const commentSafetyParams = commentSafety ? commentSafety.params : [];
-
-  const commentsStmt = c.env.DB.prepare(
-    `SELECT c.id, c.post_id, c.content, c.created_at,
-            u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-            COALESCE(up.avatar_url, '') AS author_avatar_url,
-            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-            COALESCE(oa.badge_label, '') AS author_official_badge
-     FROM comments c
-     JOIN users u ON u.id = c.author_id
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE c.post_id = ?${commentSafetySql}
-     ORDER BY c.created_at ASC, c.id ASC
-     LIMIT ? OFFSET ?`,
-  ).bind(postId, ...commentSafetyParams, commentLimit + 1, commentOffset);
-
-  const totalCommentsStmt = c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
-  ).bind(postId, ...commentSafetyParams);
+  const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
+    db: c.env.DB,
+    postId,
+    viewerId: user?.id,
+    limit: commentLimit,
+    offset: commentOffset,
+  });
 
   const [mentionsStmt] = buildMentionsStatementsForPostIds(c.env.DB, [postId]);
   const [ticketStmt] = buildFeedbackTicketsStatementsForPostIds(c.env.DB, [
@@ -1430,58 +1546,88 @@ postRoutes.get('/:id', async (c) => {
   }
   const repostedByMe = Boolean(row.reposted_by_me);
 
-  let quotedPost: QuotedPostSummary | null = null;
-  if (row.quoted_post_id) {
-    const [quotedStmt] = buildQuotedPostsStatementsForIds(c.env.DB, [
-      row.quoted_post_id,
-    ]);
-    const quotedRes = quotedStmt ? await quotedStmt.all<QuotedPostRow>() : null;
-    const quotedRow = quotedRes?.results?.[0];
-    quotedPost = quotedRow
-      ? serializeQuotedPost(quotedRow)
-      : buildUnavailableQuotedPost(row.quoted_post_id);
-  }
-
-  const rawComments = (commentRows.results ?? []) as CommentRow[];
-  const hasMore = rawComments.length > commentLimit;
-  const pageComments = hasMore
-    ? rawComments.slice(0, commentLimit)
-    : rawComments;
-  const lastComment = pageComments[pageComments.length - 1];
-  const nextCursor =
-    hasMore && lastComment
-      ? encodeCommentCursor(lastComment.created_at, lastComment.id)
-      : null;
-  const totalTopLevel = Number(
-    (totalRes.results?.[0] as { total?: number } | undefined)?.total ?? 0,
-  );
-
-  const hydratedComments = await hydrateCommentPage(
-    c.env.DB,
-    postId,
-    pageComments,
-    user?.id,
+  const { pageComments, commentPagination } = sliceCommentPage(
+    (commentRows.results ?? []) as CommentRow[],
+    totalRes.results?.[0] as { total?: number } | undefined,
+    commentLimit,
   );
 
   const mentionsMap = mapMentionRows(
     (mentionRows.results ?? []) as PostMentionRow[],
   );
+  const postMentions = mentionsMap.get(postId) ?? [];
   const ticketsMap = mapFeedbackTicketRows(
     (ticketRows.results ?? []) as FeedbackTicketRow[],
   );
   const pollsMap = mapPollRows(pollRows, pollOptionRows, pollVoteRows);
 
-  const replyPermission = await checkReplyPermission(c.env.DB, {
+  const followUpStmts: D1PreparedStatement[] = [];
+
+  const quotedStmt = row.quoted_post_id
+    ? (buildQuotedPostsStatementsForIds(c.env.DB, [row.quoted_post_id])[0] ??
+      null)
+    : null;
+  const quotedStart = followUpStmts.length;
+  if (quotedStmt) {
+    followUpStmts.push(quotedStmt);
+  }
+
+  const commentHydrationPlan = buildCommentHydrationStatements(
+    c.env.DB,
+    postId,
+    pageComments,
+    user?.id,
+  );
+  const hydrationStart = followUpStmts.length;
+  followUpStmts.push(...commentHydrationPlan.statements);
+
+  const replyPolicy = normalizeReplyPolicy(row.reply_policy);
+  const replyPermissionPlan = buildReplyPermissionStatements(c.env.DB, {
     postId,
     postAuthorId: row.author_id,
-    replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    replyPolicy,
     viewerId: user?.id ?? null,
+    knownViewerIsMentioned:
+      user && replyPolicy === 'mentioned'
+        ? postMentions.some((m) => m.userId === user.id)
+        : undefined,
   });
+  const replyPermissionStart = followUpStmts.length;
+  followUpStmts.push(...replyPermissionPlan.statements);
+
+  const followUpResults =
+    followUpStmts.length > 0 ? await c.env.DB.batch(followUpStmts) : [];
+
+  let quotedPost: QuotedPostSummary | null = null;
+  if (row.quoted_post_id) {
+    const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
+    const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
+    quotedPost = quotedRow
+      ? serializeQuotedPost(quotedRow)
+      : buildUnavailableQuotedPost(row.quoted_post_id);
+  }
+
+  const hydratedComments = assembleHydratedComments(
+    pageComments,
+    commentHydrationPlan,
+    followUpResults.slice(
+      hydrationStart,
+      hydrationStart + commentHydrationPlan.statements.length,
+    ),
+  );
+
+  const replyPermission = resolveReplyPermissionResults(
+    replyPermissionPlan,
+    followUpResults.slice(
+      replyPermissionStart,
+      replyPermissionStart + replyPermissionPlan.statements.length,
+    ),
+  );
 
   return c.json({
     post: serializePost(
       row,
-      mentionsMap.get(postId) ?? [],
+      postMentions,
       ticketsMap.get(postId) ?? null,
       quotedPost,
       repostedByMe,
@@ -1492,11 +1638,7 @@ postRoutes.get('/:id', async (c) => {
       },
     ),
     comments: hydratedComments,
-    commentPagination: {
-      totalTopLevel,
-      hasMore,
-      nextCursor,
-    } satisfies CommentPaginationMeta,
+    commentPagination,
   });
 });
 
@@ -2894,6 +3036,7 @@ postRoutes.post('/:id/comments', async (c) => {
       toStatus: rawTicketStatus,
       actorType: 'admin',
       author: commentAuthor,
+      skipNotification: true,
       extraStatements: ({ commentId, nowIso }) =>
         buildInsertCommentMentionsStatements(
           c.env.DB,
@@ -2905,18 +3048,39 @@ postRoutes.post('/:id/comments', async (c) => {
         ),
     });
 
-    if (commentMentionRecipients.length > 0) {
-      await Promise.all(
-        commentMentionRecipients.map((m) =>
-          createOrUpdateNotification(c.env, {
-            recipientId: m.userId,
-            actorId: commentAuthor.id,
-            type: 'mention',
-            postId,
-            commentId: transition.commentId,
-            contentPreview: transition.notificationPreview,
-          }),
-        ),
+    const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
+    if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
+      runInBackground(
+        c,
+        async () => {
+          const tasks: Array<Promise<void>> = [];
+          if (shouldNotifyAuthor) {
+            tasks.push(
+              createOrUpdateNotification(c.env, {
+                recipientId: post.author_id,
+                actorId: commentAuthor.id,
+                type: 'comment',
+                postId,
+                commentId: transition.commentId,
+                contentPreview: transition.notificationPreview,
+              }),
+            );
+          }
+          for (const m of commentMentionRecipients) {
+            tasks.push(
+              createOrUpdateNotification(c.env, {
+                recipientId: m.userId,
+                actorId: commentAuthor.id,
+                type: 'mention',
+                postId,
+                commentId: transition.commentId,
+                contentPreview: transition.notificationPreview,
+              }),
+            );
+          }
+          await Promise.all(tasks);
+        },
+        'feedback-ticket-comment-notifications',
       );
     }
 

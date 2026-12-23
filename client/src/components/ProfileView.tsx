@@ -41,6 +41,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { ShowToastFn } from '@/components/ui/toast';
+import { useFollowToggle } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   type PostSyncState,
@@ -73,6 +74,142 @@ const ImageCropDialog = React.lazy(() =>
 );
 
 type ActivityTab = 'posts' | 'likes' | 'bookmarks' | 'comments' | 'replies';
+
+interface ActivityPaginationState {
+  loadedCount: number;
+  total: number;
+  hasMore: boolean;
+  loadingMore: boolean;
+  error: string | null;
+  onLoadMore: () => void;
+}
+
+function ActivityLoadMoreFooter({
+  pagination,
+}: {
+  pagination: ActivityPaginationState;
+}) {
+  return (
+    <LoadMoreFooter
+      loadedCount={pagination.loadedCount}
+      total={pagination.total}
+      hasMore={pagination.hasMore}
+      loadingMore={pagination.loadingMore}
+      error={pagination.error}
+      onLoadMore={pagination.onLoadMore}
+    />
+  );
+}
+
+interface ProfilePostListTabProps {
+  value: 'posts' | 'likes' | 'bookmarks';
+  emptyText: string;
+  posts: PostItem[];
+  currentUserId: string | null;
+  onOpen: (postId: string) => void;
+  onToggleLike: (postId: string, e: React.MouseEvent) => void;
+  onToggleBookmark: (postId: string, e: React.MouseEvent) => void;
+  onToggleRepost: (
+    postId: string,
+    currentlyReposted: boolean,
+    e?: React.MouseEvent,
+  ) => void;
+  onTogglePin?: (post: PostItem) => void;
+  onQuotePost?: (post: PostItem) => void;
+  onShareViaDm: (post: PostItem) => void;
+  onPostShared: (
+    postId: string,
+    sharesCount: number,
+    channel: ShareChannel,
+  ) => void;
+  onRequireAuth: () => void;
+  onToast?: ShowToastFn;
+  onOpenAuthor: (userId: string) => void;
+  pagination: ActivityPaginationState;
+}
+
+function ProfilePostListTab({
+  value,
+  emptyText,
+  posts,
+  currentUserId,
+  onOpen,
+  onToggleLike,
+  onToggleBookmark,
+  onToggleRepost,
+  onTogglePin,
+  onQuotePost,
+  onShareViaDm,
+  onPostShared,
+  onRequireAuth,
+  onToast,
+  onOpenAuthor,
+  pagination,
+}: ProfilePostListTabProps) {
+  return (
+    <Tabs.Content value={value}>
+      {posts.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
+          {emptyText}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {posts.map((post) => (
+            <PostCard
+              key={post.id}
+              post={post}
+              currentUserId={currentUserId}
+              onOpen={onOpen}
+              onToggleLike={onToggleLike}
+              onToggleBookmark={onToggleBookmark}
+              onToggleRepost={onToggleRepost}
+              onTogglePin={onTogglePin}
+              onQuotePost={onQuotePost}
+              onShareViaDm={onShareViaDm}
+              onPostShared={onPostShared}
+              onRequireAuth={onRequireAuth}
+              onToast={onToast}
+              onOpenAuthor={onOpenAuthor}
+            />
+          ))}
+          <ActivityLoadMoreFooter pagination={pagination} />
+        </div>
+      )}
+    </Tabs.Content>
+  );
+}
+
+interface KeyboardActivatableActivityItemProps {
+  onActivate: () => void;
+  children: React.ReactNode;
+}
+
+function KeyboardActivatableActivityItem({
+  onActivate,
+  children,
+}: KeyboardActivatableActivityItemProps) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: Interactive item card in profile activity list
+    <li
+      tabIndex={0}
+      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: List item supports keyboard activation
+      role="button"
+      onClick={onActivate}
+      onKeyDown={(e) => {
+        if (
+          e.target === e.currentTarget &&
+          (e.key === 'Enter' || e.key === ' ')
+        ) {
+          e.preventDefault();
+          onActivate();
+        }
+      }}
+      className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+    >
+      {children}
+    </li>
+  );
+}
 
 interface ProfileViewProps {
   userId: string;
@@ -137,10 +274,11 @@ export function ProfileView({
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
   const [loadedTab, setLoadedTab] = React.useState<ActivityTab>('posts');
 
-  const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
-    () => new Set(),
-  );
-  const followInFlightRef = React.useRef<Set<string>>(new Set());
+  const { isFollowPending, toggleFollow } = useFollowToggle({
+    currentUser,
+    onRequireAuth,
+    onToast,
+  });
   const optimisticLikeDeltaRef = React.useRef<Map<string, number>>(new Map());
   const optimisticBookmarkDeltaRef = React.useRef<Map<string, number>>(
     new Map(),
@@ -313,7 +451,7 @@ export function ProfileView({
     loadActivity(activeTab);
   }, [activeTab, loadActivity, refreshKey]);
 
-  const followPending = profile ? followPendingIds.has(profile.id) : false;
+  const followPending = profile ? isFollowPending(profile.id) : false;
 
   const handleUnblockProfile = React.useCallback(async () => {
     if (!currentUser || !profile || safetyBusy) return;
@@ -353,16 +491,31 @@ export function ProfileView({
     }
   }, [currentUser, onToast, profile, safetyBusy]);
 
+  const handleUnmuteProfile = React.useCallback(async () => {
+    if (!currentUser || !profile || safetyBusy) return;
+    const targetId = profile.id;
+    const targetNickname = profile.nickname;
+    setSafetyBusy(true);
+    try {
+      await api.unmuteUser(targetId);
+      emitSafetySync({
+        userId: targetId,
+        action: 'unmute',
+        nickname: targetNickname,
+      });
+      onToast?.(`已取消屏蔽 ${targetNickname}`);
+    } catch (err) {
+      onToast?.(err instanceof ApiError ? err.message : '取消屏蔽失败');
+    } finally {
+      if (isMountedRef.current) {
+        setSafetyBusy(false);
+      }
+    }
+  }, [currentUser, onToast, profile, safetyBusy]);
+
   const handleToggleFollow = async () => {
     if (!profile) return;
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
     const targetId = profile.id;
-    if (followInFlightRef.current.has(targetId)) {
-      return;
-    }
     const prevFollowing = profile.isFollowing;
     const prevFollowersCount = profile.followersCount;
     const nextFollowing = !prevFollowing;
@@ -371,59 +524,42 @@ export function ProfileView({
       prevFollowersCount + (nextFollowing ? 1 : -1),
     );
 
-    followInFlightRef.current.add(targetId);
-    setFollowPendingIds((prev) => {
-      const next = new Set(prev);
-      next.add(targetId);
-      return next;
+    await toggleFollow({
+      targetId,
+      onOptimistic: () => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: nextFollowing,
+                followersCount: nextFollowersCount,
+              }
+            : prev,
+        );
+      },
+      onSuccess: (res) => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: res.following,
+                followersCount: res.followersCount,
+              }
+            : prev,
+        );
+      },
+      onRollback: () => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: prevFollowing,
+                followersCount: prevFollowersCount,
+              }
+            : prev,
+        );
+      },
     });
-    setProfile((prev) =>
-      prev && prev.id === targetId
-        ? {
-            ...prev,
-            isFollowing: nextFollowing,
-            followersCount: nextFollowersCount,
-          }
-        : prev,
-    );
-
-    try {
-      const res = await api.toggleFollow(targetId);
-      setProfile((prev) =>
-        prev && prev.id === targetId
-          ? {
-              ...prev,
-              isFollowing: res.following,
-              followersCount: res.followersCount,
-            }
-          : prev,
-      );
-    } catch (err) {
-      setProfile((prev) =>
-        prev && prev.id === targetId
-          ? {
-              ...prev,
-              isFollowing: prevFollowing,
-              followersCount: prevFollowersCount,
-            }
-          : prev,
-      );
-      if (err instanceof ApiError && err.kind === 'unauthorized') {
-        return;
-      }
-      onToast?.(
-        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        'error',
-      );
-    } finally {
-      followInFlightRef.current.delete(targetId);
-      setFollowPendingIds((prev) => {
-        if (!prev.has(targetId)) return prev;
-        const next = new Set(prev);
-        next.delete(targetId);
-        return next;
-      });
-    }
   };
 
   const handleToggleModalFollow = async (
@@ -431,100 +567,81 @@ export function ProfileView({
     e: React.MouseEvent,
   ) => {
     e.stopPropagation();
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
     const targetId = targetUser.id;
-    if (followInFlightRef.current.has(targetId)) {
-      return;
-    }
-
     const prevFollowing = targetUser.isFollowing;
     const nextFollowing = !prevFollowing;
     const isSelfProfile = Boolean(profile?.isSelf);
     const optimisticDelta = nextFollowing ? 1 : -1;
 
-    followInFlightRef.current.add(targetId);
-    setFollowPendingIds((prev) => {
-      const next = new Set(prev);
-      next.add(targetId);
-      return next;
+    await toggleFollow({
+      targetId,
+      onOptimistic: () => {
+        follows.setItems((prev) =>
+          prev.map((item) =>
+            item.id === targetId
+              ? { ...item, isFollowing: nextFollowing }
+              : item,
+          ),
+        );
+        if (isSelfProfile) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  followingCount: Math.max(
+                    0,
+                    prev.followingCount + optimisticDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      },
+      onSuccess: (res) => {
+        follows.setItems((prev) =>
+          prev.map((item) =>
+            item.id === targetId
+              ? { ...item, isFollowing: res.following }
+              : item,
+          ),
+        );
+        if (isSelfProfile && res.following !== nextFollowing) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  followingCount: Math.max(
+                    0,
+                    prev.followingCount - optimisticDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      },
+      onRollback: () => {
+        follows.setItems((prev) =>
+          prev.map((item) =>
+            item.id === targetId
+              ? { ...item, isFollowing: prevFollowing }
+              : item,
+          ),
+        );
+        if (isSelfProfile) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  followingCount: Math.max(
+                    0,
+                    prev.followingCount - optimisticDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      },
     });
-    follows.setItems((prev) =>
-      prev.map((item) =>
-        item.id === targetId ? { ...item, isFollowing: nextFollowing } : item,
-      ),
-    );
-    if (isSelfProfile) {
-      setProfile((prev) =>
-        prev?.isSelf
-          ? {
-              ...prev,
-              followingCount: Math.max(
-                0,
-                prev.followingCount + optimisticDelta,
-              ),
-            }
-          : prev,
-      );
-    }
-
-    try {
-      const res = await api.toggleFollow(targetId);
-      follows.setItems((prev) =>
-        prev.map((item) =>
-          item.id === targetId ? { ...item, isFollowing: res.following } : item,
-        ),
-      );
-      if (isSelfProfile && res.following !== nextFollowing) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                followingCount: Math.max(
-                  0,
-                  prev.followingCount - optimisticDelta,
-                ),
-              }
-            : prev,
-        );
-      }
-    } catch (err) {
-      follows.setItems((prev) =>
-        prev.map((item) =>
-          item.id === targetId ? { ...item, isFollowing: prevFollowing } : item,
-        ),
-      );
-      if (isSelfProfile) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                followingCount: Math.max(
-                  0,
-                  prev.followingCount - optimisticDelta,
-                ),
-              }
-            : prev,
-        );
-      }
-      if (err instanceof ApiError && err.kind === 'unauthorized') {
-        return;
-      }
-      onToast?.(
-        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        'error',
-      );
-    } finally {
-      followInFlightRef.current.delete(targetId);
-      setFollowPendingIds((prev) => {
-        if (!prev.has(targetId)) return prev;
-        const next = new Set(prev);
-        next.delete(targetId);
-        return next;
-      });
-    }
   };
 
   const handleOpenFollows = async (type: 'following' | 'followers') => {
@@ -1015,6 +1132,29 @@ export function ProfileView({
     );
   }
 
+  const activityPagination: ActivityPaginationState = {
+    loadedCount: activity.items.length,
+    total: activity.total,
+    hasMore: activity.hasMore,
+    loadingMore: activity.loadingMore,
+    error: activity.loadMoreError,
+    onLoadMore: activity.loadMore,
+  };
+
+  const sharedPostCardProps = {
+    currentUserId: currentUser?.id ?? null,
+    onOpen: onOpenPost,
+    onToggleLike: handleTogglePostLike,
+    onToggleBookmark: handleTogglePostBookmark,
+    onToggleRepost: handleTogglePostRepost,
+    onQuotePost,
+    onShareViaDm,
+    onPostShared: handlePostSharedLocal,
+    onRequireAuth,
+    onToast,
+    onOpenAuthor: onOpenUserProfile,
+  };
+
   return (
     <div className="space-y-6">
       {/* Profile Header Card */}
@@ -1186,26 +1326,8 @@ export function ProfileView({
                         nickname: profile.nickname,
                       });
                     }}
-                    onUnmute={async () => {
-                      if (!currentUser || safetyBusy) return;
-                      setSafetyBusy(true);
-                      try {
-                        await api.unmuteUser(profile.id);
-                        emitSafetySync({
-                          userId: profile.id,
-                          action: 'unmute',
-                          nickname: profile.nickname,
-                        });
-                        onToast?.(`已取消屏蔽 ${profile.nickname}`);
-                      } catch (err) {
-                        onToast?.(
-                          err instanceof ApiError
-                            ? err.message
-                            : '取消屏蔽失败',
-                        );
-                      } finally {
-                        setSafetyBusy(false);
-                      }
+                    onUnmute={() => {
+                      void handleUnmuteProfile();
                     }}
                     onBlock={() => {
                       if (!currentUser) {
@@ -1299,23 +1421,8 @@ export function ProfileView({
                 size="sm"
                 variant="outline"
                 disabled={safetyBusy}
-                onClick={async () => {
-                  setSafetyBusy(true);
-                  try {
-                    await api.unmuteUser(profile.id);
-                    emitSafetySync({
-                      userId: profile.id,
-                      action: 'unmute',
-                      nickname: profile.nickname,
-                    });
-                    onToast?.(`已取消屏蔽 ${profile.nickname}`);
-                  } catch (err) {
-                    onToast?.(
-                      err instanceof ApiError ? err.message : '取消屏蔽失败',
-                    );
-                  } finally {
-                    setSafetyBusy(false);
-                  }
+                onClick={() => {
+                  void handleUnmuteProfile();
                 }}
                 className="h-7 px-2.5 text-xs"
               >
@@ -1442,117 +1549,31 @@ export function ProfileView({
           </Banner>
         ) : (
           <>
-            <Tabs.Content value="posts">
-              {activity.items.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-                  还没有发布过图文动态
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {(activity.items as PostItem[]).map((post) => (
-                    <PostCard
-                      key={post.id}
-                      post={post}
-                      currentUserId={currentUser?.id ?? null}
-                      onOpen={onOpenPost}
-                      onToggleLike={handleTogglePostLike}
-                      onToggleBookmark={handleTogglePostBookmark}
-                      onToggleRepost={handleTogglePostRepost}
-                      onTogglePin={
-                        profile.isSelf ? handleTogglePinPost : undefined
-                      }
-                      onQuotePost={onQuotePost}
-                      onShareViaDm={onShareViaDm}
-                      onPostShared={handlePostSharedLocal}
-                      onRequireAuth={onRequireAuth}
-                      onToast={onToast}
-                      onOpenAuthor={onOpenUserProfile}
-                    />
-                  ))}
-                  <LoadMoreFooter
-                    loadedCount={activity.items.length}
-                    total={activity.total}
-                    hasMore={activity.hasMore}
-                    loadingMore={activity.loadingMore}
-                    error={activity.loadMoreError}
-                    onLoadMore={activity.loadMore}
-                  />
-                </div>
-              )}
-            </Tabs.Content>
+            <ProfilePostListTab
+              value="posts"
+              emptyText="还没有发布过图文动态"
+              posts={activity.items as PostItem[]}
+              onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
+              pagination={activityPagination}
+              {...sharedPostCardProps}
+            />
 
-            <Tabs.Content value="likes">
-              {activity.items.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-                  还没有点赞过图文
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {(activity.items as PostItem[]).map((post) => (
-                    <PostCard
-                      key={post.id}
-                      post={post}
-                      currentUserId={currentUser?.id ?? null}
-                      onOpen={onOpenPost}
-                      onToggleLike={handleTogglePostLike}
-                      onToggleBookmark={handleTogglePostBookmark}
-                      onToggleRepost={handleTogglePostRepost}
-                      onQuotePost={onQuotePost}
-                      onShareViaDm={onShareViaDm}
-                      onPostShared={handlePostSharedLocal}
-                      onRequireAuth={onRequireAuth}
-                      onToast={onToast}
-                      onOpenAuthor={onOpenUserProfile}
-                    />
-                  ))}
-                  <LoadMoreFooter
-                    loadedCount={activity.items.length}
-                    total={activity.total}
-                    hasMore={activity.hasMore}
-                    loadingMore={activity.loadingMore}
-                    error={activity.loadMoreError}
-                    onLoadMore={activity.loadMore}
-                  />
-                </div>
-              )}
-            </Tabs.Content>
+            <ProfilePostListTab
+              value="likes"
+              emptyText="还没有点赞过图文"
+              posts={activity.items as PostItem[]}
+              pagination={activityPagination}
+              {...sharedPostCardProps}
+            />
 
             {profile.isSelf && (
-              <Tabs.Content value="bookmarks">
-                {activity.items.length === 0 ? (
-                  <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-                    还没有收藏过动态，去动态列表点击收藏吧
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    {(activity.items as PostItem[]).map((post) => (
-                      <PostCard
-                        key={post.id}
-                        post={post}
-                        currentUserId={currentUser?.id ?? null}
-                        onOpen={onOpenPost}
-                        onToggleLike={handleTogglePostLike}
-                        onToggleBookmark={handleTogglePostBookmark}
-                        onToggleRepost={handleTogglePostRepost}
-                        onQuotePost={onQuotePost}
-                        onShareViaDm={onShareViaDm}
-                        onPostShared={handlePostSharedLocal}
-                        onRequireAuth={onRequireAuth}
-                        onToast={onToast}
-                        onOpenAuthor={onOpenUserProfile}
-                      />
-                    ))}
-                    <LoadMoreFooter
-                      loadedCount={activity.items.length}
-                      total={activity.total}
-                      hasMore={activity.hasMore}
-                      loadingMore={activity.loadingMore}
-                      error={activity.loadMoreError}
-                      onLoadMore={activity.loadMore}
-                    />
-                  </div>
-                )}
-              </Tabs.Content>
+              <ProfilePostListTab
+                value="bookmarks"
+                emptyText="还没有收藏过动态，去动态列表点击收藏吧"
+                posts={activity.items as PostItem[]}
+                pagination={activityPagination}
+                {...sharedPostCardProps}
+              />
             )}
 
             <Tabs.Content value="comments">
@@ -1564,23 +1585,9 @@ export function ProfileView({
                 <div>
                   <ul className="space-y-3">
                     {(activity.items as CommentActivityItem[]).map((item) => (
-                      // biome-ignore lint/a11y/useSemanticElements: Interactive comment item card in profile activity list
-                      <li
+                      <KeyboardActivatableActivityItem
                         key={item.id}
-                        tabIndex={0}
-                        // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: List item supports keyboard activation
-                        role="button"
-                        onClick={() => onOpenPost(item.postId)}
-                        onKeyDown={(e) => {
-                          if (
-                            e.target === e.currentTarget &&
-                            (e.key === 'Enter' || e.key === ' ')
-                          ) {
-                            e.preventDefault();
-                            onOpenPost(item.postId);
-                          }
-                        }}
-                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+                        onActivate={() => onOpenPost(item.postId)}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
                           <span className="font-medium text-ink-secondary truncate">
@@ -1593,17 +1600,10 @@ export function ProfileView({
                         <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
                           {item.content}
                         </p>
-                      </li>
+                      </KeyboardActivatableActivityItem>
                     ))}
                   </ul>
-                  <LoadMoreFooter
-                    loadedCount={activity.items.length}
-                    total={activity.total}
-                    hasMore={activity.hasMore}
-                    loadingMore={activity.loadingMore}
-                    error={activity.loadMoreError}
-                    onLoadMore={activity.loadMore}
-                  />
+                  <ActivityLoadMoreFooter pagination={activityPagination} />
                 </div>
               )}
             </Tabs.Content>
@@ -1617,23 +1617,9 @@ export function ProfileView({
                 <div>
                   <ul className="space-y-2.5">
                     {(activity.items as ReplyActivityItem[]).map((item) => (
-                      // biome-ignore lint/a11y/useSemanticElements: Interactive reply item card in profile activity list
-                      <li
+                      <KeyboardActivatableActivityItem
                         key={item.id}
-                        tabIndex={0}
-                        // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: List item supports keyboard activation
-                        role="button"
-                        onClick={() => onOpenPost(item.postId)}
-                        onKeyDown={(e) => {
-                          if (
-                            e.target === e.currentTarget &&
-                            (e.key === 'Enter' || e.key === ' ')
-                          ) {
-                            e.preventDefault();
-                            onOpenPost(item.postId);
-                          }
-                        }}
-                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+                        onActivate={() => onOpenPost(item.postId)}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
@@ -1678,17 +1664,10 @@ export function ProfileView({
                             来源动态：{item.postContentPreview}
                           </span>
                         </div>
-                      </li>
+                      </KeyboardActivatableActivityItem>
                     ))}
                   </ul>
-                  <LoadMoreFooter
-                    loadedCount={activity.items.length}
-                    total={activity.total}
-                    hasMore={activity.hasMore}
-                    loadingMore={activity.loadingMore}
-                    error={activity.loadMoreError}
-                    onLoadMore={activity.loadMore}
-                  />
+                  <ActivityLoadMoreFooter pagination={activityPagination} />
                 </div>
               )}
             </Tabs.Content>
@@ -1746,7 +1725,7 @@ export function ProfileView({
               <ul className="space-y-2.5">
                 {follows.items.map((u) => {
                   const isSelfItem = currentUser?.id === u.id;
-                  const pending = followPendingIds.has(u.id);
+                  const pending = isFollowPending(u.id);
                   return (
                     // biome-ignore lint/a11y/useSemanticElements: Interactive user row contains a nested follow button
                     <li
