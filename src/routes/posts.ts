@@ -372,6 +372,109 @@ async function hydrateCommentPage(
   });
 }
 
+interface TopLevelCommentQueryOptions {
+  db: D1Database;
+  postId: string;
+  viewerId?: string | null;
+  limit: number;
+  cursor?: DecodedCommentCursor | null;
+  offset?: number;
+}
+
+function buildTopLevelCommentStatements({
+  db,
+  postId,
+  viewerId,
+  limit,
+  cursor,
+  offset,
+}: TopLevelCommentQueryOptions): {
+  commentsStmt: D1PreparedStatement;
+  totalCommentsStmt: D1PreparedStatement;
+} {
+  const commentSafety = viewerId
+    ? buildAuthorVisibilityFilter('c.author_id', viewerId)
+    : null;
+  const commentSafetySql = commentSafety
+    ? ` AND ${commentSafety.clauses.join(' AND ')}`
+    : '';
+  const commentSafetyParams = commentSafety ? commentSafety.params : [];
+
+  const cursorSql = cursor
+    ? '\n           AND (c.created_at > ? OR (c.created_at = ? AND c.id > ?))'
+    : '';
+  const paginationSql = offset !== undefined ? 'LIMIT ? OFFSET ?' : 'LIMIT ?';
+  const commentsParams: unknown[] = [postId, ...commentSafetyParams];
+  if (cursor) {
+    commentsParams.push(cursor.createdAt, cursor.createdAt, cursor.id);
+  }
+  commentsParams.push(limit + 1);
+  if (offset !== undefined) {
+    commentsParams.push(offset);
+  }
+
+  const commentsStmt = db
+    .prepare(
+      `SELECT c.id, c.post_id, c.content, c.created_at,
+              u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+              COALESCE(up.avatar_url, '') AS author_avatar_url,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+              COALESCE(oa.badge_label, '') AS author_official_badge
+       FROM comments c
+       JOIN users u ON u.id = c.author_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE c.post_id = ?${commentSafetySql}${cursorSql}
+       ORDER BY c.created_at ASC, c.id ASC
+       ${paginationSql}`,
+    )
+    .bind(...commentsParams);
+
+  const totalCommentsStmt = db
+    .prepare(
+      `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
+    )
+    .bind(postId, ...commentSafetyParams);
+
+  return { commentsStmt, totalCommentsStmt };
+}
+
+async function finalizePostCommentPage({
+  db,
+  postId,
+  commentRows,
+  totalRow,
+  limit,
+  viewerId,
+}: {
+  db: D1Database;
+  postId: string;
+  commentRows: CommentRow[];
+  totalRow?: { total?: number } | null;
+  limit: number;
+  viewerId?: string | null;
+}) {
+  const hasMore = commentRows.length > limit;
+  const pageComments = hasMore ? commentRows.slice(0, limit) : commentRows;
+  const lastComment = pageComments[pageComments.length - 1];
+  const nextCursor =
+    hasMore && lastComment
+      ? encodeCommentCursor(lastComment.created_at, lastComment.id)
+      : null;
+  const totalTopLevel = Number(totalRow?.total ?? 0);
+
+  const comments = await hydrateCommentPage(db, postId, pageComments, viewerId);
+
+  return {
+    comments,
+    commentPagination: {
+      totalTopLevel,
+      hasMore,
+      nextCursor,
+    } satisfies CommentPaginationMeta,
+  };
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -1049,59 +1152,16 @@ postRoutes.get('/:id/comments', async (c) => {
   }
 
   const user = await getSessionUser(c);
-  const commentSafety = user
-    ? buildAuthorVisibilityFilter('c.author_id', user.id)
-    : null;
-  const commentSafetySql = commentSafety
-    ? ` AND ${commentSafety.clauses.join(' AND ')}`
-    : '';
-  const commentSafetyParams = commentSafety ? commentSafety.params : [];
-
   const postExistsStmt = c.env.DB.prepare(
     'SELECT id FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
-
-  const commentsStmt = decodedCursor
-    ? c.env.DB.prepare(
-        `SELECT c.id, c.post_id, c.content, c.created_at,
-                u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-                COALESCE(up.avatar_url, '') AS author_avatar_url,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                COALESCE(oa.badge_label, '') AS author_official_badge
-         FROM comments c
-         JOIN users u ON u.id = c.author_id
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE c.post_id = ?${commentSafetySql}
-           AND (c.created_at > ? OR (c.created_at = ? AND c.id > ?))
-         ORDER BY c.created_at ASC, c.id ASC
-         LIMIT ?`,
-      ).bind(
-        postId,
-        ...commentSafetyParams,
-        decodedCursor.createdAt,
-        decodedCursor.createdAt,
-        decodedCursor.id,
-        limit + 1,
-      )
-    : c.env.DB.prepare(
-        `SELECT c.id, c.post_id, c.content, c.created_at,
-                u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-                COALESCE(up.avatar_url, '') AS author_avatar_url,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-                COALESCE(oa.badge_label, '') AS author_official_badge
-         FROM comments c
-         JOIN users u ON u.id = c.author_id
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE c.post_id = ?${commentSafetySql}
-         ORDER BY c.created_at ASC, c.id ASC
-         LIMIT ?`,
-      ).bind(postId, ...commentSafetyParams, limit + 1);
-
-  const totalCommentsStmt = c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
-  ).bind(postId, ...commentSafetyParams);
+  const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
+    db: c.env.DB,
+    postId,
+    viewerId: user?.id,
+    limit,
+    cursor: decodedCursor,
+  });
 
   const [postExistsRes, commentRowsRes, totalRes] = await c.env.DB.batch([
     postExistsStmt,
@@ -1113,33 +1173,16 @@ postRoutes.get('/:id/comments', async (c) => {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const rawComments = (commentRowsRes.results ?? []) as CommentRow[];
-  const hasMore = rawComments.length > limit;
-  const pageComments = hasMore ? rawComments.slice(0, limit) : rawComments;
-  const lastComment = pageComments[pageComments.length - 1];
-  const nextCursor =
-    hasMore && lastComment
-      ? encodeCommentCursor(lastComment.created_at, lastComment.id)
-      : null;
-  const totalTopLevel = Number(
-    (totalRes.results?.[0] as { total?: number } | undefined)?.total ?? 0,
-  );
-
-  const hydratedComments = await hydrateCommentPage(
-    c.env.DB,
+  const commentPage = await finalizePostCommentPage({
+    db: c.env.DB,
     postId,
-    pageComments,
-    user?.id,
-  );
-
-  return c.json({
-    comments: hydratedComments,
-    commentPagination: {
-      totalTopLevel,
-      hasMore,
-      nextCursor,
-    } satisfies CommentPaginationMeta,
+    commentRows: (commentRowsRes.results ?? []) as CommentRow[],
+    totalRow: totalRes.results?.[0] as { total?: number } | undefined,
+    limit,
+    viewerId: user?.id,
   });
+
+  return c.json(commentPage);
 });
 
 postRoutes.get('/:id', async (c) => {
@@ -1179,32 +1222,13 @@ postRoutes.get('/:id', async (c) => {
     ? c.env.DB.prepare(postQuery).bind(user.id, user.id, postId)
     : c.env.DB.prepare(postQuery).bind(postId);
 
-  const commentSafety = user
-    ? buildAuthorVisibilityFilter('c.author_id', user.id)
-    : null;
-  const commentSafetySql = commentSafety
-    ? ` AND ${commentSafety.clauses.join(' AND ')}`
-    : '';
-  const commentSafetyParams = commentSafety ? commentSafety.params : [];
-
-  const commentsStmt = c.env.DB.prepare(
-    `SELECT c.id, c.post_id, c.content, c.created_at,
-            u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-            COALESCE(up.avatar_url, '') AS author_avatar_url,
-            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-            COALESCE(oa.badge_label, '') AS author_official_badge
-     FROM comments c
-     JOIN users u ON u.id = c.author_id
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE c.post_id = ?${commentSafetySql}
-     ORDER BY c.created_at ASC, c.id ASC
-     LIMIT ? OFFSET ?`,
-  ).bind(postId, ...commentSafetyParams, commentLimit + 1, commentOffset);
-
-  const totalCommentsStmt = c.env.DB.prepare(
-    `SELECT COUNT(*) AS total FROM comments c WHERE c.post_id = ?${commentSafetySql}`,
-  ).bind(postId, ...commentSafetyParams);
+  const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
+    db: c.env.DB,
+    postId,
+    viewerId: user?.id,
+    limit: commentLimit,
+    offset: commentOffset,
+  });
 
   const [mentionsStmt] = buildMentionsStatementsForPostIds(c.env.DB, [postId]);
   const [ticketStmt] = buildFeedbackTicketsStatementsForPostIds(c.env.DB, [
@@ -1278,26 +1302,15 @@ postRoutes.get('/:id', async (c) => {
       : buildUnavailableQuotedPost(row.quoted_post_id);
   }
 
-  const rawComments = (commentRows.results ?? []) as CommentRow[];
-  const hasMore = rawComments.length > commentLimit;
-  const pageComments = hasMore
-    ? rawComments.slice(0, commentLimit)
-    : rawComments;
-  const lastComment = pageComments[pageComments.length - 1];
-  const nextCursor =
-    hasMore && lastComment
-      ? encodeCommentCursor(lastComment.created_at, lastComment.id)
-      : null;
-  const totalTopLevel = Number(
-    (totalRes.results?.[0] as { total?: number } | undefined)?.total ?? 0,
-  );
-
-  const hydratedComments = await hydrateCommentPage(
-    c.env.DB,
-    postId,
-    pageComments,
-    user?.id,
-  );
+  const { comments: hydratedComments, commentPagination } =
+    await finalizePostCommentPage({
+      db: c.env.DB,
+      postId,
+      commentRows: (commentRows.results ?? []) as CommentRow[],
+      totalRow: totalRes.results?.[0] as { total?: number } | undefined,
+      limit: commentLimit,
+      viewerId: user?.id,
+    });
 
   const mentionsMap = mapMentionRows(
     (mentionRows.results ?? []) as PostMentionRow[],
@@ -1328,11 +1341,7 @@ postRoutes.get('/:id', async (c) => {
       },
     ),
     comments: hydratedComments,
-    commentPagination: {
-      totalTopLevel,
-      hasMore,
-      nextCursor,
-    } satisfies CommentPaginationMeta,
+    commentPagination,
   });
 });
 
