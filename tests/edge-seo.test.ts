@@ -2047,3 +2047,196 @@ describe('buildPostSeoDocument', () => {
     );
   });
 });
+
+describe('RSS autodiscovery link tags in edge SEO documents', () => {
+  it('injects site-wide RSS autodiscovery link on home and post detail pages', async () => {
+    const homeMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-1',
+          author_id: 'u-1',
+          content: '首页动态测试',
+          image_url: '',
+          tags_json: '["AI"]',
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-12-23T00:00:00Z',
+          author_nickname: 'Alice',
+        },
+      ],
+    });
+    const homeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://community.example.com',
+    );
+    const homeHead = buildHeadTagsHtml(homeDoc);
+    assert.ok(
+      homeHead.includes(
+        '<link rel="alternate" type="application/rss+xml" title="极客社区 - 最新动态 RSS" href="https://community.example.com/rss.xml" />',
+      ),
+    );
+    assert.ok(homeDoc.fallbackHtml.includes('href="/rss.xml"'));
+
+    const postMock = createPostMockD1({
+      siteName: '极客社区',
+      post: makeBasePostRow({ id: 'p-1' }),
+    });
+    const postDoc = await buildPostSeoDocument(
+      postMock.db,
+      'https://community.example.com',
+      'p-1',
+    );
+    const postHead = buildHeadTagsHtml(postDoc);
+    assert.ok(
+      postHead.includes(
+        '<link rel="alternate" type="application/rss+xml" title="极客社区 - 最新动态 RSS" href="https://community.example.com/rss.xml" />',
+      ),
+    );
+  });
+
+  it('injects both site-wide and topic-specific RSS links on valid topic pages, and omits topic RSS on 404 topics', async () => {
+    const validTopicMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 2,
+      posts: [
+        {
+          id: 'p-1',
+          author_id: 'u-1',
+          content: '人工智能最新进展',
+          image_url: '',
+          tags_json: '["人工智能"]',
+          likes_count: 3,
+          comments_count: 1,
+          created_at: '2026-12-23T01:00:00Z',
+          author_nickname: 'Alice',
+        },
+      ],
+    });
+    const validTopicDoc = await buildTopicSeoDocument(
+      validTopicMock.db,
+      'https://community.example.com',
+      '人工智能',
+    );
+    assert.equal(validTopicDoc.status, 200);
+    const validHead = buildHeadTagsHtml(validTopicDoc);
+    assert.ok(
+      validHead.includes(
+        '<link rel="alternate" type="application/rss+xml" title="极客社区 - 最新动态 RSS" href="https://community.example.com/rss.xml" />',
+      ),
+    );
+    assert.ok(
+      validHead.includes(
+        `<link rel="alternate" type="application/rss+xml" title="#人工智能 - 极客社区 RSS" href="https://community.example.com/topics/${encodeURIComponent('人工智能')}/rss.xml" />`,
+      ),
+    );
+    assert.ok(
+      validTopicDoc.fallbackHtml.includes(
+        `href="/topics/${encodeURIComponent('人工智能')}/rss.xml"`,
+      ),
+    );
+
+    const missingTopicMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 0,
+      posts: [],
+    });
+    const missingTopicDoc = await buildTopicSeoDocument(
+      missingTopicMock.db,
+      'https://community.example.com',
+      '不存在的话题',
+    );
+    assert.equal(missingTopicDoc.status, 404);
+    const missingHead = buildHeadTagsHtml(missingTopicDoc);
+    assert.ok(
+      missingHead.includes(
+        '<link rel="alternate" type="application/rss+xml" title="极客社区 - 最新动态 RSS" href="https://community.example.com/rss.xml" />',
+      ),
+    );
+    assert.ok(!missingHead.includes('/topics/'));
+  });
+
+  it('deduplicates static RSS link in base HTML when applySeoRewriter runs', async () => {
+    const removedSelectors: string[] = [];
+    const appendedChunks: string[] = [];
+    const OriginalHTMLRewriter = (
+      globalThis as unknown as { HTMLRewriter?: unknown }
+    ).HTMLRewriter;
+
+    class MockHTMLRewriter {
+      private handlers = new Map<string, { element: (el: unknown) => void }>();
+
+      on(selector: string, handler: { element: (el: unknown) => void }) {
+        this.handlers.set(selector, handler);
+        return this;
+      }
+
+      transform(res: CfResponse) {
+        const removeHandler = this.handlers.get(
+          'link[rel="alternate"][type="application/rss+xml"]',
+        );
+        if (removeHandler) {
+          removeHandler.element({
+            remove() {
+              removedSelectors.push(
+                'link[rel="alternate"][type="application/rss+xml"]',
+              );
+            },
+          });
+        }
+        const headHandler = this.handlers.get('head');
+        if (headHandler) {
+          headHandler.element({
+            append(content: string) {
+              appendedChunks.push(content);
+            },
+          });
+        }
+        return res;
+      }
+    }
+
+    (globalThis as unknown as { HTMLRewriter: unknown }).HTMLRewriter =
+      MockHTMLRewriter;
+    try {
+      const baseRes = new Response(
+        '<!doctype html><html><head><title>dev社区</title><link rel="alternate" type="application/rss+xml" href="/rss.xml" /></head><body><div id="root"></div></body></html>',
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        },
+      ) as unknown as CfResponse;
+
+      const doc: SeoDocument = {
+        status: 200,
+        title: 'dev社区',
+        description: 'desc',
+        canonicalUrl: 'https://community.example.com/',
+        rssFeeds: [
+          {
+            title: 'dev社区 - 最新动态 RSS',
+            href: 'https://community.example.com/rss.xml',
+          },
+        ],
+        ogSiteName: 'dev社区',
+        fallbackHtml: '<main></main>',
+        cacheControl: 'public, max-age=60',
+      };
+
+      applySeoRewriter(baseRes, doc, 'GET');
+      assert.deepEqual(removedSelectors, [
+        'link[rel="alternate"][type="application/rss+xml"]',
+      ]);
+      assert.equal(appendedChunks.length, 1);
+      assert.ok(
+        appendedChunks[0].includes(
+          'href="https://community.example.com/rss.xml"',
+        ),
+      );
+    } finally {
+      (globalThis as unknown as { HTMLRewriter: unknown }).HTMLRewriter =
+        OriginalHTMLRewriter;
+    }
+  });
+});

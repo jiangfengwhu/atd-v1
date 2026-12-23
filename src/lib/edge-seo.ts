@@ -43,6 +43,11 @@ export type SeoRouteMatch =
   | { kind: 'private'; label: string }
   | { kind: 'passthrough' };
 
+export interface RssFeedLink {
+  title: string;
+  href: string;
+}
+
 export interface SeoDocument {
   status: number;
   title: string;
@@ -50,6 +55,7 @@ export interface SeoDocument {
   canonicalUrl?: string;
   prevUrl?: string;
   nextUrl?: string;
+  rssFeeds?: RssFeedLink[];
   robots?: string;
   ogType?: 'website' | 'article' | 'profile';
   ogSiteName: string;
@@ -362,6 +368,34 @@ export function buildTopicSeoUrl(
   return `${normalizedOrigin}${buildTopicSeoPath(tag, sort, page)}`;
 }
 
+export function buildSiteRssUrl(origin: string): string {
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  return `${normalizedOrigin}/rss.xml`;
+}
+
+export function buildTopicRssUrl(origin: string, tag: string): string {
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  return `${normalizedOrigin}/topics/${encodeURIComponent(tag)}/rss.xml`;
+}
+
+function buildSiteRssFeedLink(origin: string, siteName: string): RssFeedLink {
+  return {
+    title: `${siteName} - 最新动态 RSS`,
+    href: buildSiteRssUrl(origin),
+  };
+}
+
+function buildTopicRssFeedLink(
+  origin: string,
+  siteName: string,
+  tag: string,
+): RssFeedLink {
+  return {
+    title: `#${tag} - ${siteName} RSS`,
+    href: buildTopicRssUrl(origin, tag),
+  };
+}
+
 export async function buildHomeSeoDocument(
   db: D1Database,
   origin: string,
@@ -486,7 +520,7 @@ export async function buildHomeSeoDocument(
 
   const fallbackHtml = [
     '<main data-edge-seo="home" class="mx-auto max-w-3xl px-4 py-8">',
-    `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p></header>`,
+    `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400"><a href="/rss.xml" type="application/rss+xml">RSS 订阅</a></p></header>`,
     sortNavHtml,
     `<section aria-label="${escapeHtml(sectionAriaLabel)}">`,
     `<h2 class="mb-4 text-lg font-semibold">${escapeHtml(sectionHeading)}</h2>`,
@@ -515,6 +549,7 @@ export async function buildHomeSeoDocument(
     canonicalUrl,
     prevUrl,
     nextUrl,
+    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     robots: isOutOfRange || hasSearchQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'website',
     ogSiteName: siteName,
@@ -540,6 +575,7 @@ export async function buildHomeSeoDocument(
 function buildNotFoundSeoDocument(
   siteName: string,
   entityLabel: '帖子' | '用户' | '话题',
+  origin?: string,
 ): SeoDocument {
   const title = `${entityLabel}不存在 - ${siteName}`;
   const description = `您访问的${entityLabel}不存在或已被删除。`;
@@ -555,6 +591,7 @@ function buildNotFoundSeoDocument(
     status: 404,
     title,
     description,
+    rssFeeds: origin ? [buildSiteRssFeedLink(origin, siteName)] : undefined,
     robots: NOINDEX_ROBOTS,
     ogSiteName: siteName,
     fallbackHtml,
@@ -574,6 +611,7 @@ export async function buildPostSeoDocument(
     return buildNotFoundSeoDocument(
       normalizeSiteName(siteRow ?? undefined),
       '帖子',
+      origin,
     );
   }
 
@@ -622,7 +660,7 @@ export async function buildPostSeoDocument(
   const post = postResult?.results?.[0] as SeoPostDetailRow | undefined;
 
   if (!post) {
-    return buildNotFoundSeoDocument(siteName, '帖子');
+    return buildNotFoundSeoDocument(siteName, '帖子', origin);
   }
 
   const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
@@ -841,6 +879,7 @@ export async function buildPostSeoDocument(
     title,
     description,
     canonicalUrl,
+    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     ogType: 'article',
     ogSiteName: siteName,
     ogLocale: 'zh_CN',
@@ -868,6 +907,7 @@ async function buildUserSeoDocument(
     return buildNotFoundSeoDocument(
       normalizeSiteName(siteRow ?? undefined),
       '用户',
+      origin,
     );
   }
 
@@ -922,7 +962,7 @@ async function buildUserSeoDocument(
   const profile = userResult?.results?.[0] as SeoUserProfileRow | undefined;
 
   if (!profile) {
-    return buildNotFoundSeoDocument(siteName, '用户');
+    return buildNotFoundSeoDocument(siteName, '用户', origin);
   }
 
   const postsCount =
@@ -1015,6 +1055,7 @@ async function buildUserSeoDocument(
     title,
     description,
     canonicalUrl,
+    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     ogType: 'profile',
     ogSiteName: siteName,
     ogImage: avatarUrl,
@@ -1039,6 +1080,7 @@ export async function buildTopicSeoDocument(
     return buildNotFoundSeoDocument(
       normalizeSiteName(siteRow ?? undefined),
       '话题',
+      origin,
     );
   }
 
@@ -1079,7 +1121,7 @@ export async function buildTopicSeoDocument(
   );
 
   if (totalPosts === 0) {
-    return buildNotFoundSeoDocument(siteName, '话题');
+    return buildNotFoundSeoDocument(siteName, '话题', origin);
   }
 
   const totalPages = Math.max(1, Math.ceil(totalPosts / FEED_PAGE_SIZE));
@@ -1220,9 +1262,10 @@ export async function buildTopicSeoDocument(
     ? '当前页码超出范围，暂无动态'
     : '暂无公开动态';
 
+  const topicRssPath = `/topics/${encodeURIComponent(normalizedTag)}/rss.xml`;
   const fallbackHtml = [
     '<main data-edge-seo="topic" class="mx-auto max-w-3xl px-4 py-8">',
-    `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPosts} 条公开动态</p></header>`,
+    `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPosts} 条公开动态 · <a href="${escapeHtml(topicRssPath)}" type="application/rss+xml">订阅 #${escapeHtml(normalizedTag)} RSS</a></p></header>`,
     sortNavHtml,
     '<section aria-label="话题动态列表">',
     `<h2 class="mb-4 text-lg font-semibold">${escapeHtml(sectionHeading)}</h2>`,
@@ -1242,6 +1285,10 @@ export async function buildTopicSeoDocument(
     canonicalUrl,
     prevUrl,
     nextUrl,
+    rssFeeds: [
+      buildSiteRssFeedLink(origin, siteName),
+      buildTopicRssFeedLink(origin, siteName, normalizedTag),
+    ],
     robots: isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'website',
     ogSiteName: siteName,
@@ -1253,12 +1300,15 @@ export async function buildTopicSeoDocument(
   };
 }
 
-function buildPrivateSeoDocument(label: string): SeoDocument {
+function buildPrivateSeoDocument(label: string, origin?: string): SeoDocument {
   const title = `${label} - ${DEFAULT_SITE_NAME}`;
   return {
     status: 200,
     title,
     description: `${DEFAULT_SITE_NAME}${label}`,
+    rssFeeds: origin
+      ? [buildSiteRssFeedLink(origin, DEFAULT_SITE_NAME)]
+      : undefined,
     robots: NOINDEX_ROBOTS,
     ogSiteName: DEFAULT_SITE_NAME,
     fallbackHtml: `<main data-edge-seo="private"><h1>${escapeHtml(label)}</h1></main>`,
@@ -1289,6 +1339,15 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
 
   if (doc.nextUrl) {
     tags.push(`<link rel="next" href="${escapeHtml(doc.nextUrl)}" />`);
+  }
+
+  if (doc.rssFeeds && doc.rssFeeds.length > 0) {
+    for (const feed of doc.rssFeeds) {
+      if (!feed.href.trim()) continue;
+      tags.push(
+        `<link rel="alternate" type="application/rss+xml" title="${escapeHtml(feed.title)}" href="${escapeHtml(feed.href)}" />`,
+      );
+    }
   }
 
   if (doc.ogType && doc.canonicalUrl) {
@@ -1453,6 +1512,17 @@ export function applySeoRewriter(
       },
     });
 
+  if (doc.rssFeeds && doc.rssFeeds.length > 0) {
+    rewriter = rewriter.on(
+      'link[rel="alternate"][type="application/rss+xml"]',
+      {
+        element(element: CfElement) {
+          element.remove();
+        },
+      },
+    );
+  }
+
   if (injectFallbackHtml) {
     rewriter = rewriter.on('#root', {
       element(element: CfElement) {
@@ -1514,7 +1584,7 @@ export async function handleEdgeSeoRequest(
   const injectFallbackHtml = isCrawlerUserAgent(c.req.header('user-agent'));
 
   if (routeMatch.kind === 'private') {
-    const privateDoc = buildPrivateSeoDocument(routeMatch.label);
+    const privateDoc = buildPrivateSeoDocument(routeMatch.label, reqUrl.origin);
     return applySeoRewriter(baseResponse, privateDoc, method, {
       injectFallbackHtml,
     });

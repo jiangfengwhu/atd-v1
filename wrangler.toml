@@ -12,6 +12,7 @@ run_worker_first = [
   "/robots.txt",
   "/sitemap.xml",
   "/sitemap-*.xml",
+  "/rss.xml",
   "/",
   "/posts/*",
   "/users/*",

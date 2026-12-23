@@ -10,17 +10,26 @@ import type {
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
+  buildRssFeedXml,
+  buildRssItemDescription,
   buildSitemapIndexXml,
   buildSitemapXml,
   escapeXml,
+  formatRfc2822Date,
   handleAdminAsset,
+  inferImageMimeType,
   noIndexApiMiddleware,
   normalizeIsoDate,
+  normalizeTopicTagParam,
   parseSitemapPageParam,
+  RSS_CACHE_CONTROL,
+  RSS_CONTENT_TYPE,
+  RSS_FEED_LIMIT,
   SITEMAP_ARCHIVE_CACHE_CONTROL,
   SITEMAP_INDEX_CACHE_CONTROL,
   SITEMAP_LATEST_CACHE_CONTROL,
   SITEMAP_PAGE_SIZE,
+  selectPostCoverImage,
   seoRoutes,
 } from '../src/routes/seo';
 import type { AppEnv } from '../src/types';
@@ -918,5 +927,328 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.equal(publicRes.status, 200);
     assert.equal(publicRes.headers.get('x-robots-tag'), null);
+  });
+
+  it('escapes XML special characters, strips invalid control chars, preserves emoji, and selects first valid cover image', () => {
+    const escaped = escapeXml('AI & <Web> "2026" \'RSS\' 🚀\u0000\u0007🔥');
+    assert.equal(
+      escaped,
+      'AI &amp; &lt;Web&gt; &quot;2026&quot; &apos;RSS&apos; 🚀🔥',
+    );
+
+    assert.equal(
+      formatRfc2822Date('2026-12-23T06:00:00Z'),
+      'Wed, 23 Dec 2026 06:00:00 GMT',
+    );
+    assert.equal(
+      formatRfc2822Date('2026-12-23 06:00:00'),
+      'Wed, 23 Dec 2026 06:00:00 GMT',
+    );
+    assert.equal(formatRfc2822Date('not-a-date'), null);
+
+    assert.equal(
+      normalizeTopicTagParam(encodeURIComponent('人工智能')),
+      '人工智能',
+    );
+    assert.equal(normalizeTopicTagParam(encodeURIComponent('#AI')), 'AI');
+    assert.equal(normalizeTopicTagParam('%E0%A4%A'), null);
+    assert.equal(normalizeTopicTagParam('   '), null);
+
+    const multiCover = selectPostCoverImage(
+      JSON.stringify([
+        { url: 'https://cdn.example.com/first.webp', alt: '首图描述' },
+        { url: 'https://cdn.example.com/second.png', alt: '次图描述' },
+      ]),
+      'https://cdn.example.com/legacy.jpg',
+      'https://community.example.com',
+    );
+    assert.deepEqual(multiCover, {
+      url: 'https://cdn.example.com/first.webp',
+      mimeType: 'image/webp',
+      alt: '首图描述',
+    });
+
+    const fallbackToSecondCover = selectPostCoverImage(
+      JSON.stringify([
+        { url: 'javascript:alert(1)', alt: 'bad' },
+        { url: '/api/uploads/img_cover_02', alt: '站内上传首图' },
+      ]),
+      'https://cdn.example.com/legacy.jpg',
+      'https://community.example.com',
+    );
+    assert.deepEqual(fallbackToSecondCover, {
+      url: 'https://community.example.com/api/uploads/img_cover_02',
+      mimeType: 'image/jpeg',
+      alt: '站内上传首图',
+    });
+
+    const legacyCover = selectPostCoverImage(
+      '[]',
+      'https://cdn.example.com/legacy.png',
+      'https://community.example.com',
+    );
+    assert.deepEqual(legacyCover, {
+      url: 'https://cdn.example.com/legacy.png',
+      mimeType: 'image/png',
+    });
+
+    assert.equal(
+      inferImageMimeType('https://cdn.example.com/photo.gif?w=800'),
+      'image/gif',
+    );
+
+    const longBody = `${'这是一段很长的技术热点深度解读正文。'.repeat(40)}\n\n参考资讯要点：\n- 原文分析 https://news.example.com/article-1`;
+    const desc = buildRssItemDescription(longBody);
+    assert.ok(desc.includes('参考链接：'));
+    assert.ok(desc.includes('https://news.example.com/article-1'));
+
+    const xml = buildRssFeedXml({
+      title: 'dev社区 & RSS <测试>',
+      link: 'https://community.example.com/',
+      selfUrl: 'https://community.example.com/rss.xml',
+      description: '包含 Emoji 🚀 与 "引号" 的订阅源',
+      items: [
+        {
+          title: '热点 <AI> & Agent 🚀',
+          link: 'https://community.example.com/posts/p-1',
+          guid: 'https://community.example.com/posts/p-1',
+          pubDate: 'Wed, 23 Dec 2026 06:00:00 GMT',
+          author: '热点观察员',
+          description: '正文 & <script>alert(1)</script> 🔥',
+          categories: ['人工智能', 'AI & Web'],
+          media: multiCover,
+        },
+      ],
+    });
+    assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+    assert.ok(xml.includes('xmlns:atom="http://www.w3.org/2005/Atom"'));
+    assert.ok(
+      xml.includes(
+        '<atom:link href="https://community.example.com/rss.xml" rel="self" type="application/rss+xml" />',
+      ),
+    );
+    assert.ok(xml.includes('<title>热点 &lt;AI&gt; &amp; Agent 🚀</title>'));
+    assert.ok(xml.includes('<dc:creator>热点观察员</dc:creator>'));
+    assert.ok(
+      xml.includes(
+        '<enclosure url="https://cdn.example.com/first.webp" length="0" type="image/webp" />',
+      ),
+    );
+    assert.ok(
+      xml.includes(
+        '<media:content url="https://cdn.example.com/first.webp" medium="image" type="image/webp">',
+      ),
+    );
+    assert.ok(xml.includes('<media:description>首图描述</media:description>'));
+    assert.ok(!xml.includes('<script>'));
+  });
+
+  it('serves /rss.xml and /topics/:tag/rss.xml from local D1 with strict escaping, cover selection, Chinese tags, and 404 handling', async () => {
+    const shortId = String(Date.now()).slice(-5);
+    const uniqueSuffix = `rss-${shortId}`;
+    const userId = `u-${uniqueSuffix}`;
+    const postIdZh = `p-zh-${uniqueSuffix}`;
+    const postIdEn = `p-en-${uniqueSuffix}`;
+    const zhTag = `量子计算${shortId}`;
+    const enTag = `CF${shortId}`;
+    const privateEmail = `secret-${uniqueSuffix}@private.example.com`;
+    const nowPlus1 = '2099-12-31T23:59:59.000Z';
+    const nowPlus2 = '2099-12-31T23:58:59.000Z';
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          userId,
+          privateEmail,
+          'RSS测试作者',
+          'seed-rss',
+          nowPlus2,
+          nowPlus2,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          postIdZh,
+          userId,
+          `【热点】${zhTag} & <突破> 🚀\n\n参考资讯要点：\n- 官方论文 https://example.com/paper?a=1&b=2`,
+          'https://cdn.example.com/fallback.jpg',
+          JSON.stringify([
+            { url: 'https://cdn.example.com/cover-1.webp', alt: '量子首图' },
+            { url: 'https://cdn.example.com/cover-2.png', alt: '次图' },
+          ]),
+          JSON.stringify([zhTag]),
+          nowPlus1,
+          nowPlus1,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          postIdEn,
+          userId,
+          `Cloudflare Workers Edge RSS 实践`,
+          '/api/uploads/rss_test_img_01',
+          '[]',
+          JSON.stringify([enTag]),
+          nowPlus2,
+          nowPlus2,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+        )
+        .bind(postIdZh, zhTag, nowPlus1),
+      rawDb
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+        )
+        .bind(postIdEn, enTag, nowPlus2),
+    ]);
+
+    try {
+      // 1. Site-wide /rss.xml
+      const siteRes = await app.fetch(
+        new Request('https://community.example.com/rss.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(siteRes.status, 200);
+      assert.equal(siteRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(siteRes.headers.get('cache-control'), RSS_CACHE_CONTROL);
+
+      const siteXml = await siteRes.text();
+      assert.ok(siteXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+      assert.ok(
+        siteXml.includes(
+          '<atom:link href="https://community.example.com/rss.xml" rel="self" type="application/rss+xml" />',
+        ),
+      );
+      assert.ok(
+        siteXml.includes(
+          `<guid isPermaLink="true">https://community.example.com/posts/${encodeURIComponent(postIdZh)}</guid>`,
+        ),
+      );
+      assert.ok(
+        siteXml.includes('<pubDate>Thu, 31 Dec 2099 23:59:59 GMT</pubDate>'),
+      );
+      assert.ok(siteXml.includes('<dc:creator>RSS测试作者</dc:creator>'));
+      assert.ok(
+        siteXml.includes(
+          '<enclosure url="https://cdn.example.com/cover-1.webp" length="0" type="image/webp" />',
+        ),
+      );
+      assert.ok(!siteXml.includes('https://cdn.example.com/cover-2.png'));
+      assert.ok(
+        siteXml.includes(
+          '<enclosure url="https://community.example.com/api/uploads/rss_test_img_01" length="0" type="image/jpeg" />',
+        ),
+      );
+      assert.ok(siteXml.includes('&amp; &lt;突破&gt; 🚀'));
+      assert.ok(!siteXml.includes(privateEmail));
+
+      const itemCount = (siteXml.match(/<item>/g) ?? []).length;
+      assert.ok(itemCount >= 2 && itemCount <= RSS_FEED_LIMIT);
+
+      // 2. Chinese topic /topics/:tag/rss.xml
+      const encodedZhTag = encodeURIComponent(zhTag);
+      const zhTopicRes = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${encodedZhTag}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(zhTopicRes.status, 200);
+      assert.equal(zhTopicRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(zhTopicRes.headers.get('cache-control'), RSS_CACHE_CONTROL);
+
+      const zhTopicXml = await zhTopicRes.text();
+      assert.ok(
+        zhTopicXml.includes(
+          `<atom:link href="https://community.example.com/topics/${encodedZhTag}/rss.xml" rel="self" type="application/rss+xml" />`,
+        ),
+      );
+      assert.ok(zhTopicXml.includes(postIdZh));
+      assert.ok(!zhTopicXml.includes(postIdEn));
+      assert.equal((zhTopicXml.match(/<item>/g) ?? []).length, 1);
+
+      // 3. Topic with leading # (%23) normalized
+      const hashPrefixedRes = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${encodeURIComponent(`#${enTag}`)}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(hashPrefixedRes.status, 200);
+      const hashPrefixedXml = await hashPrefixedRes.text();
+      assert.ok(hashPrefixedXml.includes(postIdEn));
+      assert.ok(!hashPrefixedXml.includes(postIdZh));
+
+      // 4. Non-existent topic -> 404
+      const missingRes = await app.fetch(
+        new Request(
+          `https://community.example.com/topics/${encodeURIComponent('不存在的话题_404')}/rss.xml`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(missingRes.status, 404);
+      assert.equal(missingRes.headers.get('cache-control'), 'no-store');
+
+      // 5. Malformed percent-encoding -> 404
+      const malformedRes = await app.fetch(
+        new Request('https://community.example.com/topics/%E0%A4%A/rss.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(malformedRes.status, 404);
+      assert.equal(malformedRes.headers.get('cache-control'), 'no-store');
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM post_tags WHERE post_id IN (?, ?)')
+          .bind(postIdZh, postIdEn),
+        rawDb
+          .prepare('DELETE FROM posts WHERE id IN (?, ?)')
+          .bind(postIdZh, postIdEn),
+        rawDb.prepare('DELETE FROM users WHERE id = ?').bind(userId),
+      ]);
+    }
+  });
+
+  it('returns 503 no-store on /rss.xml and /topics/:tag/rss.xml when D1 fails', async () => {
+    const { db } = createMockD1({ shouldFail: true });
+    const originalConsoleError = console.error;
+    let errorLogs = 0;
+    console.error = () => {
+      errorLogs += 1;
+    };
+
+    try {
+      const siteRes = await app.fetch(
+        new Request('https://degraded.example.com/rss.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(siteRes.status, 503);
+      assert.equal(siteRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(siteRes.headers.get('cache-control'), 'no-store');
+
+      const topicRes = await app.fetch(
+        new Request('https://degraded.example.com/topics/AI/rss.xml'),
+        { DB: db } as never,
+      );
+      assert.equal(topicRes.status, 503);
+      assert.equal(topicRes.headers.get('content-type'), RSS_CONTENT_TYPE);
+      assert.equal(topicRes.headers.get('cache-control'), 'no-store');
+
+      assert.equal(errorLogs, 2);
+    } finally {
+      console.error = originalConsoleError;
+    }
   });
 });

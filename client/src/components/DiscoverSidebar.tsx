@@ -3,6 +3,7 @@ import {
   Hash,
   Loader2,
   RefreshCw,
+  Rss,
   Search,
   UserCheck,
   UserPlus,
@@ -541,6 +542,20 @@ export function DiscoverSidebar({
       </form>
 
       <DiscoverCards {...cardProps} />
+
+      <div className="flex items-center justify-between px-2 pt-1 text-[11px] text-ink-muted">
+        <span>订阅更新</span>
+        <a
+          href="/rss.xml"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="site-rss-link"
+          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
+        >
+          <Rss className="h-3 w-3" />
+          <span>全站 RSS</span>
+        </a>
+      </div>
     </aside>
   );
 }
