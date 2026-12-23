@@ -55,7 +55,9 @@ import {
   buildUnavailableQuotedPost,
   fetchPostEnrichments,
   hydratePosts,
+  type PostImageItem,
   type PostRow,
+  parsePostImages,
   type QuotedPostRow,
   type QuotedPostSummary,
   serializePost,
@@ -1142,7 +1144,7 @@ postRoutes.get('/:id/history', async (c) => {
   }
 
   const rows = await c.env.DB.prepare(
-    `SELECT h.id, h.post_id, h.editor_id, h.previous_content, h.previous_image_url, h.previous_tags_json, h.edited_at,
+    `SELECT h.id, h.post_id, h.editor_id, h.previous_content, h.previous_image_url, h.previous_images_json, h.previous_tags_json, h.edited_at,
             u.nickname AS editor_nickname, u.avatar_seed AS editor_avatar_seed,
             COALESCE(up.avatar_url, '') AS editor_avatar_url
      FROM post_edit_history h
@@ -1159,6 +1161,7 @@ postRoutes.get('/:id/history', async (c) => {
       editor_id: string;
       previous_content: string;
       previous_image_url: string;
+      previous_images_json?: string | null;
       previous_tags_json: string;
       edited_at: string;
       editor_nickname: string | null;
@@ -1176,6 +1179,10 @@ postRoutes.get('/:id/history', async (c) => {
     } catch {
       previousTags = [];
     }
+    const previousImages = parsePostImages(
+      row.previous_images_json,
+      row.previous_image_url,
+    );
     return {
       id: row.id,
       postId: row.post_id,
@@ -1188,6 +1195,7 @@ postRoutes.get('/:id/history', async (c) => {
       },
       previousContent: row.previous_content,
       previousImageUrl: row.previous_image_url ?? '',
+      previousImages,
       previousTags,
       editedAt: row.edited_at,
     };
@@ -1234,7 +1242,12 @@ postRoutes.patch('/:id', async (c) => {
   }
 
   const body = await c.req
-    .json<{ content?: unknown; imageUrl?: unknown; tags?: unknown }>()
+    .json<{
+      content?: unknown;
+      imageUrl?: unknown;
+      images?: unknown;
+      tags?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return c.json({ error: '请求格式错误' }, 400);
@@ -1245,8 +1258,21 @@ postRoutes.patch('/:id', async (c) => {
     return c.json({ error: '正文长度需在 1 到 5000 个字符之间' }, 400);
   }
 
+  const existingImages = parsePostImages(
+    existing.images_json,
+    existing.image_url,
+  );
+  let nextImages: PostImageItem[] = existingImages;
   let imageUrl = existing.image_url;
-  if (body.imageUrl !== undefined) {
+
+  if (body.images !== undefined) {
+    const imagesResult = sanitizePostImages(body.images);
+    if (!imagesResult.ok) {
+      return c.json({ error: imagesResult.error }, 400);
+    }
+    nextImages = imagesResult.images;
+    imageUrl = imagesResult.primaryImageUrl;
+  } else if (body.imageUrl !== undefined) {
     if (body.imageUrl === null) {
       imageUrl = '';
     } else if (typeof body.imageUrl === 'string') {
@@ -1257,12 +1283,15 @@ postRoutes.patch('/:id', async (c) => {
         400,
       );
     }
-  }
-  if (!isValidImageUrl(imageUrl)) {
-    return c.json(
-      { error: '图片链接仅支持站内上传路径或 http/https 地址' },
-      400,
-    );
+    if (!isValidImageUrl(imageUrl)) {
+      return c.json(
+        { error: '图片链接仅支持站内上传路径或 http/https 地址' },
+        400,
+      );
+    }
+    if (imageUrl !== existing.image_url) {
+      nextImages = imageUrl ? [{ url: imageUrl, alt: '' }] : [];
+    }
   }
 
   const extraTags = sanitizeTags(body.tags);
@@ -1281,9 +1310,13 @@ postRoutes.patch('/:id', async (c) => {
     previousTags = [];
   }
 
+  const existingImagesJson = JSON.stringify(existingImages);
+  const nextImagesJson = JSON.stringify(nextImages);
+
   const hasChanged =
     content !== existing.content ||
     imageUrl !== existing.image_url ||
+    nextImagesJson !== existingImagesJson ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
 
   if (hasChanged) {
@@ -1318,14 +1351,15 @@ postRoutes.patch('/:id', async (c) => {
     await c.env.DB.batch([
       c.env.DB.prepare(
         `INSERT INTO post_edit_history
-           (id, post_id, editor_id, previous_content, previous_image_url, previous_tags_json, edited_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (id, post_id, editor_id, previous_content, previous_image_url, previous_images_json, previous_tags_json, edited_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         historyId,
         postId,
         user.id,
         existing.content,
         existing.image_url,
+        existingImagesJson,
         existing.tags_json,
         updatedAtIso,
       ),
@@ -1336,9 +1370,7 @@ postRoutes.patch('/:id', async (c) => {
       ).bind(
         content,
         imageUrl,
-        imageUrl !== existing.image_url
-          ? JSON.stringify(imageUrl ? [{ url: imageUrl, alt: '' }] : [])
-          : (existing.images_json ?? '[]'),
+        nextImagesJson,
         JSON.stringify(nextTags),
         updatedAtIso,
         updatedAtIso,

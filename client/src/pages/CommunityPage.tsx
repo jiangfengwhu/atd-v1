@@ -906,13 +906,6 @@ export function CommunityPage() {
     [syncUrl],
   );
 
-  const openPostForEdit = React.useCallback(
-    (postId: string) => {
-      openPostDetail(postId, { editMode: true });
-    },
-    [openPostDetail],
-  );
-
   const closePostDetail = () => {
     const target = returnRouteRef.current;
     const snapshot = scrollSnapshotRef.current;
@@ -2348,7 +2341,6 @@ export function CommunityPage() {
                           post={post}
                           currentUserId={user?.id ?? null}
                           onOpen={openPostDetail}
-                          onEdit={openPostForEdit}
                           onToggleLike={handleToggleLike}
                           onToggleBookmark={handleToggleBookmark}
                           onToggleRepost={handleToggleRepost}
@@ -2451,6 +2443,7 @@ export function CommunityPage() {
                       emitPostSync(updated.id, {
                         content: updated.content,
                         imageUrl: updated.imageUrl,
+                        images: updated.images,
                         tags: updated.tags,
                         mentions: updated.mentions,
                         updatedAt: updated.updatedAt,
@@ -3064,6 +3057,7 @@ export function CommunityPage() {
               emitPostSync(updated.id, {
                 content: updated.content,
                 imageUrl: updated.imageUrl,
+                images: updated.images,
                 tags: updated.tags,
                 mentions: updated.mentions,
                 updatedAt: updated.updatedAt,

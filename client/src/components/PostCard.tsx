@@ -41,7 +41,6 @@ interface PostCardProps {
   post: PostItem;
   currentUserId?: string | null;
   onOpen: (postId: string) => void;
-  onEdit?: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
   onToggleRepost?: (
@@ -71,7 +70,6 @@ export const PostCard = React.memo(function PostCard({
   post,
   currentUserId,
   onOpen,
-  onEdit,
   onToggleLike,
   onToggleBookmark,
   onToggleRepost,
@@ -149,9 +147,6 @@ export const PostCard = React.memo(function PostCard({
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
   const edited = isPostEdited(post);
-  const canEdit = Boolean(
-    currentUserId && currentUserId === post.author.id && onEdit,
-  );
 
   return (
     // biome-ignore lint/a11y/useSemanticElements: Interactive post card contains nested links and buttons
@@ -293,21 +288,6 @@ export const PostCard = React.memo(function PostCard({
             <div className="flex shrink-0 items-center gap-1.5">
               {post.feedbackTicket && (
                 <TicketStatusBadge status={post.feedbackTicket.status} />
-              )}
-              {canEdit && onEdit && (
-                <button
-                  type="button"
-                  data-testid="post-card-edit-btn"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onEdit(post.id);
-                  }}
-                  aria-label="编辑动态"
-                  className="relative z-[1] inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-ink-secondary transition-colors hover:bg-accent-soft hover:text-accent-text"
-                >
-                  <Pencil className="h-3 w-3" />
-                  <span>编辑</span>
-                </button>
               )}
               {hasAuthorActions && (
                 <div ref={menuRef} className="relative">

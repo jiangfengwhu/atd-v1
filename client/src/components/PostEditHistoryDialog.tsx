@@ -1,7 +1,12 @@
-import { Clock, Hash, History, Loader2 } from 'lucide-react';
+import { Clock, Hash, History, Loader2, RefreshCw } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import {
+  normalizePostImages,
+  PostImagesGrid,
+} from '@/components/PostImagesGrid';
 import { Banner } from '@/components/ui/banner';
+import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
@@ -38,8 +43,10 @@ export function PostEditHistoryDialog({
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [history, setHistory] = React.useState<PostEditHistoryItem[]>([]);
+  const [retryCount, setRetryCount] = React.useState(0);
 
   React.useEffect(() => {
+    void retryCount;
     if (!open || !postId) return;
     let cancelled = false;
     setLoading(true);
@@ -68,7 +75,7 @@ export function PostEditHistoryDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, postId]);
+  }, [open, postId, retryCount]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -93,8 +100,23 @@ export function PostEditHistoryDialog({
               <span>正在加载编辑历史...</span>
             </div>
           ) : error ? (
-            <Banner variant="danger" role="alert">
-              {error}
+            <Banner
+              variant="danger"
+              role="alert"
+              className="flex items-center justify-between gap-3"
+            >
+              <span>{error}</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="post-edit-history-retry"
+                onClick={() => setRetryCount((c) => c + 1)}
+                className="h-7 shrink-0 gap-1 border-danger-border bg-surface px-2.5 text-xs text-danger-fg hover:bg-danger-bg"
+              >
+                <RefreshCw className="h-3 w-3" />
+                重试
+              </Button>
             </Banner>
           ) : history.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-line-strong bg-surface-subtle py-10 text-center text-xs text-ink-muted">
@@ -102,69 +124,73 @@ export function PostEditHistoryDialog({
             </div>
           ) : (
             <ol className="space-y-3">
-              {history.map((item, idx) => (
-                <li
-                  key={item.id}
-                  data-testid="post-edit-history-item"
-                  className="rounded-2xl border border-line-subtle bg-surface-subtle p-4 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <AvatarBadge
-                        nickname={item.editor.nickname}
-                        seed={item.editor.avatarSeed}
-                        avatarUrl={item.editor.avatarUrl}
-                        size="sm"
-                      />
-                      <span className="truncate font-semibold text-ink-primary">
-                        {item.editor.nickname}
-                      </span>
-                      <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-muted border border-line-subtle">
-                        修订前版本 #{history.length - idx}
-                      </span>
-                    </div>
-                    <time
-                      dateTime={item.editedAt}
-                      title={formatFullTimestamp(item.editedAt)}
-                      className="inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0"
-                    >
-                      <Clock className="h-3 w-3" />
-                      <span>{formatRelativeTime(item.editedAt)}</span>
-                      <span className="hidden sm:inline">
-                        ({formatFullTimestamp(item.editedAt)})
-                      </span>
-                    </time>
-                  </div>
-
-                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-primary break-words">
-                    {item.previousContent}
-                  </p>
-
-                  {item.previousImageUrl && (
-                    <div className="overflow-hidden rounded-xl border border-line-subtle bg-surface">
-                      <img
-                        src={item.previousImageUrl}
-                        alt="历史版本配图"
-                        className="max-h-56 w-full object-contain"
-                      />
-                    </div>
-                  )}
-
-                  {item.previousTags.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {item.previousTags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[11px] font-medium text-accent-text"
-                        >
-                          <Hash className="h-2.5 w-2.5" />
-                          {tag}
+              {history.map((item, idx) => {
+                const previousImages = normalizePostImages({
+                  images: item.previousImages,
+                  imageUrl: item.previousImageUrl,
+                });
+                return (
+                  <li
+                    key={item.id}
+                    data-testid="post-edit-history-item"
+                    className="rounded-2xl border border-line-subtle bg-surface-subtle p-4 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <AvatarBadge
+                          nickname={item.editor.nickname}
+                          seed={item.editor.avatarSeed}
+                          avatarUrl={item.editor.avatarUrl}
+                          size="sm"
+                        />
+                        <span className="truncate font-semibold text-ink-primary">
+                          {item.editor.nickname}
                         </span>
-                      ))}
+                        <span className="rounded-full bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-muted border border-line-subtle">
+                          修订前版本 #{history.length - idx}
+                        </span>
+                      </div>
+                      <time
+                        dateTime={item.editedAt}
+                        title={formatFullTimestamp(item.editedAt)}
+                        className="inline-flex items-center gap-1 text-[11px] text-ink-muted shrink-0"
+                      >
+                        <Clock className="h-3 w-3" />
+                        <span>{formatRelativeTime(item.editedAt)}</span>
+                        <span className="hidden sm:inline">
+                          ({formatFullTimestamp(item.editedAt)})
+                        </span>
+                      </time>
                     </div>
-                  )}
-                </li>
-              ))}
+
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-primary break-words">
+                      {item.previousContent}
+                    </p>
+
+                    {previousImages.length > 0 && (
+                      <PostImagesGrid
+                        images={previousImages}
+                        fallbackAlt="历史版本配图"
+                        variant="card"
+                      />
+                    )}
+
+                    {item.previousTags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {item.previousTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[11px] font-medium text-accent-text"
+                          >
+                            <Hash className="h-2.5 w-2.5" />
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ol>
           )}
         </div>
