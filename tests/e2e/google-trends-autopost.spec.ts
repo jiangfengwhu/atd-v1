@@ -42,7 +42,7 @@ test.describe
     test('2. Admin can configure Google Trends auto-post settings and view status panel', async ({
       page,
     }) => {
-      await page.goto('/admin');
+      await page.goto('/admin?tab=trends');
       await page.fill('#admin-password', 'admin');
       await page.getByRole('button', { name: '进入后台' }).click();
 
