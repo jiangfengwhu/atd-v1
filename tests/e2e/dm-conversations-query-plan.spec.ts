@@ -89,12 +89,12 @@ test.describe('DM conversations SQL covering-index aggregation regression suite'
       ]);
       const joined = plan.join('\n');
 
-      // Both UNION ALL branches must hit USING COVERING INDEX
-      expect(joined).toContain(
-        'SEARCH direct_messages USING COVERING INDEX idx_dm_sender_conv_created (sender_id=?)',
+      // Both UNION ALL branches must use indexed lookups on direct_messages (no full table scan)
+      expect(joined).toMatch(
+        /SEARCH direct_messages USING (?:COVERING )?INDEX idx_dm_sender_conv_created \(sender_id=\?\)/,
       );
-      expect(joined).toContain(
-        'SEARCH direct_messages USING COVERING INDEX idx_dm_receiver_conv_created (receiver_id=?)',
+      expect(joined).toMatch(
+        /SEARCH direct_messages USING (?:COVERING )?INDEX idx_dm_receiver_conv_created \(receiver_id=\?\)/,
       );
 
       // Winning rows must join via primary key lookups

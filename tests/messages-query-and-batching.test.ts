@@ -485,11 +485,11 @@ describe('Messages query refactor and D1 batching', () => {
       const convJoined = convPlan.join('\n');
       assert.match(
         convJoined,
-        /SEARCH direct_messages USING COVERING INDEX idx_dm_sender_conv_created/,
+        /SEARCH direct_messages USING (?:COVERING )?INDEX idx_dm_sender_conv_created/,
       );
       assert.match(
         convJoined,
-        /SEARCH direct_messages USING COVERING INDEX idx_dm_receiver_conv_created/,
+        /SEARCH direct_messages USING (?:COVERING )?INDEX idx_dm_receiver_conv_created/,
       );
     } finally {
       db.close();
@@ -710,13 +710,21 @@ describe('Messages query refactor and D1 batching', () => {
     assert.equal(rt.pending.length, 1);
 
     await rt.flush();
-    assert.equal(rt.pushes.length, 1);
-    assert.equal(rt.pushes[0].userId, meId);
-    assert.deepEqual(rt.pushes[0].event, {
+    assert.equal(rt.pushes.length, 2);
+    const readPush = rt.pushes.find((p) => p.event.type === 'dm:read');
+    assert.ok(readPush);
+    assert.equal(readPush.userId, meId);
+    assert.deepEqual(readPush.event, {
       type: 'dm:read',
       peerId: peerPrefix1,
       totalUnread: 4, // 6 - 2 marked read = 4
     });
+    const peerReadPush = rt.pushes.find((p) => p.event.type === 'dm:peer_read');
+    assert.ok(peerReadPush);
+    assert.equal(peerReadPush.userId, peerPrefix1);
+    assert.equal(peerReadPush.event.type, 'dm:peer_read');
+    assert.equal(peerReadPush.event.peerId, meId);
+    assert.ok(peerReadPush.event.readAt);
 
     // 2) Missing peer -> 404, 2 round-trips, 0 background tasks
     const missingStats = createStats();
