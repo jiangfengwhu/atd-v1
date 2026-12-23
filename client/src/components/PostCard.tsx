@@ -1,14 +1,19 @@
 import {
+  AtSign,
   Bookmark,
   Eye,
   Hash,
   Heart,
   History,
+  Lock,
   MessageCircle,
   MoreHorizontal,
   Pencil,
+  Pin,
+  PinOff,
   Repeat2,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -19,14 +24,21 @@ import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import { PostPollCard } from '@/components/PostPollCard';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { RepostMenu } from '@/components/RepostMenu';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
-import type { PostItem, PostMentionItem, ShareChannel } from '@/lib/api';
+import type {
+  PollSummary,
+  PostItem,
+  PostMentionItem,
+  ShareChannel,
+} from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
   buildTopicHref,
@@ -63,7 +75,10 @@ interface PostCardProps {
   onReportPost?: (post: PostItem) => void;
   onEditPost?: (post: PostItem) => void;
   onDeletePost?: (post: PostItem) => void;
+  onTogglePin?: (post: PostItem) => void;
   onViewHistory?: (post: PostItem) => void;
+  onRequireAuth?: () => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
 }
 
 export const PostCard = React.memo(function PostCard({
@@ -84,7 +99,10 @@ export const PostCard = React.memo(function PostCard({
   onReportPost,
   onEditPost,
   onDeletePost,
+  onTogglePin,
   onViewHistory,
+  onRequireAuth,
+  onPollUpdated,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
   const postImages = React.useMemo(() => normalizePostImages(post), [post]);
@@ -103,7 +121,9 @@ export const PostCard = React.memo(function PostCard({
   const menuRef = React.useRef<HTMLDivElement | null>(null);
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
-  const hasAuthorActions = isAuthor && Boolean(onEditPost || onDeletePost);
+  const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
+  const hasAuthorActions =
+    isAuthor && Boolean(onEditPost || onDeletePost || canTogglePin);
 
   React.useEffect(() => {
     if (!menuOpen) return;
@@ -165,7 +185,7 @@ export const PostCard = React.memo(function PostCard({
         const interactiveEl =
           e.target instanceof Element
             ? e.target.closest(
-                'a, button, [role="button"], [role="menu"], [role="dialog"]',
+                'a, button, [role="button"], [role="menu"], [role="dialog"], [data-poll-card="true"]',
               )
             : null;
         if (interactiveEl && interactiveEl !== e.currentTarget) {
@@ -191,6 +211,15 @@ export const PostCard = React.memo(function PostCard({
       }}
       className="relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
     >
+      {post.isPinned && (
+        <div
+          data-testid="pinned-post-badge"
+          className="mb-2 flex items-center gap-1.5 pl-1 text-xs font-medium text-accent-text"
+        >
+          <Pin className="h-3.5 w-3.5 shrink-0" />
+          <span>已置顶</span>
+        </div>
+      )}
       {post.repostedBy && (
         <div
           data-testid="reposted-by-banner"
@@ -315,8 +344,33 @@ export const PostCard = React.memo(function PostCard({
                     <div
                       role="menu"
                       data-testid="post-card-more-dropdown"
-                      className="absolute right-0 top-full z-20 mt-1 w-28 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
+                      className="absolute right-0 top-full z-20 mt-1 w-32 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
                     >
+                      {canTogglePin && onTogglePin && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="post-card-pin-action"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuOpen(false);
+                            onTogglePin(post);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted"
+                        >
+                          {post.isPinned ? (
+                            <>
+                              <PinOff className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                              <span>取消置顶</span>
+                            </>
+                          ) : (
+                            <>
+                              <Pin className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                              <span>置顶到主页</span>
+                            </>
+                          )}
+                        </button>
+                      )}
                       {onEditPost && (
                         <button
                           type="button"
@@ -387,8 +441,17 @@ export const PostCard = React.memo(function PostCard({
             </div>
           )}
 
-          {/* Media Images */}
-          {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
+          {/* Media Images or Poll */}
+          {post.poll ? (
+            <PostPollCard
+              postId={post.id}
+              poll={post.poll}
+              isAuthenticated={Boolean(currentUserId)}
+              onRequireAuth={onRequireAuth}
+              onPollUpdated={onPollUpdated}
+              onToast={onToast}
+            />
+          ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
             <PostImagesGrid
               key={imagesKey || post.id}
               images={postImages}
@@ -411,18 +474,41 @@ export const PostCard = React.memo(function PostCard({
 
           {/* X.com Style Bottom Action Bar */}
           <div className="flex items-center justify-between pt-0.5 text-xs text-ink-muted">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpen(post.id);
-              }}
-              aria-label="评论"
-              className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
-            >
-              <MessageCircle className="h-4 w-4" />
-              <span className="tabular-nums">{post.commentsCount}</span>
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpen(post.id);
+                }}
+                aria-label="评论"
+                className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
+              >
+                <MessageCircle className="h-4 w-4" />
+                <span className="tabular-nums">{post.commentsCount}</span>
+              </button>
+              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                <span
+                  data-testid="post-reply-policy-badge"
+                  title={
+                    getReplyPolicyOption(post.replyPolicy).disabledReason ??
+                    getReplyPolicyOption(post.replyPolicy).badgeLabel
+                  }
+                  className="relative z-[1] inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  {post.replyPolicy === 'following' ? (
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                  ) : post.replyPolicy === 'mentioned' ? (
+                    <AtSign className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Lock className="h-3 w-3 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+                  </span>
+                </span>
+              )}
+            </div>
 
             <RepostMenu
               post={post}

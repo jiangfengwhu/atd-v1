@@ -4,6 +4,7 @@ import {
   getUnreadNotificationRecipientsForPost,
   pushNotificationReadSyncForUsers,
 } from './notifications';
+import { buildDeletePostPollStatements } from './polls';
 import { buildDeletePostTagsStatements, TOPIC_HEAT_WEIGHTS } from './post-tags';
 
 export async function deletePostCascade(
@@ -19,6 +20,7 @@ export async function deletePostCascade(
 
   await env.DB.batch([
     ...buildDeletePostTagsStatements(env.DB, postId, nowIso),
+    ...buildDeletePostPollStatements(env.DB, postId),
     env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(postId),
     env.DB.prepare('DELETE FROM comment_ticket_events WHERE post_id = ?').bind(
       postId,
@@ -53,6 +55,11 @@ export async function deletePostCascade(
       `UPDATE trend_topics
        SET status = 'removed', post_id = NULL, updated_at = ?
        WHERE post_id = ?`,
+    ).bind(nowIso, postId),
+    env.DB.prepare(
+      `UPDATE user_profiles
+       SET pinned_post_id = NULL, updated_at = ?
+       WHERE pinned_post_id = ?`,
     ).bind(nowIso, postId),
     env.DB.prepare(
       `UPDATE users

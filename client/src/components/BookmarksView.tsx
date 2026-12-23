@@ -152,6 +152,28 @@ export function BookmarksView({
         );
       };
     },
+    onRepostOptimistic: (postId, currentlyReposted) => {
+      const target = items.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevReposted = Boolean(target.repostedByMe);
+      const prevCount = target.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          repostedByMe: nextReposted,
+          repostsCount: nextCount,
+        }),
+      );
+      return () => {
+        setItems((prev) =>
+          patchPostInList(prev, postId, {
+            repostedByMe: prevReposted,
+            repostsCount: prevCount,
+          }),
+        );
+      };
+    },
     onLikeToggled: (postId, res) => {
       setItems((prev) =>
         patchPostInList(prev, postId, {
@@ -269,6 +291,7 @@ export function BookmarksView({
             <PostCard
               key={post.id}
               post={post}
+              currentUserId={currentUser.id}
               onOpen={onOpenPost}
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
@@ -276,6 +299,7 @@ export function BookmarksView({
               onQuotePost={onQuotePost}
               onShareViaDm={onShareViaDm}
               onPostShared={handlePostShared}
+              onRequireAuth={onRequireAuth}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}
               onSelectTag={onSelectTag}
