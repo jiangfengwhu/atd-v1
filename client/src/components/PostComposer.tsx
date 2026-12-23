@@ -11,8 +11,10 @@ import {
   Hash,
   ImagePlus,
   Loader2,
+  Lock,
   Plus,
   Trash2,
+  UserCheck,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -32,6 +34,7 @@ import {
   type CreatePollPayload,
   type MentionCandidateItem,
   type PostItem,
+  type ReplyPolicy,
   type UserProfile,
 } from '@/lib/api';
 import {
@@ -57,6 +60,7 @@ import {
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
+import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -275,6 +279,7 @@ export function PostComposer({
   const [failedImageUrls, setFailedImageUrls] = React.useState<string[]>([]);
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
+  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>('everyone');
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
@@ -785,6 +790,7 @@ export function PostComposer({
     setDismissedImageUrls([]);
     setFailedImageUrls([]);
     setCropTargetId(null);
+    setReplyPolicy('everyone');
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
@@ -1261,6 +1267,7 @@ export function PostComposer({
           : {}),
         ...(pollPayload ? { poll: pollPayload } : {}),
         ...(quotedPost ? { quotedPostId: quotedPost.id } : {}),
+        replyPolicy,
       });
 
       resetForm();
@@ -2118,8 +2125,8 @@ export function PostComposer({
                 项，二者互斥）· 粘贴外链自动识别 · #话题
               </p>
 
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <input
                     ref={fileInputRef}
                     type="file"
@@ -2191,6 +2198,34 @@ export function PostComposer({
                     <BarChart3 className="h-3.5 w-3.5" />
                     <span>{pollEnabled ? '已添加投票' : '添加投票'}</span>
                   </button>
+
+                  <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+                    {replyPolicy === 'everyone' ? (
+                      <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : replyPolicy === 'following' ? (
+                      <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    ) : replyPolicy === 'mentioned' ? (
+                      <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    ) : (
+                      <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
+                    )}
+                    <select
+                      aria-label="评论权限"
+                      data-testid="composer-reply-policy-select"
+                      value={replyPolicy}
+                      onChange={(e) =>
+                        setReplyPolicy(e.target.value as ReplyPolicy)
+                      }
+                      disabled={submitting}
+                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {REPLY_POLICY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
                 <div className="ml-auto flex shrink-0 items-center gap-2">

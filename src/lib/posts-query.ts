@@ -22,6 +22,7 @@ import {
   type PostPollRow,
   type PostPollVoteRow,
 } from './polls';
+import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
 export type { PollSummary, PostImageItem };
@@ -79,6 +80,7 @@ export interface PostRow {
   images_json?: string | null;
   tags_json: string;
   quoted_post_id?: string | null;
+  reply_policy?: string | null;
   likes_count: number;
   comments_count: number;
   views_count?: number | null;
@@ -127,6 +129,9 @@ export interface SerializedPost {
   isPinned: boolean;
   quotedPost: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
+  replyPolicy: ReplyPolicy;
+  canReply?: boolean;
+  replyDisabledReason?: string | null;
   author: {
     id: string;
     nickname: string;
@@ -248,6 +253,7 @@ export function serializePost(
   quotedPost: QuotedPostSummary | null = null,
   repostedByMeOverride?: boolean,
   poll: PollSummary | null = null,
+  replyPermission?: { canReply: boolean; replyDisabledReason: string | null },
 ): SerializedPost {
   const isOfficial = Boolean(row.author_is_official);
   const repostedBy: RepostedByMeta | undefined =
@@ -289,6 +295,13 @@ export function serializePost(
     isPinned: Boolean(row.is_pinned),
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
+    replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    ...(replyPermission
+      ? {
+          canReply: replyPermission.canReply,
+          replyDisabledReason: replyPermission.replyDisabledReason,
+        }
+      : {}),
     author: {
       id: row.author_id,
       nickname: row.author_nickname,
@@ -342,7 +355,7 @@ export function buildPostSelectQuery(
     : bookmarkedByMeExpr;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.quoted_post_id,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.quoted_post_id, ${alias}.reply_policy,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
     '       COALESCE(pm.bookmarks_count, 0) AS bookmarks_count,',

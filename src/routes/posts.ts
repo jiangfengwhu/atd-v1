@@ -73,6 +73,12 @@ import {
   serializeQuotedPost,
 } from '../lib/posts-query';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
+import {
+  checkReplyPermission,
+  isValidReplyPolicy,
+  normalizeReplyPolicy,
+  type ReplyPolicy,
+} from '../lib/reply-policy';
 import { buildAuthorVisibilityFilter, hasBlockBetween } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
 import {
@@ -589,11 +595,24 @@ postRoutes.post('/', async (c) => {
       images?: unknown;
       tags?: unknown;
       quotedPostId?: unknown;
+      replyPolicy?: unknown;
       poll?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  let replyPolicy: ReplyPolicy = 'everyone';
+  if (
+    body.replyPolicy !== undefined &&
+    body.replyPolicy !== null &&
+    body.replyPolicy !== ''
+  ) {
+    if (!isValidReplyPolicy(body.replyPolicy)) {
+      return c.json({ error: '评论权限参数无效' }, 400);
+    }
+    replyPolicy = body.replyPolicy;
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -676,8 +695,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, reply_policy, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -686,6 +705,7 @@ postRoutes.post('/', async (c) => {
       JSON.stringify(images),
       JSON.stringify(tags),
       quotedPostId,
+      replyPolicy,
       nowIso,
       nowIso,
     ),
@@ -871,6 +891,9 @@ postRoutes.post('/', async (c) => {
         bookmarkedByMe: false,
         repostedByMe: false,
         quotedPost: quotedPostSummary,
+        replyPolicy,
+        canReply: true,
+        replyDisabledReason: null,
         author: {
           id: user.id,
           nickname: user.nickname,
@@ -1170,6 +1193,13 @@ postRoutes.get('/:id', async (c) => {
   );
   const pollsMap = mapPollRows(pollRows, pollOptionRows, pollVoteRows);
 
+  const replyPermission = await checkReplyPermission(c.env.DB, {
+    postId,
+    postAuthorId: row.author_id,
+    replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    viewerId: user?.id ?? null,
+  });
+
   return c.json({
     post: serializePost(
       row,
@@ -1178,6 +1208,10 @@ postRoutes.get('/:id', async (c) => {
       quotedPost,
       repostedByMe,
       pollsMap.get(postId) ?? null,
+      {
+        canReply: replyPermission.canReply,
+        replyDisabledReason: replyPermission.reason,
+      },
     ),
     comments: hydratedComments,
     commentPagination: {
@@ -2432,10 +2466,15 @@ postRoutes.post('/:id/comments', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, content, reply_policy FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string; author_id: string; content: string }>();
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      reply_policy?: string | null;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
@@ -2474,10 +2513,18 @@ postRoutes.post('/:id/comments', async (c) => {
     hasTicketStatusUpdate && (!user || body.asOfficial === true),
   );
 
-  if (!actAsOfficial && user && user.id !== post.author_id) {
-    if (await hasBlockBetween(c.env.DB, user.id, post.author_id)) {
-      return c.json({ error: '由于隐私或安全限制，暂时无法评论该动态' }, 403);
-    }
+  const replyPermission = await checkReplyPermission(c.env.DB, {
+    postId,
+    postAuthorId: post.author_id,
+    replyPolicy: normalizeReplyPolicy(post.reply_policy),
+    viewerId: user?.id ?? null,
+    isOfficialExempt: actAsOfficial,
+  });
+  if (!replyPermission.canReply) {
+    return c.json(
+      { error: replyPermission.reason ?? '暂时无法评论该动态' },
+      403,
+    );
   }
 
   const commentAuthor = actAsOfficial
@@ -2648,9 +2695,15 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
 
   // Verify the comment exists and belongs to the specified post
   const [post, parentComment] = await Promise.all([
-    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+    c.env.DB.prepare(
+      'SELECT id, author_id, reply_policy FROM posts WHERE id = ? LIMIT 1',
+    )
       .bind(postId)
-      .first<{ id: string; author_id: string }>(),
+      .first<{
+        id: string;
+        author_id: string;
+        reply_policy?: string | null;
+      }>(),
     c.env.DB.prepare(
       'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
     )
@@ -2662,14 +2715,25 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     return c.json({ error: '帖子或评论不存在' }, 404);
   }
 
-  const [blockedPostAuthor, blockedParentAuthor] = await Promise.all([
-    hasBlockBetween(c.env.DB, user.id, post.author_id),
+  const [replyPermission, blockedParentAuthor] = await Promise.all([
+    checkReplyPermission(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      replyPolicy: normalizeReplyPolicy(post.reply_policy),
+      viewerId: user.id,
+    }),
     parentComment.author_id === post.author_id
       ? Promise.resolve(false)
       : hasBlockBetween(c.env.DB, user.id, parentComment.author_id),
   ]);
-  if (blockedPostAuthor || blockedParentAuthor) {
+  if (replyPermission.code === 'blocked' || blockedParentAuthor) {
     return c.json({ error: '由于隐私或安全限制，暂时无法回复该评论' }, 403);
+  }
+  if (!replyPermission.canReply) {
+    return c.json(
+      { error: replyPermission.reason ?? '暂时无法回复该评论' },
+      403,
+    );
   }
 
   const body = await c.req

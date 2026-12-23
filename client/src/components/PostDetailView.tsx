@@ -13,6 +13,7 @@ import {
   Home,
   Image as ImageIcon,
   Loader2,
+  Lock,
   MessageCircle,
   Pencil,
   Pin,
@@ -22,6 +23,7 @@ import {
   Send,
   Sparkles,
   Trash2,
+  UserCheck,
   VolumeX,
   X,
 } from 'lucide-react';
@@ -70,6 +72,7 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
   buildTopicHref,
@@ -882,6 +885,9 @@ export function PostDetailView({
     const canAdminUpdate = Boolean(
       isAdmin && post.feedbackTicket && selectedTicketStatus,
     );
+    if (post.canReply === false && !canAdminUpdate) {
+      return;
+    }
     if (!currentUser && !canAdminUpdate) {
       onRequireAuth();
       return;
@@ -896,7 +902,10 @@ export function PostDetailView({
         post.id,
         text,
         canAdminUpdate && selectedTicketStatus
-          ? { ticketStatus: selectedTicketStatus }
+          ? {
+              ticketStatus: selectedTicketStatus,
+              ...(post.canReply === false ? { asOfficial: true } : {}),
+            }
           : undefined,
       );
       setComments((prev) =>
@@ -988,6 +997,9 @@ export function PostDetailView({
     replyToNickname: string,
     replyToUserId?: string,
   ) => {
+    if (post?.canReply === false) {
+      return;
+    }
     if (!currentUser) {
       onRequireAuth();
       return;
@@ -1888,9 +1900,28 @@ export function PostDetailView({
             aria-label="评论区"
             className="rounded-2xl border border-line-subtle bg-surface p-5 shadow-card space-y-4"
           >
-            <div className="flex items-center gap-1.5 text-sm font-bold text-ink-primary">
-              <MessageCircle className="h-4 w-4 text-ink-secondary" />
-              <h2>评论 ({post.commentsCount})</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-ink-primary">
+                <MessageCircle className="h-4 w-4 text-ink-secondary" />
+                <h2>评论 ({post.commentsCount})</h2>
+              </div>
+              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                <span
+                  data-testid="detail-reply-policy-badge"
+                  className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  {post.replyPolicy === 'following' ? (
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                  ) : post.replyPolicy === 'mentioned' ? (
+                    <AtSign className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Lock className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>
+                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+                  </span>
+                </span>
+              )}
             </div>
 
             {actionError && (
@@ -1927,69 +1958,87 @@ export function PostDetailView({
               </div>
             )}
 
-            <form onSubmit={handleAddComment}>
-              <div className="rounded-2xl border border-line-strong bg-surface-subtle p-3 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
-                <MentionTextarea
-                  textareaRef={commentTextareaRef}
-                  testId="comment-mention-textarea"
-                  ariaLabel="发表评论"
-                  value={commentText}
-                  onChange={setCommentText}
-                  onSubmitShortcut={() => {
-                    void submitComment();
-                  }}
-                  placeholder={
-                    currentUser ||
-                    (isAdmin && post.feedbackTicket && selectedTicketStatus)
-                      ? '写下你的评论或补充建议，支持换行与 @提及...'
-                      : '登录后即可发表评论'
-                  }
-                  maxLength={1000}
-                  rows={2}
-                  minHeight={56}
-                  maxHeight={200}
-                  disabled={submittingComment}
-                  popoverClassName="mt-14"
-                />
-                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
-                  <div className="flex items-center gap-2 text-xs text-ink-muted">
-                    <button
-                      type="button"
-                      onClick={handleInsertAtSymbol}
-                      aria-label="插入 @提及"
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
-                    >
-                      <AtSign className="h-3.5 w-3.5" />
-                      <span>提及</span>
-                    </button>
-                    <span className="hidden sm:inline text-[11px] text-ink-muted">
-                      Cmd+Enter 发送
-                    </span>
-                    {commentText.length > 0 && (
-                      <span className="text-[11px] tabular-nums text-ink-muted">
-                        {commentText.length}/1000
-                      </span>
-                    )}
-                  </div>
-                  <Button
-                    type="submit"
-                    disabled={submittingComment || !commentText.trim()}
-                    className="h-8 shrink-0 rounded-full px-4 text-xs"
-                  >
-                    {submittingComment ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                    发送
-                  </Button>
-                </div>
+            {post.canReply === false &&
+            !(isAdmin && post.feedbackTicket && selectedTicketStatus) ? (
+              <div
+                role="status"
+                data-testid="reply-disabled-notice"
+                className="flex items-center gap-2.5 rounded-2xl border border-line-subtle bg-surface-subtle px-4 py-3 text-xs font-medium text-ink-secondary"
+              >
+                <Lock className="h-4 w-4 shrink-0 text-ink-muted" />
+                <span>
+                  {post.replyDisabledReason ||
+                    getReplyPolicyOption(post.replyPolicy).disabledReason ||
+                    '当前无法发表评论'}
+                </span>
               </div>
-            </form>
+            ) : (
+              <form onSubmit={handleAddComment}>
+                <div className="rounded-2xl border border-line-strong bg-surface-subtle p-3 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
+                  <MentionTextarea
+                    textareaRef={commentTextareaRef}
+                    testId="comment-mention-textarea"
+                    ariaLabel="发表评论"
+                    value={commentText}
+                    onChange={setCommentText}
+                    onSubmitShortcut={() => {
+                      void submitComment();
+                    }}
+                    placeholder={
+                      currentUser ||
+                      (isAdmin && post.feedbackTicket && selectedTicketStatus)
+                        ? '写下你的评论或补充建议，支持换行与 @提及...'
+                        : '登录后即可发表评论'
+                    }
+                    maxLength={1000}
+                    rows={2}
+                    minHeight={56}
+                    maxHeight={200}
+                    disabled={submittingComment}
+                    popoverClassName="mt-14"
+                  />
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
+                    <div className="flex items-center gap-2 text-xs text-ink-muted">
+                      <button
+                        type="button"
+                        onClick={handleInsertAtSymbol}
+                        aria-label="插入 @提及"
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
+                      >
+                        <AtSign className="h-3.5 w-3.5" />
+                        <span>提及</span>
+                      </button>
+                      <span className="hidden sm:inline text-[11px] text-ink-muted">
+                        Cmd+Enter 发送
+                      </span>
+                      {commentText.length > 0 && (
+                        <span className="text-[11px] tabular-nums text-ink-muted">
+                          {commentText.length}/1000
+                        </span>
+                      )}
+                    </div>
+                    <Button
+                      type="submit"
+                      disabled={submittingComment || !commentText.trim()}
+                      className="h-8 shrink-0 rounded-full px-4 text-xs"
+                    >
+                      {submittingComment ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Send className="h-3.5 w-3.5" />
+                      )}
+                      发送
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            )}
 
             {comments.length === 0 ? (
               <p className="py-8 text-center text-xs text-ink-muted">
-                还没有评论，来做第一个留言的人吧
+                {post.canReply === false
+                  ? '暂无评论'
+                  : '还没有评论，来做第一个留言的人吧'}
               </p>
             ) : (
               <ul className="space-y-3">
@@ -2058,6 +2107,15 @@ export function PostDetailView({
                               </time>
                               <button
                                 type="button"
+                                disabled={post.canReply === false}
+                                title={
+                                  post.canReply === false
+                                    ? post.replyDisabledReason ||
+                                      getReplyPolicyOption(post.replyPolicy)
+                                        .disabledReason ||
+                                      '当前无法回复'
+                                    : undefined
+                                }
                                 onClick={() =>
                                   handleOpenReply(
                                     cm.id,
@@ -2065,7 +2123,12 @@ export function PostDetailView({
                                     cm.author.id,
                                   )
                                 }
-                                className="text-xs font-medium text-ink-secondary transition-colors hover:text-accent-text"
+                                className={cn(
+                                  'text-xs font-medium transition-colors',
+                                  post.canReply === false
+                                    ? 'cursor-not-allowed text-ink-muted opacity-50'
+                                    : 'text-ink-secondary hover:text-accent-text',
+                                )}
                               >
                                 回复
                               </button>
@@ -2198,6 +2261,16 @@ export function PostDetailView({
                                     </time>
                                     <button
                                       type="button"
+                                      disabled={post.canReply === false}
+                                      title={
+                                        post.canReply === false
+                                          ? post.replyDisabledReason ||
+                                            getReplyPolicyOption(
+                                              post.replyPolicy,
+                                            ).disabledReason ||
+                                            '当前无法回复'
+                                          : undefined
+                                      }
                                       onClick={() =>
                                         handleOpenReply(
                                           cm.id,
@@ -2205,7 +2278,12 @@ export function PostDetailView({
                                           rp.author.id,
                                         )
                                       }
-                                      className="text-[11px] font-medium text-ink-secondary hover:text-accent-text"
+                                      className={cn(
+                                        'text-[11px] font-medium',
+                                        post.canReply === false
+                                          ? 'cursor-not-allowed text-ink-muted opacity-50'
+                                          : 'text-ink-secondary hover:text-accent-text',
+                                      )}
                                     >
                                       回复
                                     </button>

@@ -1,4 +1,5 @@
 export type DmPolicy = 'everyone' | 'following' | 'none';
+export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
 
 export interface UserProfile {
   id: string;
@@ -137,6 +138,9 @@ export interface PostItem {
   isPinned?: boolean;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
+  replyPolicy?: ReplyPolicy;
+  canReply?: boolean;
+  replyDisabledReason?: string | null;
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
@@ -970,6 +974,7 @@ export const api = {
     images?: Array<{ url: string; alt?: string }>;
     tags?: string[];
     quotedPostId?: string;
+    replyPolicy?: ReplyPolicy;
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
