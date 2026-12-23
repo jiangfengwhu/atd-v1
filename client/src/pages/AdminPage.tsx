@@ -484,10 +484,16 @@ export function AdminPage() {
     return subscribeUnauthorized('admin', () => {
       setAuthenticated(false);
       setMustChangeDefault(false);
-      setDashboardError(null);
+      setHasLoadedDashboardOnce(false);
+      setSettingsLoadErr(null);
+      setPostsErr(null);
+      setTicketsLoadErr(null);
+      setTrendsLoadErr(null);
+      setReportErr(null);
       setClearKeyConfirmOpen(false);
       setDeleteTarget(null);
       setDeleteReportTarget(null);
+      setLightboxState(null);
       setLoginError('管理员会话已过期，请重新登录');
     });
   }, []);
