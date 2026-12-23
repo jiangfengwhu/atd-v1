@@ -18,6 +18,12 @@ export interface SharedPostSummary {
   createdAt: string | null;
 }
 
+export interface DmReactionItem {
+  emoji: string;
+  count: number;
+  reactedByMe: boolean;
+}
+
 export interface RealtimeUnreadByType {
   comment: number;
   like: number;
@@ -50,7 +56,10 @@ export type RealtimeServerEvent =
         senderId: string;
         receiverId: string;
         content: string;
+        images?: string[];
         sharedPost?: SharedPostSummary | null;
+        recalledAt?: string | null;
+        reactions?: DmReactionItem[];
         isRead: boolean;
         createdAt: string;
       };
@@ -64,7 +73,25 @@ export type RealtimeServerEvent =
       receiverId: string;
       totalUnread: number;
     }
-  | { type: 'dm:read'; peerId: string; totalUnread: number };
+  | { type: 'dm:read'; peerId: string; totalUnread: number }
+  | {
+      type: 'dm:peer_read';
+      peerId: string;
+      readAt: string;
+    }
+  | {
+      type: 'dm:reaction';
+      peerId: string;
+      messageId: string;
+      reactions: DmReactionItem[];
+    }
+  | {
+      type: 'dm:recalled';
+      peerId: string;
+      messageId: string;
+      recalledAt: string;
+      totalUnread: number;
+    };
 
 /**
  * Push a real-time event to a specific user's Durable Object hub.
