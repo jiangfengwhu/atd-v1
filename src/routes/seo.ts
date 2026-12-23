@@ -1,6 +1,6 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
-import { extractPostHeadline, resolvePublicImageUrl } from '../lib/edge-seo';
+import { extractPostHeadline, resolvePublicPostImages } from '../lib/edge-seo';
 import type { AppEnv } from '../types';
 
 export const SITEMAP_PAGE_SIZE = 2000;
@@ -21,6 +21,7 @@ interface SitemapPostRow {
   id: string;
   content: string | null;
   image_url: string | null;
+  images_json?: string | null;
   updated_at: string | null;
   created_at: string | null;
 }
@@ -361,7 +362,7 @@ async function handlePostsShard(
 
   try {
     const result = await c.env.DB.prepare(
-      `SELECT id, content, image_url, updated_at, created_at
+      `SELECT id, content, image_url, images_json, updated_at, created_at
        FROM posts
        ORDER BY created_at DESC, id DESC
        LIMIT ? OFFSET ?`,
@@ -377,15 +378,20 @@ async function handlePostsShard(
       }
       const lastmod =
         normalizeIsoDate(post.updated_at) ?? normalizeIsoDate(post.created_at);
-      const publicImageUrl = resolvePublicImageUrl(post.image_url, origin);
-      const images: SitemapImageEntry[] | undefined = publicImageUrl
-        ? [
-            {
-              loc: publicImageUrl,
-              title: extractPostHeadline(post.content ?? ''),
-            },
-          ]
-        : undefined;
+      const postImages = resolvePublicPostImages(
+        post.images_json,
+        post.image_url,
+        origin,
+      );
+      const fallbackTitle =
+        postImages.length > 0 ? extractPostHeadline(post.content ?? '') : '';
+      const images: SitemapImageEntry[] | undefined =
+        postImages.length > 0
+          ? postImages.map((img) => ({
+              loc: img.url,
+              title: img.alt || fallbackTitle,
+            }))
+          : undefined;
 
       entries.push({
         loc: `${origin}/posts/${encodeURIComponent(post.id)}`,
