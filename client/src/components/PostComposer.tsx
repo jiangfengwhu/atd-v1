@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Crop,
+  EyeOff,
   FileText,
   FolderOpen,
   Globe,
@@ -17,6 +18,7 @@ import {
   Save,
   Trash2,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -40,6 +42,7 @@ import {
   type CreatePollPayload,
   type MentionCandidateItem,
   type PostItem,
+  type PostVisibility,
   type ReplyPolicy,
   type UserProfile,
 } from '@/lib/api';
@@ -83,6 +86,7 @@ import {
   movePostImageById,
   updatePostImageAltById,
 } from '@/lib/post-image-utils';
+import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
 import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
@@ -612,6 +616,15 @@ export function PostComposer({
   >(null);
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
+  const isQuotingFollowersOnly = quotedPost?.visibility === 'followers';
+  const [visibility, setVisibility] = React.useState<PostVisibility>(() =>
+    quotedPost?.visibility === 'followers' ? 'followers' : 'public',
+  );
+  React.useEffect(() => {
+    if (isQuotingFollowersOnly) {
+      setVisibility('followers');
+    }
+  }, [isQuotingFollowersOnly]);
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     initialDraftBootstrap.replyPolicy,
   );
@@ -1454,6 +1467,7 @@ export function PostComposer({
     setCompressingImage(false);
     setImageNotice(null);
     setCropTargetId(null);
+    setVisibility(isQuotingFollowersOnly ? 'followers' : 'public');
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
@@ -2223,9 +2237,14 @@ export function PostComposer({
         });
       }
 
+      const effectiveVisibility: PostVisibility = isQuotingFollowersOnly
+        ? 'followers'
+        : visibility;
+
       if (builtPayloads.length === 1) {
         const res = await api.createPost({
           ...builtPayloads[0],
+          visibility: effectiveVisibility,
           replyPolicy,
         });
         resetForm();
@@ -2233,6 +2252,7 @@ export function PostComposer({
       } else {
         const res = await api.createThread({
           posts: builtPayloads,
+          visibility: effectiveVisibility,
           replyPolicy,
         });
         resetForm();
@@ -3425,6 +3445,54 @@ export function PostComposer({
                         : ''}
                     </span>
                   </button>
+
+                  <label
+                    title={
+                      isQuotingFollowersOnly
+                        ? '引用仅关注者动态时，可见范围自动锁定为“仅关注者”'
+                        : POST_VISIBILITY_OPTIONS.find(
+                            (opt) => opt.value === visibility,
+                          )?.description
+                    }
+                    className={cn(
+                      'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
+                      visibility === 'followers'
+                        ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
+                        : visibility === 'unlisted'
+                          ? 'border-line-strong bg-surface-subtle text-ink-primary'
+                          : 'border-line-subtle',
+                    )}
+                  >
+                    {visibility === 'public' ? (
+                      <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : visibility === 'unlisted' ? (
+                      <EyeOff className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : (
+                      <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    )}
+                    <select
+                      aria-label="可见范围"
+                      data-testid="composer-visibility-select"
+                      value={isQuotingFollowersOnly ? 'followers' : visibility}
+                      onChange={(e) =>
+                        setVisibility(e.target.value as PostVisibility)
+                      }
+                      disabled={submitting || isQuotingFollowersOnly}
+                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      {POST_VISIBILITY_OPTIONS.map((opt) => (
+                        <option
+                          key={opt.value}
+                          value={opt.value}
+                          disabled={
+                            isQuotingFollowersOnly && opt.value !== 'followers'
+                          }
+                        >
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
                   <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
                     {replyPolicy === 'everyone' ? (

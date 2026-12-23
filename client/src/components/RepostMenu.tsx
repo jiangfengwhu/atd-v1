@@ -31,6 +31,7 @@ export function RepostMenu({
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const reposted = Boolean(post.repostedByMe);
+  const isFollowersOnly = post.visibility === 'followers';
   const totalCount = (post.repostsCount ?? 0) + (post.quotesCount ?? 0);
 
   const closeMenu = React.useCallback(() => {
@@ -47,6 +48,9 @@ export function RepostMenu({
 
   const handleRepostOption = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isFollowersOnly) {
+      return;
+    }
     setOpen(false);
     onToggleRepost?.(post.id, reposted, e);
   };
@@ -62,9 +66,18 @@ export function RepostMenu({
       <button
         ref={triggerRef}
         type="button"
-        aria-label={reposted ? '已转发，打开转发菜单' : '转发'}
+        aria-label={
+          isFollowersOnly
+            ? '仅关注者动态（不可转发，仅限仅关注者引用）'
+            : reposted
+              ? '已转发，打开转发菜单'
+              : '转发'
+        }
         aria-haspopup="menu"
         aria-expanded={open}
+        title={
+          isFollowersOnly ? '仅关注者动态不支持转发，且不可公开引用' : undefined
+        }
         data-testid={`repost-trigger-${post.id}`}
         onClick={(e) => {
           e.stopPropagation();
@@ -74,13 +87,15 @@ export function RepostMenu({
           triggerVariant === 'detail'
             ? 'inline-flex h-8 items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary'
             : 'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
-          reposted
-            ? triggerVariant === 'detail'
-              ? 'border-success-border bg-success-bg font-semibold text-success-fg hover:bg-success-bg/80'
-              : 'bg-success-bg font-semibold text-success-fg'
-            : triggerVariant === 'detail'
-              ? ''
-              : 'hover:bg-success-bg hover:text-success-fg',
+          isFollowersOnly
+            ? 'text-ink-muted hover:bg-surface-subtle hover:text-ink-secondary'
+            : reposted
+              ? triggerVariant === 'detail'
+                ? 'border-success-border bg-success-bg font-semibold text-success-fg hover:bg-success-bg/80'
+                : 'bg-success-bg font-semibold text-success-fg'
+              : triggerVariant === 'detail'
+                ? ''
+                : 'hover:bg-success-bg hover:text-success-fg',
         )}
       >
         <Repeat2
@@ -97,7 +112,8 @@ export function RepostMenu({
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleMenuKeyDown}
           className={cn(
-            'absolute z-40 w-44 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl',
+            'absolute z-40 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl',
+            isFollowersOnly ? 'w-56' : 'w-44',
             placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-1.5',
             align === 'left' ? 'left-0' : 'right-0',
           )}
@@ -105,25 +121,52 @@ export function RepostMenu({
           <button
             type="button"
             role="menuitem"
+            disabled={isFollowersOnly}
+            aria-disabled={isFollowersOnly}
+            data-testid={`repost-action-${post.id}`}
             onClick={handleRepostOption}
             className={cn(
-              'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition hover:bg-surface-muted',
-              reposted
-                ? 'text-success-fg'
-                : 'text-ink-secondary hover:text-ink-primary',
+              'flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition',
+              isFollowersOnly
+                ? 'cursor-not-allowed text-ink-muted opacity-60'
+                : reposted
+                  ? 'text-success-fg hover:bg-surface-muted'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
             )}
           >
-            <Repeat2 className="h-3.5 w-3.5 shrink-0 text-success-fg" />
-            <span>{reposted ? '取消转发' : '一键转发'}</span>
+            <Repeat2
+              className={cn(
+                'mt-0.5 h-3.5 w-3.5 shrink-0',
+                isFollowersOnly ? 'text-ink-muted' : 'text-success-fg',
+              )}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block">
+                {reposted ? '取消转发' : '一键转发'}
+              </span>
+              {isFollowersOnly && (
+                <span className="mt-0.5 block text-[11px] font-normal text-ink-muted">
+                  仅关注者动态不支持转发
+                </span>
+              )}
+            </span>
           </button>
           <button
             type="button"
             role="menuitem"
+            data-testid={`quote-action-${post.id}`}
             onClick={handleQuoteOption}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
           >
-            <Quote className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-            <span>引用转发</span>
+            <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" />
+            <span className="min-w-0 flex-1">
+              <span className="block">引用转发</span>
+              {isFollowersOnly && (
+                <span className="mt-0.5 block text-[11px] font-normal text-ink-muted">
+                  仅限“仅关注者”范围引用（不可公开引用）
+                </span>
+              )}
+            </span>
           </button>
         </div>
       )}
