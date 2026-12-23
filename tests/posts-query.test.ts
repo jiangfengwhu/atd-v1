@@ -151,6 +151,7 @@ describe('posts-query helper', () => {
       bookmarkedByMe: false,
       repostedByMe: false,
       quotedPost: null,
+      replyPolicy: 'everyone',
       author: {
         id: 'user-1',
         nickname: 'OfficialUser',
@@ -167,8 +168,10 @@ describe('posts-query helper', () => {
     const edited = serializePost({
       ...row,
       updated_at: '2026-01-02T03:04:05.000Z',
+      reply_policy: 'following',
     });
     assert.equal(edited.updatedAt, '2026-01-02T03:04:05.000Z');
+    assert.equal(edited.replyPolicy, 'following');
   });
 
   it('serializePost includes repostedBy metadata and quotedPost summary when provided', () => {

@@ -1,14 +1,17 @@
 import {
+  AtSign,
   Bookmark,
   Eye,
   Hash,
   Heart,
   History,
+  Lock,
   MessageCircle,
   MoreHorizontal,
   Pencil,
   Repeat2,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -27,6 +30,7 @@ import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import type { PostItem, PostMentionItem, ShareChannel } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
   buildTopicHref,
@@ -424,18 +428,41 @@ export const PostCard = React.memo(function PostCard({
 
           {/* X.com Style Bottom Action Bar */}
           <div className="flex items-center justify-between pt-0.5 text-xs text-ink-muted">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpen(post.id);
-              }}
-              aria-label="评论"
-              className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
-            >
-              <MessageCircle className="h-4 w-4" />
-              <span className="tabular-nums">{post.commentsCount}</span>
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpen(post.id);
+                }}
+                aria-label="评论"
+                className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
+              >
+                <MessageCircle className="h-4 w-4" />
+                <span className="tabular-nums">{post.commentsCount}</span>
+              </button>
+              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                <span
+                  data-testid="post-reply-policy-badge"
+                  title={
+                    getReplyPolicyOption(post.replyPolicy).disabledReason ??
+                    getReplyPolicyOption(post.replyPolicy).badgeLabel
+                  }
+                  className="relative z-[1] inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  {post.replyPolicy === 'following' ? (
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                  ) : post.replyPolicy === 'mentioned' ? (
+                    <AtSign className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <Lock className="h-3 w-3 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+                  </span>
+                </span>
+              )}
+            </div>
 
             <RepostMenu
               post={post}
