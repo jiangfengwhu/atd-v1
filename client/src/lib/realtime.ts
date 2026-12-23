@@ -1,5 +1,6 @@
 import type {
   DirectMessageItem,
+  DmReactionItem,
   NotificationItem,
   NotificationType,
   UnreadByType,
@@ -43,6 +44,20 @@ export type RealtimeEvent =
       totalUnread: number;
     }
   | { type: 'dm:read'; peerId: string; totalUnread: number }
+  | { type: 'dm:peer_read'; peerId: string; readAt: string }
+  | {
+      type: 'dm:reaction';
+      peerId: string;
+      messageId: string;
+      reactions: DmReactionItem[];
+    }
+  | {
+      type: 'dm:recalled';
+      peerId: string;
+      messageId: string;
+      recalledAt: string;
+      totalUnread: number;
+    }
   | { type: 'pong'; timestamp?: string };
 
 type RealtimeListener = (event: RealtimeEvent) => void;

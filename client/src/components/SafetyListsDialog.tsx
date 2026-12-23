@@ -2,6 +2,7 @@ import * as Tabs from '@radix-ui/react-tabs';
 import {
   Ban,
   Check,
+  Download,
   Hash,
   Loader2,
   Pencil,
@@ -33,6 +34,12 @@ import {
   type MutedWordItem,
   type MutedWordTarget,
 } from '@/lib/api';
+import {
+  downloadCategoryCsv,
+  type ExportCsvCategory,
+  ExportRateLimitError,
+  formatExportCooldown,
+} from '@/lib/exportApi';
 import { emitSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
@@ -81,6 +88,7 @@ interface SafetyListsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenUser?: (userId: string) => void;
+  onOpenDataExport?: () => void;
   onChanged?: (message: string) => void;
 }
 
@@ -88,10 +96,12 @@ export function SafetyListsDialog({
   open,
   onOpenChange,
   onOpenUser,
+  onOpenDataExport,
   onChanged,
 }: SafetyListsDialogProps) {
   const [tab, setTab] = React.useState<'blocks' | 'mutes' | 'words'>('blocks');
   const [loading, setLoading] = React.useState(false);
+  const [exportingCsv, setExportingCsv] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [blocks, setBlocks] = React.useState<BlockedUserItem[]>([]);
   const [mutes, setMutes] = React.useState<MutedUserItem[]>([]);
@@ -323,6 +333,42 @@ export function SafetyListsDialog({
     }
   };
 
+  const handleExportActiveTabCsv = async () => {
+    if (exportingCsv) return;
+    const categoryMap: Record<
+      'blocks' | 'mutes' | 'words',
+      { category: ExportCsvCategory; label: string }
+    > = {
+      blocks: { category: 'blocks', label: '拉黑名单' },
+      mutes: { category: 'mutes', label: '屏蔽名单' },
+      words: { category: 'muted_words', label: '屏蔽词规则' },
+    };
+    const { category, label } = categoryMap[tab];
+    setExportingCsv(true);
+    setError(null);
+    try {
+      const result = await downloadCategoryCsv(category);
+      const countMsg =
+        result.recordCount > 0
+          ? `（共 ${result.recordCount} 条）`
+          : '（已导出表头）';
+      onChanged?.(`已导出「${label}」CSV${countMsg}`);
+    } catch (err) {
+      if (err instanceof ExportRateLimitError) {
+        const waitText = err.retryAfterSeconds
+          ? `，请 ${formatExportCooldown(err.retryAfterSeconds)} 后再试`
+          : '';
+        setError(`${err.message}${waitText}`);
+      } else {
+        setError(
+          err instanceof ApiError ? err.message : `导出「${label}」CSV 失败`,
+        );
+      }
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent data-testid="safety-lists-dialog" className="max-w-lg p-6">
@@ -337,6 +383,48 @@ export function SafetyListsDialog({
                 随时管理已拉黑用户、已屏蔽用户以及关键词与话题屏蔽规则。
               </DialogDescription>
             </DialogHeader>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
+            <span className="text-[11px] text-ink-secondary">
+              支持导出 UTF-8 CSV 名单用于本地备份或迁移
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="safety-export-csv-btn"
+                disabled={exportingCsv || loading}
+                onClick={() => void handleExportActiveTabCsv()}
+                className="h-7 px-2.5 text-xs"
+              >
+                {exportingCsv ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    导出中
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3 w-3" />
+                    导出当前 CSV
+                  </>
+                )}
+              </Button>
+              {onOpenDataExport && (
+                <button
+                  type="button"
+                  data-testid="safety-open-export-center-btn"
+                  onClick={() => {
+                    onOpenChange(false);
+                    onOpenDataExport();
+                  }}
+                  className="text-xs font-semibold text-accent-text transition hover:underline"
+                >
+                  导出中心
+                </button>
+              )}
+            </div>
           </div>
 
           <Tabs.Root
