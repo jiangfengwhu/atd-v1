@@ -623,6 +623,33 @@ export function PostDetailView({
         );
       };
     },
+    onRepostOptimistic: (targetPostId, currentlyReposted) => {
+      if (!post || post.id !== targetPostId) return undefined;
+      const prevReposted = Boolean(post.repostedByMe);
+      const prevCount = post.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      setPost((prev) =>
+        prev && prev.id === targetPostId
+          ? {
+              ...prev,
+              repostedByMe: nextReposted,
+              repostsCount: nextCount,
+            }
+          : prev,
+      );
+      return () => {
+        setPost((prev) =>
+          prev && prev.id === targetPostId
+            ? {
+                ...prev,
+                repostedByMe: prevReposted,
+                repostsCount: prevCount,
+              }
+            : prev,
+        );
+      };
+    },
     onLikeToggled: (targetPostId, res) => {
       if (!post || post.id !== targetPostId) return;
       const updated = {

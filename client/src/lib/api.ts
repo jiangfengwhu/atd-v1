@@ -70,9 +70,11 @@ export interface QuotedPostSummary {
   unavailable: boolean;
   content: string;
   imageUrl: string;
+  images: PostImageItem[];
   tags: string[];
   author: PostAuthor | null;
   createdAt: string | null;
+  editedAt?: string | null;
 }
 
 export interface RepostedByMeta {

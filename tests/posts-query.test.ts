@@ -3,10 +3,14 @@ import { describe, it } from 'node:test';
 import type { D1Database } from '@cloudflare/workers-types';
 import {
   buildPostSelectQuery,
+  buildQuotedPostsStatementsForIds,
+  buildUnavailableQuotedPost,
   hydratePosts,
   type PostRow,
   parsePostImages,
+  type QuotedPostRow,
   serializePost,
+  serializeQuotedPost,
 } from '../src/lib/posts-query';
 import {
   MAX_IMAGE_ALT_LENGTH,
@@ -197,15 +201,7 @@ describe('posts-query helper', () => {
       row,
       [],
       null,
-      {
-        id: 'post-orig',
-        unavailable: true,
-        content: '',
-        imageUrl: '',
-        tags: [],
-        author: null,
-        createdAt: null,
-      },
+      buildUnavailableQuotedPost('post-orig'),
       true,
     );
 
@@ -368,5 +364,79 @@ describe('posts-query helper', () => {
         { url: '/api/uploads/legacy99', alt: '' },
       ]);
     }
+  });
+
+  it('serializeQuotedPost exposes full images array, imageUrl fallback, and editedAt', () => {
+    const multiRow: QuotedPostRow = {
+      id: 'quoted-multi-1',
+      author_id: 'user-9',
+      content: '包含多张截图的原动态 #多图',
+      image_url: '/api/uploads/q1',
+      images_json: JSON.stringify([
+        { url: '/api/uploads/q1', alt: '第一张架构图' },
+        { url: '/api/uploads/q2', alt: '第二张监控图' },
+        { url: '/api/uploads/q3', alt: '' },
+      ]),
+      tags_json: '["多图"]',
+      created_at: '2026-02-01T00:00:00.000Z',
+      edited_at: '2026-02-01T01:30:00.000Z',
+      author_nickname: 'ArchAuthor',
+      author_avatar_seed: 'seed-9',
+      author_avatar_url: '',
+      author_is_official: 0,
+    };
+
+    const serializedMulti = serializeQuotedPost(multiRow);
+    assert.equal(serializedMulti.imageUrl, '/api/uploads/q1');
+    assert.deepEqual(serializedMulti.images, [
+      { url: '/api/uploads/q1', alt: '第一张架构图' },
+      { url: '/api/uploads/q2', alt: '第二张监控图' },
+      { url: '/api/uploads/q3', alt: '' },
+    ]);
+    assert.equal(serializedMulti.editedAt, '2026-02-01T01:30:00.000Z');
+
+    // Legacy single image_url row without images_json
+    const legacyRow: QuotedPostRow = {
+      ...multiRow,
+      id: 'quoted-legacy-1',
+      image_url: '/api/uploads/legacy-q',
+      images_json: null,
+      edited_at: null,
+    };
+    const serializedLegacy = serializeQuotedPost(legacyRow);
+    assert.equal(serializedLegacy.imageUrl, '/api/uploads/legacy-q');
+    assert.deepEqual(serializedLegacy.images, [
+      { url: '/api/uploads/legacy-q', alt: '' },
+    ]);
+    assert.equal(serializedLegacy.editedAt, null);
+
+    // Unavailable quoted post includes empty images and null editedAt
+    const unavailable = buildUnavailableQuotedPost('deleted-id');
+    assert.deepEqual(unavailable.images, []);
+    assert.equal(unavailable.editedAt, null);
+  });
+
+  it('buildQuotedPostsStatementsForIds selects images_json and edited_at', () => {
+    const capturedSql: string[] = [];
+    const mockDb = {
+      prepare(sql: string) {
+        capturedSql.push(sql);
+        return {
+          bind(..._args: unknown[]) {
+            return { sql };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const stmts = buildQuotedPostsStatementsForIds(mockDb, [
+      'post-a',
+      'post-b',
+      'post-a',
+    ]);
+    assert.equal(stmts.length, 1);
+    assert.equal(capturedSql.length, 1);
+    assert.match(capturedSql[0], /p\.images_json/);
+    assert.match(capturedSql[0], /p\.edited_at/);
   });
 });

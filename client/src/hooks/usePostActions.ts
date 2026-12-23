@@ -66,6 +66,10 @@ export interface UsePostActionsOptions {
   onUnauthorized?: () => void;
   onLikeOptimistic?: (postId: string) => (() => void) | undefined;
   onBookmarkOptimistic?: (postId: string) => (() => void) | undefined;
+  onRepostOptimistic?: (
+    postId: string,
+    currentlyReposted: boolean,
+  ) => (() => void) | undefined;
   onActionError?: (message: string) => void;
   onLikeToggled?: (postId: string, result: LikeToggleResult) => void;
   onBookmarkToggled?: (postId: string, result: BookmarkToggleResult) => void;
@@ -115,6 +119,7 @@ export function usePostActions(
   optionsRef.current = options;
   const likeInFlightRef = React.useRef<Set<string>>(new Set());
   const bookmarkInFlightRef = React.useRef<Set<string>>(new Set());
+  const repostInFlightRef = React.useRef<Set<string>>(new Set());
 
   const { shareSync, postSync } = options;
 
@@ -216,6 +221,14 @@ export function usePostActions(
         onRequireAuth?.();
         return;
       }
+      if (repostInFlightRef.current.has(postId)) {
+        return;
+      }
+      repostInFlightRef.current.add(postId);
+      const rollback = optionsRef.current.onRepostOptimistic?.(
+        postId,
+        currentlyReposted,
+      );
       try {
         const res = currentlyReposted
           ? await api.unrepostPost(postId)
@@ -226,12 +239,24 @@ export function usePostActions(
           quotesCount: res.quotesCount,
         });
       } catch (err) {
+        rollback?.();
         if (err instanceof ApiError && err.status === 401) {
           (
             optionsRef.current.onUnauthorized ??
             optionsRef.current.onRequireAuth
           )?.();
+        } else {
+          const fallbackMessage = currentlyReposted
+            ? '取消转发失败，请稍后重试'
+            : '转发失败，请稍后重试';
+          const message =
+            err instanceof ApiError && err.message
+              ? err.message
+              : fallbackMessage;
+          optionsRef.current.onActionError?.(message);
         }
+      } finally {
+        repostInFlightRef.current.delete(postId);
       }
     },
     [],

@@ -1258,14 +1258,16 @@ export function CommunityPage() {
     prependPost(newPost, true);
     if (newPost.quotedPost?.id) {
       const targetId = newPost.quotedPost.id;
+      const existingInFeed = posts.find((p) => p.id === targetId);
+      const baseCount =
+        existingInFeed?.quotesCount ??
+        (quotingPost?.id === targetId ? quotingPost.quotesCount : undefined) ??
+        0;
+      const nextQuotesCount = baseCount + 1;
       setPosts((prev) =>
-        prev.map((p) => {
-          if (p.id !== targetId) return p;
-          const nextQuotesCount = (p.quotesCount ?? 0) + 1;
-          emitPostSync(targetId, { quotesCount: nextQuotesCount });
-          return { ...p, quotesCount: nextQuotesCount };
-        }),
+        patchPostInList(prev, targetId, { quotesCount: nextQuotesCount }),
       );
+      emitPostSync(targetId, { quotesCount: nextQuotesCount });
       showToast('已发布引用转发');
     }
     setQuotingPost(null);
@@ -1326,6 +1328,28 @@ export function CommunityPage() {
           patchPostInList(prev, postId, {
             bookmarkedByMe: prevBookmarked,
             bookmarksCount: prevCount,
+          }),
+        );
+      };
+    },
+    onRepostOptimistic: (postId, currentlyReposted) => {
+      const target = posts.find((post) => post.id === postId);
+      if (!target) return undefined;
+      const prevReposted = Boolean(target.repostedByMe);
+      const prevCount = target.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          repostedByMe: nextReposted,
+          repostsCount: nextCount,
+        }),
+      );
+      return () => {
+        setPosts((prev) =>
+          patchPostInList(prev, postId, {
+            repostedByMe: prevReposted,
+            repostsCount: prevCount,
           }),
         );
       };
