@@ -4,12 +4,32 @@ import {
   MAX_HASHTAG_LENGTH,
   MAX_HASHTAGS_PER_POST,
 } from '../../shared/hashtags';
+import {
+  MAX_PROFILE_LINK_LABEL_LENGTH,
+  MAX_PROFILE_LINK_URL_LENGTH,
+  MAX_PROFILE_LINKS,
+  type NormalizeProfileLinkUrlResult,
+  normalizeProfileLinkUrl,
+  type ProfileLink,
+  parseProfileLinksJson,
+  type SanitizeProfileLinksResult,
+  sanitizeProfileLinks,
+} from '../../shared/profile-links';
 
 export {
   extractHashtagsFromContent,
   HASHTAG_PATTERN,
   MAX_HASHTAG_LENGTH,
   MAX_HASHTAGS_PER_POST,
+  MAX_PROFILE_LINK_LABEL_LENGTH,
+  MAX_PROFILE_LINK_URL_LENGTH,
+  MAX_PROFILE_LINKS,
+  type NormalizeProfileLinkUrlResult,
+  normalizeProfileLinkUrl,
+  type ProfileLink,
+  parseProfileLinksJson,
+  type SanitizeProfileLinksResult,
+  sanitizeProfileLinks,
 };
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;

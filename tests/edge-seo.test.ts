@@ -2777,6 +2777,8 @@ function createUserMockD1(options: {
     nickname: string;
     bio: string;
     avatar_url: string;
+    banner_url?: string;
+    links_json?: string;
     created_at: string;
     is_official?: number;
     official_badge?: string;
@@ -3031,6 +3033,102 @@ describe('visitor-mode query trimming for browser vs crawler', () => {
     assert.equal(crawlerMock.queries.length, 6);
     assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="user"'));
     assert.ok(crawlerDoc.fallbackHtml.includes('动态 25 · 关注 12 · 粉丝 100'));
+    assert.equal(crawlerDoc.twitterCard, 'summary');
+  });
+
+  it('uses banner_url with summary_large_image and outputs escaped external links in JSON-LD and crawler HTML', async () => {
+    const linksJson = JSON.stringify([
+      { label: 'GitHub <主页>', url: 'https://github.com/creator' },
+      { label: '个人博客', url: 'https://blog.example.com/posts?a=1&b=2' },
+      { label: 'Evil', url: 'javascript:alert(1)' },
+    ]);
+
+    const crawlerMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'creator-1',
+        nickname: '独立开发者',
+        bio: '全栈工程师与开源作者',
+        avatar_url: '/api/uploads/avatar-creator',
+        banner_url: '/api/uploads/banner-creator',
+        links_json: linksJson,
+        created_at: '2026-03-01T00:00:00.000Z',
+      },
+      postsCount: 8,
+      followersCount: 42,
+      followingCount: 10,
+      recentPosts: [],
+    });
+
+    const crawlerDoc = await buildUserSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'creator-1',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(crawlerDoc.status, 200);
+    assert.equal(
+      crawlerDoc.ogImage,
+      'https://dev.example.com/api/uploads/banner-creator',
+    );
+    assert.equal(crawlerDoc.twitterCard, 'summary_large_image');
+
+    const mainEntity = crawlerDoc.jsonLd?.mainEntity as Record<string, unknown>;
+    assert.equal(
+      mainEntity.image,
+      'https://dev.example.com/api/uploads/avatar-creator',
+    );
+    assert.deepEqual(mainEntity.sameAs, [
+      'https://github.com/creator',
+      'https://blog.example.com/posts?a=1&b=2',
+    ]);
+
+    assert.ok(crawlerDoc.fallbackHtml.includes('<ul aria-label="外部链接">'));
+    assert.ok(
+      crawlerDoc.fallbackHtml.includes(
+        'href="https://github.com/creator" target="_blank" rel="noopener noreferrer nofollow">GitHub &lt;主页&gt;</a>',
+      ),
+    );
+    assert.ok(
+      crawlerDoc.fallbackHtml.includes(
+        'href="https://blog.example.com/posts?a=1&amp;b=2" target="_blank" rel="noopener noreferrer nofollow">个人博客</a>',
+      ),
+    );
+    assert.equal(crawlerDoc.fallbackHtml.includes('javascript:'), false);
+
+    // Browser mode should also emit banner ogImage and summary_large_image
+    const browserMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'creator-1',
+        nickname: '独立开发者',
+        bio: '全栈工程师与开源作者',
+        avatar_url: '/api/uploads/avatar-creator',
+        banner_url: '/api/uploads/banner-creator',
+        links_json: linksJson,
+        created_at: '2026-03-01T00:00:00.000Z',
+      },
+    });
+    const browserDoc = await buildUserSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'creator-1',
+      { visitorMode: 'browser' },
+    );
+    assert.equal(
+      browserDoc.ogImage,
+      'https://dev.example.com/api/uploads/banner-creator',
+    );
+    assert.equal(browserDoc.twitterCard, 'summary_large_image');
+    const browserEntity = browserDoc.jsonLd?.mainEntity as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(browserEntity.sameAs, [
+      'https://github.com/creator',
+      'https://blog.example.com/posts?a=1&b=2',
+    ]);
   });
 
   it('trims topic D1 queries in browser mode and skips 24-post list and fallback image query', async () => {

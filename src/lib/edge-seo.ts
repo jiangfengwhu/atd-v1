@@ -3,7 +3,11 @@ import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import type { AppEnv } from '../types';
 import { parsePostImages } from './posts-query';
-import { isValidImageUrl, makeContentPreview } from './validation';
+import {
+  isValidImageUrl,
+  makeContentPreview,
+  parseProfileLinksJson,
+} from './validation';
 
 const DEFAULT_SITE_NAME = 'dev社区';
 const PUBLIC_CACHE_CONTROL =
@@ -128,6 +132,8 @@ interface SeoUserProfileRow {
   nickname: string;
   bio: string;
   avatar_url: string;
+  banner_url?: string;
+  links_json?: string;
   created_at: string;
   is_official: number;
   official_badge: string;
@@ -1086,6 +1092,8 @@ export async function buildUserSeoDocument(
           `SELECT u.id, u.nickname, u.created_at,
                   COALESCE(up.avatar_url, '') AS avatar_url,
                   COALESCE(up.bio, '') AS bio,
+                  COALESCE(up.banner_url, '') AS banner_url,
+                  COALESCE(up.links_json, '[]') AS links_json,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
                   COALESCE(oa.badge_label, '') AS official_badge
            FROM users u
@@ -1125,7 +1133,9 @@ export async function buildUserSeoDocument(
         .prepare(
           `SELECT u.id, u.nickname, u.created_at,
                   COALESCE(up.avatar_url, '') AS avatar_url,
-                  COALESCE(up.bio, '') AS bio
+                  COALESCE(up.bio, '') AS bio,
+                  COALESCE(up.banner_url, '') AS banner_url,
+                  COALESCE(up.links_json, '[]') AS links_json
            FROM users u
            LEFT JOIN user_profiles up ON up.user_id = u.id
            WHERE u.id = ?
@@ -1168,6 +1178,12 @@ export async function buildUserSeoDocument(
       : `${profile.nickname}在${siteName}的个人主页。`;
   const canonicalUrl = `${origin}/users/${encodeURIComponent(profile.id)}`;
   const avatarUrl = resolvePublicImageUrl(profile.avatar_url, origin);
+  const bannerUrl = resolvePublicImageUrl(profile.banner_url ?? '', origin);
+  const profileLinks = parseProfileLinksJson(profile.links_json);
+  const ogImage = bannerUrl ?? avatarUrl;
+  const twitterCard: 'summary' | 'summary_large_image' = bannerUrl
+    ? 'summary_large_image'
+    : 'summary';
 
   const mainEntity: Record<string, unknown> = {
     '@type': 'Person',
@@ -1191,6 +1207,9 @@ export async function buildUserSeoDocument(
   }
   if (avatarUrl) {
     mainEntity.image = avatarUrl;
+  }
+  if (profileLinks.length > 0) {
+    mainEntity.sameAs = profileLinks.map((link) => link.url);
   }
 
   const jsonLd: Record<string, unknown> = {
@@ -1227,11 +1246,22 @@ export async function buildUserSeoDocument(
         ? ` <span>[${escapeHtml(profile.official_badge || '官方')}]</span>`
         : '';
 
+    const linksHtml =
+      profileLinks.length > 0
+        ? `<ul aria-label="外部链接">${profileLinks
+            .map(
+              (link) =>
+                `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(link.label)}</a></li>`,
+            )
+            .join('')}</ul>`
+        : '';
+
     fallbackHtml = [
       '<main data-edge-seo="user">',
       '<header>',
       `<h1>${escapeHtml(profile.nickname)}${badgeHtml}</h1>`,
       `<p>${escapeHtml(description)}</p>`,
+      linksHtml,
       `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount}</p>`,
       '</header>',
       '<section aria-label="近期动态">',
@@ -1251,8 +1281,8 @@ export async function buildUserSeoDocument(
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     ogType: 'profile',
     ogSiteName: siteName,
-    ogImage: avatarUrl,
-    twitterCard: 'summary',
+    ogImage,
+    twitterCard,
     jsonLd,
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,

@@ -6,8 +6,10 @@ import {
   Camera,
   CornerDownRight,
   Edit3,
+  ExternalLink,
   FileText,
   Heart,
+  ImagePlus,
   ListPlus,
   Loader2,
   Lock,
@@ -296,8 +298,17 @@ export function ProfileView({
   >(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
+  const [cropMode, setCropMode] = React.useState<'avatar' | 'banner'>('avatar');
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+  const [uploadingBanner, setUploadingBanner] = React.useState(false);
+  const [bannerLoadFailed, setBannerLoadFailed] = React.useState(false);
+
+  const profileBannerUrl = profile?.bannerUrl ?? '';
+  React.useEffect(() => {
+    void profileBannerUrl;
+    setBannerLoadFailed(false);
+  }, [profileBannerUrl]);
 
   const [addToListOpen, setAddToListOpen] = React.useState(false);
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
@@ -660,31 +671,66 @@ export function ProfileView({
     const file = e.target.files?.[0];
     if (!file) return;
     if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropMode('avatar');
     setCropFileName(file.name || 'avatar.png');
     setCropSrc(URL.createObjectURL(file));
     e.target.value = '';
   };
 
-  const handleAvatarCropped = async (croppedFile: File) => {
+  const handleBannerFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropMode('banner');
+    setCropFileName(file.name || 'banner.png');
+    setCropSrc(URL.createObjectURL(file));
+    e.target.value = '';
+  };
+
+  const handleImageCropped = async (croppedFile: File) => {
     if (!profile) return;
-    setUploadingAvatar(true);
+    const target = cropMode;
+    if (target === 'banner') {
+      setUploadingBanner(true);
+    } else {
+      setUploadingAvatar(true);
+    }
     try {
       const uploaded = await api.uploadImage(croppedFile);
-      const updated = await api.updateProfile({ avatarUrl: uploaded.url });
+      const updated =
+        target === 'banner'
+          ? await api.updateProfile({ bannerUrl: uploaded.url })
+          : await api.updateProfile({ avatarUrl: uploaded.url });
       setProfile((prev) =>
-        prev ? { ...prev, avatarUrl: updated.user.avatarUrl ?? '' } : prev,
+        prev
+          ? target === 'banner'
+            ? { ...prev, bannerUrl: updated.user.bannerUrl ?? '' }
+            : { ...prev, avatarUrl: updated.user.avatarUrl ?? '' }
+          : prev,
       );
+      if (target === 'banner') {
+        setBannerLoadFailed(false);
+        onToast?.('主页封面已更新');
+      }
       onCurrentUserUpdated(updated.user);
     } catch (err) {
       if (err instanceof ApiError && err.kind === 'unauthorized') {
         return;
       }
       onToast?.(
-        err instanceof ApiError ? err.message : '头像更新失败',
+        err instanceof ApiError
+          ? err.message
+          : target === 'banner'
+            ? '封面更新失败'
+            : '头像更新失败',
         'error',
       );
     } finally {
-      setUploadingAvatar(false);
+      if (target === 'banner') {
+        setUploadingBanner(false);
+      } else {
+        setUploadingAvatar(false);
+      }
     }
   };
 
@@ -1159,55 +1205,82 @@ export function ProfileView({
     <div className="space-y-6">
       {/* Profile Header Card */}
       <section className="overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card">
-        <div className="h-24 bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted" />
+        <div
+          data-testid="profile-banner"
+          className="relative aspect-[3/1] max-h-56 w-full overflow-hidden bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted"
+        >
+          {profile.bannerUrl && !bannerLoadFailed && (
+            <>
+              <img
+                src={profile.bannerUrl}
+                alt={`${profile.nickname}的主页封面`}
+                loading="lazy"
+                onError={() => setBannerLoadFailed(true)}
+                className="h-full w-full object-cover"
+              />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/30 to-transparent" />
+            </>
+          )}
+          {profile.isSelf && !profile.isOfficial && (
+            <label
+              data-testid="profile-banner-upload-trigger"
+              title={profile.bannerUrl ? '更换主页封面' : '上传主页封面'}
+              className="absolute right-3 top-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-black/50 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-sm transition hover:bg-black/65"
+            >
+              {uploadingBanner ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {uploadingBanner
+                  ? '上传中...'
+                  : profile.bannerUrl
+                    ? '更换封面'
+                    : '上传封面'}
+              </span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleBannerFileSelect}
+                disabled={uploadingBanner}
+                className="sr-only"
+              />
+            </label>
+          )}
+        </div>
         <div className="px-6 pb-6">
-          <div className="-mt-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-            <div className="flex items-end gap-4">
-              <div className="relative group">
-                <AvatarBadge
-                  nickname={profile.nickname}
-                  seed={profile.avatarSeed}
-                  avatarUrl={profile.avatarUrl}
-                  size="xl"
-                  className="ring-4 ring-surface"
-                />
-                {profile.isSelf && (
-                  <label
-                    title="更换头像"
-                    className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line-subtle bg-surface-elevated text-ink-secondary shadow-sm transition hover:bg-accent-soft hover:text-accent-text"
-                  >
-                    {uploadingAvatar ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="h-3.5 w-3.5" />
-                    )}
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      onChange={handleAvatarFileSelect}
-                      disabled={uploadingAvatar}
-                      className="sr-only"
-                    />
-                  </label>
-                )}
-              </div>
-
-              <div className="pt-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
-                    {profile.nickname}
-                  </h1>
-                  {profile.isOfficial && (
-                    <OfficialBadge label={profile.officialBadge} size="lg" />
+          <div className="relative z-10 flex flex-wrap items-end justify-between gap-3">
+            <div className="relative group -mt-10 shrink-0">
+              <AvatarBadge
+                nickname={profile.nickname}
+                seed={profile.avatarSeed}
+                avatarUrl={profile.avatarUrl}
+                size="xl"
+                className="ring-4 ring-surface"
+              />
+              {profile.isSelf && (
+                <label
+                  title="更换头像"
+                  className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line-subtle bg-surface-elevated text-ink-secondary shadow-sm transition hover:bg-accent-soft hover:text-accent-text"
+                >
+                  {uploadingAvatar ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" />
                   )}
-                </div>
-                {profile.isSelf && profile.email && (
-                  <p className="text-xs text-ink-muted">{profile.email}</p>
-                )}
-              </div>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleAvatarFileSelect}
+                    disabled={uploadingAvatar}
+                    className="sr-only"
+                  />
+                </label>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 pt-3">
               {profile.isSelf ? (
                 <>
                   <Button
@@ -1360,6 +1433,22 @@ export function ProfileView({
             </div>
           </div>
 
+          <div className="mt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
+                {profile.nickname}
+              </h1>
+              {profile.isOfficial && (
+                <OfficialBadge label={profile.officialBadge} size="lg" />
+              )}
+            </div>
+            {profile.isSelf && profile.email && (
+              <p className="mt-0.5 break-all text-xs text-ink-muted">
+                {profile.email}
+              </p>
+            )}
+          </div>
+
           {!profile.isSelf && profile.isBlockedByMe && (
             <Banner
               variant="danger"
@@ -1434,6 +1523,27 @@ export function ProfileView({
           <p className="mt-4 text-sm leading-relaxed text-ink-secondary">
             {profile.bio || '这个人很低调，还没有填写个人简介 ✨'}
           </p>
+
+          {profile.links && profile.links.length > 0 && (
+            <div
+              data-testid="profile-links-list"
+              className="mt-3 flex flex-wrap items-center gap-2"
+            >
+              {profile.links.map((link) => (
+                <a
+                  key={link.url}
+                  href={link.url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  title={`${link.label} (${link.url})`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text"
+                >
+                  <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+                  <span className="max-w-[200px] truncate">{link.label}</span>
+                </a>
+              ))}
+            </div>
+          )}
 
           <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
             <div className="flex items-baseline gap-1.5">
@@ -1820,13 +1930,13 @@ export function ProfileView({
           <ImageCropDialog
             open={Boolean(cropSrc)}
             imageSrc={cropSrc}
-            mode="avatar"
+            mode={cropMode}
             fileName={cropFileName}
             onClose={() => {
               if (cropSrc) URL.revokeObjectURL(cropSrc);
               setCropSrc(null);
             }}
-            onConfirm={handleAvatarCropped}
+            onConfirm={handleImageCropped}
           />
         </React.Suspense>
       )}
