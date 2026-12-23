@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 
 const AdminPage = React.lazy(() =>
   import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
@@ -14,6 +16,7 @@ function isAdminPath(pathname: string): boolean {
 function RouteFallback() {
   return (
     <div
+      role="status"
       aria-busy="true"
       className="flex min-h-screen items-center justify-center bg-canvas"
     >
@@ -34,9 +37,14 @@ export function App() {
   }, []);
 
   return (
-    <React.Suspense fallback={<RouteFallback />}>
-      {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
-    </React.Suspense>
+    <>
+      <NetworkStatusBanner />
+      <ErrorBoundary variant="page" resetKeys={[pathname]}>
+        <React.Suspense fallback={<RouteFallback />}>
+          {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
+        </React.Suspense>
+      </ErrorBoundary>
+    </>
   );
 }
 
