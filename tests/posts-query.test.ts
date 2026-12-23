@@ -178,6 +178,10 @@ describe('posts-query helper', () => {
       quotedPost: null,
       replyPolicy: 'everyone',
       visibility: 'public',
+      threadRootId: null,
+      parentPostId: null,
+      threadPosition: 0,
+      threadCount: 1,
       author: {
         id: 'user-1',
         nickname: 'OfficialUser',

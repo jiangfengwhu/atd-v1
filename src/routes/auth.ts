@@ -152,6 +152,67 @@ function serializeAccountSummaries(
   }));
 }
 
+function getUserSessionCookieBaseOptions(secure: boolean) {
+  return {
+    path: '/',
+    httpOnly: true,
+    sameSite: 'Lax' as const,
+    secure,
+  };
+}
+
+function setUserSessionCookies(
+  c: Context<AppEnv>,
+  activeToken: string,
+  vaultTokens: string[],
+  secure: boolean = isHttpsRequest(c.req.url, c.req.raw.headers),
+): void {
+  const options = {
+    ...getUserSessionCookieBaseOptions(secure),
+    maxAge: USER_SESSION_TTL_SECONDS,
+  };
+  setCookie(c, USER_SESSION_COOKIE, activeToken, options);
+  setCookie(
+    c,
+    USER_SESSION_VAULT_COOKIE,
+    serializeSessionVault(vaultTokens),
+    options,
+  );
+}
+
+function clearUserSessionCookies(
+  c: Context<AppEnv>,
+  secure: boolean = isHttpsRequest(c.req.url, c.req.raw.headers),
+): void {
+  const options = getUserSessionCookieBaseOptions(secure);
+  deleteCookie(c, USER_SESSION_COOKIE, options);
+  deleteCookie(c, USER_SESSION_VAULT_COOKIE, options);
+}
+
+function finalizeLogoutResponse(
+  c: Context<AppEnv>,
+  remaining: VaultEntry[],
+  nextActive: VaultEntry | null,
+  secure: boolean,
+) {
+  if (nextActive) {
+    setUserSessionCookies(
+      c,
+      nextActive.token,
+      remaining.map((e) => e.token),
+      secure,
+    );
+  } else {
+    clearUserSessionCookies(c, secure);
+  }
+
+  return c.json({
+    ok: true,
+    activeUser: nextActive?.user ?? null,
+    accounts: serializeAccountSummaries(remaining, nextActive?.user.id ?? null),
+  });
+}
+
 export async function getSessionUser(
   c: Context<AppEnv>,
 ): Promise<AuthUser | null> {
@@ -529,26 +590,7 @@ authRoutes.post('/verify-code', async (c) => {
   }
 
   const nextVaultTokens = [rawToken, ...finalKeptEntries.map((e) => e.token)];
-  const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
-  setCookie(c, USER_SESSION_COOKIE, rawToken, {
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax',
-    maxAge: USER_SESSION_TTL_SECONDS,
-    secure,
-  });
-  setCookie(
-    c,
-    USER_SESSION_VAULT_COOKIE,
-    serializeSessionVault(nextVaultTokens),
-    {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-      maxAge: USER_SESSION_TTL_SECONDS,
-      secure,
-    },
-  );
+  setUserSessionCookies(c, rawToken, nextVaultTokens);
 
   return c.json({
     ok: true,
@@ -603,25 +645,10 @@ authRoutes.post('/switch', async (c) => {
     return c.json({ error: '目标账号未在当前浏览器登录或已退出' }, 403);
   }
 
-  const secure = isHttpsRequest(c.req.url, c.req.raw.headers);
-  setCookie(c, USER_SESSION_COOKIE, targetEntry.token, {
-    path: '/',
-    httpOnly: true,
-    sameSite: 'Lax',
-    maxAge: USER_SESSION_TTL_SECONDS,
-    secure,
-  });
-  setCookie(
+  setUserSessionCookies(
     c,
-    USER_SESSION_VAULT_COOKIE,
-    serializeSessionVault(entries.map((e) => e.token)),
-    {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-      maxAge: USER_SESSION_TTL_SECONDS,
-      secure,
-    },
+    targetEntry.token,
+    entries.map((e) => e.token),
   );
 
   return c.json({
@@ -662,18 +689,7 @@ authRoutes.post('/logout', async (c) => {
         .bind(...hashesToDelete)
         .run();
     }
-    deleteCookie(c, USER_SESSION_COOKIE, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-      secure,
-    });
-    deleteCookie(c, USER_SESSION_VAULT_COOKIE, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-      secure,
-    });
+    clearUserSessionCookies(c, secure);
     return c.json({ ok: true, activeUser: null, accounts: [] });
   }
 
@@ -695,49 +711,7 @@ authRoutes.post('/logout', async (c) => {
           remaining[0] ??
           null);
 
-    if (nextActive) {
-      setCookie(c, USER_SESSION_COOKIE, nextActive.token, {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-        maxAge: USER_SESSION_TTL_SECONDS,
-        secure,
-      });
-      setCookie(
-        c,
-        USER_SESSION_VAULT_COOKIE,
-        serializeSessionVault(remaining.map((e) => e.token)),
-        {
-          path: '/',
-          httpOnly: true,
-          sameSite: 'Lax',
-          maxAge: USER_SESSION_TTL_SECONDS,
-          secure,
-        },
-      );
-    } else {
-      deleteCookie(c, USER_SESSION_COOKIE, {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-        secure,
-      });
-      deleteCookie(c, USER_SESSION_VAULT_COOKIE, {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-        secure,
-      });
-    }
-
-    return c.json({
-      ok: true,
-      activeUser: nextActive?.user ?? null,
-      accounts: serializeAccountSummaries(
-        remaining,
-        nextActive?.user.id ?? null,
-      ),
-    });
+    return finalizeLogoutResponse(c, remaining, nextActive, secure);
   }
 
   // Default: logout current active session and fall back to next remaining vault session if any
@@ -763,46 +737,7 @@ authRoutes.post('/logout', async (c) => {
     : entries;
   const nextActive = remaining[0] ?? null;
 
-  if (nextActive) {
-    setCookie(c, USER_SESSION_COOKIE, nextActive.token, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-      maxAge: USER_SESSION_TTL_SECONDS,
-      secure,
-    });
-    setCookie(
-      c,
-      USER_SESSION_VAULT_COOKIE,
-      serializeSessionVault(remaining.map((e) => e.token)),
-      {
-        path: '/',
-        httpOnly: true,
-        sameSite: 'Lax',
-        maxAge: USER_SESSION_TTL_SECONDS,
-        secure,
-      },
-    );
-  } else {
-    deleteCookie(c, USER_SESSION_COOKIE, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-      secure,
-    });
-    deleteCookie(c, USER_SESSION_VAULT_COOKIE, {
-      path: '/',
-      httpOnly: true,
-      sameSite: 'Lax',
-      secure,
-    });
-  }
-
-  return c.json({
-    ok: true,
-    activeUser: nextActive?.user ?? null,
-    accounts: serializeAccountSummaries(remaining, nextActive?.user.id ?? null),
-  });
+  return finalizeLogoutResponse(c, remaining, nextActive, secure);
 });
 
 authRoutes.patch('/profile', async (c) => {
