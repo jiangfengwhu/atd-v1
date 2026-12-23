@@ -151,6 +151,11 @@ const ReportDialog = React.lazy(() =>
     default: m.ReportDialog,
   })),
 );
+const NotificationPreferencesDialog = React.lazy(() =>
+  import('@/components/NotificationPreferencesDialog').then((m) => ({
+    default: m.NotificationPreferencesDialog,
+  })),
+);
 const NotificationsView = React.lazy(() =>
   import('@/components/NotificationsView').then((m) => ({
     default: m.NotificationsView,
@@ -339,6 +344,8 @@ export function CommunityPage() {
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
+  const [notificationSettingsOpen, setNotificationSettingsOpen] =
+    React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
@@ -2294,6 +2301,19 @@ export function CommunityPage() {
                     <button
                       type="button"
                       role="menuitem"
+                      data-testid="desktop-account-notification-settings-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setNotificationSettingsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <Bell className="h-3.5 w-3.5 text-ink-secondary" />
+                      通知设置
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
                       data-testid="desktop-account-safety-lists-btn"
                       onClick={() => {
                         setAccountMenuOpen(false);
@@ -3889,8 +3909,27 @@ export function CommunityPage() {
               }}
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
+              onOpenNotificationSettings={() =>
+                setNotificationSettingsOpen(true)
+              }
               onOpenSafetyLists={() => setSafetyListsOpen(true)}
               onLogout={handleLogout}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && notificationSettingsOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[notificationSettingsOpen, user.id]}
+          onClose={() => setNotificationSettingsOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <NotificationPreferencesDialog
+              open={notificationSettingsOpen}
+              onOpenChange={setNotificationSettingsOpen}
+              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
