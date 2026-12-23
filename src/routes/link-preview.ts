@@ -166,7 +166,7 @@ async function fetchLinkPreview(
   host: string,
   fallback: LinkPreviewResponse,
 ): Promise<LinkPreviewResponse> {
-  const controller = new AbortController();
+  const signal = AbortSignal.timeout(PREVIEW_FETCH_TIMEOUT_MS);
   let activeReader: { cancel: () => Promise<void> } | null = null;
   let responseBody: Response['body'] = null;
 
@@ -177,14 +177,13 @@ async function fetchLinkPreview(
       void responseBody.cancel().catch(() => {});
     }
   };
-  controller.signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), PREVIEW_FETCH_TIMEOUT_MS);
+  signal.addEventListener('abort', onAbort, { once: true });
 
   try {
     const res = await fetch(rawUrl, {
       method: 'GET',
       redirect: 'follow',
-      signal: controller.signal,
+      signal,
       headers: {
         'User-Agent': 'DevCommunityLinkPreviewBot/1.0',
         Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
@@ -215,14 +214,14 @@ async function fetchLinkPreview(
     if (reader) {
       activeReader = reader;
       try {
-        if (controller.signal.aborted) {
+        if (signal.aborted) {
           throw new Error('Link preview fetch aborted');
         }
         const decoder = new TextDecoder();
         let totalBytes = 0;
         while (totalBytes < 65_536) {
           const { done, value } = await reader.read();
-          if (controller.signal.aborted) {
+          if (signal.aborted) {
             throw new Error('Link preview fetch aborted');
           }
           if (done) break;
@@ -238,7 +237,7 @@ async function fetchLinkPreview(
       }
     } else {
       html = (await res.text()).slice(0, 65_536);
-      if (controller.signal.aborted) {
+      if (signal.aborted) {
         throw new Error('Link preview fetch aborted');
       }
     }
@@ -281,8 +280,7 @@ async function fetchLinkPreview(
     cachePreview(rawUrl, fallback);
     return fallback;
   } finally {
-    clearTimeout(timer);
-    controller.signal.removeEventListener('abort', onAbort);
+    signal.removeEventListener('abort', onAbort);
   }
 }
 

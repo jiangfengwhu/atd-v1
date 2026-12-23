@@ -821,8 +821,7 @@ export async function fetchArticleCoverImage(
   );
   if (!currentUrl) return '';
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = AbortSignal.timeout(timeoutMs);
 
   try {
     for (let hop = 0; hop <= TREND_COVER_MAX_REDIRECTS; hop += 1) {
@@ -833,7 +832,7 @@ export async function fetchArticleCoverImage(
           'User-Agent': TREND_USER_AGENT,
           Accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
         },
-        signal: controller.signal,
+        signal,
       });
 
       if (
@@ -883,8 +882,6 @@ export async function fetchArticleCoverImage(
     return '';
   } catch {
     return '';
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -1252,9 +1249,6 @@ export async function fetchGoogleTrendsRss(
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const url = `https://trends.google.com/trending/rss?geo=${encodeURIComponent(geo)}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TREND_FETCH_TIMEOUT_MS);
-
   try {
     const res = await fetchImpl(url, {
       method: 'GET',
@@ -1263,21 +1257,22 @@ export async function fetchGoogleTrendsRss(
         Accept:
           'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
       },
-      signal: controller.signal,
+      signal: AbortSignal.timeout(TREND_FETCH_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(`Google Trends RSS 返回异常状态码 HTTP ${res.status}`);
     }
     return await res.text();
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (
+      err instanceof Error &&
+      (err.name === 'TimeoutError' || err.name === 'AbortError')
+    ) {
       throw new Error(
         `请求 Google Trends RSS 超时（超过 ${TREND_FETCH_TIMEOUT_MS / 1000} 秒）`,
       );
     }
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

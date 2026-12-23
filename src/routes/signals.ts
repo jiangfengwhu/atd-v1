@@ -66,8 +66,6 @@ export async function tryPushToAutoDevStudio(params: {
   const token = (params.env.AUTODEV_INGEST_TOKEN || '').trim();
   if (!studioUrl || !token) return;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
   try {
     const res = await fetch(`${studioUrl}${params.endpointPath}`, {
       method: 'POST',
@@ -76,7 +74,7 @@ export async function tryPushToAutoDevStudio(params: {
         'X-AutoDev-Ingest-Token': token,
       },
       body: JSON.stringify(params.payload),
-      signal: controller.signal,
+      signal: AbortSignal.timeout(3500),
     });
     if (res.ok) {
       await params.env.DB.prepare(
@@ -87,8 +85,6 @@ export async function tryPushToAutoDevStudio(params: {
     }
   } catch {
     // Zero-loss fallback: row stays synced = 0 in D1 and will be pulled by AutoDev Studio
-  } finally {
-    clearTimeout(timer);
   }
 }
 
