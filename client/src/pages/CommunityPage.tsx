@@ -112,6 +112,16 @@ const NotificationsView = React.lazy(() =>
     default: m.NotificationsView,
   })),
 );
+const OnboardingWizardDialog = React.lazy(() =>
+  import('@/components/OnboardingWizardDialog').then((m) => ({
+    default: m.OnboardingWizardDialog,
+  })),
+);
+const StarterPackSelector = React.lazy(() =>
+  import('@/components/StarterPackSelector').then((m) => ({
+    default: m.StarterPackSelector,
+  })),
+);
 const PostComposer = React.lazy(() =>
   import('@/components/PostComposer').then((m) => ({
     default: m.PostComposer,
@@ -261,6 +271,7 @@ export function CommunityPage() {
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
+  const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
   >(null);
@@ -1984,49 +1995,87 @@ export function CommunityPage() {
                       </Button>
                     </div>
                   ) : posts.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                      <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
-                        <ImageIcon className="h-6 w-6" />
-                      </div>
-                      <h2 className="mt-4 text-base font-bold text-ink-primary">
-                        {sort === 'following'
-                          ? '关注的作者暂未发布动态'
-                          : activeQuery || activeTag
-                            ? '没有找到匹配的动态'
-                            : '这里还是一片空白'}
-                      </h2>
-                      <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
-                        {sort === 'following'
-                          ? '去「最新」或「推荐关注」发现更多值得关注的创作者吧。'
-                          : activeQuery || activeTag
-                            ? '换个关键词或标签试试看，或者发布一条相关动态。'
-                            : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
-                      </p>
-                      <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                        {(activeQuery || activeTag) && (
-                          <Button variant="outline" onClick={resetAllFilters}>
-                            清除筛选
-                          </Button>
-                        )}
-                        {sort === 'following' ? (
-                          <>
-                            <Button
-                              variant="gradient"
-                              data-testid="empty-following-discover-btn"
-                              onClick={() => setDiscoverDrawerOpen(true)}
-                              className="lg:hidden"
-                            >
-                              <Users className="h-4 w-4" />
-                              查看推荐关注
-                            </Button>
+                    sort === 'following' ? (
+                      <div
+                        data-testid="empty-following-starter-packs"
+                        className="rounded-2xl border border-dashed border-line-strong bg-surface/90 p-5 sm:p-6 shadow-card"
+                      >
+                        <div className="mb-4 flex flex-col items-center text-center">
+                          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+                            <Users className="h-5 w-5" />
+                          </div>
+                          <h2 className="mt-3 text-base font-bold text-ink-primary">
+                            关注的作者暂未发布动态
+                          </h2>
+                          <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
+                            直接挑选感兴趣的话题入门包，一键批量关注活跃创作者，马上填充你的关注时间线。
+                          </p>
+                        </div>
+
+                        <React.Suspense
+                          fallback={
+                            <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
+                          }
+                        >
+                          <StarterPackSelector
+                            mode="inline"
+                            refreshKey={discoverRefreshKey}
+                            onOpenUserProfile={goUserProfile}
+                            onToast={showToast}
+                            onFollowed={(res) => {
+                              setDiscoverRefreshKey((k) => k + 1);
+                              setProfileRefreshKey((k) => k + 1);
+                              feedLoadedKeyRef.current = null;
+                              void loadPosts();
+                              if (res.followedCount > 0) {
+                                showToast(
+                                  `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
+                                );
+                              }
+                            }}
+                          />
+                        </React.Suspense>
+
+                        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 border-t border-line-subtle pt-4">
+                          {(activeQuery || activeTag) && (
                             <Button
                               variant="outline"
-                              onClick={() => changeFeedSort('latest')}
+                              size="sm"
+                              onClick={resetAllFilters}
                             >
-                              浏览最新动态
+                              清除筛选
                             </Button>
-                          </>
-                        ) : (
+                          )}
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => changeFeedSort('latest')}
+                          >
+                            浏览最新动态
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
+                          <ImageIcon className="h-6 w-6" />
+                        </div>
+                        <h2 className="mt-4 text-base font-bold text-ink-primary">
+                          {activeQuery || activeTag
+                            ? '没有找到匹配的动态'
+                            : '这里还是一片空白'}
+                        </h2>
+                        <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
+                          {activeQuery || activeTag
+                            ? '换个关键词或标签试试看，或者发布一条相关动态。'
+                            : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
+                        </p>
+                        <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+                          {(activeQuery || activeTag) && (
+                            <Button variant="outline" onClick={resetAllFilters}>
+                              清除筛选
+                            </Button>
+                          )}
                           <Button
                             variant="gradient"
                             onClick={handleOpenCompose}
@@ -2034,9 +2083,9 @@ export function CommunityPage() {
                             <Plus className="h-4 w-4" />
                             发布第一条动态
                           </Button>
-                        )}
+                        </div>
                       </div>
-                    </div>
+                    )
                   ) : (
                     <div className="space-y-2.5">
                       {posts.map((post) => (
@@ -2518,7 +2567,7 @@ export function CommunityPage() {
               setAuthOpen(v);
               if (!v) setPendingAction(null);
             }}
-            onSuccess={(loggedUser) => {
+            onSuccess={(loggedUser, meta) => {
               const previousUserId = user?.id;
               realtimeClient.disconnect();
               setUser(loggedUser);
@@ -2539,8 +2588,42 @@ export function CommunityPage() {
                 const act = pendingAction;
                 setPendingAction(null);
                 act();
+              } else if (meta?.isNewUser && authMode === 'login') {
+                setOnboardingOpen(true);
               }
             }}
+          />
+        </React.Suspense>
+      )}
+
+      {onboardingOpen && user && (
+        <React.Suspense fallback={null}>
+          <OnboardingWizardDialog
+            open={onboardingOpen}
+            user={user}
+            onOpenChange={setOnboardingOpen}
+            onProfileUpdated={(updated) => {
+              setUser(updated);
+              refreshAccounts();
+              setProfileRefreshKey((k) => k + 1);
+              setDiscoverRefreshKey((k) => k + 1);
+            }}
+            onCompleted={({ followedCount, switchToFollowing }) => {
+              setDiscoverRefreshKey((k) => k + 1);
+              setProfileRefreshKey((k) => k + 1);
+              if (switchToFollowing) {
+                feedLoadedKeyRef.current = null;
+                if (activeNav !== 'feed' || sort !== 'following') {
+                  changeFeedSort('following');
+                } else {
+                  void loadPosts();
+                }
+              }
+              if (followedCount > 0) {
+                showToast(`已关注 ${followedCount} 位创作者，欢迎来到社区！`);
+              }
+            }}
+            onToast={showToast}
           />
         </React.Suspense>
       )}

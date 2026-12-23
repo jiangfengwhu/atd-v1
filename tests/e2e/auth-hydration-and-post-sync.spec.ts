@@ -458,6 +458,11 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
     await page.locator('#auth-nickname').fill(userANick);
     await page.getByRole('button', { name: '验证并登录' }).click();
 
+    // New user registration opens the skippable onboarding wizard; skip it to continue testing feed hydration
+    const onboardingSkipBtn = page.getByTestId('onboarding-skip-all-btn');
+    await expect(onboardingSkipBtn).toBeVisible({ timeout: 10000 });
+    await onboardingSkipBtn.click();
+
     await expect(
       page.getByRole('button', { name: `个人资料 ${userANick}` }),
     ).toBeVisible({ timeout: 10000 });
