@@ -13,6 +13,10 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import {
+  ProtectedSummaryText,
+  ProtectedThumbnail,
+} from '@/components/ContentProtectionPrimitives';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { NotificationPreferencesDialog } from '@/components/NotificationPreferencesDialog';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
@@ -687,17 +691,36 @@ export function NotificationsView({
 
                         {item.type === 'mention' && (
                           <>
-                            {(item.contentPreview ||
-                              item.post?.contentPreview) && (
-                              <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
-                                {item.contentPreview ||
-                                  item.post?.contentPreview}
-                              </p>
-                            )}
-                            {item.commentId && item.post?.contentPreview && (
-                              <p className="truncate text-xs text-ink-muted">
-                                原动态：{item.post.contentPreview}
-                              </p>
+                            {item.commentId ? (
+                              <>
+                                {item.contentPreview && (
+                                  <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
+                                    {item.contentPreview}
+                                  </p>
+                                )}
+                                {(item.post?.contentPreview ||
+                                  item.post?.contentWarning?.trim()) && (
+                                  <ProtectedSummaryText
+                                    prefix="原动态："
+                                    text={item.post?.contentPreview}
+                                    contentWarning={item.post?.contentWarning}
+                                    className="block truncate text-xs text-ink-muted"
+                                  />
+                                )}
+                              </>
+                            ) : (
+                              (item.post?.contentWarning?.trim() ||
+                                item.contentPreview ||
+                                item.post?.contentPreview) && (
+                                <ProtectedSummaryText
+                                  variant="box"
+                                  text={
+                                    item.contentPreview ||
+                                    item.post?.contentPreview
+                                  }
+                                  contentWarning={item.post?.contentWarning}
+                                />
+                              )
                             )}
                           </>
                         )}
@@ -709,35 +732,51 @@ export function NotificationsView({
                                 {item.contentPreview}
                               </p>
                             )}
-                            {item.post?.contentPreview && (
-                              <p className="truncate text-xs text-ink-muted">
-                                原动态：{item.post.contentPreview}
-                              </p>
+                            {(item.post?.contentPreview ||
+                              item.post?.contentWarning?.trim()) && (
+                              <ProtectedSummaryText
+                                prefix="原动态："
+                                text={item.post?.contentPreview}
+                                contentWarning={item.post?.contentWarning}
+                                className="block truncate text-xs text-ink-muted"
+                              />
                             )}
                           </>
                         )}
 
                         {item.type === 'like' && (
-                          <p className="truncate text-xs text-ink-muted">
-                            {item.post?.contentPreview ||
-                              item.contentPreview ||
-                              '你的动态'}
-                          </p>
+                          <ProtectedSummaryText
+                            text={
+                              item.post?.contentPreview || item.contentPreview
+                            }
+                            contentWarning={item.post?.contentWarning}
+                            fallback="你的动态"
+                            className="block truncate text-xs text-ink-muted"
+                          />
                         )}
 
                         {item.type === 'repost' && (
-                          <p className="truncate text-xs text-ink-muted">
-                            {item.post?.contentPreview ||
-                              item.contentPreview ||
-                              '你的动态'}
-                          </p>
+                          <ProtectedSummaryText
+                            text={
+                              item.post?.contentPreview || item.contentPreview
+                            }
+                            contentWarning={item.post?.contentWarning}
+                            fallback="你的动态"
+                            className="block truncate text-xs text-ink-muted"
+                          />
                         )}
 
                         {item.type === 'quote' &&
-                          (item.contentPreview || item.post?.contentPreview ? (
-                            <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
-                              {item.contentPreview || item.post?.contentPreview}
-                            </p>
+                          (item.post?.contentWarning?.trim() ||
+                          item.contentPreview ||
+                          item.post?.contentPreview ? (
+                            <ProtectedSummaryText
+                              variant="box"
+                              text={
+                                item.contentPreview || item.post?.contentPreview
+                              }
+                              contentWarning={item.post?.contentWarning}
+                            />
                           ) : (
                             <p className="truncate text-xs text-ink-muted">
                               {item.post?.imageUrl
@@ -779,10 +818,13 @@ export function NotificationsView({
                     </div>
 
                     {item.post?.imageUrl && (
-                      <img
+                      <ProtectedThumbnail
                         src={item.post.imageUrl}
                         alt={item.post.contentPreview || '动态配图'}
-                        className="h-14 w-14 shrink-0 rounded-xl border border-line-subtle object-cover"
+                        isSensitive={Boolean(item.post.isSensitive)}
+                        hasContentWarning={Boolean(
+                          item.post.contentWarning?.trim(),
+                        )}
                       />
                     )}
                   </article>

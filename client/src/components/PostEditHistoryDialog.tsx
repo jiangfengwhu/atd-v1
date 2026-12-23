@@ -1,6 +1,7 @@
 import { Clock, Hash, History, Loader2, RefreshCw } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import {
   normalizePostImages,
   PostImagesGrid,
@@ -43,20 +44,31 @@ export function PostEditHistoryDialog({
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [history, setHistory] = React.useState<PostEditHistoryItem[]>([]);
+  const [contentWarning, setContentWarning] = React.useState('');
+  const [isSensitive, setIsSensitive] = React.useState(false);
+  const [expandedHistoryIds, setExpandedHistoryIds] = React.useState<
+    Set<string>
+  >(() => new Set());
   const [retryCount, setRetryCount] = React.useState(0);
 
   React.useEffect(() => {
     void retryCount;
-    if (!open || !postId) return;
+    if (!open || !postId) {
+      setExpandedHistoryIds(new Set());
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setExpandedHistoryIds(new Set());
 
     api
       .getPostHistory(postId)
       .then((res) => {
         if (!cancelled) {
           setHistory(res.history);
+          setContentWarning((res.contentWarning ?? '').trim());
+          setIsSensitive(Boolean(res.isSensitive));
         }
       })
       .catch((err) => {
@@ -129,6 +141,8 @@ export function PostEditHistoryDialog({
                   images: item.previousImages,
                   imageUrl: item.previousImageUrl,
                 });
+                const hasContentWarning = contentWarning.length > 0;
+                const isExpanded = expandedHistoryIds.has(item.id);
                 return (
                   <li
                     key={item.id}
@@ -163,30 +177,53 @@ export function PostEditHistoryDialog({
                       </time>
                     </div>
 
-                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-primary break-words">
-                      {item.previousContent}
-                    </p>
-
-                    {previousImages.length > 0 && (
-                      <PostImagesGrid
-                        images={previousImages}
-                        fallbackAlt="历史版本配图"
-                        variant="card"
+                    {hasContentWarning && (
+                      <ContentWarningBanner
+                        warning={contentWarning}
+                        expanded={isExpanded}
+                        onToggle={() =>
+                          setExpandedHistoryIds((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(item.id)) {
+                              next.delete(item.id);
+                            } else {
+                              next.add(item.id);
+                            }
+                            return next;
+                          })
+                        }
                       />
                     )}
 
-                    {item.previousTags.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
-                        {item.previousTags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[11px] font-medium text-accent-text"
-                          >
-                            <Hash className="h-2.5 w-2.5" />
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
+                    {(!hasContentWarning || isExpanded) && (
+                      <>
+                        <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink-primary break-words">
+                          {item.previousContent}
+                        </p>
+
+                        {previousImages.length > 0 && (
+                          <PostImagesGrid
+                            images={previousImages}
+                            fallbackAlt="历史版本配图"
+                            variant="card"
+                            isSensitive={isSensitive}
+                          />
+                        )}
+
+                        {item.previousTags.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {item.previousTags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[11px] font-medium text-accent-text"
+                              >
+                                <Hash className="h-2.5 w-2.5" />
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </>
                     )}
                   </li>
                 );

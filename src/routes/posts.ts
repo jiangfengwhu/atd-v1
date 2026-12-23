@@ -12,6 +12,7 @@ import {
   setCachedSiteName,
 } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
+import { projectProtectedContent } from '../lib/content-protection';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import { sha256Hex } from '../lib/crypto';
 import { checkDmPermissionsBatch } from '../lib/dm-privacy';
@@ -1926,7 +1927,11 @@ postRoutes.post('/', async (c) => {
       : null;
 
   if (postMentionRecipients.length > 0 || quotedAuthorId) {
-    const contentPreview = makeContentPreview(content, 160);
+    const contentPreview = projectProtectedContent({
+      content,
+      contentWarning,
+      maxLength: 160,
+    }).summaryText;
     runInBackground(
       c,
       async () => {
@@ -2263,6 +2268,7 @@ postRoutes.post('/threads', async (c) => {
   const notificationTasksData: Array<{
     postId: string;
     content: string;
+    contentWarning: string;
     mentionRecipients: ResolvedMention[];
     quotedAuthorId: string | null;
   }> = [];
@@ -2430,6 +2436,7 @@ postRoutes.post('/threads', async (c) => {
       notificationTasksData.push({
         postId,
         content: item.content,
+        contentWarning: item.contentWarning,
         mentionRecipients: postMentionRecipients,
         quotedAuthorId: itemQuotedAuthorId,
       });
@@ -2494,7 +2501,11 @@ postRoutes.post('/threads', async (c) => {
       async () => {
         const tasks: Array<Promise<void>> = [];
         for (const item of notificationTasksData) {
-          const contentPreview = makeContentPreview(item.content, 160);
+          const contentPreview = projectProtectedContent({
+            content: item.content,
+            contentWarning: item.contentWarning,
+            maxLength: 160,
+          }).summaryText;
           for (const m of item.mentionRecipients) {
             tasks.push(
               createOrUpdateNotification(c.env, {
@@ -2909,7 +2920,10 @@ postRoutes.get('/:id/history', async (c) => {
 
   const user = await getSessionUser(c);
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, visibility, edited_at FROM posts WHERE id = ? LIMIT 1',
+    `SELECT id, author_id, visibility, edited_at, COALESCE(content_warning, '') AS content_warning, COALESCE(is_sensitive, 0) AS is_sensitive
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
   )
     .bind(postId)
     .first<{
@@ -2917,6 +2931,8 @@ postRoutes.get('/:id/history', async (c) => {
       author_id: string;
       visibility?: string | null;
       edited_at: string | null;
+      content_warning: string;
+      is_sensitive: number;
     }>();
 
   if (!post) {
@@ -3003,6 +3019,8 @@ postRoutes.get('/:id/history', async (c) => {
   return c.json({
     postId: post.id,
     editedAt: post.edited_at ?? null,
+    contentWarning: (post.content_warning ?? '').trim(),
+    isSensitive: Boolean(post.is_sensitive),
     history,
   });
 });
@@ -3255,7 +3273,11 @@ postRoutes.patch('/:id', async (c) => {
         !m.isFeedbackAccount,
     );
     if (newMentionRecipients.length > 0) {
-      const mentionPreview = makeContentPreview(content, 160);
+      const mentionPreview = projectProtectedContent({
+        content,
+        contentWarning,
+        maxLength: 160,
+      }).summaryText;
       runInBackground(
         c,
         async () => {
@@ -3526,13 +3548,17 @@ postRoutes.post('/:id/like', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content, likes_count, visibility FROM posts WHERE id = ? LIMIT 1',
+    `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning, likes_count, visibility
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
   )
     .bind(postId)
     .first<{
       id: string;
       author_id: string;
       content: string;
+      content_warning: string;
       likes_count: number;
       visibility?: string | null;
     }>();
@@ -3615,7 +3641,11 @@ postRoutes.post('/:id/like', async (c) => {
         | undefined;
       likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
       if (post.author_id !== user.id) {
-        const preview = makeContentPreview(post.content, 80);
+        const preview = projectProtectedContent({
+          content: post.content,
+          contentWarning: post.content_warning,
+          maxLength: 80,
+        }).summaryText;
         runInBackground(
           c,
           () =>
@@ -3786,13 +3816,17 @@ postRoutes.post('/:id/repost', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content, visibility FROM posts WHERE id = ? LIMIT 1',
+    `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning, visibility
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
   )
     .bind(postId)
     .first<{
       id: string;
       author_id: string;
       content: string;
+      content_warning: string;
       visibility?: string | null;
     }>();
 
@@ -3829,7 +3863,11 @@ postRoutes.post('/:id/repost', async (c) => {
     ]);
 
     if (post.author_id !== user.id) {
-      const preview = makeContentPreview(post.content, 80);
+      const preview = projectProtectedContent({
+        content: post.content,
+        contentWarning: post.content_warning,
+        maxLength: 80,
+      }).summaryText;
       runInBackground(
         c,
         () =>
