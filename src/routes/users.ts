@@ -13,7 +13,10 @@ import {
   type PostRow,
 } from '../lib/posts-query';
 import {
+  buildCommentMutedWordsFilter,
+  buildPostMutedWordsFilter,
   getActiveMutedWords,
+  hasActiveMutedWords,
   hasBlockBetween,
   isValidMutedWordActorScope,
   isValidMutedWordTarget,
@@ -1643,12 +1646,26 @@ userRoutes.get('/:id/activity', async (c) => {
     'SELECT id FROM users WHERE id = ? LIMIT 1',
   ).bind(targetId);
 
+  const nowIso = new Date().toISOString();
+  const viewerHasActiveMutedWords = sessionUser
+    ? await hasActiveMutedWords(c.env.DB, sessionUser.id, { nowIso })
+    : false;
+
   if (tab === 'bookmarks') {
+    const mutedWords =
+      viewerHasActiveMutedWords && sessionUser
+        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
+        : null;
+    const mutedSql = mutedWords
+      ? ` AND ${mutedWords.clauses.join(' AND ')}`
+      : '';
+    const mutedParams = mutedWords ? mutedWords.params : [];
+
     const bookmarksQuery = buildPostSelectQuery({
       fromClause: 'FROM post_bookmarks pb JOIN posts p ON p.id = pb.post_id',
       includeViewerState: true,
       fixedBookmarkedByMe: true,
-      whereClause: 'WHERE pb.user_id = ?',
+      whereClause: `WHERE pb.user_id = ?${mutedSql}`,
       orderByClause: 'ORDER BY pb.created_at DESC',
       limitClause: 'LIMIT ? OFFSET ?',
     });
@@ -1659,12 +1676,13 @@ userRoutes.get('/:id/activity', async (c) => {
         `SELECT COUNT(*) AS total
          FROM post_bookmarks pb
          JOIN posts p ON p.id = pb.post_id
-         WHERE pb.user_id = ?`,
-      ).bind(targetId),
+         WHERE pb.user_id = ?${mutedSql}`,
+      ).bind(targetId, ...mutedParams),
       c.env.DB.prepare(bookmarksQuery).bind(
         sessionUser!.id,
         sessionUser!.id,
         targetId,
+        ...mutedParams,
         limit,
         offset,
       ),
@@ -1687,17 +1705,59 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'posts') {
+    const mutedWords =
+      viewerHasActiveMutedWords && sessionUser
+        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
+        : null;
+
+    const countStmt = mutedWords
+      ? c.env.DB.prepare(
+          `${PROFILE_POSTS_EVENTS_CTE}
+SELECT COUNT(*) AS total
+FROM deduped_events de
+JOIN posts p ON p.id = de.post_id
+WHERE ${mutedWords.clauses.join(' AND ')}`,
+        ).bind(targetId, targetId, targetId, ...mutedWords.params)
+      : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_COUNT).bind(
+          targetId,
+          targetId,
+          targetId,
+        );
+
     const listStmt = sessionUser
-      ? c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH).bind(
-          targetId,
-          targetId,
-          targetId,
-          sessionUser.id,
-          sessionUser.id,
-          sessionUser.id,
-          limit,
-          offset,
-        )
+      ? mutedWords
+        ? c.env.DB.prepare(
+            `${PROFILE_POSTS_EVENTS_CTE}
+${buildPostSelectQuery({
+  fromClause: 'FROM deduped_events de JOIN posts p ON p.id = de.post_id',
+  includeViewerState: true,
+  extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
+  extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
+  whereClause: `WHERE ${mutedWords.clauses.join(' AND ')}`,
+  orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
+  limitClause: 'LIMIT ? OFFSET ?',
+})}`,
+          ).bind(
+            targetId,
+            targetId,
+            targetId,
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            ...mutedWords.params,
+            limit,
+            offset,
+          )
+        : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH).bind(
+            targetId,
+            targetId,
+            targetId,
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            limit,
+            offset,
+          )
       : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_ANON).bind(
           targetId,
           targetId,
@@ -1708,11 +1768,7 @@ userRoutes.get('/:id/activity', async (c) => {
 
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
       targetUserStmt,
-      c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_COUNT).bind(
-        targetId,
-        targetId,
-        targetId,
-      ),
+      countStmt,
       listStmt,
     ]);
 
@@ -1733,15 +1789,47 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'likes') {
-    const listStmt = sessionUser
-      ? c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityLikesListAuth).bind(
-          sessionUser.id,
-          sessionUser.id,
-          sessionUser.id,
+    const mutedWords =
+      viewerHasActiveMutedWords && sessionUser
+        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
+        : null;
+
+    const countStmt = mutedWords
+      ? c.env.DB.prepare(
+          `${PROFILE_ACTIVITY_QUERIES.activityLikesCount} AND ${mutedWords.clauses.join(' AND ')}`,
+        ).bind(targetId, ...mutedWords.params)
+      : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityLikesCount).bind(
           targetId,
-          limit,
-          offset,
-        )
+        );
+
+    const listStmt = sessionUser
+      ? mutedWords
+        ? c.env.DB.prepare(
+            buildPostSelectQuery({
+              fromClause:
+                'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
+              includeViewerState: true,
+              whereClause: `WHERE pl.user_id = ? AND ${mutedWords.clauses.join(' AND ')}`,
+              orderByClause: 'ORDER BY pl.created_at DESC',
+              limitClause: 'LIMIT ? OFFSET ?',
+            }),
+          ).bind(
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            targetId,
+            ...mutedWords.params,
+            limit,
+            offset,
+          )
+        : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityLikesListAuth).bind(
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            targetId,
+            limit,
+            offset,
+          )
       : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityLikesListAnon).bind(
           targetId,
           limit,
@@ -1750,9 +1838,7 @@ userRoutes.get('/:id/activity', async (c) => {
 
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
       targetUserStmt,
-      c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityLikesCount).bind(
-        targetId,
-      ),
+      countStmt,
       listStmt,
     ]);
 
@@ -1773,16 +1859,42 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'comments') {
+    const mutedWords =
+      viewerHasActiveMutedWords && sessionUser
+        ? buildCommentMutedWordsFilter('cm', sessionUser.id, nowIso)
+        : null;
+
+    const countStmt = mutedWords
+      ? c.env.DB.prepare(
+          `${PROFILE_ACTIVITY_QUERIES.activityCommentsCount} AND ${mutedWords.clauses.join(' AND ')}`,
+        ).bind(targetId, ...mutedWords.params)
+      : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityCommentsCount).bind(
+          targetId,
+        );
+
+    const listStmt = mutedWords
+      ? c.env.DB.prepare(
+          `SELECT cm.id, cm.post_id, p.content AS post_content, cm.content, cm.created_at,
+        u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+        COALESCE(up.avatar_url, '') AS author_avatar_url
+ FROM comments cm
+ JOIN posts p ON p.id = cm.post_id
+ JOIN users u ON u.id = cm.author_id
+ LEFT JOIN user_profiles up ON up.user_id = u.id
+ WHERE cm.author_id = ? AND ${mutedWords.clauses.join(' AND ')}
+ ORDER BY cm.created_at DESC
+ LIMIT ? OFFSET ?`,
+        ).bind(targetId, ...mutedWords.params, limit, offset)
+      : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityCommentsList).bind(
+          targetId,
+          limit,
+          offset,
+        );
+
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
       targetUserStmt,
-      c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityCommentsCount).bind(
-        targetId,
-      ),
-      c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityCommentsList).bind(
-        targetId,
-        limit,
-        offset,
-      ),
+      countStmt,
+      listStmt,
     ]);
 
     if (!targetUserRes.results?.[0]) {
@@ -1813,20 +1925,54 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   // tab === 'replies'
+  const mutedWords =
+    viewerHasActiveMutedWords && sessionUser
+      ? buildCommentMutedWordsFilter('cr', sessionUser.id, nowIso)
+      : null;
+
+  const countStmt = mutedWords
+    ? c.env.DB.prepare(
+        `${PROFILE_ACTIVITY_QUERIES.activityRepliesCount}
+WHERE ${mutedWords.clauses.join(' AND ')}`,
+      ).bind(targetId, targetId, targetId, ...mutedWords.params)
+    : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityRepliesCount).bind(
+        targetId,
+        targetId,
+        targetId,
+      );
+
+  const listStmt = mutedWords
+    ? c.env.DB.prepare(
+        `${MATCHED_REPLIES_CTE}
+SELECT cr.id, cr.comment_id, cr.post_id, p.content AS post_content,
+       cm.content AS parent_comment_content,
+       cr.content, cr.created_at,
+       u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+       COALESCE(up.avatar_url, '') AS author_avatar_url,
+       cr.reply_to_user_id, ru.nickname AS reply_to_nickname
+FROM matched_replies mr
+JOIN comment_replies cr ON cr.id = mr.id
+JOIN comments cm ON cm.id = cr.comment_id
+JOIN posts p ON p.id = cr.post_id
+JOIN users u ON u.id = cr.author_id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+LEFT JOIN users ru ON ru.id = cr.reply_to_user_id
+WHERE ${mutedWords.clauses.join(' AND ')}
+ORDER BY cr.created_at DESC
+LIMIT ? OFFSET ?`,
+      ).bind(targetId, targetId, targetId, ...mutedWords.params, limit, offset)
+    : c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityRepliesList).bind(
+        targetId,
+        targetId,
+        targetId,
+        limit,
+        offset,
+      );
+
   const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
     targetUserStmt,
-    c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityRepliesCount).bind(
-      targetId,
-      targetId,
-      targetId,
-    ),
-    c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityRepliesList).bind(
-      targetId,
-      targetId,
-      targetId,
-      limit,
-      offset,
-    ),
+    countStmt,
+    listStmt,
   ]);
 
   if (!targetUserRes.results?.[0]) {

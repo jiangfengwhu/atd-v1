@@ -90,7 +90,9 @@ import {
 } from '../lib/reply-policy';
 import {
   buildAuthorVisibilityFilter,
+  buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
+  hasActiveMutedWords,
   hasBlockBetween,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
@@ -273,6 +275,10 @@ function buildCommentHydrationStatements(
   postId: string,
   commentList: CommentRow[],
   viewerUserId?: string | null,
+  options?: {
+    viewerHasActiveMutedWords?: boolean;
+    nowIso?: string;
+  },
 ): CommentHydrationPlan {
   if (commentList.length === 0) {
     return {
@@ -285,8 +291,17 @@ function buildCommentHydrationStatements(
 
   const commentIds = commentList.map((cm) => cm.id);
   const replySafety = viewerUserId
-    ? buildAuthorVisibilityFilter('r.author_id', viewerUserId)
+    ? buildAuthorVisibilityFilter('r.author_id', viewerUserId, options?.nowIso)
     : null;
+  if (replySafety && viewerUserId && options?.viewerHasActiveMutedWords) {
+    const mutedWords = buildCommentMutedWordsFilter(
+      'r',
+      viewerUserId,
+      options?.nowIso,
+    );
+    replySafety.clauses.push(...mutedWords.clauses);
+    replySafety.params.push(...mutedWords.params);
+  }
   const replyStmts = buildRepliesStatementsForCommentIds(
     db,
     commentIds,
@@ -424,6 +439,10 @@ async function hydrateCommentPage(
   postId: string,
   commentList: CommentRow[],
   viewerUserId?: string | null,
+  options?: {
+    viewerHasActiveMutedWords?: boolean;
+    nowIso?: string;
+  },
 ) {
   if (commentList.length === 0) {
     return [];
@@ -433,6 +452,7 @@ async function hydrateCommentPage(
     postId,
     commentList,
     viewerUserId,
+    options,
   );
   const batchResults = await db.batch(plan.statements);
   return assembleHydratedComments(commentList, plan, batchResults);
@@ -456,6 +476,8 @@ interface TopLevelCommentQueryOptions {
   db: D1Database;
   postId: string;
   viewerId?: string | null;
+  viewerHasActiveMutedWords?: boolean;
+  nowIso?: string;
   limit: number;
   cursor?: DecodedCommentCursor | null;
   offset?: number;
@@ -465,6 +487,8 @@ function buildTopLevelCommentStatements({
   db,
   postId,
   viewerId,
+  viewerHasActiveMutedWords = false,
+  nowIso,
   limit,
   cursor,
   offset,
@@ -473,8 +497,13 @@ function buildTopLevelCommentStatements({
   totalCommentsStmt: D1PreparedStatement;
 } {
   const commentSafety = viewerId
-    ? buildAuthorVisibilityFilter('c.author_id', viewerId)
+    ? buildAuthorVisibilityFilter('c.author_id', viewerId, nowIso)
     : null;
+  if (commentSafety && viewerId && viewerHasActiveMutedWords) {
+    const mutedWords = buildCommentMutedWordsFilter('c', viewerId, nowIso);
+    commentSafety.clauses.push(...mutedWords.clauses);
+    commentSafety.params.push(...mutedWords.params);
+  }
   const commentSafetySql = commentSafety
     ? ` AND ${commentSafety.clauses.join(' AND ')}`
     : '';
@@ -553,6 +582,8 @@ async function finalizePostCommentPage({
   totalRow,
   limit,
   viewerId,
+  viewerHasActiveMutedWords = false,
+  nowIso,
 }: {
   db: D1Database;
   postId: string;
@@ -560,13 +591,24 @@ async function finalizePostCommentPage({
   totalRow?: { total?: number } | null;
   limit: number;
   viewerId?: string | null;
+  viewerHasActiveMutedWords?: boolean;
+  nowIso?: string;
 }) {
   const { pageComments, commentPagination } = sliceCommentPage(
     commentRows,
     totalRow,
     limit,
   );
-  const comments = await hydrateCommentPage(db, postId, pageComments, viewerId);
+  const comments = await hydrateCommentPage(
+    db,
+    postId,
+    pageComments,
+    viewerId,
+    {
+      viewerHasActiveMutedWords,
+      nowIso,
+    },
+  );
 
   return {
     comments,
@@ -1110,9 +1152,14 @@ postRoutes.get('/', async (c) => {
         cachePublicCountResult = true;
       }
     } else if (isTagOnlyFirstPage && tag) {
-      countQuery =
-        'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?';
-      countBindings = [tag];
+      if (viewerHasActiveMutedWords) {
+        countQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
+        countBindings = [...filterParams];
+      } else {
+        countQuery =
+          'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?';
+        countBindings = [tag];
+      }
     }
 
     if (useWindowCount) {
@@ -1619,6 +1666,10 @@ postRoutes.get('/:id/comments', async (c) => {
   }
 
   const user = await getSessionUser(c);
+  const nowIso = new Date().toISOString();
+  const viewerHasActiveMutedWords = user
+    ? await hasActiveMutedWords(c.env.DB, user.id, { nowIso })
+    : false;
   const postExistsStmt = c.env.DB.prepare(
     'SELECT id FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
@@ -1626,6 +1677,8 @@ postRoutes.get('/:id/comments', async (c) => {
     db: c.env.DB,
     postId,
     viewerId: user?.id,
+    viewerHasActiveMutedWords,
+    nowIso,
     limit,
     cursor: decodedCursor,
   });
@@ -1647,6 +1700,8 @@ postRoutes.get('/:id/comments', async (c) => {
     totalRow: totalRes.results?.[0] as { total?: number } | undefined,
     limit,
     viewerId: user?.id,
+    viewerHasActiveMutedWords,
+    nowIso,
   });
 
   return c.json(commentPage);
@@ -1676,6 +1731,10 @@ postRoutes.get('/:id', async (c) => {
   }
 
   const user = await getSessionUser(c);
+  const nowIso = new Date().toISOString();
+  const viewerHasActiveMutedWords = user
+    ? await hasActiveMutedWords(c.env.DB, user.id, { nowIso })
+    : false;
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
@@ -1693,6 +1752,8 @@ postRoutes.get('/:id', async (c) => {
     db: c.env.DB,
     postId,
     viewerId: user?.id,
+    viewerHasActiveMutedWords,
+    nowIso,
     limit: commentLimit,
     offset: commentOffset,
   });
@@ -1776,6 +1837,10 @@ postRoutes.get('/:id', async (c) => {
     postId,
     pageComments,
     user?.id,
+    {
+      viewerHasActiveMutedWords,
+      nowIso,
+    },
   );
   const hydrationStart = followUpStmts.length;
   followUpStmts.push(...commentHydrationPlan.statements);

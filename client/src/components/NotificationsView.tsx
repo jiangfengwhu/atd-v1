@@ -36,6 +36,7 @@ import {
   type UnreadByType,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
+import { isMutedWordSafetyAction, useSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 type FilterType = 'all' | NotificationType;
@@ -423,6 +424,12 @@ export function NotificationsView({
     refreshNotificationsSilently,
     setNotifications,
   ]);
+
+  useSafetySync((event) => {
+    if (isMutedWordSafetyAction(event.action)) {
+      void refreshNotificationsSilently(filter);
+    }
+  });
 
   const handleSelectFilter = async (nextFilter: FilterType) => {
     setFilter(nextFilter);
