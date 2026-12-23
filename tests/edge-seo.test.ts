@@ -12,6 +12,7 @@ import {
   buildHeadTagsHtml,
   buildHomeSeoDocument,
   buildHomeSeoUrl,
+  buildPostSeoDocument,
   buildTopicSeoDocument,
   classifySeoRoute,
   escapeHtml,
@@ -1040,5 +1041,526 @@ describe('edge-seo helpers', () => {
         globalObj.HTMLRewriter = originalHtmlRewriter;
       }
     }
+  });
+});
+
+interface MockPostDetailRow {
+  id: string;
+  author_id: string;
+  content: string;
+  image_url: string;
+  tags_json: string;
+  likes_count: number;
+  comments_count: number;
+  created_at: string;
+  updated_at: string | null;
+  edited_at: string | null;
+  quoted_post_id: string | null;
+  quoted_id: string | null;
+  quoted_content: string | null;
+  quoted_created_at: string | null;
+  quoted_author_id: string | null;
+  quoted_author_nickname: string | null;
+  author_nickname: string;
+  author_avatar_url: string;
+  author_is_official: number;
+  author_official_badge: string;
+}
+
+function createPostMockD1(options: {
+  siteName?: string;
+  post?: MockPostDetailRow | null;
+  comments?: Array<{
+    id: string;
+    content: string;
+    created_at: string;
+    author_id: string;
+    author_nickname: string;
+  }>;
+}): { db: D1Database; batchCalls: () => number; queries: string[] } {
+  let batchCount = 0;
+  const queries: string[] = [];
+
+  const db = {
+    prepare(query: string) {
+      const stmt = {
+        query,
+        params: [] as unknown[],
+        bind(...values: unknown[]) {
+          return { ...stmt, params: values };
+        },
+        async first() {
+          queries.push(query);
+          if (query.includes('FROM admin_config')) {
+            return { site_name: options.siteName ?? 'dev社区' };
+          }
+          return null;
+        },
+      };
+      return stmt as unknown as D1PreparedStatement;
+    },
+    async batch<T = unknown>(
+      statements: D1PreparedStatement[],
+    ): Promise<D1Result<T>[]> {
+      batchCount += 1;
+      return statements.map((s) => {
+        const sql = (s as unknown as { query?: string }).query ?? '';
+        queries.push(sql);
+        let results: unknown[] = [];
+        if (sql.includes('FROM admin_config')) {
+          results = [{ site_name: options.siteName ?? 'dev社区' }];
+        } else if (sql.includes('FROM posts p')) {
+          results = options.post ? [options.post] : [];
+        } else if (sql.includes('FROM comments c')) {
+          results = options.comments ?? [];
+        }
+        return {
+          results: results as T[],
+          success: true,
+          meta: {} as D1Result['meta'],
+        };
+      });
+    },
+  } as unknown as D1Database;
+
+  return {
+    db,
+    batchCalls: () => batchCount,
+    queries,
+  };
+}
+
+function makeBasePostRow(
+  overrides: Partial<MockPostDetailRow> = {},
+): MockPostDetailRow {
+  return {
+    id: 'post-100',
+    author_id: 'user-1',
+    content: '边缘 SEO 结构化数据实践总结。详细记录了 Workers 优化方案。',
+    image_url: '',
+    tags_json: '[]',
+    likes_count: 12,
+    comments_count: 3,
+    created_at: '2026-04-10T08:00:00.000Z',
+    updated_at: '2026-04-10T08:00:00.000Z',
+    edited_at: null,
+    quoted_post_id: null,
+    quoted_id: null,
+    quoted_content: null,
+    quoted_created_at: null,
+    quoted_author_id: null,
+    quoted_author_nickname: null,
+    author_nickname: '架构师A',
+    author_avatar_url: '',
+    author_is_official: 0,
+    author_official_badge: '',
+    ...overrides,
+  };
+}
+
+function extractAllJsonLdBlocks(html: string): Array<Record<string, unknown>> {
+  const blocks: Array<Record<string, unknown>> = [];
+  const regex = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g;
+  for (const match of html.matchAll(regex)) {
+    blocks.push(JSON.parse(match[1]) as Record<string, unknown>);
+  }
+  return blocks;
+}
+
+describe('buildHeadTagsHtml extended metadata and extraJsonLd', () => {
+  it('outputs default og:locale, image alt tags, article timestamps, and ordered extraJsonLd blocks', () => {
+    const html = buildHeadTagsHtml({
+      status: 200,
+      title: '测试文章 - dev社区',
+      description: '测试摘要',
+      canonicalUrl: 'https://dev.example.com/posts/p1',
+      ogType: 'article',
+      ogSiteName: 'dev社区',
+      ogImage: 'https://dev.example.com/api/uploads/cover.png',
+      ogImageAlt: '封面 "引号" & <tag>',
+      articlePublishedTime: '2026-04-10T08:00:00.000Z',
+      articleModifiedTime: '2026-04-11T09:30:00.000Z',
+      twitterCard: 'summary_large_image',
+      jsonLd: {
+        '@context': 'https://schema.org',
+        '@type': 'DiscussionForumPosting',
+        headline: '测试文章',
+      },
+      extraJsonLd: [
+        {
+          '@context': 'https://schema.org',
+          '@type': 'BreadcrumbList',
+          itemListElement: [
+            {
+              '@type': 'ListItem',
+              position: 1,
+              name: '</script><script>alert(1)</script>',
+              item: 'https://dev.example.com/',
+            },
+          ],
+        },
+      ],
+      fallbackHtml: '<main></main>',
+      cacheControl: 'public, max-age=60',
+    });
+
+    assert.equal(
+      html.includes('<meta property="og:locale" content="zh_CN" />'),
+      true,
+    );
+    assert.equal(
+      html.includes(
+        '<meta property="og:image:alt" content="封面 &quot;引号&quot; &amp; &lt;tag&gt;" />',
+      ),
+      true,
+    );
+    assert.equal(
+      html.includes(
+        '<meta name="twitter:image:alt" content="封面 &quot;引号&quot; &amp; &lt;tag&gt;" />',
+      ),
+      true,
+    );
+    assert.equal(
+      html.includes(
+        '<meta property="article:published_time" content="2026-04-10T08:00:00.000Z" />',
+      ),
+      true,
+    );
+    assert.equal(
+      html.includes(
+        '<meta property="article:modified_time" content="2026-04-11T09:30:00.000Z" />',
+      ),
+      true,
+    );
+    assert.equal(html.includes('</script><script>alert(1)'), false);
+
+    const blocks = extractAllJsonLdBlocks(html);
+    assert.equal(blocks.length, 2);
+    assert.equal(blocks[0]['@type'], 'DiscussionForumPosting');
+    assert.equal(blocks[1]['@type'], 'BreadcrumbList');
+  });
+
+  it('omits image alt without ogImage and omits article timestamps for non-article pages', () => {
+    const html = buildHeadTagsHtml({
+      status: 200,
+      title: '首页 - dev社区',
+      description: '社区首页',
+      canonicalUrl: 'https://dev.example.com/',
+      ogType: 'website',
+      ogSiteName: 'dev社区',
+      ogLocale: 'en_US',
+      ogImage: null,
+      ogImageAlt: '不应输出',
+      articlePublishedTime: '2026-04-10T08:00:00.000Z',
+      articleModifiedTime: '2026-04-11T09:30:00.000Z',
+      fallbackHtml: '<main></main>',
+      cacheControl: 'public, max-age=60',
+    });
+
+    assert.equal(
+      html.includes('<meta property="og:locale" content="en_US" />'),
+      true,
+    );
+    assert.equal(html.includes('og:image:alt'), false);
+    assert.equal(html.includes('twitter:image:alt'), false);
+    assert.equal(html.includes('article:published_time'), false);
+    assert.equal(html.includes('article:modified_time'), false);
+  });
+});
+
+describe('buildPostSeoDocument', () => {
+  it('prefers edited_at over updated_at, renders edited time in fallbackHtml, and uses single db.batch', async () => {
+    const mock = createPostMockD1({
+      siteName: 'dev社区',
+      post: makeBasePostRow({
+        created_at: '2026-04-10T08:00:00.000Z',
+        updated_at: '2026-04-10T10:00:00.000Z',
+        edited_at: '2026-04-12T15:30:00.000Z',
+      }),
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
+    assert.ok(postQuery);
+    assert.equal(postQuery.includes('p.updated_at'), true);
+    assert.equal(postQuery.includes('p.edited_at'), true);
+    assert.equal(postQuery.includes('p.quoted_post_id'), true);
+    assert.equal(
+      postQuery.includes('LEFT JOIN posts qp ON qp.id = p.quoted_post_id'),
+      true,
+    );
+    assert.equal(
+      postQuery.includes('LEFT JOIN users qu ON qu.id = qp.author_id'),
+      true,
+    );
+
+    assert.equal(doc.status, 200);
+    assert.equal(doc.ogLocale, 'zh_CN');
+    assert.equal(doc.articlePublishedTime, '2026-04-10T08:00:00.000Z');
+    assert.equal(doc.articleModifiedTime, '2026-04-12T15:30:00.000Z');
+    assert.deepEqual(doc.jsonLd?.mainEntityOfPage, {
+      '@type': 'WebPage',
+      '@id': 'https://dev.example.com/posts/post-100',
+    });
+    assert.equal(doc.jsonLd?.dateModified, '2026-04-12T15:30:00.000Z');
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '已编辑于 <time datetime="2026-04-12T15:30:00.000Z">2026-04-12T15:30:00.000Z</time>',
+      ),
+      true,
+    );
+  });
+
+  it('falls back to updated_at when edited_at is null, and omits dateModified when both are missing', async () => {
+    const withUpdatedMock = createPostMockD1({
+      post: makeBasePostRow({
+        updated_at: '2026-04-11T12:00:00.000Z',
+        edited_at: null,
+      }),
+    });
+    const withUpdatedDoc = await buildPostSeoDocument(
+      withUpdatedMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.equal(
+      withUpdatedDoc.jsonLd?.dateModified,
+      '2026-04-11T12:00:00.000Z',
+    );
+    assert.equal(
+      withUpdatedDoc.articleModifiedTime,
+      '2026-04-11T12:00:00.000Z',
+    );
+    assert.equal(withUpdatedDoc.fallbackHtml.includes('已编辑于'), false);
+
+    const missingBothMock = createPostMockD1({
+      post: makeBasePostRow({
+        updated_at: null,
+        edited_at: null,
+      }),
+    });
+    const missingBothDoc = await buildPostSeoDocument(
+      missingBothMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.equal('dateModified' in (missingBothDoc.jsonLd ?? {}), false);
+    assert.equal(missingBothDoc.articleModifiedTime, undefined);
+    const headHtml = buildHeadTagsHtml(missingBothDoc);
+    assert.equal(headHtml.includes('article:modified_time'), false);
+    assert.equal(
+      headHtml.includes(
+        '<meta property="article:published_time" content="2026-04-10T08:00:00.000Z" />',
+      ),
+      true,
+    );
+  });
+
+  it('includes sharedContent JSON-LD and blockquote fallback when quoted post exists', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        quoted_post_id: 'orig-42',
+        quoted_id: 'orig-42',
+        quoted_content:
+          '原帖分享 Cloudflare D1 批处理优化心得。包含 <script>alert("q")</script> 特殊字符',
+        quoted_created_at: '2026-04-08T06:00:00.000Z',
+        quoted_author_id: 'user-orig',
+        quoted_author_nickname: '原作者<B>&Co',
+      }),
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    const shared = doc.jsonLd?.sharedContent as Record<string, unknown>;
+    assert.ok(shared);
+    assert.equal(shared['@type'], 'DiscussionForumPosting');
+    assert.equal(shared.url, 'https://dev.example.com/posts/orig-42');
+    assert.equal(shared.headline, '原帖分享 Cloudflare D1 批处理优化心得');
+    assert.equal(shared.datePublished, '2026-04-08T06:00:00.000Z');
+    assert.deepEqual(shared.author, {
+      '@type': 'Person',
+      name: '原作者<B>&Co',
+      url: 'https://dev.example.com/users/user-orig',
+    });
+
+    assert.equal(
+      doc.fallbackHtml.includes('<blockquote cite="/posts/orig-42">'),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<a href="/users/user-orig">原作者&lt;B&gt;&amp;Co</a>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes('<a href="/posts/orig-42">查看原帖</a>'),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes('<script>alert("q")</script>'),
+      false,
+    );
+  });
+
+  it('skips sharedContent and avoids dead link when quoted post is deleted', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        quoted_post_id: 'deleted-post-99',
+        quoted_id: null,
+        quoted_content: null,
+        quoted_created_at: null,
+        quoted_author_id: null,
+        quoted_author_nickname: null,
+      }),
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    assert.equal('sharedContent' in (doc.jsonLd ?? {}), false);
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<blockquote><p>引用的原帖已删除或不可见</p></blockquote>',
+      ),
+      true,
+    );
+    assert.equal(doc.fallbackHtml.includes('deleted-post-99'), false);
+  });
+
+  it('emits image alt meta tags and BreadcrumbList with/without topic tags while preserving primary JSON-LD order', async () => {
+    const taggedMock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '带图与标签的 "SEO" <test> 帖子。正文内容',
+        image_url: '/api/uploads/img12345',
+        tags_json: JSON.stringify(['架构 & SEO', 'Cloudflare']),
+      }),
+    });
+
+    const taggedDoc = await buildPostSeoDocument(
+      taggedMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    assert.equal(taggedDoc.ogLocale, 'zh_CN');
+    assert.equal(
+      taggedDoc.ogImage,
+      'https://dev.example.com/api/uploads/img12345',
+    );
+    assert.equal(taggedDoc.ogImageAlt, '带图与标签的 "SEO" <test> 帖子');
+    assert.equal(taggedDoc.twitterCard, 'summary_large_image');
+
+    assert.equal(taggedDoc.extraJsonLd?.length, 1);
+    const taggedBreadcrumb = taggedDoc.extraJsonLd?.[0] as {
+      '@type': string;
+      itemListElement: Array<{ position: number; name: string; item: string }>;
+    };
+    assert.equal(taggedBreadcrumb['@type'], 'BreadcrumbList');
+    assert.deepEqual(taggedBreadcrumb.itemListElement, [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: 'https://dev.example.com/',
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: '#架构 & SEO',
+        item: `https://dev.example.com/topics/${encodeURIComponent('架构 & SEO')}`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 3,
+        name: '带图与标签的 "SEO" <test> 帖子',
+        item: 'https://dev.example.com/posts/post-100',
+      },
+    ]);
+
+    assert.equal(
+      taggedDoc.fallbackHtml.includes('<nav aria-label="面包屑"><ol>'),
+      true,
+    );
+    assert.equal(
+      taggedDoc.fallbackHtml.includes(
+        `<a href="/topics/${encodeURIComponent('架构 & SEO')}">#架构 &amp; SEO</a>`,
+      ),
+      true,
+    );
+
+    const headHtml = buildHeadTagsHtml(taggedDoc);
+    assert.equal(
+      headHtml.includes('<meta property="og:locale" content="zh_CN" />'),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image:alt" content="带图与标签的 &quot;SEO&quot; &lt;test&gt; 帖子" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:image:alt" content="带图与标签的 &quot;SEO&quot; &lt;test&gt; 帖子" />',
+      ),
+      true,
+    );
+
+    const blocks = extractAllJsonLdBlocks(headHtml);
+    assert.equal(blocks.length, 2);
+    assert.equal(blocks[0]['@type'], 'DiscussionForumPosting');
+    assert.equal(blocks[1]['@type'], 'BreadcrumbList');
+
+    const untaggedMock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '无标签帖子标题。正文内容',
+        image_url: '',
+        tags_json: '[]',
+      }),
+    });
+    const untaggedDoc = await buildPostSeoDocument(
+      untaggedMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.equal(untaggedDoc.ogImageAlt, undefined);
+    const untaggedBreadcrumb = untaggedDoc.extraJsonLd?.[0] as {
+      '@type': string;
+      itemListElement: Array<{ position: number; name: string; item: string }>;
+    };
+    assert.deepEqual(untaggedBreadcrumb.itemListElement, [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: 'https://dev.example.com/',
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: '无标签帖子标题',
+        item: 'https://dev.example.com/posts/post-100',
+      },
+    ]);
+    assert.equal(
+      untaggedDoc.fallbackHtml.includes(
+        '<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li aria-current="page">无标签帖子标题</li></ol></nav>',
+      ),
+      true,
+    );
   });
 });
