@@ -4,6 +4,10 @@ export interface BackgroundContext {
   };
 }
 
+export interface BackgroundOptions {
+  awaitFallback?: boolean;
+}
+
 /**
  * Schedule non-critical async work to run after the HTTP response is sent.
  * Uses Cloudflare Workers' `executionCtx.waitUntil` when available and falls
@@ -15,7 +19,8 @@ export function runInBackground(
   c: BackgroundContext,
   task: () => Promise<unknown>,
   label = 'background-task',
-): void {
+  options?: BackgroundOptions,
+): Promise<unknown> | undefined {
   const safePromise = Promise.resolve()
     .then(task)
     .catch((err) => {
@@ -31,5 +36,8 @@ export function runInBackground(
 
   if (executionCtx && typeof executionCtx.waitUntil === 'function') {
     executionCtx.waitUntil(safePromise);
+    return undefined;
   }
+
+  return options?.awaitFallback ? safePromise : undefined;
 }

@@ -4,6 +4,7 @@ export type PostDetailUpdateKind = 'view' | 'engagement' | 'content';
 
 export interface PostDetailUpdateMeta {
   kind: PostDetailUpdateKind;
+  pinChanged?: boolean;
 }
 
 export function shouldRefreshDiscoverForPostUpdate(

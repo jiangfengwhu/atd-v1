@@ -6,40 +6,27 @@ import {
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
+import {
+  applyPostSyncToList,
+  type PostSyncPatch,
+  type PostSyncPinContext,
+  type PostSyncState,
+  patchPostInList,
+  sortProfilePostsWithPinned,
+} from '@/lib/postSync';
+
+export {
+  applyPostSyncToList,
+  type PostSyncPatch,
+  type PostSyncPinContext,
+  type PostSyncState,
+  patchPostInList,
+  sortProfilePostsWithPinned,
+};
 
 export interface ShareSyncState {
   postId: string;
   sharesCount: number;
-  seq: number;
-}
-
-export type PostSyncPatch = Partial<
-  Pick<
-    PostItem,
-    | 'content'
-    | 'imageUrl'
-    | 'images'
-    | 'tags'
-    | 'mentions'
-    | 'updatedAt'
-    | 'editedAt'
-    | 'viewsCount'
-    | 'likesCount'
-    | 'likedByMe'
-    | 'bookmarksCount'
-    | 'bookmarkedByMe'
-    | 'commentsCount'
-    | 'sharesCount'
-    | 'repostsCount'
-    | 'quotesCount'
-    | 'repostedByMe'
-    | 'feedbackTicket'
-  >
->;
-
-export interface PostSyncState {
-  postId: string;
-  patch: PostSyncPatch;
   seq: number;
 }
 
@@ -75,7 +62,11 @@ export interface UsePostActionsOptions {
   onBookmarkToggled?: (postId: string, result: BookmarkToggleResult) => void;
   onRepostToggled?: (postId: string, result: RepostToggleResult) => void;
   onShareSynced?: (postId: string, sharesCount: number) => void;
-  onPostSynced?: (postId: string, patch: PostSyncPatch) => void;
+  onPostSynced?: (
+    postId: string,
+    patch: PostSyncPatch,
+    pinContext?: PostSyncPinContext,
+  ) => void;
   onPostShared?: (
     postId: string,
     sharesCount: number,
@@ -96,23 +87,6 @@ export interface UsePostActionsReturn {
     sharesCount: number,
     channel?: ShareChannel,
   ) => void;
-}
-
-export function patchPostInList(
-  posts: PostItem[],
-  postId: string,
-  patch: Partial<PostItem>,
-): PostItem[] {
-  let changed = false;
-  const patchKeys = Object.keys(patch) as (keyof PostItem)[];
-  const next = posts.map((post) => {
-    if (post.id !== postId) return post;
-    const hasDiff = patchKeys.some((key) => !Object.is(post[key], patch[key]));
-    if (!hasDiff) return post;
-    changed = true;
-    return { ...post, ...patch };
-  });
-  return changed ? next : posts;
 }
 
 export type OptimisticPostToggleAction = 'like' | 'bookmark' | 'repost';
@@ -351,7 +325,11 @@ export function usePostActions(
 
   React.useEffect(() => {
     if (!postSync) return;
-    optionsRef.current.onPostSynced?.(postSync.postId, postSync.patch);
+    optionsRef.current.onPostSynced?.(
+      postSync.postId,
+      postSync.patch,
+      postSync.pinContext,
+    );
   }, [postSync]);
 
   const handleToggleLike = React.useMemo(
