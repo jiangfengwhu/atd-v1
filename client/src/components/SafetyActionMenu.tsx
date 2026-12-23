@@ -1,4 +1,11 @@
-import { Ban, Flag, MoreHorizontal, Volume2, VolumeX } from 'lucide-react';
+import {
+  Ban,
+  Flag,
+  ListPlus,
+  MoreHorizontal,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import * as React from 'react';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { cn } from '@/lib/utils';
@@ -12,6 +19,7 @@ export interface SafetyActionMenuProps {
   isBlocked?: boolean;
   hideBlock?: boolean;
   reportLabel?: string;
+  onAddToList?: () => void;
   onMute?: () => void;
   onUnmute?: () => void;
   onBlock?: () => void;
@@ -28,6 +36,7 @@ export function SafetyActionMenu({
   isBlocked = false,
   hideBlock = false,
   reportLabel = '举报',
+  onAddToList,
   onMute,
   onUnmute,
   onBlock,
@@ -54,7 +63,11 @@ export function SafetyActionMenu({
   const hasMuteAction = isMuted ? Boolean(onUnmute) : Boolean(onMute);
   const hasBlockAction =
     !hideBlock && (isBlocked ? Boolean(onUnblock) : Boolean(onBlock));
-  const hasAnyAction = hasMuteAction || hasBlockAction || Boolean(onReport);
+  const hasAnyAction =
+    Boolean(onAddToList) ||
+    hasMuteAction ||
+    hasBlockAction ||
+    Boolean(onReport);
 
   if (!hasAnyAction) return null;
 
@@ -91,6 +104,23 @@ export function SafetyActionMenu({
             align === 'left' ? 'left-0' : 'right-0',
           )}
         >
+          {onAddToList && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="safety-menu-add-to-list"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onAddToList();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              <ListPlus className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+              <span>加入列表</span>
+            </button>
+          )}
+
           {hasMuteAction && (
             <button
               type="button"

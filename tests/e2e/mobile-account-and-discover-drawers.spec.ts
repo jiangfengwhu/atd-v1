@@ -180,6 +180,9 @@ test.describe('Mobile account dialog & discover drawer', () => {
     await expect(
       drawer.getByRole('heading', { name: '推荐关注' }),
     ).toBeVisible();
+    const drawerSiteRssLink = drawer.getByTestId('site-rss-link');
+    await expect(drawerSiteRssLink).toBeVisible();
+    await expect(drawerSiteRssLink).toHaveAttribute('href', '/rss.xml');
 
     // Clicking follow while logged out opens login dialog
     const followBtnGuest = drawer.getByRole('button', { name: '关注' }).first();
@@ -218,8 +221,9 @@ test.describe('Mobile account dialog & discover drawer', () => {
       new RegExp(`/topics/${encodeURIComponent(topicTag)}$`),
     );
 
-    // Clear tag filter and check Following empty state
-    await page.getByRole('button', { name: '清除全部' }).click();
+    // Clear tag filter via standalone topic header and check Following empty state
+    await expect(page.getByTestId('topic-context-banner')).toBeVisible();
+    await page.getByTestId('topic-back-btn').click();
     await page.getByRole('button', { name: '我的关注' }).click();
 
     await expect(page.getByText('关注的作者暂未发布动态')).toBeVisible();

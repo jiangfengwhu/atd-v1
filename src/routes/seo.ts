@@ -3,12 +3,16 @@ import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
 import {
   extractPostHeadline,
+  MIN_INDEXABLE_TOPIC_POSTS,
+  resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
   resolvePublicPostImages,
 } from '../lib/edge-seo';
 import { parsePostImages } from '../lib/posts-query';
 import { MAX_HASHTAG_LENGTH } from '../lib/validation';
 import type { AppEnv } from '../types';
+
+export { MIN_INDEXABLE_TOPIC_POSTS, resolveMinIndexableTopicPosts };
 
 export const SITEMAP_PAGE_SIZE = 2000;
 export const NOINDEX_HEADER_VALUE = 'noindex, nofollow';
@@ -23,6 +27,7 @@ export const RSS_FEED_LIMIT = 50;
 export const RSS_CONTENT_TYPE = 'application/rss+xml; charset=utf-8';
 export const RSS_CACHE_CONTROL =
   'public, max-age=300, s-maxage=900, stale-while-revalidate=600';
+export const RSS_EMPTY_TOPIC_CACHE_CONTROL = 'no-cache';
 const DEFAULT_RSS_SITE_NAME = 'dev社区';
 const RSS_DESCRIPTION_MAX_LENGTH = 600;
 const RSS_DESCRIPTION_EXCERPT_LENGTH = 320;
@@ -618,6 +623,7 @@ async function withSitemapEdgeCache(
 interface SitemapShardOptions<TRow> {
   page: number;
   sql: string;
+  params?: ReadonlyArray<unknown>;
   label: string;
   mapRow: (row: TRow, origin: string) => SitemapUrlEntry | null;
 }
@@ -631,7 +637,7 @@ async function handleSitemapShard<TRow>(
 
   try {
     const result = await c.env.DB.prepare(options.sql)
-      .bind(SITEMAP_PAGE_SIZE, offset)
+      .bind(...(options.params ?? []), SITEMAP_PAGE_SIZE, offset)
       .all<TRow>();
 
     const rows = result?.results ?? [];
@@ -671,14 +677,18 @@ async function handleTopicsShard(
   c: Context<AppEnv>,
   page: number,
 ): Promise<Response> {
+  const minTopicPosts = resolveMinIndexableTopicPosts(
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
+  );
   return await handleSitemapShard<SitemapTopicRow>(c, {
     page,
     label: 'topics',
     sql: `SELECT tag, updated_at
           FROM topic_stats
-          WHERE posts_count > 0 AND TRIM(tag) != ''
+          WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''
           ORDER BY heat_score DESC, posts_count DESC, tag ASC
           LIMIT ? OFFSET ?`,
+    params: [minTopicPosts],
     mapRow(topic, origin) {
       const tag = topic.tag?.trim();
       if (!tag) {
@@ -701,6 +711,7 @@ async function handleUsersShard(
     label: 'users',
     sql: `SELECT id, updated_at, created_at
           FROM users
+          WHERE posts_count > 0
           ORDER BY created_at DESC, id DESC
           LIMIT ? OFFSET ?`,
     mapRow(user, origin) {
@@ -736,6 +747,7 @@ async function handlePostsShard(
                  updated_at,
                  created_at
           FROM posts
+          WHERE visibility = 'public'
           ORDER BY created_at DESC, id DESC
           LIMIT ? OFFSET ?`,
     mapRow(post, origin) {
@@ -775,17 +787,30 @@ interface SitemapLastmodSummary {
   latestTimestamp: string | null;
 }
 
-function buildSitemapLastmodStatements(db: AppEnv['Bindings']['DB']) {
+function buildSitemapLastmodStatements(
+  db: AppEnv['Bindings']['DB'],
+  minTopicPosts: number = MIN_INDEXABLE_TOPIC_POSTS,
+) {
   return [
-    db.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
-    db.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
-    db.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
-    db.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
     db.prepare(
-      `SELECT MAX(updated_at) AS latest_lastmod
-       FROM topic_stats
-       WHERE posts_count > 0 AND TRIM(tag) != ''`,
+      "SELECT MAX(updated_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
     ),
+    db.prepare(
+      "SELECT MAX(created_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
+    ),
+    db.prepare(
+      'SELECT MAX(updated_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+    ),
+    db.prepare(
+      'SELECT MAX(created_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+    ),
+    db
+      .prepare(
+        `SELECT MAX(updated_at) AS latest_lastmod
+         FROM topic_stats
+         WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+      )
+      .bind(minTopicPosts),
   ] as const;
 }
 
@@ -834,7 +859,7 @@ interface RssFeedOptions {
   ) => ReturnType<AppEnv['Bindings']['DB']['prepare']>;
   buildChannelMeta: (siteName: string) => Omit<RssChannelInput, 'items'>;
   errorMessage: string;
-  notFoundOnEmpty?: boolean;
+  emptyCacheControl?: string;
 }
 
 async function handleRssFeed(
@@ -850,9 +875,6 @@ async function handleRssFeed(
     ]);
 
     const rows = (postsResult?.results ?? []) as RssPostRow[];
-    if (options.notFoundOnEmpty && rows.length === 0) {
-      return sitemapNotFoundResponse(c);
-    }
 
     const siteName =
       (
@@ -865,7 +887,11 @@ async function handleRssFeed(
       items,
     });
 
-    return rssXmlResponse(c, xml, 200, RSS_CACHE_CONTROL);
+    const cacheControl =
+      rows.length === 0 && options.emptyCacheControl
+        ? options.emptyCacheControl
+        : RSS_CACHE_CONTROL;
+    return rssXmlResponse(c, xml, 200, cacheControl);
   } catch (err) {
     console.error(options.errorMessage, err);
     const fallbackXml = buildRssFeedXml({
@@ -903,6 +929,9 @@ seoRoutes.get('/robots.txt', (c) => {
 seoRoutes.get('/sitemap.xml', async (c) => {
   return await withSitemapEdgeCache(c, async () => {
     const origin = resolveSiteOrigin(c);
+    const minTopicPosts = resolveMinIndexableTopicPosts(
+      c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    );
 
     try {
       const [
@@ -911,14 +940,18 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         topicsCountResult,
         ...lastmodResults
       ] = await c.env.DB.batch([
-        c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts'),
-        c.env.DB.prepare('SELECT COUNT(*) AS total FROM users'),
+        c.env.DB.prepare(
+          "SELECT COUNT(*) AS total FROM posts WHERE visibility = 'public'",
+        ),
+        c.env.DB.prepare(
+          'SELECT COUNT(*) AS total FROM users WHERE posts_count > 0',
+        ),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
            FROM topic_stats
-           WHERE posts_count > 0 AND TRIM(tag) != ''`,
-        ),
-        ...buildSitemapLastmodStatements(c.env.DB),
+           WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+        ).bind(minTopicPosts),
+        ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
 
       const postsTotal = Math.max(
@@ -1011,10 +1044,13 @@ seoRoutes.get('/sitemap.xml', async (c) => {
 seoRoutes.get('/sitemap-static.xml', async (c) => {
   return await withSitemapEdgeCache(c, async () => {
     const origin = resolveSiteOrigin(c);
+    const minTopicPosts = resolveMinIndexableTopicPosts(
+      c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    );
 
     try {
       const lastmodResults = await c.env.DB.batch([
-        ...buildSitemapLastmodStatements(c.env.DB),
+        ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
       const { latestTimestamp } = reduceSitemapLastmodResults(lastmodResults);
 
@@ -1076,6 +1112,7 @@ seoRoutes.get('/rss.xml', async (c) => {
                   u.nickname AS author_nickname
            FROM posts p
            JOIN users u ON u.id = p.author_id
+           WHERE p.visibility = 'public'
            ORDER BY p.created_at DESC, p.id DESC
            LIMIT ?`,
         )
@@ -1106,7 +1143,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
 
   return await handleRssFeed(c, {
     origin,
-    notFoundOnEmpty: true,
+    emptyCacheControl: RSS_EMPTY_TOPIC_CACHE_CONTROL,
     buildPostsStatement: (db) =>
       db
         .prepare(
@@ -1116,7 +1153,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
            FROM post_tags pt
            JOIN posts p ON p.id = pt.post_id
            JOIN users u ON u.id = p.author_id
-           WHERE pt.tag = ?
+           WHERE pt.tag = ? AND p.visibility = 'public'
            ORDER BY pt.post_created_at DESC, p.id DESC
            LIMIT ?`,
         )

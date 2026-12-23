@@ -9,7 +9,6 @@ import {
   Compass,
   Edit3,
   Flame,
-  Hash,
   Image as ImageIcon,
   List,
   Lock,
@@ -18,10 +17,10 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  Rss,
   Search,
   Settings,
   Shield,
+  ShieldCheck,
   Terminal,
   User as UserIcon,
   UserPlus,
@@ -29,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import { AuthGateCard } from '@/components/AuthGateCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { DiscoverSidebar } from '@/components/DiscoverSidebar';
@@ -48,6 +48,7 @@ import {
   ViewFallback,
 } from '@/components/ResilienceFallbacks';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { TopicContextBanner } from '@/components/TopicContextBanner';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -157,6 +158,11 @@ const ReportDialog = React.lazy(() =>
     default: m.ReportDialog,
   })),
 );
+const NotificationPreferencesDialog = React.lazy(() =>
+  import('@/components/NotificationPreferencesDialog').then((m) => ({
+    default: m.NotificationPreferencesDialog,
+  })),
+);
 const NotificationsView = React.lazy(() =>
   import('@/components/NotificationsView').then((m) => ({
     default: m.NotificationsView,
@@ -195,6 +201,11 @@ const SafetyListsDialog = React.lazy(() =>
     default: m.SafetyListsDialog,
   })),
 );
+const AccountSecurityDialog = React.lazy(() =>
+  import('@/components/AccountSecurityDialog').then((m) => ({
+    default: m.AccountSecurityDialog,
+  })),
+);
 const DataExportDialog = React.lazy(() =>
   import('@/components/DataExportDialog').then((m) => ({
     default: m.DataExportDialog,
@@ -203,6 +214,11 @@ const DataExportDialog = React.lazy(() =>
 const ShareViaDmDialog = React.lazy(() =>
   import('@/components/ShareViaDmDialog').then((m) => ({
     default: m.ShareViaDmDialog,
+  })),
+);
+const AddToListDialog = React.lazy(() =>
+  import('@/components/AddToListDialog').then((m) => ({
+    default: m.AddToListDialog,
   })),
 );
 const UserListsManagerDialog = React.lazy(() =>
@@ -293,6 +309,10 @@ export function CommunityPage() {
   const [listsManagerInitialId, setListsManagerInitialId] = React.useState<
     string | null
   >(null);
+  const [addToListTarget, setAddToListTarget] = React.useState<{
+    id: string;
+    nickname: string;
+  } | null>(null);
   const listMenuRef = React.useRef<HTMLDivElement | null>(null);
   const listMenuPanelRef = React.useRef<HTMLDivElement | null>(null);
   const listMenuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -361,7 +381,12 @@ export function CommunityPage() {
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
+  const [notificationSettingsOpen, setNotificationSettingsOpen] =
+    React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [accountSecurityOpen, setAccountSecurityOpen] = React.useState(false);
+  const [accountSecurityTab, setAccountSecurityTab] =
+    React.useState<AccountSecurityTab>('sessions');
   const [dataExportOpen, setDataExportOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
@@ -901,7 +926,6 @@ export function CommunityPage() {
 
   const postsRef = React.useRef<PostItem[]>(posts);
   postsRef.current = posts;
-  const hasTopicPosts = total > 0;
 
   React.useEffect(() => {
     let nextTitle: string | null = null;
@@ -1005,11 +1029,7 @@ export function CommunityPage() {
 
     const trimmedTag = activeTag.trim();
     const shouldShowTopicRss =
-      activeNav === 'feed' &&
-      !detailPostId &&
-      Boolean(trimmedTag) &&
-      !loading &&
-      hasTopicPosts;
+      activeNav === 'feed' && !detailPostId && Boolean(trimmedTag);
 
     if (shouldShowTopicRss) {
       const topicRssHref = `${window.location.origin}${buildTopicRssHref(trimmedTag)}`;
@@ -1036,8 +1056,6 @@ export function CommunityPage() {
     siteName,
     activeNav,
     activeTag,
-    loading,
-    hasTopicPosts,
     sort,
     page,
     detailPostId,
@@ -1207,7 +1225,7 @@ export function CommunityPage() {
     syncUrl(
       buildFeedBrowserUrl({
         tag: activeTag,
-        listId: activeListId,
+        listId: activeListIdRef.current,
         sort,
         query: activeQuery,
         author: authorFilter,
@@ -1386,6 +1404,23 @@ export function CommunityPage() {
     });
   };
 
+  const clearFeedFiltersPreserveList = () => {
+    setSearchInput('');
+    setActiveQuery('');
+    setAuthorFilter('');
+    setSinceFilter('');
+    setUntilFilter('');
+    setActiveTag('');
+    setPage(1);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        listId: activeListIdRef.current,
+        sort,
+      }),
+    );
+  };
+
   const goBookmarks = () => {
     setDetailPostId(null);
     setActiveNav('bookmarks');
@@ -1515,8 +1550,6 @@ export function CommunityPage() {
     navigateToFeedWithReset({
       switchToFeed: true,
       urlOverrides: {
-        // Explicit listId override preserves existing behavior where applying structured filters omits listId from the URL.
-        listId: '',
         author: nextAuthor,
         since: nextSince,
         until: nextUntil,
@@ -1524,9 +1557,10 @@ export function CommunityPage() {
     });
   };
 
-  const hasActiveFilters = Boolean(
-    activeTag || activeQuery || authorFilter || sinceFilter || untilFilter,
+  const hasNonTagFilters = Boolean(
+    activeQuery || authorFilter || sinceFilter || untilFilter,
   );
+  const hasActiveFilters = Boolean(activeTag || hasNonTagFilters);
   const activeStructuredFilterCount = [
     authorFilter,
     sinceFilter,
@@ -1700,6 +1734,17 @@ export function CommunityPage() {
     [requireAuthThen],
   );
 
+  const handleAddAuthorToList = React.useCallback(
+    (author: PostItem['author']) => {
+      if (!userRef.current) return;
+      setAddToListTarget({
+        id: author.id,
+        nickname: author.nickname,
+      });
+    },
+    [],
+  );
+
   const handleBlockAuthor = React.useCallback(
     (author: PostItem['author']) => {
       const openBlock = () => {
@@ -1857,6 +1902,32 @@ export function CommunityPage() {
       setMessagesUnread(0);
       setNotificationsUnread(0);
     }
+    const shouldClearActiveList =
+      !nextUser || (Boolean(previousUserId) && nextUser.id !== previousUserId);
+    if (shouldClearActiveList) {
+      setListMenuOpen(false);
+      setListsManagerOpen(false);
+      setListsManagerInitialId(null);
+      setAddToListTarget(null);
+      if (activeListIdRef.current) {
+        activeListIdRef.current = '';
+        setActiveListId('');
+        setPage(1);
+        resetScrollPositionAndSnapshot();
+        if (activeNav === 'feed') {
+          syncUrl(
+            buildFeedBrowserUrl({
+              tag: activeTag,
+              sort,
+              query: activeQuery,
+              author: authorFilter,
+              since: sinceFilter,
+              until: untilFilter,
+            }),
+          );
+        }
+      }
+    }
     loadUnreadSummary(nextUser);
     setAuthRevision((r) => r + 1);
     setDiscoverRefreshKey((k) => k + 1);
@@ -1939,7 +2010,7 @@ export function CommunityPage() {
   const nextPageHref = React.useMemo(() => {
     if (
       activeNav !== 'feed' ||
-      sort === 'following' ||
+      (!activeListId && sort === 'following') ||
       activeQuery ||
       authorFilter ||
       sinceFilter ||
@@ -1952,11 +2023,13 @@ export function CommunityPage() {
       Math.floor((baseOffset + posts.length) / FEED_PAGE_SIZE) + 1;
     return buildFeedHref({
       tag: activeTag,
+      listId: activeListId,
       sort,
       page: Math.max(2, nextPage),
     });
   }, [
     activeNav,
+    activeListId,
     sort,
     activeQuery,
     authorFilter,
@@ -2320,6 +2393,33 @@ export function CommunityPage() {
                     <button
                       type="button"
                       role="menuitem"
+                      data-testid="desktop-account-user-lists-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setListsManagerInitialId(activeListId || null);
+                        setListsManagerOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <List className="h-3.5 w-3.5 text-ink-secondary" />
+                      管理自定义列表
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="desktop-account-notification-settings-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setNotificationSettingsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <Bell className="h-3.5 w-3.5 text-ink-secondary" />
+                      通知设置
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
                       data-testid="desktop-account-safety-lists-btn"
                       onClick={() => {
                         setAccountMenuOpen(false);
@@ -2329,6 +2429,20 @@ export function CommunityPage() {
                     >
                       <Shield className="h-3.5 w-3.5 text-ink-secondary" />
                       隐私与安全
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="desktop-account-security-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setAccountSecurityTab('sessions');
+                        setAccountSecurityOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 text-ink-secondary" />
+                      账号与安全
                     </button>
                     <div className="my-1 border-t border-line-subtle" />
                     {accounts.length > 1 ? (
@@ -2801,6 +2915,22 @@ export function CommunityPage() {
                       </div>
                     )}
 
+                    {/* Active Topic Context Banner */}
+                    {activeTag && (
+                      <TopicContextBanner
+                        tag={activeTag}
+                        total={total}
+                        loading={loading}
+                        error={error}
+                        isAuthenticated={Boolean(user)}
+                        onComposeInTopic={() => {
+                          setQuotingPost(null);
+                          handleOpenCompose();
+                        }}
+                        onClearTopic={() => selectTopicTag('')}
+                      />
+                    )}
+
                     {/* Mobile / Tablet Search & Collapsible Structured Filter */}
                     <div className="mb-3 space-y-2.5 lg:hidden">
                       <div className="flex items-center gap-2">
@@ -2852,6 +2982,8 @@ export function CommunityPage() {
                     <MobileTopicsBar
                       topics={discoverTopics}
                       loading={discoverTopicsLoading}
+                      error={discoverTopicsError}
+                      onReload={loadDiscoverTopics}
                       activeTag={activeTag}
                       sort={sort}
                       onSelectTag={selectTopicTag}
@@ -2873,24 +3005,13 @@ export function CommunityPage() {
                     )}
 
                     {/* Active Filter Indicator */}
-                    {hasActiveFilters && (
+                    {hasNonTagFilters && (
                       <div
                         data-testid="active-filter-bar"
                         className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs"
                       >
                         <div className="flex flex-wrap items-center gap-2 text-ink-primary">
                           <span className="font-semibold">当前筛选：</span>
-                          {activeTag && (
-                            <button
-                              type="button"
-                              onClick={() => selectTopicTag('')}
-                              className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 font-semibold text-accent-foreground"
-                            >
-                              <Hash className="h-3 w-3" />
-                              {activeTag}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
                           {activeQuery && (
                             <button
                               type="button"
@@ -2945,19 +3066,6 @@ export function CommunityPage() {
                           )}
                         </div>
                         <div className="flex items-center gap-3">
-                          {activeTag && !loading && total > 0 && (
-                            <a
-                              href={buildTopicRssHref(activeTag)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid="topic-rss-link"
-                              title={`订阅 #${activeTag} 话题 RSS`}
-                              className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/80 px-2.5 py-0.5 font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-accent-text"
-                            >
-                              <Rss className="h-3 w-3" />
-                              <span>订阅 RSS</span>
-                            </a>
-                          )}
                           <button
                             type="button"
                             onClick={resetAllFilters}
@@ -3088,47 +3196,82 @@ export function CommunityPage() {
                       </Banner>
                     ) : posts.length === 0 ? (
                       activeListId ? (
-                        <div
-                          data-testid={
-                            activeList && activeList.membersCount === 0
-                              ? 'empty-list-no-members'
-                              : 'empty-list-no-posts'
-                          }
-                          className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/90 px-6 py-16 text-center shadow-card"
-                        >
-                          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-                            <List className="h-5 w-5" />
+                        hasActiveFilters ? (
+                          <div
+                            data-testid="empty-list-filtered"
+                            className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/90 px-6 py-16 text-center shadow-card"
+                          >
+                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
+                              <Search className="h-5 w-5" />
+                            </div>
+                            <h2 className="mt-3 text-base font-bold text-ink-primary">
+                              列表「{activeList?.name ?? '当前列表'}
+                              」中没有符合筛选条件的动态
+                            </h2>
+                            <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
+                              可以清除当前搜索或筛选条件以查看该列表的全部动态，或返回全部社区动态继续浏览。
+                            </p>
+                            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                              <Button
+                                variant="gradient"
+                                size="sm"
+                                data-testid="empty-list-clear-filters-btn"
+                                onClick={clearFeedFiltersPreserveList}
+                              >
+                                清除筛选
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={clearActiveList}
+                              >
+                                返回全部动态
+                              </Button>
+                            </div>
                           </div>
-                          <h2 className="mt-3 text-base font-bold text-ink-primary">
-                            {activeList && activeList.membersCount === 0
-                              ? `列表「${activeList.name}」暂无成员`
-                              : `列表「${activeList?.name ?? '当前列表'}」成员暂未发布动态`}
-                          </h2>
-                          <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
-                            {activeList && activeList.membersCount === 0
-                              ? '前往感兴趣的创作者主页点击「加入列表」，或先管理列表成员，即可在这里集中浏览他们的动态。'
-                              : '列表成员近期还没有发布或转发新内容，你可以继续发现更多创作者加入该列表，或返回全部动态。'}
-                          </p>
-                          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                            <Button
-                              variant="gradient"
-                              size="sm"
-                              onClick={() => {
-                                setListsManagerInitialId(activeListId);
-                                setListsManagerOpen(true);
-                              }}
-                            >
-                              管理列表
-                            </Button>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={clearActiveList}
-                            >
-                              返回全部动态
-                            </Button>
+                        ) : (
+                          <div
+                            data-testid={
+                              activeList && activeList.membersCount === 0
+                                ? 'empty-list-no-members'
+                                : 'empty-list-no-posts'
+                            }
+                            className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/90 px-6 py-16 text-center shadow-card"
+                          >
+                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+                              <List className="h-5 w-5" />
+                            </div>
+                            <h2 className="mt-3 text-base font-bold text-ink-primary">
+                              {activeList && activeList.membersCount === 0
+                                ? `列表「${activeList.name}」暂无成员`
+                                : `列表「${activeList?.name ?? '当前列表'}」成员暂未发布动态`}
+                            </h2>
+                            <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
+                              {activeList && activeList.membersCount === 0
+                                ? '前往感兴趣的创作者主页点击「加入列表」，或先管理列表成员，即可在这里集中浏览他们的动态。'
+                                : '列表成员近期还没有发布或转发新内容，你可以继续发现更多创作者加入该列表，或返回全部动态。'}
+                            </p>
+                            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                              <Button
+                                variant="gradient"
+                                size="sm"
+                                onClick={() => {
+                                  setListsManagerInitialId(activeListId);
+                                  setListsManagerOpen(true);
+                                }}
+                              >
+                                管理列表
+                              </Button>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={clearActiveList}
+                              >
+                                返回全部动态
+                              </Button>
+                            </div>
                           </div>
-                        </div>
+                        )
                       ) : sort === 'following' ? (
                         hasActiveFilters ? (
                           <div
@@ -3290,6 +3433,7 @@ export function CommunityPage() {
                         onToast={showToast}
                         onOpenAuthor={goUserProfile}
                         onSelectTag={handleToggleTopicTag}
+                        onAddAuthorToList={handleAddAuthorToList}
                         onMuteAuthor={handleMuteAuthor}
                         onBlockAuthor={handleBlockAuthor}
                         onReportPost={handleReportPost}
@@ -3683,6 +3827,9 @@ export function CommunityPage() {
                 const previousUserId = user?.id;
                 realtimeClient.disconnect();
                 applyAccountTransition(loggedUser, undefined, previousUserId);
+                if (meta?.reactivated) {
+                  showToast('账号已恢复正常使用，欢迎回来！', 'success');
+                }
                 if (pendingAction) {
                   const act = pendingAction;
                   setPendingAction(null);
@@ -3834,6 +3981,10 @@ export function CommunityPage() {
                 setDiscoverRefreshKey((k) => k + 1);
                 setAuthRevision((r) => r + 1);
               }}
+              onOpenAccountSecurity={(tab = 'email') => {
+                setAccountSecurityTab(tab);
+                setAccountSecurityOpen(true);
+              }}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3859,9 +4010,36 @@ export function CommunityPage() {
               }}
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
+              onOpenUserLists={() => {
+                setListsManagerInitialId(activeListId || null);
+                setListsManagerOpen(true);
+              }}
+              onOpenNotificationSettings={() =>
+                setNotificationSettingsOpen(true)
+              }
               onOpenSafetyLists={() => setSafetyListsOpen(true)}
+              onOpenAccountSecurity={() => {
+                setAccountSecurityTab('sessions');
+                setAccountSecurityOpen(true);
+              }}
               onOpenDataExport={() => setDataExportOpen(true)}
               onLogout={handleLogout}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && notificationSettingsOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[notificationSettingsOpen, user.id]}
+          onClose={() => setNotificationSettingsOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <NotificationPreferencesDialog
+              open={notificationSettingsOpen}
+              onOpenChange={setNotificationSettingsOpen}
+              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3889,6 +4067,61 @@ export function CommunityPage() {
                 setBookmarksRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
               }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && accountSecurityOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[accountSecurityOpen, user.id]}
+          onClose={() => setAccountSecurityOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <AccountSecurityDialog
+              open={accountSecurityOpen}
+              user={user}
+              initialTab={accountSecurityTab}
+              onOpenChange={setAccountSecurityOpen}
+              onEmailUpdated={(updated, revokedCount) => {
+                setUser(updated);
+                refreshAccounts();
+                setProfileRefreshKey((k) => k + 1);
+                setAuthRevision((r) => r + 1);
+                showToast(
+                  revokedCount > 0
+                    ? `绑定邮箱已更新为 ${updated.email}，已下线其他 ${revokedCount} 台设备`
+                    : `绑定邮箱已更新为 ${updated.email}`,
+                  'success',
+                );
+              }}
+              onAccountClosed={(res, reason) => {
+                const previousUserId = user.id;
+                realtimeClient.disconnect();
+                setAccountSecurityOpen(false);
+                applyAccountTransition(
+                  res.activeUser,
+                  res.accounts,
+                  previousUserId,
+                );
+                if (reason === 'deactivated') {
+                  showToast(
+                    res.activeUser
+                      ? `账号已临时停用，已切换至 ${res.activeUser.nickname}`
+                      : '账号已临时停用，随时可通过原邮箱重新登录恢复',
+                    'info',
+                  );
+                } else {
+                  showToast(
+                    res.activeUser
+                      ? `账号已永久注销，已切换至 ${res.activeUser.nickname}`
+                      : '账号已永久注销，感谢你的使用',
+                    'info',
+                  );
+                }
+              }}
+              onNotify={(msg, tone = 'info') => showToast(msg, tone)}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -4175,6 +4408,31 @@ export function CommunityPage() {
                 }
               }}
               onToast={showToast}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+      {addToListTarget && user && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[addToListTarget.id, user.id]}
+          onClose={() => setAddToListTarget(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <AddToListDialog
+              open={Boolean(addToListTarget)}
+              onOpenChange={(open) => {
+                if (!open) setAddToListTarget(null);
+              }}
+              targetUser={addToListTarget}
+              onToast={showToast}
+              onListsChanged={() => {
+                void loadUserLists();
+                if (activeListIdRef.current) {
+                  feedLoadedKeyRef.current = null;
+                  void loadPosts();
+                }
+              }}
             />
           </React.Suspense>
         </ErrorBoundary>

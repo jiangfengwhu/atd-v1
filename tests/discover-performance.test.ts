@@ -8,6 +8,10 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import {
+  invalidatePublicApiCache,
+  setPublicApiCacheNowForTest,
+} from '../src/lib/public-api-cache';
 import { authRoutes } from '../src/routes/auth';
 import {
   DISCOVER_STARTER_PACK_QUERIES,
@@ -28,6 +32,7 @@ interface QueryStats {
   batchCalls: number;
   singleCalls: number;
   statementsExecuted: number;
+  sqls: string[];
 }
 
 function createStats(): QueryStats {
@@ -36,13 +41,18 @@ function createStats(): QueryStats {
     batchCalls: 0,
     singleCalls: 0,
     statementsExecuted: 0,
+    sqls: [],
   };
 }
 
 function createInstrumentedD1(
   rawDb: D1Database,
   stats: QueryStats,
-  options?: { failOnTrendTopics?: boolean },
+  options?: {
+    failOnTrendTopics?: boolean;
+    emptyTopicStats?: boolean;
+    delayMs?: number;
+  },
 ): D1Database {
   function wrapStatement(
     stmt: D1PreparedStatement,
@@ -60,12 +70,25 @@ function createInstrumentedD1(
           prop === 'run' ||
           prop === 'raw'
         ) {
-          return (...args: unknown[]) => {
+          return async (...args: unknown[]) => {
             stats.roundTrips += 1;
             stats.singleCalls += 1;
             stats.statementsExecuted += 1;
+            stats.sqls.push(sql);
+            if (options?.delayMs) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, options.delayMs),
+              );
+            }
             if (options?.failOnTrendTopics && sql.includes('trend_topics')) {
-              return Promise.reject(new Error('no such table: trend_topics'));
+              throw new Error('no such table: trend_topics');
+            }
+            if (
+              options?.emptyTopicStats &&
+              sql.includes('FROM topic_stats') &&
+              prop === 'all'
+            ) {
+              return { results: [], success: true, meta: {} };
             }
             return (target[prop] as (...a: unknown[]) => unknown)(...args);
           };
@@ -84,12 +107,22 @@ function createInstrumentedD1(
         return (query: string) => wrapStatement(target.prepare(query), query);
       }
       if (prop === 'batch') {
-        return <T = unknown>(
+        return async <T = unknown>(
           statements: D1PreparedStatement[],
         ): Promise<D1Result<T>[]> => {
           stats.roundTrips += 1;
           stats.batchCalls += 1;
           stats.statementsExecuted += statements.length;
+          for (const s of statements) {
+            stats.sqls.push(
+              String((s as unknown as { __sql?: string }).__sql ?? ''),
+            );
+          }
+          if (options?.delayMs) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, options.delayMs),
+            );
+          }
           if (
             options?.failOnTrendTopics &&
             statements.some((s) =>
@@ -98,7 +131,7 @@ function createInstrumentedD1(
               ),
             )
           ) {
-            return Promise.reject(new Error('no such table: trend_topics'));
+            throw new Error('no such table: trend_topics');
           }
           const rawStatements = statements.map((s) => {
             const wrapped = s as unknown as {
@@ -246,6 +279,8 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
         .bind(email)
         .run();
     }
+    setPublicApiCacheNowForTest(null);
+    invalidatePublicApiCache();
     await proxy.dispose();
   });
 
@@ -342,7 +377,9 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     );
   });
 
-  it('GET /api/discover/topics runs in a single DB.batch round-trip, sets public Cache-Control, and degrades gracefully if trend_topics is missing', async () => {
+  it('GET /api/discover/topics skips trend_topics when topic_stats satisfies limit, queries trendFallback on-demand otherwise, and degrades gracefully if trend_topics is missing', async () => {
+    invalidatePublicApiCache();
+
     const activeTrendId = `${RUN_PREFIX}_trend_active`;
     const removedTrendId = `${RUN_PREFIX}_trend_removed`;
     const activeTrendTag = `趋势标签_${RUN_PREFIX}`;
@@ -385,44 +422,75 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
         ),
     ]);
 
-    // Normal request -> exactly 1 DB round-trip via DB.batch + public Cache-Control
-    const stats = createStats();
+    // 1. When topic_stats has >= limit rows, /topics runs ONLY 1 query and skips trend_topics
+    const fullStats = createStats();
     const res = await app.request(
-      'http://localhost/api/discover/topics?limit=12',
+      'http://localhost/api/discover/topics?limit=6',
       {},
-      createEnv(createInstrumentedD1(db, stats)),
+      createEnv(createInstrumentedD1(db, fullStats)),
     );
     assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-cache-status'), 'MISS');
     assert.equal(
       res.headers.get('cache-control'),
       'public, s-maxage=60, stale-while-revalidate=120',
     );
     assert.equal(
-      stats.roundTrips,
+      fullStats.roundTrips,
       1,
-      `Expected 1 D1 round-trip for /topics, got ${stats.roundTrips}`,
+      `Expected 1 D1 round-trip when topic_stats satisfies limit, got ${fullStats.roundTrips}`,
     );
-    assert.equal(stats.batchCalls, 1);
+    assert.equal(fullStats.statementsExecuted, 1);
+    assert.equal(
+      fullStats.sqls.some((sql) => sql.includes('trend_topics')),
+      false,
+      'Must not query trend_topics when topic_stats already returns limit rows',
+    );
 
     const data = (await res.json()) as {
       topics: Array<{ tag: string; postsCount: number; heatScore: number }>;
     };
-    assert.equal(data.topics.length, 12);
-    // Removed trend topic must never appear
-    assert.ok(!data.topics.some((t) => t.tag === removedTrendTag));
-    // Tags must be unique
+    assert.equal(data.topics.length, 6);
     assert.equal(
       new Set(data.topics.map((t) => t.tag)).size,
       data.topics.length,
     );
 
-    // Simulated missing trend_topics table -> still returns 200 with topic_stats + static fallbacks
+    // 2. When topic_stats returns < limit rows, /topics queries trendFallback on-demand
+    invalidatePublicApiCache('discover:topics:');
+    const sparseStats = createStats();
+    const sparseRes = await app.request(
+      'http://localhost/api/discover/topics?limit=12',
+      {},
+      createEnv(
+        createInstrumentedD1(db, sparseStats, { emptyTopicStats: true }),
+      ),
+    );
+    assert.equal(sparseRes.status, 200);
+    assert.equal(sparseStats.statementsExecuted, 2);
+    assert.equal(
+      sparseStats.sqls.some((sql) => sql.includes('trend_topics')),
+      true,
+      'Should query trend_topics on-demand when topic_stats returns fewer than limit rows',
+    );
+    const sparseData = (await sparseRes.json()) as {
+      topics: Array<{ tag: string }>;
+    };
+    assert.equal(sparseData.topics.length, 12);
+    assert.ok(sparseData.topics.some((t) => t.tag === activeTrendTag));
+    assert.ok(!sparseData.topics.some((t) => t.tag === removedTrendTag));
+
+    // 3. Simulated missing trend_topics table -> still returns 200 with static fallbacks
+    invalidatePublicApiCache('discover:topics:');
     const fallbackStats = createStats();
     const degradedRes = await app.request(
       'http://localhost/api/discover/topics?limit=8',
       {},
       createEnv(
-        createInstrumentedD1(db, fallbackStats, { failOnTrendTopics: true }),
+        createInstrumentedD1(db, fallbackStats, {
+          emptyTopicStats: true,
+          failOnTrendTopics: true,
+        }),
       ),
     );
     assert.equal(degradedRes.status, 200);
@@ -435,6 +503,169 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     };
     assert.equal(degradedData.topics.length, 8);
     assert.ok(!degradedData.topics.some((t) => t.tag === activeTrendTag));
+  });
+
+  it('serves HIT-MEM with 0 D1 calls on consecutive guest discover requests, coalesces concurrent requests, supports SWR, and bypasses cache for session cookies', async () => {
+    invalidatePublicApiCache();
+
+    // 1. Consecutive guest /topics requests -> MISS then HIT-MEM (0 D1 calls), ignoring extraneous query params
+    const topicsColdStats = createStats();
+    const topicsCold = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      {},
+      createEnv(createInstrumentedD1(db, topicsColdStats)),
+    );
+    assert.equal(topicsCold.status, 200);
+    assert.equal(topicsCold.headers.get('x-cache-status'), 'MISS');
+    assert.ok(topicsColdStats.roundTrips >= 1);
+
+    const topicsWarmStats = createStats();
+    const topicsWarm = await app.request(
+      'http://localhost/api/discover/topics?utm_source=test&limit=6',
+      {},
+      createEnv(createInstrumentedD1(db, topicsWarmStats)),
+    );
+    assert.equal(topicsWarm.status, 200);
+    assert.equal(topicsWarm.headers.get('x-cache-status'), 'HIT-MEM');
+    assert.equal(
+      topicsWarm.headers.get('cache-control'),
+      'public, s-maxage=60, stale-while-revalidate=120',
+    );
+    assert.equal(topicsWarmStats.roundTrips, 0);
+    assert.equal(topicsWarmStats.statementsExecuted, 0);
+
+    // 2. Consecutive guest /recommended-users -> MISS then HIT-MEM (0 D1 calls), cookie bypasses cache
+    const recColdStats = createStats();
+    const recCold = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=5',
+      {},
+      createEnv(createInstrumentedD1(db, recColdStats)),
+    );
+    assert.equal(recCold.status, 200);
+    assert.equal(recCold.headers.get('x-cache-status'), 'MISS');
+    assert.equal(recCold.headers.get('vary'), 'Cookie');
+    assert.equal(recColdStats.roundTrips, 1);
+
+    const recWarmStats = createStats();
+    const recWarm = await app.request(
+      'http://localhost/api/discover/recommended-users',
+      {},
+      createEnv(createInstrumentedD1(db, recWarmStats)),
+    );
+    assert.equal(recWarm.status, 200);
+    assert.equal(recWarm.headers.get('x-cache-status'), 'HIT-MEM');
+    assert.equal(
+      recWarm.headers.get('cache-control'),
+      'public, s-maxage=30, stale-while-revalidate=60',
+    );
+    assert.equal(recWarm.headers.get('vary'), 'Cookie');
+    assert.equal(recWarmStats.roundTrips, 0);
+
+    const recVaultCookieStats = createStats();
+    const recVaultCookie = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=5',
+      { headers: { cookie: 'session_vault=abcdef0123456789abcdef0123456789' } },
+      createEnv(createInstrumentedD1(db, recVaultCookieStats)),
+    );
+    assert.equal(recVaultCookie.status, 200);
+    assert.equal(recVaultCookie.headers.get('x-cache-status'), null);
+    assert.equal(
+      recVaultCookie.headers.get('cache-control'),
+      'private, no-store',
+    );
+    assert.equal(recVaultCookie.headers.get('vary'), 'Cookie');
+    assert.ok(recVaultCookieStats.roundTrips >= 1);
+
+    // 3. Consecutive guest /starter-packs -> MISS then HIT-MEM (0 D1 calls)
+    const packsColdStats = createStats();
+    const packsCold = await app.request(
+      'http://localhost/api/discover/starter-packs?limit=4&usersPerPack=6',
+      {},
+      createEnv(createInstrumentedD1(db, packsColdStats)),
+    );
+    assert.equal(packsCold.status, 200);
+    assert.equal(packsCold.headers.get('x-cache-status'), 'MISS');
+    assert.ok(packsColdStats.roundTrips >= 1);
+
+    const packsWarmStats = createStats();
+    const packsWarm = await app.request(
+      'http://localhost/api/discover/starter-packs?usersPerPack=6&limit=4&ignored=1',
+      {},
+      createEnv(createInstrumentedD1(db, packsWarmStats)),
+    );
+    assert.equal(packsWarm.status, 200);
+    assert.equal(packsWarm.headers.get('x-cache-status'), 'HIT-MEM');
+    assert.equal(packsWarm.headers.get('vary'), 'Cookie');
+    assert.equal(packsWarmStats.roundTrips, 0);
+
+    // 4. Concurrent in-flight coalescing -> 5 parallel requests trigger only 1 origin fetch
+    invalidatePublicApiCache('discover:recommended-users:');
+    const coalescedStats = createStats();
+    const coalescedEnv = createEnv(
+      createInstrumentedD1(db, coalescedStats, { delayMs: 25 }),
+    );
+    const parallelResponses = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        app.request(
+          'http://localhost/api/discover/recommended-users?limit=4',
+          {},
+          coalescedEnv,
+        ),
+      ),
+    );
+    for (const r of parallelResponses) {
+      assert.equal(r.status, 200);
+      const body = (await r.json()) as { users: unknown[] };
+      assert.ok(Array.isArray(body.users));
+    }
+    assert.equal(
+      coalescedStats.roundTrips,
+      1,
+      `Expected 5 concurrent requests to coalesce into 1 D1 round-trip, got ${coalescedStats.roundTrips}`,
+    );
+
+    // 5. Stale-while-revalidate -> returns STALE-MEM immediately and refreshes in background
+    invalidatePublicApiCache('discover:topics:');
+    let fakeNow = 1_700_000_000_000;
+    setPublicApiCacheNowForTest(() => fakeNow);
+    try {
+      const swrCold = await app.request(
+        'http://localhost/api/discover/topics?limit=5',
+        {},
+        env,
+      );
+      assert.equal(swrCold.headers.get('x-cache-status'), 'MISS');
+
+      // Advance 61s (past 60s TTL, inside 120s SWR window)
+      fakeNow += 61_000;
+      const bgStats = createStats();
+      const swrStale = await app.request(
+        'http://localhost/api/discover/topics?limit=5',
+        {},
+        createEnv(createInstrumentedD1(db, bgStats)),
+      );
+      assert.equal(swrStale.status, 200);
+      assert.equal(swrStale.headers.get('x-cache-status'), 'STALE-MEM');
+
+      // Wait briefly for background refresh to complete
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      assert.ok(
+        bgStats.roundTrips >= 1,
+        'Expected SWR background revalidation to query D1',
+      );
+
+      // Next request should hit refreshed memory entry as HIT-MEM
+      const afterSwrStats = createStats();
+      const afterSwr = await app.request(
+        'http://localhost/api/discover/topics?limit=5',
+        {},
+        createEnv(createInstrumentedD1(db, afterSwrStats)),
+      );
+      assert.equal(afterSwr.headers.get('x-cache-status'), 'HIT-MEM');
+      assert.equal(afterSwrStats.roundTrips, 0);
+    } finally {
+      setPublicApiCacheNowForTest(null);
+    }
   });
 
   it('enforces guest vs auth Cache-Control isolation and bidirectional user_blocks filtering on /starter-packs and /recommended-users', async () => {
