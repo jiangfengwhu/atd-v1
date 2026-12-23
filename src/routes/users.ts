@@ -32,7 +32,12 @@ const MATCHED_REPLIES_CTE = `WITH matched_replies AS (
   WHERE cm.author_id = ?
 )`;
 
-const PROFILE_POSTS_EVENTS_CTE = `WITH profile_events AS (
+const PROFILE_POSTS_EVENTS_CTE = `WITH target_pin AS (
+  SELECT pinned_post_id
+  FROM user_profiles
+  WHERE user_id = ?
+),
+profile_events AS (
   SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
   FROM posts p
   WHERE p.author_id = ?
@@ -43,12 +48,19 @@ const PROFILE_POSTS_EVENTS_CTE = `WITH profile_events AS (
   WHERE pr.user_id = ?
 ),
 ranked_events AS (
-  SELECT post_id, event_at, repost_user_id,
-         ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-  FROM profile_events
+  SELECT pe.post_id, pe.event_at, pe.repost_user_id,
+         CASE WHEN tp.pinned_post_id = pe.post_id AND pe.is_repost = 0 THEN 1 ELSE 0 END AS is_pinned,
+         ROW_NUMBER() OVER (
+           PARTITION BY pe.post_id
+           ORDER BY CASE WHEN tp.pinned_post_id = pe.post_id THEN pe.is_repost ELSE 0 END ASC,
+                    pe.event_at DESC,
+                    pe.is_repost ASC
+         ) AS rn
+  FROM profile_events pe
+  LEFT JOIN target_pin tp ON tp.pinned_post_id = pe.post_id
 ),
 deduped_events AS (
-  SELECT post_id, event_at, repost_user_id
+  SELECT post_id, event_at, repost_user_id, is_pinned
   FROM ranked_events
   WHERE rn = 1
 )`;
@@ -57,6 +69,7 @@ const PROFILE_POSTS_WITH_REPOSTS_COUNT = `${PROFILE_POSTS_EVENTS_CTE}
 SELECT COUNT(*) AS total FROM deduped_events`;
 
 const PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT = [
+  'de.is_pinned AS is_pinned,',
   'de.repost_user_id AS reposted_by_id,',
   'ru.nickname AS reposted_by_nickname,',
   'ru.avatar_seed AS reposted_by_avatar_seed,',
@@ -75,7 +88,7 @@ ${buildPostSelectQuery({
   includeViewerState: true,
   extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
   extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
-  orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+  orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
   limitClause: 'LIMIT ? OFFSET ?',
 })}`;
 
@@ -85,7 +98,7 @@ ${buildPostSelectQuery({
   includeViewerState: false,
   extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
   extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
-  orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+  orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
   limitClause: 'LIMIT ? OFFSET ?',
 })}`;
 
@@ -174,6 +187,7 @@ interface UserProfileRow {
   avatar_url: string;
   bio: string;
   dm_policy: string | null;
+  pinned_post_id: string | null;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -711,6 +725,66 @@ userRoutes.post('/follow-batch', async (c) => {
   });
 });
 
+userRoutes.put('/me/pinned-post', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<{ postId?: unknown }>().catch(() => null);
+  const postId = typeof body?.postId === 'string' ? body.postId.trim() : '';
+  if (!postId) {
+    return c.json({ error: '请提供要置顶的动态 ID' }, 400);
+  }
+
+  const post = await c.env.DB.prepare(
+    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+  )
+    .bind(postId)
+    .first<{ id: string; author_id: string }>();
+
+  if (!post) {
+    return c.json({ error: '动态不存在' }, 404);
+  }
+
+  if (post.author_id !== sessionUser.id) {
+    return c.json({ error: '只能置顶自己发布的动态' }, 403);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO user_profiles (user_id, avatar_url, bio, pinned_post_id, updated_at)
+     VALUES (?, '', '', ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       pinned_post_id = excluded.pinned_post_id,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(sessionUser.id, post.id, nowIso)
+    .run();
+
+  return c.json({ ok: true, pinnedPostId: post.id });
+});
+
+userRoutes.delete('/me/pinned-post', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO user_profiles (user_id, avatar_url, bio, pinned_post_id, updated_at)
+     VALUES (?, '', '', NULL, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       pinned_post_id = NULL,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(sessionUser.id, nowIso)
+    .run();
+
+  return c.json({ ok: true, pinnedPostId: null });
+});
+
 userRoutes.get('/:id', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
@@ -728,11 +802,13 @@ userRoutes.get('/:id', async (c) => {
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+              pp.id AS pinned_post_id,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(oa.handle, '') AS official_handle
        FROM users u
        LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN posts pp ON pp.id = up.pinned_post_id AND pp.author_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE u.id = ?
        LIMIT 1`,
@@ -895,6 +971,7 @@ userRoutes.get('/:id', async (c) => {
     avatarSeed: row.avatar_seed,
     avatarUrl: row.avatar_url ?? '',
     bio: row.bio ?? '',
+    pinnedPostId: row.pinned_post_id ?? null,
     isOfficial,
     ...(isOfficial
       ? {
@@ -1410,12 +1487,14 @@ userRoutes.get('/:id/activity', async (c) => {
       ? c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH).bind(
           targetId,
           targetId,
+          targetId,
           sessionUser.id,
           sessionUser.id,
           limit,
           offset,
         )
       : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_ANON).bind(
+          targetId,
           targetId,
           targetId,
           limit,
@@ -1425,6 +1504,7 @@ userRoutes.get('/:id/activity', async (c) => {
     const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
       targetUserStmt,
       c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_COUNT).bind(
+        targetId,
         targetId,
         targetId,
       ),

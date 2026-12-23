@@ -9,6 +9,7 @@ import {
   FileText,
   Heart,
   Loader2,
+  Lock,
   MessageCircle,
   MessageSquare,
   RefreshCw,
@@ -56,6 +57,10 @@ import {
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
+import {
+  executeUnblockAndRefreshProfile,
+  getProfileDmActionState,
+} from '@/lib/dm-state';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const ImageCropDialog = React.lazy(() =>
@@ -203,6 +208,16 @@ export function ProfileView({
 
   const onProfileLoadedRef = React.useRef(onProfileLoaded);
   onProfileLoadedRef.current = onProfileLoaded;
+  const isMountedRef = React.useRef(true);
+  const activeUserIdRef = React.useRef(userId);
+  activeUserIdRef.current = userId;
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadProfile = React.useCallback(async () => {
     setLoadingProfile(true);
@@ -256,6 +271,33 @@ export function ProfileView({
   }, [activeTab, loadActivity, refreshKey]);
 
   const followPending = profile ? followPendingIds.has(profile.id) : false;
+
+  const handleUnblockProfile = React.useCallback(async () => {
+    if (!currentUser || !profile || safetyBusy) return;
+    const targetId = profile.id;
+    const targetNickname = profile.nickname;
+    setSafetyBusy(true);
+    try {
+      await executeUnblockAndRefreshProfile({
+        userId: targetId,
+        unblockUser: (id) => api.unblockUser(id),
+        fetchUserProfile: (id) => api.getUserProfile(id),
+        isStillViewingUser: (id) =>
+          isMountedRef.current && activeUserIdRef.current === id,
+        onProfileRefreshed: (user) => {
+          setProfile(user);
+          onProfileLoadedRef.current?.(user, null);
+        },
+      });
+      onToast?.(`已解除对 ${targetNickname} 的拉黑`);
+    } catch (err) {
+      onToast?.(err instanceof ApiError ? err.message : '解除拉黑失败');
+    } finally {
+      if (isMountedRef.current) {
+        setSafetyBusy(false);
+      }
+    }
+  }, [currentUser, onToast, profile, safetyBusy]);
 
   const handleToggleFollow = async () => {
     if (!profile) return;
@@ -312,13 +354,12 @@ export function ProfileView({
             }
           : prev,
       );
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(
-          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        );
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(
+        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+      );
     } finally {
       followInFlightRef.current.delete(targetId);
       setFollowPendingIds((prev) => {
@@ -413,13 +454,12 @@ export function ProfileView({
             : prev,
         );
       }
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(
-          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        );
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(
+        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+      );
     } finally {
       followInFlightRef.current.delete(targetId);
       setFollowPendingIds((prev) => {
@@ -463,11 +503,10 @@ export function ProfileView({
       );
       onCurrentUserUpdated(updated.user);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onRequireAuth();
-      } else {
-        onToast?.(err instanceof ApiError ? err.message : '头像更新失败');
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
       }
+      onToast?.(err instanceof ApiError ? err.message : '头像更新失败');
     } finally {
       setUploadingAvatar(false);
     }
@@ -590,6 +629,31 @@ export function ProfileView({
               : prev,
           );
         }
+      };
+    },
+    onRepostOptimistic: (postId, currentlyReposted) => {
+      if (!isPostTab) return undefined;
+      const target = (activity.items as PostItem[]).find(
+        (item) => item.id === postId,
+      );
+      if (!target) return undefined;
+      const prevReposted = Boolean(target.repostedByMe);
+      const prevCount = target.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      activity.setItems((prev) =>
+        patchPostInList(prev as PostItem[], postId, {
+          repostedByMe: nextReposted,
+          repostsCount: nextCount,
+        }),
+      );
+      return () => {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            repostedByMe: prevReposted,
+            repostsCount: prevCount,
+          }),
+        );
       };
     },
     onLikeToggled: (postId, res) => {
@@ -801,6 +865,54 @@ export function ProfileView({
     onPostShared,
   });
 
+  const pinningPostRef = React.useRef(false);
+
+  const handleTogglePinPost = React.useCallback(
+    async (targetPost: PostItem) => {
+      if (!profile?.isSelf || pinningPostRef.current) return;
+      const nextPinned = !targetPost.isPinned;
+      pinningPostRef.current = true;
+      try {
+        if (nextPinned) {
+          await api.pinMyPost(targetPost.id);
+        } else {
+          await api.unpinMyPost();
+        }
+        setProfile((prev) =>
+          prev?.isSelf
+            ? { ...prev, pinnedPostId: nextPinned ? targetPost.id : null }
+            : prev,
+        );
+        if (loadedTab === 'posts') {
+          activity.setItems((prev) => {
+            const updated = (prev as PostItem[]).map((item) => ({
+              ...item,
+              isPinned: nextPinned ? item.id === targetPost.id : false,
+            }));
+            return updated.sort((a, b) => {
+              const pinDiff =
+                Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+              if (pinDiff !== 0) return pinDiff;
+              const aEventAt = a.repostedBy?.repostedAt ?? a.createdAt;
+              const bEventAt = b.repostedBy?.repostedAt ?? b.createdAt;
+              const timeDiff = bEventAt.localeCompare(aEventAt);
+              if (timeDiff !== 0) return timeDiff;
+              return b.id.localeCompare(a.id);
+            });
+          });
+        }
+        onToast?.(nextPinned ? '已置顶到个人主页' : '已取消置顶');
+      } catch (err) {
+        onToast?.(
+          err instanceof ApiError ? err.message : '置顶操作失败，请稍后重试',
+        );
+      } finally {
+        pinningPostRef.current = false;
+      }
+    },
+    [activity.setItems, loadedTab, onToast, profile?.isSelf],
+  );
+
   if (loadingProfile) {
     return (
       <div className="space-y-6">
@@ -939,22 +1051,35 @@ export function ProfileView({
                       </>
                     )}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      Boolean(profile.isBlockedByMe) ||
-                      Boolean(profile.hasBlockedMe)
-                    }
-                    onClick={() => {
-                      onStartMessage(profile.id);
-                    }}
-                    className="h-9 px-4"
-                  >
-                    <MessageSquare className="h-3.5 w-3.5" />
-                    发私信
-                  </Button>
+                  {(() => {
+                    const dmActionState = getProfileDmActionState(profile);
+                    return (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="profile-dm-button"
+                        disabled={dmActionState.disabled}
+                        title={
+                          dmActionState.showPolicyReason
+                            ? dmActionState.policyReasonText
+                            : undefined
+                        }
+                        aria-describedby={
+                          dmActionState.showPolicyReason
+                            ? 'profile-dm-blocked-reason'
+                            : undefined
+                        }
+                        onClick={() => {
+                          onStartMessage(profile.id);
+                        }}
+                        className="h-9 px-4"
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        发私信
+                      </Button>
+                    );
+                  })()}
                   <SafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
@@ -1007,24 +1132,8 @@ export function ProfileView({
                       setSafetyError(null);
                       setConfirmBlockOpen(true);
                     }}
-                    onUnblock={async () => {
-                      if (!currentUser || safetyBusy) return;
-                      setSafetyBusy(true);
-                      try {
-                        await api.unblockUser(profile.id);
-                        setProfile((prev) =>
-                          prev ? { ...prev, isBlockedByMe: false } : prev,
-                        );
-                        onToast?.(`已解除对 ${profile.nickname} 的拉黑`);
-                      } catch (err) {
-                        onToast?.(
-                          err instanceof ApiError
-                            ? err.message
-                            : '解除拉黑失败',
-                        );
-                      } finally {
-                        setSafetyBusy(false);
-                      }
+                    onUnblock={() => {
+                      void handleUnblockProfile();
                     }}
                     onReport={() => {
                       if (!currentUser) {
@@ -1057,24 +1166,12 @@ export function ProfileView({
                 size="sm"
                 variant="outline"
                 disabled={safetyBusy}
-                onClick={async () => {
-                  setSafetyBusy(true);
-                  try {
-                    await api.unblockUser(profile.id);
-                    setProfile((prev) =>
-                      prev ? { ...prev, isBlockedByMe: false } : prev,
-                    );
-                    onToast?.(`已解除对 ${profile.nickname} 的拉黑`);
-                  } catch (err) {
-                    onToast?.(
-                      err instanceof ApiError ? err.message : '解除拉黑失败',
-                    );
-                  } finally {
-                    setSafetyBusy(false);
-                  }
+                onClick={() => {
+                  void handleUnblockProfile();
                 }}
-                className="h-7 px-2.5 text-xs"
+                className="h-7 gap-1 px-2.5 text-xs"
               >
+                {safetyBusy && <Loader2 className="h-3 w-3 animate-spin" />}
                 解除拉黑
               </Button>
             </Banner>
@@ -1087,6 +1184,22 @@ export function ProfileView({
                 由于对方的隐私设置，暂时无法关注或向其发送私信。
               </Banner>
             )}
+
+          {(() => {
+            const dmActionState = getProfileDmActionState(profile);
+            if (!dmActionState.showPolicyReason) return null;
+            return (
+              <Banner
+                variant="warning"
+                id="profile-dm-blocked-reason"
+                data-testid="profile-dm-blocked-reason"
+                className="mt-4 flex items-center gap-2"
+              >
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>{dmActionState.policyReasonText}</span>
+              </Banner>
+            );
+          })()}
 
           {!profile.isSelf && profile.isMutedByMe && (
             <Banner
@@ -1259,10 +1372,14 @@ export function ProfileView({
                     <PostCard
                       key={post.id}
                       post={post}
+                      currentUserId={currentUser?.id ?? null}
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
                       onToggleRepost={handleTogglePostRepost}
+                      onTogglePin={
+                        profile.isSelf ? handleTogglePinPost : undefined
+                      }
                       onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
