@@ -52,7 +52,7 @@ test.describe
           }
         });
 
-        await page.goto('/admin');
+        await page.goto('/admin?tab=settings');
         const clearBtn = page.getByTestId('admin-clear-resend-key-btn');
         await expect(clearBtn).toBeVisible({ timeout: 10000 });
 
@@ -131,7 +131,7 @@ test.describe
         }
       });
 
-      await page.goto('/admin');
+      await page.goto('/admin?tab=settings');
       await expect(page.locator('#confirm-pwd')).toBeVisible({
         timeout: 10000,
       });
@@ -259,7 +259,7 @@ test.describe
         });
         expect(loginRes.status()).toBe(200);
 
-        await page.goto('/admin');
+        await page.goto('/admin?tab=posts');
         const postsSection = page.getByTestId('admin-posts-section');
         await expect(postsSection).toBeVisible({ timeout: 10000 });
         await postsSection.scrollIntoViewIfNeeded();

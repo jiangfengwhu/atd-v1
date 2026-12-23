@@ -261,6 +261,7 @@ export function CommunityPage() {
     initialRoute.profileUserId,
   );
   const [messagePeerId, setMessagePeerId] = React.useState<string | null>(null);
+  const [hasActiveMessagePeer, setHasActiveMessagePeer] = React.useState(false);
   const [messagesUnread, setMessagesUnread] = React.useState(0);
   const [notificationsUnread, setNotificationsUnread] = React.useState(0);
   const [profileRefreshKey, setProfileRefreshKey] = React.useState(0);
@@ -1966,6 +1967,15 @@ export function CommunityPage() {
     };
   }, []);
 
+  React.useEffect(() => {
+    if (activeNav !== 'messages' || !user) {
+      setHasActiveMessagePeer(false);
+    }
+  }, [activeNav, user]);
+
+  const isMobileImmersiveChat =
+    activeNav === 'messages' && Boolean(user) && hasActiveMessagePeer;
+
   return (
     <div
       ref={shellRef}
@@ -2328,7 +2338,12 @@ export function CommunityPage() {
         </aside>
 
         {/* Center + Right Columns */}
-        <div className="flex min-w-0 flex-1 flex-col md:h-full md:min-h-0 pb-20 md:pb-0">
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 flex-col md:h-full md:min-h-0',
+            !isMobileImmersiveChat && 'pb-20 md:pb-0',
+          )}
+        >
           {/* Mobile Top Bar */}
           <header
             data-testid="mobile-top-bar"
@@ -2410,7 +2425,11 @@ export function CommunityPage() {
             <main
               ref={mainRef}
               className={cn(
-                'w-full min-w-0 flex-1 md:h-full md:overflow-y-auto px-4 pb-8 md:px-0',
+                'w-full min-w-0 flex-1 md:h-full md:px-0',
+                isMobileImmersiveChat ? 'px-0 pb-0' : 'px-4 pb-8',
+                activeNav === 'messages'
+                  ? 'md:flex md:flex-col md:overflow-hidden'
+                  : 'md:overflow-y-auto',
                 activeNav === 'feed' || activeNav === 'bookmarks'
                   ? 'max-w-[660px]'
                   : activeNav === 'post'
@@ -3318,7 +3337,12 @@ export function CommunityPage() {
                 )}
 
                 {activeNav === 'messages' && (
-                  <div className="pt-3 md:pt-5">
+                  <div
+                    className={cn(
+                      'md:flex md:min-h-0 md:flex-1 md:flex-col md:pt-5 md:pb-5',
+                      isMobileImmersiveChat ? 'pt-0' : 'pt-3',
+                    )}
+                  >
                     {user ? (
                       <React.Suspense fallback={<ViewFallback />}>
                         <MessagesView
@@ -3328,6 +3352,7 @@ export function CommunityPage() {
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onUnreadUpdated={setMessagesUnread}
+                          onActivePeerChange={setHasActiveMessagePeer}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
@@ -3448,97 +3473,101 @@ export function CommunityPage() {
       </div>
 
       {/* Mobile Bottom Navigation */}
-      <nav
-        aria-label="移动端导航"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 py-2 backdrop-blur-xl md:hidden"
-      >
-        <a
-          href="/"
-          aria-current={activeNav === 'feed' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, () => goFeed())}
-          className={cn(
-            'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'feed' ? 'text-accent-text' : 'text-ink-secondary',
-          )}
+      {!isMobileImmersiveChat && (
+        <nav
+          aria-label="移动端导航"
+          className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 py-2 backdrop-blur-xl md:hidden"
         >
-          <Compass className="h-4 w-4" />
-          <span>动态</span>
-        </a>
-        <a
-          href="/bookmarks"
-          aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, goBookmarks)}
-          className={cn(
-            'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'bookmarks'
-              ? 'text-accent-text'
-              : 'text-ink-secondary',
-          )}
-        >
-          <Bookmark className="h-4 w-4" />
-          <span>收藏</span>
-        </a>
-        <a
-          href="/notifications"
-          aria-current={activeNav === 'notifications' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, goNotifications)}
-          className={cn(
-            'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'notifications'
-              ? 'text-accent-text'
-              : 'text-ink-secondary',
-          )}
-        >
-          <Bell className="h-4 w-4" aria-hidden="true" />
-          <span>通知</span>
-          {notificationsUnread > 0 && (
-            <>
-              <span
-                aria-hidden="true"
-                className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
-              />
-              <span className="sr-only">
-                （{notificationsUnread} 条未读通知）
-              </span>
-            </>
-          )}
-        </a>
-        <a
-          href="/messages"
-          aria-current={activeNav === 'messages' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, () => goMessages())}
-          className={cn(
-            'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'messages'
-              ? 'text-accent-text'
-              : 'text-ink-secondary',
-          )}
-        >
-          <MessageSquare className="h-4 w-4" aria-hidden="true" />
-          <span>私信</span>
-          {messagesUnread > 0 && (
-            <>
-              <span
-                aria-hidden="true"
-                className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
-              />
-              <span className="sr-only">（{messagesUnread} 条未读私信）</span>
-            </>
-          )}
-        </a>
-        <a
-          href="/profile"
-          aria-current={activeNav === 'profile' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, goMyProfile)}
-          className={cn(
-            'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'profile' ? 'text-accent-text' : 'text-ink-secondary',
-          )}
-        >
-          <UserIcon className="h-4 w-4" />
-          <span>主页</span>
-        </a>
-      </nav>
+          <a
+            href="/"
+            aria-current={activeNav === 'feed' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, () => goFeed())}
+            className={cn(
+              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'feed' ? 'text-accent-text' : 'text-ink-secondary',
+            )}
+          >
+            <Compass className="h-4 w-4" />
+            <span>动态</span>
+          </a>
+          <a
+            href="/bookmarks"
+            aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, goBookmarks)}
+            className={cn(
+              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'bookmarks'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <Bookmark className="h-4 w-4" />
+            <span>收藏</span>
+          </a>
+          <a
+            href="/notifications"
+            aria-current={activeNav === 'notifications' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, goNotifications)}
+            className={cn(
+              'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'notifications'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <Bell className="h-4 w-4" aria-hidden="true" />
+            <span>通知</span>
+            {notificationsUnread > 0 && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">
+                  （{notificationsUnread} 条未读通知）
+                </span>
+              </>
+            )}
+          </a>
+          <a
+            href="/messages"
+            aria-current={activeNav === 'messages' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, () => goMessages())}
+            className={cn(
+              'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'messages'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <MessageSquare className="h-4 w-4" aria-hidden="true" />
+            <span>私信</span>
+            {messagesUnread > 0 && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">（{messagesUnread} 条未读私信）</span>
+              </>
+            )}
+          </a>
+          <a
+            href="/profile"
+            aria-current={activeNav === 'profile' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, goMyProfile)}
+            className={cn(
+              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'profile'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <UserIcon className="h-4 w-4" />
+            <span>主页</span>
+          </a>
+        </nav>
+      )}
 
       {authOpen && (
         <ErrorBoundary
