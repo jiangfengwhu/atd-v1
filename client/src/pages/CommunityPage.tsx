@@ -3558,10 +3558,18 @@ export function CommunityPage() {
                 : 'text-ink-secondary',
             )}
           >
-            <Bell className="h-4 w-4" />
+            <Bell className="h-4 w-4" aria-hidden="true" />
             <span>通知</span>
             {notificationsUnread > 0 && (
-              <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">
+                  （{notificationsUnread} 条未读通知）
+                </span>
+              </>
             )}
           </a>
           <a
@@ -3575,10 +3583,16 @@ export function CommunityPage() {
                 : 'text-ink-secondary',
             )}
           >
-            <MessageSquare className="h-4 w-4" />
+            <MessageSquare className="h-4 w-4" aria-hidden="true" />
             <span>私信</span>
             {messagesUnread > 0 && (
-              <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">（{messagesUnread} 条未读私信）</span>
+              </>
             )}
           </a>
           <a
