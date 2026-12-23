@@ -785,10 +785,20 @@ export function PostDetailView({
         prev && prev.id === sharedPostId ? { ...prev, sharesCount } : prev,
       );
     },
-    onPostSynced: (syncedPostId, patch) => {
-      setPost((prev) =>
-        prev && prev.id === syncedPostId ? { ...prev, ...patch } : prev,
-      );
+    onPostSynced: (syncedPostId, patch, pinContext) => {
+      setPost((prev) => {
+        if (!prev) return prev;
+        if (prev.id === syncedPostId) {
+          return { ...prev, ...patch };
+        }
+        if (pinContext && prev.author.id === pinContext.authorId) {
+          const shouldBePinned = pinContext.pinnedPostId === prev.id;
+          if (Boolean(prev.isPinned) !== shouldBePinned) {
+            return { ...prev, isPinned: shouldBePinned };
+          }
+        }
+        return prev;
+      });
     },
     onPostShared: (sharedPostId, sharesCount, channel) => {
       if (post && post.id === sharedPostId) {
@@ -1338,7 +1348,10 @@ export function PostDetailView({
                           isPinned: nextPinned,
                         };
                         setPost(updatedPost);
-                        onPostUpdated(updatedPost, { kind: 'engagement' });
+                        onPostUpdated(updatedPost, {
+                          kind: 'engagement',
+                          pinChanged: true,
+                        });
                         onToast?.(
                           nextPinned ? '已置顶到个人主页' : '已取消置顶',
                         );

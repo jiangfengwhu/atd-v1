@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyPostSyncToList,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
@@ -14,6 +15,7 @@ import {
 } from '@/hooks/usePostActions';
 import {
   api,
+  type PollSummary,
   type PostItem,
   type ShareChannel,
   type UserProfile,
@@ -42,6 +44,7 @@ interface BookmarksViewProps {
     bookmarksCount: number,
   ) => void;
   onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onGoFeed: () => void;
 }
 
@@ -60,6 +63,7 @@ export const BookmarksView = React.memo(function BookmarksView({
   onToast,
   onBookmarkChanged,
   onLikeChanged,
+  onPollUpdated,
   onGoFeed,
 }: BookmarksViewProps) {
   const {
@@ -216,15 +220,27 @@ export const BookmarksView = React.memo(function BookmarksView({
     onShareSynced: (postId, sharesCount) => {
       setItems((prev) => patchPostInList(prev, postId, { sharesCount }));
     },
-    onPostSynced: (postId, patch) => {
+    onPostSynced: (postId, patch, pinContext) => {
       if (patch.bookmarkedByMe === false) {
         removeItem(postId, true);
         return;
       }
-      setItems((prev) => patchPostInList(prev, postId, patch));
+      setItems((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
     },
     onPostShared,
   });
+
+  const handlePollUpdated = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          poll: updatedPoll,
+        }),
+      );
+      onPollUpdated?.(postId, updatedPoll);
+    },
+    [setItems, onPollUpdated],
+  );
 
   return (
     <div className="space-y-4">
@@ -309,6 +325,7 @@ export const BookmarksView = React.memo(function BookmarksView({
               onQuotePost={onQuotePost}
               onShareViaDm={onShareViaDm}
               onPostShared={handlePostShared}
+              onPollUpdated={handlePollUpdated}
               onRequireAuth={onRequireAuth}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}

@@ -44,9 +44,11 @@ import type { ShowToastFn } from '@/components/ui/toast';
 import { useFollowToggle } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyPostSyncToList,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
+  sortProfilePostsWithPinned,
   usePostActions,
 } from '@/hooks/usePostActions';
 import {
@@ -54,6 +56,7 @@ import {
   api,
   type CommentActivityItem,
   type FollowUserItem,
+  type PollSummary,
   type PostItem,
   type PublicUserProfile,
   type ReplyActivityItem,
@@ -122,6 +125,7 @@ interface ProfilePostListTabProps {
     sharesCount: number,
     channel: ShareChannel,
   ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onRequireAuth: () => void;
   onToast?: ShowToastFn;
   onOpenAuthor: (userId: string) => void;
@@ -141,6 +145,7 @@ function ProfilePostListTab({
   onQuotePost,
   onShareViaDm,
   onPostShared,
+  onPollUpdated,
   onRequireAuth,
   onToast,
   onOpenAuthor,
@@ -167,6 +172,7 @@ function ProfilePostListTab({
               onQuotePost={onQuotePost}
               onShareViaDm={onShareViaDm}
               onPostShared={onPostShared}
+              onPollUpdated={onPollUpdated}
               onRequireAuth={onRequireAuth}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}
@@ -237,6 +243,8 @@ interface ProfileViewProps {
     bookmarked: boolean,
     bookmarksCount: number,
   ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
+  onPinChanged?: (postId: string, pinned: boolean, authorId: string) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
   onUserListsChanged?: () => void;
   onProfileLoaded?: (
@@ -263,6 +271,8 @@ export function ProfileView({
   onToast,
   onLikeChanged,
   onBookmarkChanged,
+  onPollUpdated,
+  onPinChanged,
   onCurrentUserUpdated,
   onUserListsChanged,
   onProfileLoaded,
@@ -960,10 +970,19 @@ export function ProfileView({
         );
       }
     },
-    onPostSynced: (postId, patch) => {
+    onPostSynced: (postId, patch, pinContext) => {
       const existing = isPostTab
         ? (activity.items as PostItem[]).find((item) => item.id === postId)
         : undefined;
+      if (pinContext) {
+        setProfile((prev) =>
+          prev &&
+          prev.id === pinContext.authorId &&
+          prev.pinnedPostId !== pinContext.pinnedPostId
+            ? { ...prev, pinnedPostId: pinContext.pinnedPostId }
+            : prev,
+        );
+      }
       if (isPostTab) {
         if (
           loadedTab === 'bookmarks' &&
@@ -972,9 +991,22 @@ export function ProfileView({
         ) {
           activity.removeItem(postId, true);
         } else {
-          activity.setItems((prev) =>
-            patchPostInList(prev as PostItem[], postId, patch),
-          );
+          activity.setItems((prev) => {
+            const patched = applyPostSyncToList(
+              prev as PostItem[],
+              postId,
+              patch,
+              pinContext,
+            );
+            if (
+              loadedTab === 'posts' &&
+              pinContext &&
+              profile?.id === pinContext.authorId
+            ) {
+              return sortProfilePostsWithPinned(patched);
+            }
+            return patched;
+          });
         }
       }
 
@@ -1070,18 +1102,10 @@ export function ProfileView({
               ...item,
               isPinned: nextPinned ? item.id === targetPost.id : false,
             }));
-            return updated.sort((a, b) => {
-              const pinDiff =
-                Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
-              if (pinDiff !== 0) return pinDiff;
-              const aEventAt = a.repostedBy?.repostedAt ?? a.createdAt;
-              const bEventAt = b.repostedBy?.repostedAt ?? b.createdAt;
-              const timeDiff = bEventAt.localeCompare(aEventAt);
-              if (timeDiff !== 0) return timeDiff;
-              return b.id.localeCompare(a.id);
-            });
+            return sortProfilePostsWithPinned(updated);
           });
         }
+        onPinChanged?.(targetPost.id, nextPinned, targetPost.author.id);
         onToast?.(nextPinned ? '已置顶到个人主页' : '已取消置顶');
       } catch (err) {
         onToast?.(
@@ -1091,7 +1115,21 @@ export function ProfileView({
         pinningPostRef.current = false;
       }
     },
-    [activity.setItems, loadedTab, onToast, profile?.isSelf],
+    [activity.setItems, loadedTab, onPinChanged, onToast, profile?.isSelf],
+  );
+
+  const handlePollUpdatedLocal = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      if (isPostTab) {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            poll: updatedPoll,
+          }),
+        );
+      }
+      onPollUpdated?.(postId, updatedPoll);
+    },
+    [activity.setItems, isPostTab, onPollUpdated],
   );
 
   if (loadingProfile) {
@@ -1150,6 +1188,7 @@ export function ProfileView({
     onQuotePost,
     onShareViaDm,
     onPostShared: handlePostSharedLocal,
+    onPollUpdated: handlePollUpdatedLocal,
     onRequireAuth,
     onToast,
     onOpenAuthor: onOpenUserProfile,

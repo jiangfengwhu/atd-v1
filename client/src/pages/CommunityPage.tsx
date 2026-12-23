@@ -54,7 +54,9 @@ import { useToast } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyPostSyncToList,
   type PostSyncPatch,
+  type PostSyncPinContext,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
@@ -393,10 +395,11 @@ export function CommunityPage() {
   untilFilterRef.current = untilFilter;
 
   const emitPostSync = React.useCallback(
-    (postId: string, patch: PostSyncPatch) => {
+    (postId: string, patch: PostSyncPatch, pinContext?: PostSyncPinContext) => {
       setPostSync((prev) => ({
         postId,
         patch,
+        pinContext,
         seq: (prev?.seq ?? 0) + 1,
       }));
     },
@@ -1725,13 +1728,26 @@ export function CommunityPage() {
 
   const handlePollUpdated = React.useCallback(
     (postId: string, updatedPoll: PollSummary) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          poll: updatedPoll,
-        }),
-      );
+      const patch: PostSyncPatch = {
+        poll: updatedPoll,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
     },
-    [setPosts],
+    [setPosts, emitPostSync],
+  );
+
+  const handleProfilePinChanged = React.useCallback(
+    (postId: string, pinned: boolean, authorId: string) => {
+      const patch: PostSyncPatch = { isPinned: pinned };
+      const pinContext: PostSyncPinContext = {
+        authorId,
+        pinnedPostId: pinned ? postId : null,
+      };
+      setPosts((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
+      emitPostSync(postId, patch, pinContext);
+    },
+    [setPosts, emitPostSync],
   );
 
   const handleMuteAuthor = React.useCallback(
@@ -3304,29 +3320,56 @@ export function CommunityPage() {
                       onOpenPost={openPostDetail}
                       onRequireAuth={handleRequireAuth}
                       onPostUpdated={(updated, meta) => {
-                        setPosts((prev) =>
-                          prev.map((p) => (p.id === updated.id ? updated : p)),
-                        );
-                        emitPostSync(updated.id, {
-                          content: updated.content,
-                          imageUrl: updated.imageUrl,
-                          images: updated.images,
-                          tags: updated.tags,
-                          mentions: updated.mentions,
-                          updatedAt: updated.updatedAt,
-                          editedAt: updated.editedAt,
-                          viewsCount: updated.viewsCount,
-                          likesCount: updated.likesCount,
-                          likedByMe: updated.likedByMe,
-                          bookmarksCount: updated.bookmarksCount,
-                          bookmarkedByMe: updated.bookmarkedByMe,
-                          commentsCount: updated.commentsCount,
-                          sharesCount: updated.sharesCount,
-                          repostsCount: updated.repostsCount,
-                          quotesCount: updated.quotesCount,
-                          repostedByMe: updated.repostedByMe,
-                          feedbackTicket: updated.feedbackTicket,
+                        const pinContext: PostSyncPinContext | undefined =
+                          meta?.pinChanged
+                            ? {
+                                authorId: updated.author.id,
+                                pinnedPostId: updated.isPinned
+                                  ? updated.id
+                                  : null,
+                              }
+                            : undefined;
+                        setPosts((prev) => {
+                          const withUpdated = prev.map((p) =>
+                            p.id === updated.id ? updated : p,
+                          );
+                          return pinContext
+                            ? applyPostSyncToList(
+                                withUpdated,
+                                updated.id,
+                                { isPinned: updated.isPinned },
+                                pinContext,
+                              )
+                            : withUpdated;
                         });
+                        emitPostSync(
+                          updated.id,
+                          {
+                            content: updated.content,
+                            imageUrl: updated.imageUrl,
+                            images: updated.images,
+                            tags: updated.tags,
+                            mentions: updated.mentions,
+                            contentWarning: updated.contentWarning,
+                            isSensitive: updated.isSensitive,
+                            poll: updated.poll,
+                            isPinned: updated.isPinned,
+                            updatedAt: updated.updatedAt,
+                            editedAt: updated.editedAt,
+                            viewsCount: updated.viewsCount,
+                            likesCount: updated.likesCount,
+                            likedByMe: updated.likedByMe,
+                            bookmarksCount: updated.bookmarksCount,
+                            bookmarkedByMe: updated.bookmarkedByMe,
+                            commentsCount: updated.commentsCount,
+                            sharesCount: updated.sharesCount,
+                            repostsCount: updated.repostsCount,
+                            quotesCount: updated.quotesCount,
+                            repostedByMe: updated.repostedByMe,
+                            feedbackTicket: updated.feedbackTicket,
+                          },
+                          pinContext,
+                        );
                         if (shouldRefreshDiscoverForPostUpdate(meta)) {
                           setDiscoverRefreshKey((k) => k + 1);
                         }
@@ -3383,6 +3426,7 @@ export function CommunityPage() {
                           onGoFeed={handleGoFeed}
                           onBookmarkChanged={handleBookmarksBookmarkChanged}
                           onLikeChanged={handleBookmarksLikeChanged}
+                          onPollUpdated={handlePollUpdated}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
@@ -3531,6 +3575,8 @@ export function CommunityPage() {
                             );
                             emitPostSync(postId, patch);
                           }}
+                          onPollUpdated={handlePollUpdated}
+                          onPinChanged={handleProfilePinChanged}
                           onCurrentUserUpdated={(updated) => {
                             setUser(updated);
                             setProfileRefreshKey((k) => k + 1);
@@ -4084,6 +4130,10 @@ export function CommunityPage() {
                   images: updated.images,
                   tags: updated.tags,
                   mentions: updated.mentions,
+                  contentWarning: updated.contentWarning,
+                  isSensitive: updated.isSensitive,
+                  poll: updated.poll,
+                  isPinned: updated.isPinned,
                   updatedAt: updated.updatedAt,
                   editedAt: updated.editedAt,
                 });
