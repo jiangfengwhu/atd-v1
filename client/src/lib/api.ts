@@ -196,6 +196,8 @@ export interface BatchFollowResponse {
   ok: true;
   followedCount: number;
   followedUserIds: string[];
+  alreadyFollowingUserIds?: string[];
+  skippedUserIds?: string[];
   followingCount: number;
 }
 

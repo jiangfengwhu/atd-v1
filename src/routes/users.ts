@@ -805,11 +805,16 @@ userRoutes.post('/follow-batch', async (c) => {
 
   const seen = new Set<string>();
   const candidateIds: string[] = [];
+  const skippedIds: string[] = [];
   for (const rawId of body.userIds) {
     if (typeof rawId !== 'string') continue;
     const trimmed = rawId.trim();
-    if (!trimmed || trimmed === sessionUser.id || seen.has(trimmed)) continue;
+    if (!trimmed || seen.has(trimmed)) continue;
     seen.add(trimmed);
+    if (trimmed === sessionUser.id) {
+      skippedIds.push(trimmed);
+      continue;
+    }
     candidateIds.push(trimmed);
   }
 
@@ -824,6 +829,8 @@ userRoutes.post('/follow-batch', async (c) => {
       ok: true,
       followedCount: 0,
       followedUserIds: [] as string[],
+      alreadyFollowingUserIds: [] as string[],
+      skippedUserIds: skippedIds,
       followingCount: Number(myFollowingRow?.cnt ?? 0),
     });
   }
@@ -843,9 +850,17 @@ userRoutes.post('/follow-batch', async (c) => {
     .all<{ id: string }>();
 
   const validIdSet = new Set((validUsersRes.results ?? []).map((r) => r.id));
-  const validOrderedIds = candidateIds.filter((id) => validIdSet.has(id));
+  const validOrderedIds: string[] = [];
+  for (const id of candidateIds) {
+    if (validIdSet.has(id)) {
+      validOrderedIds.push(id);
+    } else {
+      skippedIds.push(id);
+    }
+  }
 
   const newlyFollowedIds: string[] = [];
+  const alreadyFollowingIds: string[] = [];
   if (validOrderedIds.length > 0) {
     const nowIso = new Date().toISOString();
     const insertResults = await c.env.DB.batch(
@@ -860,6 +875,8 @@ userRoutes.post('/follow-batch', async (c) => {
       const changes = insertResults[i]?.meta?.changes ?? 0;
       if (changes > 0) {
         newlyFollowedIds.push(validOrderedIds[i]);
+      } else {
+        alreadyFollowingIds.push(validOrderedIds[i]);
       }
     }
 
@@ -905,6 +922,8 @@ userRoutes.post('/follow-batch', async (c) => {
     ok: true,
     followedCount: newlyFollowedIds.length,
     followedUserIds: newlyFollowedIds,
+    alreadyFollowingUserIds: alreadyFollowingIds,
+    skippedUserIds: skippedIds,
     followingCount: Number(myFollowingRow?.cnt ?? 0),
   });
 });
