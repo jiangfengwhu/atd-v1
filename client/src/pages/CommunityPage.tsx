@@ -3246,7 +3246,16 @@ export function CommunityPage() {
               open={safetyListsOpen}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
-              onChanged={showToast}
+              onChanged={(msg) => {
+                showToast(msg);
+                feedLoadedKeyRef.current = null;
+                if (activeNavRef.current === 'feed') {
+                  void loadPosts();
+                }
+                void loadUnreadSummary(user);
+                setBookmarksRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+              }}
             />
           </React.Suspense>
         </ErrorBoundary>

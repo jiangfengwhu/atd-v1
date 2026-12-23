@@ -81,6 +81,229 @@ export interface MuteState {
   expiresAt: string | null;
 }
 
+export type MutedWordTarget = 'content' | 'tag' | 'both';
+export type MutedWordActorScope = 'all' | 'exclude_following';
+
+export const MUTED_WORD_TARGETS = new Set<MutedWordTarget>([
+  'content',
+  'tag',
+  'both',
+]);
+
+export const MUTED_WORD_ACTOR_SCOPES = new Set<MutedWordActorScope>([
+  'all',
+  'exclude_following',
+]);
+
+export const MAX_MUTED_WORDS_PER_USER = 50;
+export const MAX_MUTED_WORD_LENGTH = 64;
+
+export interface MutedWordRule {
+  id: string;
+  keyword: string;
+  target: MutedWordTarget;
+  actorScope: MutedWordActorScope;
+  muteNotifications: boolean;
+  expiresAt: string | null;
+  createdAt: string;
+}
+
+interface MutedWordRow {
+  id: string;
+  keyword: string;
+  target: MutedWordTarget;
+  actor_scope: MutedWordActorScope;
+  mute_notifications: number;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export function isValidMutedWordTarget(
+  value: string,
+): value is MutedWordTarget {
+  return MUTED_WORD_TARGETS.has(value as MutedWordTarget);
+}
+
+export function isValidMutedWordActorScope(
+  value: string,
+): value is MutedWordActorScope {
+  return MUTED_WORD_ACTOR_SCOPES.has(value as MutedWordActorScope);
+}
+
+export function normalizeMutedWordKeyword(raw: string): string {
+  return raw.trim().replace(/^#+/, '').trim().toLowerCase();
+}
+
+export function serializeMutedWordRow(row: MutedWordRow): MutedWordRule {
+  return {
+    id: row.id,
+    keyword: row.keyword,
+    target: row.target,
+    actorScope: row.actor_scope,
+    muteNotifications: Boolean(row.mute_notifications),
+    expiresAt: row.expires_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * Returns active (non-expired) muted word rules for a user.
+ */
+export async function getActiveMutedWords(
+  db: D1Database,
+  userId: string,
+  options?: { nowIso?: string; onlyMuteNotifications?: boolean },
+): Promise<MutedWordRule[]> {
+  if (!userId) return [];
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const notifClause = options?.onlyMuteNotifications
+    ? 'AND mute_notifications = 1'
+    : '';
+  const rows = await db
+    .prepare(
+      `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+       FROM user_muted_words
+       WHERE user_id = ?
+         ${notifClause}
+         AND (expires_at IS NULL OR expires_at > ?)
+       ORDER BY created_at DESC
+       LIMIT ?`,
+    )
+    .bind(userId, nowIso, MAX_MUTED_WORDS_PER_USER)
+    .all<MutedWordRow>();
+  return (rows.results ?? []).map(serializeMutedWordRow);
+}
+
+/**
+ * Fast index-backed check for whether a user has at least one active muted word rule.
+ * Allows feed and notification queries to skip extra SQL clauses when no rules exist.
+ */
+export async function hasActiveMutedWords(
+  db: D1Database,
+  userId: string,
+  options?: { nowIso?: string; onlyMuteNotifications?: boolean },
+): Promise<boolean> {
+  if (!userId) return false;
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const notifClause = options?.onlyMuteNotifications
+    ? 'AND mute_notifications = 1'
+    : '';
+  const row = await db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM user_muted_words
+       WHERE user_id = ?
+         ${notifClause}
+         AND (expires_at IS NULL OR expires_at > ?)
+       LIMIT 1`,
+    )
+    .bind(userId, nowIso)
+    .first<{ ok: number }>();
+  return Boolean(row?.ok);
+}
+
+/**
+ * Builds a constant-parameter SQL clause hiding posts matching any active muted word rule.
+ * - Self-authored posts are always preserved.
+ * - Rules with actor_scope = 'exclude_following' skip authors followed by viewerId.
+ * - Uses INSTR(LOWER(...), mw.keyword) > 0 for literal case-insensitive substring matching
+ *   (safe against LIKE wildcards %, _, \) and post_tags for normalized tag matching.
+ */
+export function buildPostMutedWordsFilter(
+  postAlias: string,
+  viewerId: string,
+  nowIso: string = new Date().toISOString(),
+): { clauses: string[]; params: string[] } {
+  return {
+    clauses: [
+      `(${postAlias}.author_id = ? OR NOT EXISTS (
+        SELECT 1
+        FROM user_muted_words mw
+        WHERE mw.user_id = ?
+          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+          AND (
+            mw.actor_scope = 'all'
+            OR NOT EXISTS (
+              SELECT 1
+              FROM user_follows uf_mw
+              WHERE uf_mw.follower_id = ?
+                AND uf_mw.following_id = ${postAlias}.author_id
+            )
+          )
+          AND (
+            (
+              mw.target IN ('content', 'both')
+              AND INSTR(LOWER(COALESCE(${postAlias}.content, '')), mw.keyword) > 0
+            )
+            OR (
+              mw.target IN ('tag', 'both')
+              AND EXISTS (
+                SELECT 1
+                FROM post_tags pt_mw
+                WHERE pt_mw.post_id = ${postAlias}.id
+                  AND LOWER(pt_mw.tag) = mw.keyword
+              )
+            )
+          )
+      ))`,
+    ],
+    params: [viewerId, viewerId, nowIso, viewerId],
+  };
+}
+
+/**
+ * Builds a constant-parameter SQL clause hiding notifications whose preview or associated post
+ * matches any active muted word rule with mute_notifications = 1.
+ * Expects postAlias to be LEFT JOINed on notifications.post_id.
+ */
+export function buildNotificationMutedWordsFilter(
+  notifAlias: string,
+  postAlias: string,
+  recipientId: string,
+  nowIso: string = new Date().toISOString(),
+): { clauses: string[]; params: string[] } {
+  return {
+    clauses: [
+      `NOT EXISTS (
+        SELECT 1
+        FROM user_muted_words mw
+        WHERE mw.user_id = ?
+          AND mw.mute_notifications = 1
+          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+          AND (
+            mw.actor_scope = 'all'
+            OR NOT EXISTS (
+              SELECT 1
+              FROM user_follows uf_mw
+              WHERE uf_mw.follower_id = ?
+                AND uf_mw.following_id = ${notifAlias}.actor_id
+            )
+          )
+          AND (
+            (
+              mw.target IN ('content', 'both')
+              AND (
+                INSTR(LOWER(COALESCE(${notifAlias}.content_preview, '')), mw.keyword) > 0
+                OR INSTR(LOWER(COALESCE(${postAlias}.content, '')), mw.keyword) > 0
+              )
+            )
+            OR (
+              mw.target IN ('tag', 'both')
+              AND ${notifAlias}.post_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                FROM post_tags pt_mw
+                WHERE pt_mw.post_id = ${notifAlias}.post_id
+                  AND LOWER(pt_mw.tag) = mw.keyword
+              )
+            )
+          )
+      )`,
+    ],
+    params: [recipientId, nowIso, recipientId],
+  };
+}
+
 /**
  * Returns true if either userA has blocked userB or userB has blocked userA.
  * Uses composite PK (blocker_id, blocked_id) via two point lookups.

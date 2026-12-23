@@ -81,7 +81,12 @@ import {
   normalizeReplyPolicy,
   type ReplyPolicy,
 } from '../lib/reply-policy';
-import { buildAuthorVisibilityFilter, hasBlockBetween } from '../lib/safety';
+import {
+  buildAuthorVisibilityFilter,
+  buildPostMutedWordsFilter,
+  hasActiveMutedWords,
+  hasBlockBetween,
+} from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
 import {
   escapeSqlLike,
@@ -455,9 +460,16 @@ postRoutes.get('/', async (c) => {
   }
 
   if (user) {
-    const safety = buildAuthorVisibilityFilter('p.author_id', user.id);
+    const nowIso = new Date().toISOString();
+    const safety = buildAuthorVisibilityFilter('p.author_id', user.id, nowIso);
     conditions.push(...safety.clauses);
     filterParams.push(...safety.params);
+
+    if (await hasActiveMutedWords(c.env.DB, user.id, { nowIso })) {
+      const mutedWords = buildPostMutedWordsFilter('p', user.id, nowIso);
+      conditions.push(...mutedWords.clauses);
+      filterParams.push(...mutedWords.params);
+    }
   }
 
   const whereSql =

@@ -12,12 +12,18 @@ import {
 import { ApiError, api } from '@/lib/api';
 import { emitSafetySync } from '@/lib/safetySync';
 
-const DURATION_OPTIONS: Array<{ label: string; hours: number | null }> = [
-  { label: '永久屏蔽（直到手动解除）', hours: null },
-  { label: '24 小时', hours: 24 },
-  { label: '7 天', hours: 24 * 7 },
-  { label: '30 天', hours: 24 * 30 },
+export const MUTE_DURATION_OPTIONS: Array<{
+  label: string;
+  shortLabel: string;
+  hours: number | null;
+}> = [
+  { label: '永久屏蔽（直到手动解除）', shortLabel: '永久', hours: null },
+  { label: '24 小时', shortLabel: '24 小时', hours: 24 },
+  { label: '7 天', shortLabel: '7 天', hours: 24 * 7 },
+  { label: '30 天', shortLabel: '30 天', hours: 24 * 30 },
 ];
+
+const DURATION_OPTIONS = MUTE_DURATION_OPTIONS;
 
 export interface MuteTarget {
   userId: string;
