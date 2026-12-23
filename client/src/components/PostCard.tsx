@@ -15,6 +15,10 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import {
+  normalizePostImages,
+  PostImagesGrid,
+} from '@/components/PostImagesGrid';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { RepostMenu } from '@/components/RepostMenu';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
@@ -85,10 +89,15 @@ export const PostCard = React.memo(function PostCard({
   onViewHistory,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
-  const [failedImageUrl, setFailedImageUrl] = React.useState<string | null>(
+  const postImages = React.useMemo(() => normalizePostImages(post), [post]);
+  const [failedImagesKey, setFailedImagesKey] = React.useState<string | null>(
     null,
   );
-  const imgError = Boolean(post.imageUrl && failedImageUrl === post.imageUrl);
+  const imagesKey = React.useMemo(
+    () => postImages.map((img) => img.url).join('|'),
+    [postImages],
+  );
+  const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -133,9 +142,9 @@ export const PostCard = React.memo(function PostCard({
   }, [post.content, post.tags]);
 
   const primaryPreviewUrl = React.useMemo(() => {
-    if (post.imageUrl && !imgError) return null;
+    if (postImages.length > 0 && !allImagesFailed) return null;
     return getPrimaryPreviewUrl(post.content);
-  }, [post.content, post.imageUrl, imgError]);
+  }, [post.content, postImages.length, allImagesFailed]);
 
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
@@ -149,7 +158,9 @@ export const PostCard = React.memo(function PostCard({
       onClick={(e) => {
         if (
           e.target instanceof Element &&
-          e.target.closest('a, button, [role="button"], [role="menu"]')
+          e.target.closest(
+            'a, button, [role="button"], [role="menu"], [role="dialog"]',
+          )
         ) {
           return;
         }
@@ -384,17 +395,14 @@ export const PostCard = React.memo(function PostCard({
             </div>
           )}
 
-          {/* Media Image */}
-          {post.imageUrl && !imgError ? (
-            <div className="overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
-              <img
-                src={post.imageUrl}
-                alt={post.content.slice(0, 40) || '动态配图'}
-                loading="lazy"
-                onError={() => setFailedImageUrl(post.imageUrl)}
-                className="w-full max-h-[400px] object-cover transition-transform duration-300 group-hover:scale-[1.01]"
-              />
-            </div>
+          {/* Media Images */}
+          {postImages.length > 0 && !allImagesFailed ? (
+            <PostImagesGrid
+              images={postImages}
+              fallbackAlt={post.content.slice(0, 40) || '动态配图'}
+              variant="card"
+              onAllImagesError={() => setFailedImagesKey(imagesKey)}
+            />
           ) : primaryPreviewUrl ? (
             <LinkPreview
               url={primaryPreviewUrl}

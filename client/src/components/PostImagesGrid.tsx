@@ -1,0 +1,325 @@
+import { X, ZoomIn } from 'lucide-react';
+import * as React from 'react';
+import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
+import type { PostImageItem } from '@/lib/api';
+import { cn } from '@/lib/utils';
+
+export function normalizePostImages(post: {
+  images?: PostImageItem[];
+  imageUrl?: string;
+}): PostImageItem[] {
+  if (Array.isArray(post.images) && post.images.length > 0) {
+    return post.images
+      .filter((img) => Boolean(img?.url?.trim()))
+      .slice(0, 4)
+      .map((img) => ({
+        url: img.url.trim(),
+        alt: (img.alt ?? '').trim(),
+      }));
+  }
+  const fallback = (post.imageUrl ?? '').trim();
+  if (fallback) {
+    return [{ url: fallback, alt: '' }];
+  }
+  return [];
+}
+
+export interface PostImagesGridProps {
+  images: PostImageItem[];
+  fallbackAlt: string;
+  variant: 'card' | 'detail';
+  onAllImagesError?: () => void;
+}
+
+export function PostImagesGrid({
+  images,
+  fallbackAlt,
+  variant,
+  onAllImagesError,
+}: PostImagesGridProps) {
+  const [failedUrls, setFailedUrls] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const [lightboxOpen, setLightboxOpen] = React.useState(false);
+  const [lightboxIndex, setLightboxIndex] = React.useState(0);
+  const [activeAltIndex, setActiveAltIndex] = React.useState<number | null>(
+    null,
+  );
+  const activeTriggerRef = React.useRef<HTMLElement | null>(null);
+  const altPopoverRef = React.useRef<HTMLDivElement | null>(null);
+
+  const visibleImages = React.useMemo(
+    () => images.filter((img) => !failedUrls.has(img.url)),
+    [images, failedUrls],
+  );
+
+  React.useEffect(() => {
+    if (images.length > 0 && visibleImages.length === 0) {
+      onAllImagesError?.();
+    }
+  }, [images.length, visibleImages.length, onAllImagesError]);
+
+  React.useEffect(() => {
+    if (activeAltIndex === null) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (
+        altPopoverRef.current &&
+        event.target instanceof Node &&
+        !altPopoverRef.current.contains(event.target)
+      ) {
+        setActiveAltIndex(null);
+      }
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setActiveAltIndex(null);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [activeAltIndex]);
+
+  if (visibleImages.length === 0) {
+    return null;
+  }
+
+  const count = visibleImages.length;
+
+  const openLightboxAt = (
+    index: number,
+    triggerEl: HTMLButtonElement | null,
+  ) => {
+    activeTriggerRef.current = triggerEl;
+    setActiveAltIndex(null);
+    setLightboxIndex(index);
+    setLightboxOpen(true);
+  };
+
+  const handleImageError = (url: string) => {
+    setFailedUrls((prev) => {
+      if (prev.has(url)) return prev;
+      const next = new Set(prev);
+      next.add(url);
+      return next;
+    });
+  };
+
+  const renderTile = (
+    img: PostImageItem,
+    index: number,
+    tileClassName: string,
+    imgClassName: string,
+    isSingleDetail = false,
+  ) => {
+    const customAlt = img.alt.trim();
+    const altAttr = customAlt || fallbackAlt || '动态配图';
+    const isAltOpen = activeAltIndex === index;
+
+    return (
+      <div
+        key={`${img.url}-${index}`}
+        className={cn(
+          'relative overflow-hidden bg-surface-muted',
+          tileClassName,
+        )}
+      >
+        <button
+          type="button"
+          data-testid={
+            index === 0
+              ? 'post-image-lightbox-trigger'
+              : `post-image-lightbox-trigger-${index}`
+          }
+          aria-label={
+            count > 1
+              ? `放大查看第 ${index + 1} 张配图（共 ${count} 张）`
+              : '放大查看配图'
+          }
+          onClick={(e) => {
+            e.stopPropagation();
+            openLightboxAt(index, e.currentTarget);
+          }}
+          className={cn(
+            'group/img relative block h-full w-full cursor-zoom-in text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-inset',
+            isSingleDetail && 'bg-black/95',
+          )}
+        >
+          <img
+            src={img.url}
+            alt={altAttr}
+            loading="lazy"
+            onError={() => handleImageError(img.url)}
+            className={cn(
+              'block transition-transform duration-200 group-hover/img:scale-[1.01]',
+              imgClassName,
+            )}
+          />
+          {isSingleDetail && (
+            <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover/img:bg-black/90">
+              <ZoomIn className="h-3.5 w-3.5" />
+              <span>点击放大查看</span>
+            </span>
+          )}
+        </button>
+
+        {customAlt && (
+          <div className="absolute bottom-2 left-2 z-10">
+            <button
+              type="button"
+              data-testid="image-alt-badge"
+              aria-label={`查看第 ${index + 1} 张图片的替代文本`}
+              aria-expanded={isAltOpen}
+              onClick={(e) => {
+                e.stopPropagation();
+                setActiveAltIndex((prev) => (prev === index ? null : index));
+              }}
+              className="inline-flex items-center rounded-md bg-black/80 px-1.5 py-0.5 text-[11px] font-bold tracking-wider text-white shadow-sm backdrop-blur-sm transition hover:bg-black focus:outline-none focus:ring-2 focus:ring-white/80"
+            >
+              ALT
+            </button>
+          </div>
+        )}
+
+        {customAlt && isAltOpen && (
+          <div
+            ref={altPopoverRef}
+            role="dialog"
+            aria-label="图片替代文本"
+            data-testid="image-alt-popover"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+            className="absolute inset-x-2 bottom-9 z-20 max-h-40 overflow-y-auto rounded-xl border border-white/15 bg-black/90 p-3 text-xs leading-relaxed text-white shadow-xl backdrop-blur-md"
+          >
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold tracking-wider text-white/75">
+                图片描述 (ALT)
+              </span>
+              <button
+                type="button"
+                aria-label="关闭图片描述"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveAltIndex(null);
+                }}
+                className="rounded-full p-0.5 text-white/75 transition hover:bg-white/15 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <p className="whitespace-pre-wrap break-words text-white/95">
+              {customAlt}
+            </p>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      {count === 1 ? (
+        <div
+          data-testid="post-images-grid"
+          data-image-count="1"
+          className={cn(
+            'overflow-hidden border border-line-subtle',
+            variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+          )}
+        >
+          {renderTile(
+            visibleImages[0],
+            0,
+            'w-full',
+            variant === 'detail'
+              ? 'mx-auto max-h-[560px] w-full object-contain'
+              : 'w-full max-h-[400px] object-cover',
+            variant === 'detail',
+          )}
+        </div>
+      ) : count === 2 ? (
+        <div
+          data-testid="post-images-grid"
+          data-image-count="2"
+          className={cn(
+            'grid grid-cols-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
+            variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+          )}
+        >
+          {visibleImages.map((img, idx) =>
+            renderTile(
+              img,
+              idx,
+              variant === 'detail'
+                ? 'aspect-[4/3] max-h-[360px]'
+                : 'aspect-[4/3] max-h-[260px]',
+              'h-full w-full object-cover',
+            ),
+          )}
+        </div>
+      ) : count === 3 ? (
+        <div
+          data-testid="post-images-grid"
+          data-image-count="3"
+          className={cn(
+            'grid grid-cols-2 grid-rows-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
+            variant === 'detail'
+              ? 'h-[320px] sm:h-[380px] rounded-2xl'
+              : 'h-[240px] sm:h-[280px] rounded-xl',
+          )}
+        >
+          {renderTile(
+            visibleImages[0],
+            0,
+            'row-span-2 h-full',
+            'h-full w-full object-cover',
+          )}
+          {renderTile(
+            visibleImages[1],
+            1,
+            'h-full',
+            'h-full w-full object-cover',
+          )}
+          {renderTile(
+            visibleImages[2],
+            2,
+            'h-full',
+            'h-full w-full object-cover',
+          )}
+        </div>
+      ) : (
+        <div
+          data-testid="post-images-grid"
+          data-image-count="4"
+          className={cn(
+            'grid grid-cols-2 gap-1 overflow-hidden border border-line-subtle bg-line-subtle',
+            variant === 'detail' ? 'rounded-2xl' : 'rounded-xl',
+          )}
+        >
+          {visibleImages.map((img, idx) =>
+            renderTile(
+              img,
+              idx,
+              variant === 'detail'
+                ? 'aspect-[4/3] max-h-[260px]'
+                : 'aspect-[4/3] max-h-[200px]',
+              'h-full w-full object-cover',
+            ),
+          )}
+        </div>
+      )}
+
+      <ImageLightboxDialog
+        open={lightboxOpen}
+        onOpenChange={setLightboxOpen}
+        images={visibleImages}
+        initialIndex={lightboxIndex}
+        fallbackAlt={fallbackAlt}
+        returnFocusRef={activeTriggerRef}
+      />
+    </>
+  );
+}
