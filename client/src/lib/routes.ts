@@ -336,6 +336,35 @@ export function resolveCanonicalPath(
   });
 }
 
+export type AdminTab = 'reports' | 'tickets' | 'posts' | 'trends' | 'settings';
+
+export const ADMIN_TABS: readonly AdminTab[] = [
+  'reports',
+  'tickets',
+  'posts',
+  'trends',
+  'settings',
+] as const;
+
+export const DEFAULT_ADMIN_TAB: AdminTab = 'reports';
+
+export function isAdminTab(value: string | null): value is AdminTab {
+  return value !== null && (ADMIN_TABS as readonly string[]).includes(value);
+}
+
+export function parseAdminTab(search = ''): AdminTab {
+  const params = new URLSearchParams(search);
+  const raw = params.get('tab')?.trim() ?? null;
+  return isAdminTab(raw) ? raw : DEFAULT_ADMIN_TAB;
+}
+
+export function buildAdminTabHref(tab: AdminTab, pathname = '/admin'): string {
+  const basePath = pathname === '/admin/' ? '/admin' : pathname || '/admin';
+  const params = new URLSearchParams();
+  params.set('tab', tab);
+  return `${basePath}?${params.toString()}`;
+}
+
 export function isModifiedClick(e: React.MouseEvent): boolean {
   return (
     e.defaultPrevented ||

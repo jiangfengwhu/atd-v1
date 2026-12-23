@@ -116,7 +116,7 @@ test.describe
           timeout: 10000,
         });
 
-        const draftInput = page.getByPlaceholder('输入私信内容，按回车发送...');
+        const draftInput = page.getByPlaceholder(/输入私信内容/);
         const draftText = '账号甲未发送草稿-绝对不能残留';
         await draftInput.fill(draftText);
         await expect(draftInput).toHaveValue(draftText);
@@ -186,7 +186,7 @@ test.describe
         await expect(dmButton).toBeVisible({ timeout: 10000 });
         await dmButton.click();
 
-        const draftInput = page.getByPlaceholder('输入私信内容，按回车发送...');
+        const draftInput = page.getByPlaceholder(/输入私信内容/);
         await expect(draftInput).toBeVisible({ timeout: 10000 });
         await draftInput.fill('给老联系人乙的未发草稿');
 
@@ -565,7 +565,7 @@ test.describe
 
         // 登录后应直接打开与目标创作者戊的聊天窗口
         await expect(page).toHaveURL(/\/messages/);
-        const draftInput = page.getByPlaceholder('输入私信内容，按回车发送...');
+        const draftInput = page.getByPlaceholder(/输入私信内容/);
         await expect(draftInput).toBeVisible({ timeout: 10000 });
         await expect(page.getByText(targetUser.nickname).first()).toBeVisible();
 

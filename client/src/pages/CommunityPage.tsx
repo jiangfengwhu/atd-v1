@@ -9,7 +9,6 @@ import {
   Compass,
   Edit3,
   Flame,
-  Hash,
   Image as ImageIcon,
   List,
   Lock,
@@ -18,7 +17,6 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
-  Rss,
   Search,
   Settings,
   Shield,
@@ -48,15 +46,19 @@ import {
   ViewFallback,
 } from '@/components/ResilienceFallbacks';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
+import { TopicContextBanner } from '@/components/TopicContextBanner';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   applyOptimisticToggleInList,
+  applyPostSyncToList,
   type PostSyncPatch,
+  type PostSyncPinContext,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
@@ -69,6 +71,7 @@ import {
   api,
   type PollSummary,
   type PostItem,
+  type RecommendedUserItem,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
   type TrendingTopicItem,
@@ -151,6 +154,11 @@ const MuteOptionsDialog = React.lazy(() =>
 const ReportDialog = React.lazy(() =>
   import('@/components/ReportDialog').then((m) => ({
     default: m.ReportDialog,
+  })),
+);
+const NotificationPreferencesDialog = React.lazy(() =>
+  import('@/components/NotificationPreferencesDialog').then((m) => ({
+    default: m.NotificationPreferencesDialog,
   })),
 );
 const NotificationsView = React.lazy(() =>
@@ -245,6 +253,9 @@ export function CommunityPage() {
   const [isAdmin, setIsAdmin] = React.useState(false);
   const adminCheckKeyRef = React.useRef<string | null>(null);
   const lastLoadedDiscoverTopicsKeyRef = React.useRef<number | null>(null);
+  const lastLoadedDiscoverUsersKeyRef = React.useRef<number | null>(null);
+  const discoverUsersRequestIdRef = React.useRef(0);
+  const isDesktopDiscoverViewport = useMediaQuery('(min-width: 1024px)');
   const [editingPost, setEditingPost] = React.useState<PostItem | null>(null);
   const [deletingPost, setDeletingPost] = React.useState<PostItem | null>(null);
   const [deletingPostBusy, setDeletingPostBusy] = React.useState(false);
@@ -261,6 +272,7 @@ export function CommunityPage() {
     initialRoute.profileUserId,
   );
   const [messagePeerId, setMessagePeerId] = React.useState<string | null>(null);
+  const [hasActiveMessagePeer, setHasActiveMessagePeer] = React.useState(false);
   const [messagesUnread, setMessagesUnread] = React.useState(0);
   const [notificationsUnread, setNotificationsUnread] = React.useState(0);
   const [profileRefreshKey, setProfileRefreshKey] = React.useState(0);
@@ -295,6 +307,13 @@ export function CommunityPage() {
   const [discoverTopicsLoading, setDiscoverTopicsLoading] =
     React.useState(true);
   const [discoverTopicsError, setDiscoverTopicsError] = React.useState<
+    string | null
+  >(null);
+  const [discoverUsers, setDiscoverUsers] = React.useState<
+    RecommendedUserItem[]
+  >([]);
+  const [discoverUsersLoading, setDiscoverUsersLoading] = React.useState(true);
+  const [discoverUsersError, setDiscoverUsersError] = React.useState<
     string | null
   >(null);
 
@@ -346,6 +365,8 @@ export function CommunityPage() {
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
+  const [notificationSettingsOpen, setNotificationSettingsOpen] =
+    React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [dataExportOpen, setDataExportOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
@@ -401,10 +422,11 @@ export function CommunityPage() {
   untilFilterRef.current = untilFilter;
 
   const emitPostSync = React.useCallback(
-    (postId: string, patch: PostSyncPatch) => {
+    (postId: string, patch: PostSyncPatch, pinContext?: PostSyncPinContext) => {
       setPostSync((prev) => ({
         postId,
         patch,
+        pinContext,
         seq: (prev?.seq ?? 0) + 1,
       }));
     },
@@ -565,7 +587,29 @@ export function CommunityPage() {
     }
   }, []);
 
+  const loadDiscoverUsers = React.useCallback(async () => {
+    const requestId = ++discoverUsersRequestIdRef.current;
+    setDiscoverUsersLoading(true);
+    setDiscoverUsersError(null);
+    try {
+      const res = await api.getRecommendedUsers(5);
+      if (discoverUsersRequestIdRef.current !== requestId) return;
+      setDiscoverUsers(res.users);
+    } catch (err) {
+      if (discoverUsersRequestIdRef.current !== requestId) return;
+      setDiscoverUsersError(
+        err instanceof ApiError ? err.message : '加载推荐关注失败',
+      );
+    } finally {
+      if (discoverUsersRequestIdRef.current === requestId) {
+        setDiscoverUsersLoading(false);
+      }
+    }
+  }, []);
+
   const isDiscoverVisible = activeNav === 'feed' || discoverDrawerOpen;
+  const isDiscoverUsersVisible =
+    (isDesktopDiscoverViewport && activeNav === 'feed') || discoverDrawerOpen;
 
   React.useEffect(() => {
     if (!isDiscoverVisible) return;
@@ -573,6 +617,13 @@ export function CommunityPage() {
     lastLoadedDiscoverTopicsKeyRef.current = discoverRefreshKey;
     void loadDiscoverTopics();
   }, [isDiscoverVisible, loadDiscoverTopics, discoverRefreshKey]);
+
+  React.useEffect(() => {
+    if (!isDiscoverUsersVisible) return;
+    if (lastLoadedDiscoverUsersKeyRef.current === discoverRefreshKey) return;
+    lastLoadedDiscoverUsersKeyRef.current = discoverRefreshKey;
+    void loadDiscoverUsers();
+  }, [isDiscoverUsersVisible, loadDiscoverUsers, discoverRefreshKey]);
 
   const adminSessionKey = getAdminSessionCacheKey(user?.id, authRevision);
 
@@ -826,7 +877,6 @@ export function CommunityPage() {
 
   const postsRef = React.useRef<PostItem[]>(posts);
   postsRef.current = posts;
-  const hasTopicPosts = total > 0;
 
   React.useEffect(() => {
     let nextTitle: string | null = null;
@@ -941,11 +991,7 @@ export function CommunityPage() {
 
     const trimmedTag = activeTag.trim();
     const shouldShowTopicRss =
-      activeNav === 'feed' &&
-      !detailPostId &&
-      Boolean(trimmedTag) &&
-      !loading &&
-      hasTopicPosts;
+      activeNav === 'feed' && !detailPostId && Boolean(trimmedTag);
 
     if (shouldShowTopicRss) {
       const topicRssHref = `${window.location.origin}${buildTopicRssHref(trimmedTag)}`;
@@ -977,8 +1023,6 @@ export function CommunityPage() {
     authorFilter,
     sinceFilter,
     untilFilter,
-    loading,
-    hasTopicPosts,
     sort,
     page,
     detailPostId,
@@ -1464,9 +1508,10 @@ export function CommunityPage() {
     });
   };
 
-  const hasActiveFilters = Boolean(
-    activeTag || activeQuery || authorFilter || sinceFilter || untilFilter,
+  const hasNonTagFilters = Boolean(
+    activeQuery || authorFilter || sinceFilter || untilFilter,
   );
+  const hasActiveFilters = Boolean(activeTag || hasNonTagFilters);
   const activeStructuredFilterCount = [
     authorFilter,
     sinceFilter,
@@ -1602,13 +1647,26 @@ export function CommunityPage() {
 
   const handlePollUpdated = React.useCallback(
     (postId: string, updatedPoll: PollSummary) => {
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          poll: updatedPoll,
-        }),
-      );
+      const patch: PostSyncPatch = {
+        poll: updatedPoll,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
     },
-    [setPosts],
+    [setPosts, emitPostSync],
+  );
+
+  const handleProfilePinChanged = React.useCallback(
+    (postId: string, pinned: boolean, authorId: string) => {
+      const patch: PostSyncPatch = { isPinned: pinned };
+      const pinContext: PostSyncPinContext = {
+        authorId,
+        pinnedPostId: pinned ? postId : null,
+      };
+      setPosts((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
+      emitPostSync(postId, patch, pinContext);
+    },
+    [setPosts, emitPostSync],
   );
 
   const handleMuteAuthor = React.useCallback(
@@ -1707,17 +1765,40 @@ export function CommunityPage() {
       updated: PostItem,
       options?: {
         includeEngagement?: boolean;
+        pinChanged?: boolean;
         refreshDiscover?: boolean;
         toastMessage?: string;
       },
     ) => {
-      setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      const pinContext: PostSyncPinContext | undefined = options?.pinChanged
+        ? {
+            authorId: updated.author.id,
+            pinnedPostId: updated.isPinned ? updated.id : null,
+          }
+        : undefined;
+      setPosts((prev) => {
+        const withUpdated = prev.map((p) =>
+          p.id === updated.id ? updated : p,
+        );
+        return pinContext
+          ? applyPostSyncToList(
+              withUpdated,
+              updated.id,
+              { isPinned: updated.isPinned },
+              pinContext,
+            )
+          : withUpdated;
+      });
       const patch: PostSyncPatch = {
         content: updated.content,
         imageUrl: updated.imageUrl,
         images: updated.images,
         tags: updated.tags,
         mentions: updated.mentions,
+        contentWarning: updated.contentWarning,
+        isSensitive: updated.isSensitive,
+        poll: updated.poll,
+        isPinned: updated.isPinned,
         updatedAt: updated.updatedAt,
         editedAt: updated.editedAt,
       };
@@ -1734,7 +1815,7 @@ export function CommunityPage() {
         patch.repostedByMe = updated.repostedByMe;
         patch.feedbackTicket = updated.feedbackTicket;
       }
-      emitPostSync(updated.id, patch);
+      emitPostSync(updated.id, patch, pinContext);
       if (options?.refreshDiscover) {
         setDiscoverRefreshKey((k) => k + 1);
       }
@@ -1836,8 +1917,9 @@ export function CommunityPage() {
     activeNav === 'bookmarks' ||
     (activeNav === 'post' && returnRoute.view === 'bookmarks');
   const isDiscoverSidebarMounted =
-    activeNav === 'feed' ||
-    (activeNav === 'post' && returnRoute.view === 'feed');
+    isDesktopDiscoverViewport &&
+    (activeNav === 'feed' ||
+      (activeNav === 'post' && returnRoute.view === 'feed'));
 
   const nextPageHref = React.useMemo(() => {
     if (
@@ -1950,6 +2032,15 @@ export function CommunityPage() {
       shell.removeEventListener('wheel', handleWheel);
     };
   }, []);
+
+  React.useEffect(() => {
+    if (activeNav !== 'messages' || !user) {
+      setHasActiveMessagePeer(false);
+    }
+  }, [activeNav, user]);
+
+  const isMobileImmersiveChat =
+    activeNav === 'messages' && Boolean(user) && hasActiveMessagePeer;
 
   return (
     <div
@@ -2214,6 +2305,19 @@ export function CommunityPage() {
                     <button
                       type="button"
                       role="menuitem"
+                      data-testid="desktop-account-notification-settings-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setNotificationSettingsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <Bell className="h-3.5 w-3.5 text-ink-secondary" />
+                      通知设置
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
                       data-testid="desktop-account-safety-lists-btn"
                       onClick={() => {
                         setAccountMenuOpen(false);
@@ -2313,7 +2417,12 @@ export function CommunityPage() {
         </aside>
 
         {/* Center + Right Columns */}
-        <div className="flex min-w-0 flex-1 flex-col md:h-full md:min-h-0 pb-20 md:pb-0">
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 flex-col md:h-full md:min-h-0',
+            !isMobileImmersiveChat && 'pb-20 md:pb-0',
+          )}
+        >
           {/* Mobile Top Bar */}
           <header
             data-testid="mobile-top-bar"
@@ -2395,7 +2504,11 @@ export function CommunityPage() {
             <main
               ref={mainRef}
               className={cn(
-                'w-full min-w-0 flex-1 md:h-full md:overflow-y-auto px-4 pb-8 md:px-0',
+                'w-full min-w-0 flex-1 md:h-full md:px-0',
+                isMobileImmersiveChat ? 'px-0 pb-0' : 'px-4 pb-8',
+                activeNav === 'messages'
+                  ? 'md:flex md:flex-col md:overflow-hidden'
+                  : 'md:overflow-y-auto',
                 activeNav === 'feed' || activeNav === 'bookmarks'
                   ? 'max-w-[660px]'
                   : activeNav === 'post'
@@ -2686,6 +2799,22 @@ export function CommunityPage() {
                       </div>
                     )}
 
+                    {/* Active Topic Context Banner */}
+                    {activeTag && (
+                      <TopicContextBanner
+                        tag={activeTag}
+                        total={total}
+                        loading={loading}
+                        error={error}
+                        isAuthenticated={Boolean(user)}
+                        onComposeInTopic={() => {
+                          setQuotingPost(null);
+                          handleOpenCompose();
+                        }}
+                        onClearTopic={() => selectTopicTag('')}
+                      />
+                    )}
+
                     {/* Mobile / Tablet Search & Collapsible Structured Filter */}
                     <div className="mb-3 space-y-2.5 lg:hidden">
                       <div className="flex items-center gap-2">
@@ -2737,6 +2866,8 @@ export function CommunityPage() {
                     <MobileTopicsBar
                       topics={discoverTopics}
                       loading={discoverTopicsLoading}
+                      error={discoverTopicsError}
+                      onReload={loadDiscoverTopics}
                       activeTag={activeTag}
                       sort={sort}
                       onSelectTag={selectTopicTag}
@@ -2758,24 +2889,13 @@ export function CommunityPage() {
                     )}
 
                     {/* Active Filter Indicator */}
-                    {hasActiveFilters && (
+                    {hasNonTagFilters && (
                       <div
                         data-testid="active-filter-bar"
                         className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs"
                       >
                         <div className="flex flex-wrap items-center gap-2 text-ink-primary">
                           <span className="font-semibold">当前筛选：</span>
-                          {activeTag && (
-                            <button
-                              type="button"
-                              onClick={() => selectTopicTag('')}
-                              className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 font-semibold text-accent-foreground"
-                            >
-                              <Hash className="h-3 w-3" />
-                              {activeTag}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
                           {activeQuery && (
                             <button
                               type="button"
@@ -2830,19 +2950,6 @@ export function CommunityPage() {
                           )}
                         </div>
                         <div className="flex items-center gap-3">
-                          {activeTag && !loading && total > 0 && (
-                            <a
-                              href={buildTopicRssHref(activeTag)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              data-testid="topic-rss-link"
-                              title={`订阅 #${activeTag} 话题 RSS`}
-                              className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/80 px-2.5 py-0.5 font-medium text-ink-secondary transition-colors hover:border-accent/40 hover:text-accent-text"
-                            >
-                              <Rss className="h-3 w-3" />
-                              <span>订阅 RSS</span>
-                            </a>
-                          )}
                           <button
                             type="button"
                             onClick={resetAllFilters}
@@ -3206,6 +3313,7 @@ export function CommunityPage() {
                       onPostUpdated={(updated, meta) => {
                         syncUpdatedPost(updated, {
                           includeEngagement: true,
+                          pinChanged: meta?.pinChanged,
                           refreshDiscover:
                             shouldRefreshDiscoverForPostUpdate(meta),
                         });
@@ -3247,6 +3355,7 @@ export function CommunityPage() {
                     {user ? (
                       <React.Suspense fallback={<ViewFallback />}>
                         <BookmarksView
+                          hidden={activeNav !== 'bookmarks'}
                           currentUser={user}
                           refreshKey={bookmarksRefreshKey}
                           shareSync={shareSync}
@@ -3262,6 +3371,7 @@ export function CommunityPage() {
                           onGoFeed={handleGoFeed}
                           onBookmarkChanged={handlePostBookmarkChanged}
                           onLikeChanged={handlePostLikeChanged}
+                          onPollUpdated={handlePollUpdated}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
@@ -3303,7 +3413,12 @@ export function CommunityPage() {
                 )}
 
                 {activeNav === 'messages' && (
-                  <div className="pt-3 md:pt-5">
+                  <div
+                    className={cn(
+                      'md:flex md:min-h-0 md:flex-1 md:flex-col md:pt-5 md:pb-5',
+                      isMobileImmersiveChat ? 'pt-0' : 'pt-3',
+                    )}
+                  >
                     {user ? (
                       <React.Suspense fallback={<ViewFallback />}>
                         <MessagesView
@@ -3313,6 +3428,7 @@ export function CommunityPage() {
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onUnreadUpdated={setMessagesUnread}
+                          onActivePeerChange={setHasActiveMessagePeer}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
@@ -3337,6 +3453,7 @@ export function CommunityPage() {
                     {resolvedProfileId ? (
                       <React.Suspense fallback={<ViewFallback />}>
                         <ProfileView
+                          hidden={activeNav !== 'profile'}
                           userId={resolvedProfileId}
                           currentUser={user}
                           refreshKey={profileRefreshKey}
@@ -3361,6 +3478,8 @@ export function CommunityPage() {
                           }}
                           onLikeChanged={handlePostLikeChanged}
                           onBookmarkChanged={handlePostBookmarkChanged}
+                          onPollUpdated={handlePollUpdated}
+                          onPinChanged={handleProfilePinChanged}
                           onCurrentUserUpdated={(updated) => {
                             setUser(updated);
                             setProfileRefreshKey((k) => k + 1);
@@ -3405,6 +3524,11 @@ export function CommunityPage() {
                   topicsLoading={discoverTopicsLoading}
                   topicsError={discoverTopicsError}
                   onReloadTopics={loadDiscoverTopics}
+                  users={discoverUsers}
+                  usersLoading={discoverUsersLoading}
+                  usersError={discoverUsersError}
+                  onReloadUsers={loadDiscoverUsers}
+                  onUsersChange={setDiscoverUsers}
                   searchInput={searchInput}
                   activeQuery={activeQuery}
                   authorFilter={authorFilter}
@@ -3433,83 +3557,101 @@ export function CommunityPage() {
       </div>
 
       {/* Mobile Bottom Navigation */}
-      <nav
-        aria-label="移动端导航"
-        className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 py-2 backdrop-blur-xl md:hidden"
-      >
-        <a
-          href="/"
-          aria-current={activeNav === 'feed' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, () => goFeed())}
-          className={cn(
-            'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'feed' ? 'text-accent-text' : 'text-ink-secondary',
-          )}
+      {!isMobileImmersiveChat && (
+        <nav
+          aria-label="移动端导航"
+          className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 py-2 backdrop-blur-xl md:hidden"
         >
-          <Compass className="h-4 w-4" />
-          <span>动态</span>
-        </a>
-        <a
-          href="/bookmarks"
-          aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, goBookmarks)}
-          className={cn(
-            'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'bookmarks'
-              ? 'text-accent-text'
-              : 'text-ink-secondary',
-          )}
-        >
-          <Bookmark className="h-4 w-4" />
-          <span>收藏</span>
-        </a>
-        <a
-          href="/notifications"
-          aria-current={activeNav === 'notifications' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, goNotifications)}
-          className={cn(
-            'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'notifications'
-              ? 'text-accent-text'
-              : 'text-ink-secondary',
-          )}
-        >
-          <Bell className="h-4 w-4" />
-          <span>通知</span>
-          {notificationsUnread > 0 && (
-            <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
-          )}
-        </a>
-        <a
-          href="/messages"
-          aria-current={activeNav === 'messages' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, () => goMessages())}
-          className={cn(
-            'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'messages'
-              ? 'text-accent-text'
-              : 'text-ink-secondary',
-          )}
-        >
-          <MessageSquare className="h-4 w-4" />
-          <span>私信</span>
-          {messagesUnread > 0 && (
-            <span className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger" />
-          )}
-        </a>
-        <a
-          href="/profile"
-          aria-current={activeNav === 'profile' ? 'page' : undefined}
-          onClick={(e) => handleClientNavigation(e, goMyProfile)}
-          className={cn(
-            'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-            activeNav === 'profile' ? 'text-accent-text' : 'text-ink-secondary',
-          )}
-        >
-          <UserIcon className="h-4 w-4" />
-          <span>主页</span>
-        </a>
-      </nav>
+          <a
+            href="/"
+            aria-current={activeNav === 'feed' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, () => goFeed())}
+            className={cn(
+              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'feed' ? 'text-accent-text' : 'text-ink-secondary',
+            )}
+          >
+            <Compass className="h-4 w-4" />
+            <span>动态</span>
+          </a>
+          <a
+            href="/bookmarks"
+            aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, goBookmarks)}
+            className={cn(
+              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'bookmarks'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <Bookmark className="h-4 w-4" />
+            <span>收藏</span>
+          </a>
+          <a
+            href="/notifications"
+            aria-current={activeNav === 'notifications' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, goNotifications)}
+            className={cn(
+              'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'notifications'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <Bell className="h-4 w-4" aria-hidden="true" />
+            <span>通知</span>
+            {notificationsUnread > 0 && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">
+                  （{notificationsUnread} 条未读通知）
+                </span>
+              </>
+            )}
+          </a>
+          <a
+            href="/messages"
+            aria-current={activeNav === 'messages' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, () => goMessages())}
+            className={cn(
+              'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'messages'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <MessageSquare className="h-4 w-4" aria-hidden="true" />
+            <span>私信</span>
+            {messagesUnread > 0 && (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                />
+                <span className="sr-only">（{messagesUnread} 条未读私信）</span>
+              </>
+            )}
+          </a>
+          <a
+            href="/profile"
+            aria-current={activeNav === 'profile' ? 'page' : undefined}
+            onClick={(e) => handleClientNavigation(e, goMyProfile)}
+            className={cn(
+              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+              activeNav === 'profile'
+                ? 'text-accent-text'
+                : 'text-ink-secondary',
+            )}
+          >
+            <UserIcon className="h-4 w-4" />
+            <span>主页</span>
+          </a>
+        </nav>
+      )}
 
       {authOpen && (
         <ErrorBoundary
@@ -3709,9 +3851,28 @@ export function CommunityPage() {
               }}
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
+              onOpenNotificationSettings={() =>
+                setNotificationSettingsOpen(true)
+              }
               onOpenSafetyLists={() => setSafetyListsOpen(true)}
               onOpenDataExport={() => setDataExportOpen(true)}
               onLogout={handleLogout}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && notificationSettingsOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[notificationSettingsOpen, user.id]}
+          onClose={() => setNotificationSettingsOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <NotificationPreferencesDialog
+              open={notificationSettingsOpen}
+              onOpenChange={setNotificationSettingsOpen}
+              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3777,6 +3938,11 @@ export function CommunityPage() {
               topicsLoading={discoverTopicsLoading}
               topicsError={discoverTopicsError}
               onReloadTopics={loadDiscoverTopics}
+              users={discoverUsers}
+              usersLoading={discoverUsersLoading}
+              usersError={discoverUsersError}
+              onReloadUsers={loadDiscoverUsers}
+              onUsersChange={setDiscoverUsers}
               onSelectTag={selectTopicTag}
               onOpenUserProfile={goUserProfile}
               onOpenStarterPacks={openStarterPacksEntry}
