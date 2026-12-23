@@ -18,6 +18,7 @@ import {
   Rss,
   Search,
   Settings,
+  Shield,
   Sun,
   Terminal,
   User as UserIcon,
@@ -81,6 +82,11 @@ import {
   handleClientNavigation,
   parseRouteLocation,
 } from '@/lib/routes';
+import {
+  emitSafetySync,
+  filterPostsExcludingSafetyUser,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 const AuthDialog = React.lazy(() =>
@@ -153,6 +159,11 @@ const ProfileDialog = React.lazy(() =>
 );
 const ProfileView = React.lazy(() =>
   import('@/components/ProfileView').then((m) => ({ default: m.ProfileView })),
+);
+const SafetyListsDialog = React.lazy(() =>
+  import('@/components/SafetyListsDialog').then((m) => ({
+    default: m.SafetyListsDialog,
+  })),
 );
 const ShareViaDmDialog = React.lazy(() =>
   import('@/components/ShareViaDmDialog').then((m) => ({
@@ -277,6 +288,7 @@ export function CommunityPage() {
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
+  const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
@@ -682,6 +694,23 @@ export function CommunityPage() {
     if (feedLoadedKeyRef.current === currentFeedKey) return;
     void loadPosts();
   }, [activeNav, currentFeedKey, loadPosts]);
+
+  useSafetySync((event) => {
+    if (event.action === 'block' || event.action === 'mute') {
+      setPosts((prev) => filterPostsExcludingSafetyUser(prev, event.userId));
+      setBookmarksRefreshKey((k) => k + 1);
+      setDiscoverRefreshKey((k) => k + 1);
+      return;
+    }
+
+    feedLoadedKeyRef.current = null;
+    setBookmarksRefreshKey((k) => k + 1);
+    setDiscoverRefreshKey((k) => k + 1);
+    setProfileRefreshKey((k) => k + 1);
+    if (activeNavRef.current === 'feed') {
+      void loadPosts();
+    }
+  });
 
   React.useEffect(() => {
     let nextTitle: string | null = null;
@@ -1815,6 +1844,19 @@ export function CommunityPage() {
                       <Settings className="h-3.5 w-3.5 text-ink-secondary" />
                       编辑资料
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="desktop-account-safety-lists-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setSafetyListsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <Shield className="h-3.5 w-3.5 text-ink-secondary" />
+                      隐私与安全
+                    </button>
                     <div className="my-1 border-t border-line-subtle" />
                     {accounts.length > 1 ? (
                       <>
@@ -2694,6 +2736,7 @@ export function CommunityPage() {
                           postSync={postSync}
                           onRequireAuth={() => requireAuthThen()}
                           onOpenEditProfile={() => setProfileOpen(true)}
+                          onOpenSafetyLists={() => setSafetyListsOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onStartMessage={(peerId) => goMessages(peerId)}
@@ -3037,7 +3080,25 @@ export function CommunityPage() {
               }}
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
+              onOpenSafetyLists={() => setSafetyListsOpen(true)}
               onLogout={handleLogout}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && safetyListsOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[safetyListsOpen, user.id]}
+          onClose={() => setSafetyListsOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <SafetyListsDialog
+              open={safetyListsOpen}
+              onOpenChange={setSafetyListsOpen}
+              onOpenUser={goUserProfile}
+              onChanged={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3073,9 +3134,6 @@ export function CommunityPage() {
           if (!open) setFeedMuteTarget(null);
         }}
         onMuted={(result) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== result.userId));
-          setBookmarksRefreshKey((k) => k + 1);
-          setDiscoverRefreshKey((k) => k + 1);
           showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
         }}
       />
@@ -3117,11 +3175,11 @@ export function CommunityPage() {
                   await api.blockUser(feedBlockTarget.userId);
                   const blockedId = feedBlockTarget.userId;
                   const blockedName = feedBlockTarget.nickname;
-                  setPosts((prev) =>
-                    prev.filter((p) => p.author.id !== blockedId),
-                  );
-                  setBookmarksRefreshKey((k) => k + 1);
-                  setDiscoverRefreshKey((k) => k + 1);
+                  emitSafetySync({
+                    userId: blockedId,
+                    action: 'block',
+                    nickname: blockedName,
+                  });
                   setFeedBlockTarget(null);
                   showToast(`已拉黑 ${blockedName}`);
                 } catch (err) {
@@ -3147,14 +3205,10 @@ export function CommunityPage() {
           if (!open) setFeedReportTarget(null);
         }}
         onSubmitted={(msg) => showToast(msg)}
-        onQuickMuted={(authorId, nickname) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
-          setDiscoverRefreshKey((k) => k + 1);
+        onQuickMuted={(_authorId, nickname) => {
           showToast(`已屏蔽 ${nickname || '该用户'}`);
         }}
-        onQuickBlocked={(authorId, nickname) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
-          setDiscoverRefreshKey((k) => k + 1);
+        onQuickBlocked={(_authorId, nickname) => {
           showToast(`已拉黑 ${nickname || '该用户'}`);
         }}
       />
