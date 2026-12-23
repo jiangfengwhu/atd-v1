@@ -293,13 +293,34 @@ export function buildDeleteUserAccountStatements(
       )
       .bind(userId, userId),
     db.prepare('DELETE FROM user_lists WHERE owner_id = ?').bind(userId),
+    db.prepare('DELETE FROM user_export_logs WHERE user_id = ?').bind(userId),
+    db
+      .prepare(
+        `DELETE FROM bookmark_collection_items
+         WHERE user_id = ?
+            OR collection_id IN (SELECT id FROM bookmark_collections WHERE owner_id = ?)
+            OR post_id IN (SELECT id FROM posts WHERE author_id = ?)`,
+      )
+      .bind(userId, userId, userId),
+    db
+      .prepare('DELETE FROM bookmark_collections WHERE owner_id = ?')
+      .bind(userId),
     db
       .prepare(
         'DELETE FROM notifications WHERE recipient_id = ? OR actor_id = ?',
       )
       .bind(userId, userId),
 
-    // 4. Clean up direct messages and shared post cards
+    // 4. Clean up direct messages, reactions, and shared post cards
+    db
+      .prepare(
+        `DELETE FROM direct_message_reactions
+         WHERE user_id = ?
+            OR message_id IN (
+              SELECT id FROM direct_messages WHERE sender_id = ? OR receiver_id = ?
+            )`,
+      )
+      .bind(userId, userId, userId),
     db
       .prepare(
         `DELETE FROM direct_message_post_shares

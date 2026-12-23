@@ -24,6 +24,7 @@ import {
   normalizeMutedWordKeyword,
   serializeMutedWordRow,
 } from '../lib/safety';
+import { parsePostSearchQuery } from '../lib/search-query';
 import { escapeSqlLike, makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -1644,11 +1645,198 @@ userRoutes.get('/:id/activity', async (c) => {
   ).bind(targetId);
 
   if (tab === 'bookmarks') {
+    if (!sessionUser) {
+      return c.json({ error: '请先登录' }, 401);
+    }
+    const viewerId = sessionUser.id;
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+
+    const q = (c.req.query('q') || '').trim();
+    const tagRaw = (c.req.query('tag') || '').trim();
+    const authorRaw = (c.req.query('author') || '').trim();
+    const sinceRaw = (c.req.query('since') || '').trim();
+    const untilRaw = (c.req.query('until') || '').trim();
+    const collectionId = (c.req.query('collectionId') || '').trim();
+
+    const parsedSearch = parsePostSearchQuery({
+      q,
+      tag: tagRaw,
+      author: authorRaw,
+      since: sinceRaw,
+      until: untilRaw,
+    });
+    if (!parsedSearch.ok) {
+      return c.json({ error: parsedSearch.error }, 400);
+    }
+
+    if (collectionId && collectionId !== 'uncategorized') {
+      const colRow = await c.env.DB.prepare(
+        'SELECT id, owner_id FROM bookmark_collections WHERE id = ? LIMIT 1',
+      )
+        .bind(collectionId)
+        .first<{ id: string; owner_id: string }>();
+      if (!colRow) {
+        return c.json({ error: '收藏夹不存在' }, 404);
+      }
+      if (colRow.owner_id !== viewerId) {
+        return c.json({ error: '无权访问他人的私密收藏夹' }, 403);
+      }
+    }
+
+    let resolvedAuthorIds: string[] | null = null;
+    if (parsedSearch.authors.length > 0) {
+      const uniqueRawAuthors = Array.from(new Set(parsedSearch.authors));
+      const uniqueLowerAuthors = Array.from(
+        new Set(parsedSearch.authors.map((a) => a.toLowerCase())),
+      );
+      const idPlaceholders = uniqueRawAuthors.map(() => '?').join(', ');
+      const nickPlaceholders = uniqueLowerAuthors.map(() => '?').join(', ');
+
+      const [idRes, nickRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `SELECT id FROM users WHERE id IN (${idPlaceholders})`,
+        ).bind(...uniqueRawAuthors),
+        c.env.DB.prepare(
+          `SELECT id, nickname_lower FROM users WHERE nickname_lower IN (${nickPlaceholders})`,
+        ).bind(...uniqueLowerAuthors),
+      ]);
+
+      const matchedById = new Set(
+        ((idRes.results ?? []) as Array<{ id: string }>).map((r) => r.id),
+      );
+      const matchedByNicknameLower = new Map<string, Set<string>>();
+      for (const row of (nickRes.results ?? []) as Array<{
+        id: string;
+        nickname_lower: string;
+      }>) {
+        const set = matchedByNicknameLower.get(row.nickname_lower) ?? new Set();
+        set.add(row.id);
+        matchedByNicknameLower.set(row.nickname_lower, set);
+      }
+
+      let intersected: Set<string> | null = parsedSearch.requireCurrentUser
+        ? new Set([viewerId])
+        : null;
+
+      for (const authorVal of parsedSearch.authors) {
+        const matchesForVal = new Set<string>();
+        if (matchedById.has(authorVal)) {
+          matchesForVal.add(authorVal);
+        }
+        const nickSet = matchedByNicknameLower.get(authorVal.toLowerCase());
+        if (nickSet) {
+          for (const id of nickSet) {
+            matchesForVal.add(id);
+          }
+        }
+
+        if (matchesForVal.size === 0) {
+          intersected = new Set();
+          break;
+        }
+
+        if (intersected === null) {
+          intersected = matchesForVal;
+        } else {
+          for (const existingId of Array.from(intersected)) {
+            if (!matchesForVal.has(existingId)) {
+              intersected.delete(existingId);
+            }
+          }
+          if (intersected.size === 0) {
+            break;
+          }
+        }
+      }
+
+      if (!intersected || intersected.size === 0) {
+        return c.json({
+          tab,
+          items: [],
+          total: 0,
+          collectionIdsByPost: {},
+        });
+      }
+
+      resolvedAuthorIds = Array.from(intersected);
+    }
+
+    const conditions: string[] = ['pb.user_id = ?'];
+    const filterParams: (string | number)[] = [targetId];
+
+    if (collectionId === 'uncategorized') {
+      conditions.push(
+        `NOT EXISTS (
+          SELECT 1 FROM bookmark_collection_items bci
+          WHERE bci.user_id = pb.user_id AND bci.post_id = pb.post_id
+        )`,
+      );
+    } else if (collectionId) {
+      conditions.push(
+        `EXISTS (
+          SELECT 1 FROM bookmark_collection_items bci
+          WHERE bci.collection_id = ? AND bci.user_id = pb.user_id AND bci.post_id = pb.post_id
+        )`,
+      );
+      filterParams.push(collectionId);
+    }
+
+    if (resolvedAuthorIds !== null) {
+      if (resolvedAuthorIds.length === 1) {
+        conditions.push('p.author_id = ?');
+        filterParams.push(resolvedAuthorIds[0]);
+      } else {
+        conditions.push(
+          `p.author_id IN (${resolvedAuthorIds.map(() => '?').join(', ')})`,
+        );
+        filterParams.push(...resolvedAuthorIds);
+      }
+    } else if (parsedSearch.requireCurrentUser) {
+      conditions.push('p.author_id = ?');
+      filterParams.push(viewerId);
+    }
+
+    if (parsedSearch.sinceIso) {
+      conditions.push('p.created_at >= ?');
+      filterParams.push(parsedSearch.sinceIso);
+    }
+
+    if (parsedSearch.untilIso) {
+      conditions.push('p.created_at <= ?');
+      filterParams.push(parsedSearch.untilIso);
+    }
+
+    for (const keyword of parsedSearch.keywords) {
+      const pattern = `%${escapeSqlLike(keyword)}%`;
+      conditions.push(
+        "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
+      );
+      filterParams.push(pattern, pattern);
+    }
+
+    const allTags: string[] = [];
+    if (parsedSearch.explicitTag) {
+      allTags.push(parsedSearch.explicitTag);
+    }
+    for (const inlineTag of parsedSearch.inlineTags) {
+      if (!allTags.includes(inlineTag)) {
+        allTags.push(inlineTag);
+      }
+    }
+    for (const tagFilter of allTags) {
+      conditions.push(
+        'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
+      );
+      filterParams.push(tagFilter);
+    }
+
+    const whereClause = `WHERE ${conditions.join(' AND ')}`;
     const bookmarksQuery = buildPostSelectQuery({
       fromClause: 'FROM post_bookmarks pb JOIN posts p ON p.id = pb.post_id',
       includeViewerState: true,
       fixedBookmarkedByMe: true,
-      whereClause: 'WHERE pb.user_id = ?',
+      whereClause,
       orderByClause: 'ORDER BY pb.created_at DESC',
       limitClause: 'LIMIT ? OFFSET ?',
     });
@@ -1659,12 +1847,12 @@ userRoutes.get('/:id/activity', async (c) => {
         `SELECT COUNT(*) AS total
          FROM post_bookmarks pb
          JOIN posts p ON p.id = pb.post_id
-         WHERE pb.user_id = ?`,
-      ).bind(targetId),
+         ${whereClause}`,
+      ).bind(...filterParams),
       c.env.DB.prepare(bookmarksQuery).bind(
-        sessionUser!.id,
-        sessionUser!.id,
-        targetId,
+        viewerId,
+        viewerId,
+        ...filterParams,
         limit,
         offset,
       ),
@@ -1677,12 +1865,32 @@ userRoutes.get('/:id/activity', async (c) => {
     const countRow =
       (countRes.results?.[0] as { total: number } | undefined) ?? null;
     const postResults = (listRes.results ?? []) as PostRow[];
-    const items = await hydratePosts(c.env.DB, postResults, sessionUser?.id);
+    const items = await hydratePosts(c.env.DB, postResults, viewerId);
+
+    const collectionIdsByPost: Record<string, string[]> = {};
+    if (postResults.length > 0) {
+      const postIds = postResults.map((p) => p.id);
+      const placeholders = postIds.map(() => '?').join(', ');
+      const mappingRes = await c.env.DB.prepare(
+        `SELECT post_id, collection_id
+         FROM bookmark_collection_items
+         WHERE user_id = ? AND post_id IN (${placeholders})`,
+      )
+        .bind(viewerId, ...postIds)
+        .all<{ post_id: string; collection_id: string }>();
+
+      for (const row of mappingRes.results ?? []) {
+        const list = collectionIdsByPost[row.post_id] ?? [];
+        list.push(row.collection_id);
+        collectionIdsByPost[row.post_id] = list;
+      }
+    }
 
     return c.json({
       tab,
       items,
       total: Number(countRow?.total ?? 0),
+      collectionIdsByPost,
     });
   }
 
