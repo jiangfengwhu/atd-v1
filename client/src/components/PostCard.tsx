@@ -94,8 +94,11 @@ export const PostCard = React.memo(function PostCard({
     null,
   );
   const imagesKey = React.useMemo(
-    () => postImages.map((img) => img.url).join('|'),
-    [postImages],
+    () =>
+      postImages.length > 0
+        ? `${post.id}:${postImages.map((img) => img.url).join('|')}`
+        : '',
+    [post.id, postImages],
   );
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
@@ -141,10 +144,13 @@ export const PostCard = React.memo(function PostCard({
     return post.tags.filter((t) => !inlineSet.has(t));
   }, [post.content, post.tags]);
 
-  const primaryPreviewUrl = React.useMemo(() => {
-    if (postImages.length > 0 && !allImagesFailed) return null;
-    return getPrimaryPreviewUrl(post.content);
-  }, [post.content, postImages.length, allImagesFailed]);
+  const primaryPreviewUrl = React.useMemo(
+    () => getPrimaryPreviewUrl(post.content),
+    [post.content],
+  );
+  const shouldFallbackToLinkPreview = Boolean(
+    allImagesFailed && primaryPreviewUrl,
+  );
 
   const postHref = buildPostHref(post.id);
   const authorHref = buildUserHref(post.author.id);
@@ -402,8 +408,9 @@ export const PostCard = React.memo(function PostCard({
           )}
 
           {/* Media Images */}
-          {postImages.length > 0 && !allImagesFailed ? (
+          {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
             <PostImagesGrid
+              key={imagesKey || post.id}
               images={postImages}
               fallbackAlt={post.content.slice(0, 40) || '动态配图'}
               variant="card"

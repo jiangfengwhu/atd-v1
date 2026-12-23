@@ -684,10 +684,26 @@ export function PostDetailView({
     [post],
   );
 
+  const [failedImagesKey, setFailedImagesKey] = React.useState<string | null>(
+    null,
+  );
+  const imagesKey = React.useMemo(
+    () =>
+      post && postImages.length > 0
+        ? `${post.id}:${postImages.map((img) => img.url).join('|')}`
+        : '',
+    [post, postImages],
+  );
+  const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
+
   const primaryPreviewUrl = React.useMemo(() => {
-    if (!post || postImages.length > 0) return null;
+    if (!post) return null;
     return getPrimaryPreviewUrl(post.content);
-  }, [post, postImages.length]);
+  }, [post]);
+
+  const shouldFallbackToLinkPreview = Boolean(
+    allImagesFailed && primaryPreviewUrl,
+  );
 
   const headingTitle = React.useMemo(
     () => (post ? getPostSummaryTitle(post) : ''),
@@ -1490,12 +1506,13 @@ export function PostDetailView({
                     </p>
                   )}
 
-                  {postImages.length > 0 ? (
+                  {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
                     <PostImagesGrid
-                      key={post.id}
+                      key={imagesKey || post.id}
                       images={postImages}
                       fallbackAlt={headingTitle || '动态配图'}
                       variant="detail"
+                      onAllImagesError={() => setFailedImagesKey(imagesKey)}
                     />
                   ) : primaryPreviewUrl ? (
                     <LinkPreview url={primaryPreviewUrl} />
