@@ -460,7 +460,6 @@ export interface NotificationItem {
   actor: PostAuthor;
   post: {
     id: string;
-    content: string;
     contentPreview: string;
     imageUrl: string;
   } | null;
