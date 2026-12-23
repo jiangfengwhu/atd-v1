@@ -43,9 +43,37 @@ interface StarterPackUserRow extends RecommendedUserRow {
   topic_posts_count?: number;
 }
 
-function mapStarterPackUser(u: StarterPackUserRow) {
+interface MappedRecommendedUser {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial: boolean;
+  officialBadge?: string;
+  followersCount: number;
+  postsCount: number;
+  isFollowing: boolean;
+}
+
+interface MappedStarterPackUser extends MappedRecommendedUser {
+  topicPostsCount: number;
+}
+
+function mapRecommendedUser(
+  u: RecommendedUserRow,
+  options?: { includeTopicPostsCount?: false },
+): MappedRecommendedUser;
+function mapRecommendedUser(
+  u: StarterPackUserRow,
+  options: { includeTopicPostsCount: true },
+): MappedStarterPackUser;
+function mapRecommendedUser(
+  u: StarterPackUserRow,
+  options?: { includeTopicPostsCount?: boolean },
+): MappedRecommendedUser | MappedStarterPackUser {
   const isOfficial = Boolean(u.is_official);
-  return {
+  const base: MappedRecommendedUser = {
     id: u.id,
     nickname: u.nickname,
     avatarSeed: u.avatar_seed,
@@ -55,46 +83,95 @@ function mapStarterPackUser(u: StarterPackUserRow) {
     ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
     followersCount: Number(u.followers_count ?? 0),
     postsCount: Number(u.posts_count ?? 0),
-    topicPostsCount: Number(u.topic_posts_count ?? 0),
     isFollowing: false,
   };
+
+  if (options?.includeTopicPostsCount) {
+    return {
+      ...base,
+      topicPostsCount: Number(u.topic_posts_count ?? 0),
+    };
+  }
+
+  return base;
+}
+
+const RECOMMENDED_USER_SELECT_COLUMNS = `u.id,
+       u.nickname,
+       u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       u.followers_count,
+       u.posts_count`;
+
+const RECOMMENDED_USER_PROFILE_JOINS = `LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id`;
+
+const RECOMMENDED_USER_AUTH_FOLLOW_JOIN = `LEFT JOIN user_follows uf
+       ON uf.follower_id = ? AND uf.following_id = u.id`;
+
+const RECOMMENDED_USER_AUTH_BLOCK_JOINS = `LEFT JOIN user_blocks ub_out
+       ON ub_out.blocker_id = ? AND ub_out.blocked_id = u.id
+     LEFT JOIN user_blocks ub_in
+       ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?`;
+
+const RECOMMENDED_USER_AUTH_WHERE_CLAUSES = [
+  'u.id != ?',
+  'uf.following_id IS NULL',
+  'ub_out.blocked_id IS NULL',
+  'ub_in.blocker_id IS NULL',
+];
+
+const RECOMMENDED_USER_DEFAULT_ORDER_BY =
+  'u.followers_count DESC, u.posts_count DESC, u.created_at DESC';
+
+interface BuildRecommendedUsersQueryOptions {
+  authenticated: boolean;
+  extraSelect?: string[];
+  fromClause?: string;
+  whereClauses?: string[];
+  groupBy?: string;
+  orderBy?: string;
+}
+
+function buildRecommendedUsersQuery(
+  options: BuildRecommendedUsersQueryOptions,
+): string {
+  const selectParts = [
+    RECOMMENDED_USER_SELECT_COLUMNS,
+    ...(options.extraSelect ?? []),
+  ];
+  const joins = [
+    ...(options.authenticated
+      ? [RECOMMENDED_USER_AUTH_FOLLOW_JOIN, RECOMMENDED_USER_AUTH_BLOCK_JOINS]
+      : []),
+    RECOMMENDED_USER_PROFILE_JOINS,
+  ];
+  const whereParts = [
+    ...(options.whereClauses ?? []),
+    ...(options.authenticated ? RECOMMENDED_USER_AUTH_WHERE_CLAUSES : []),
+  ];
+
+  const clauses = [
+    `SELECT\n       ${selectParts.join(',\n       ')}`,
+    options.fromClause ?? 'FROM users u',
+    ...joins,
+    ...(whereParts.length > 0
+      ? [`WHERE ${whereParts.join('\n       AND ')}`]
+      : []),
+    ...(options.groupBy ? [`GROUP BY ${options.groupBy}`] : []),
+    `ORDER BY ${options.orderBy ?? RECOMMENDED_USER_DEFAULT_ORDER_BY}`,
+    'LIMIT ?',
+  ];
+
+  return clauses.join('\n     ');
 }
 
 export const DISCOVER_RECOMMENDED_USERS_QUERIES = {
-  guest: `SELECT
-       u.id,
-       u.nickname,
-       u.avatar_seed,
-       COALESCE(up.avatar_url, '') AS avatar_url,
-       COALESCE(up.bio, '') AS bio,
-       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-       COALESCE(oa.badge_label, '') AS official_badge,
-       u.followers_count,
-       u.posts_count
-     FROM users u
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     ORDER BY u.followers_count DESC, u.posts_count DESC, u.created_at DESC
-     LIMIT ?`,
-  authenticated: `SELECT
-       u.id,
-       u.nickname,
-       u.avatar_seed,
-       COALESCE(up.avatar_url, '') AS avatar_url,
-       COALESCE(up.bio, '') AS bio,
-       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-       COALESCE(oa.badge_label, '') AS official_badge,
-       u.followers_count,
-       u.posts_count
-     FROM users u
-     LEFT JOIN user_follows uf2
-       ON uf2.follower_id = ? AND uf2.following_id = u.id
-     LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN official_accounts oa ON oa.user_id = u.id
-     WHERE u.id != ?
-       AND uf2.following_id IS NULL
-     ORDER BY u.followers_count DESC, u.posts_count DESC, u.created_at DESC
-     LIMIT ?`,
+  guest: buildRecommendedUsersQuery({ authenticated: false }),
+  authenticated: buildRecommendedUsersQuery({ authenticated: true }),
 } as const;
 
 export const discoverRoutes = new Hono<AppEnv>();
@@ -187,106 +264,44 @@ discoverRoutes.get('/recommended-users', async (c) => {
 
   const rows = viewerId
     ? await c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.authenticated)
-        .bind(viewerId, viewerId, limit)
+        .bind(viewerId, viewerId, viewerId, viewerId, limit)
         .all<RecommendedUserRow>()
     : await c.env.DB.prepare(DISCOVER_RECOMMENDED_USERS_QUERIES.guest)
         .bind(limit)
         .all<RecommendedUserRow>();
 
   return c.json({
-    users: (rows.results ?? []).map((u) => {
-      const isOfficial = Boolean(u.is_official);
-      return {
-        id: u.id,
-        nickname: u.nickname,
-        avatarSeed: u.avatar_seed,
-        avatarUrl: u.avatar_url ?? '',
-        bio: u.bio ?? '',
-        isOfficial,
-        ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
-        followersCount: Number(u.followers_count ?? 0),
-        postsCount: Number(u.posts_count ?? 0),
-        isFollowing: false,
-      };
-    }),
+    users: (rows.results ?? []).map((u) => mapRecommendedUser(u)),
   });
 });
 
-const STARTER_PACK_TOPIC_USERS_GUEST_SQL = `SELECT
-    u.id,
-    u.nickname,
-    u.avatar_seed,
-    COALESCE(up.avatar_url, '') AS avatar_url,
-    COALESCE(up.bio, '') AS bio,
-    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-    COALESCE(oa.badge_label, '') AS official_badge,
-    u.followers_count,
-    u.posts_count,
-    COUNT(DISTINCT pt.post_id) AS topic_posts_count
-  FROM post_tags pt
-  JOIN posts p ON p.id = pt.post_id
-  JOIN users u ON u.id = p.author_id
-  LEFT JOIN user_profiles up ON up.user_id = u.id
-  LEFT JOIN official_accounts oa ON oa.user_id = u.id
-  WHERE pt.tag = ?
-  GROUP BY u.id
-  ORDER BY u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC
-  LIMIT ?`;
+const STARTER_PACK_TOPIC_FROM_CLAUSE = `FROM post_tags pt
+     JOIN posts p ON p.id = pt.post_id
+     JOIN users u ON u.id = p.author_id`;
 
-const STARTER_PACK_TOPIC_USERS_AUTH_SQL = `SELECT
-    u.id,
-    u.nickname,
-    u.avatar_seed,
-    COALESCE(up.avatar_url, '') AS avatar_url,
-    COALESCE(up.bio, '') AS bio,
-    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-    COALESCE(oa.badge_label, '') AS official_badge,
-    u.followers_count,
-    u.posts_count,
-    COUNT(DISTINCT pt.post_id) AS topic_posts_count
-  FROM post_tags pt
-  JOIN posts p ON p.id = pt.post_id
-  JOIN users u ON u.id = p.author_id
-  LEFT JOIN user_profiles up ON up.user_id = u.id
-  LEFT JOIN official_accounts oa ON oa.user_id = u.id
-  LEFT JOIN user_follows uf
-    ON uf.follower_id = ? AND uf.following_id = u.id
-  WHERE pt.tag = ?
-    AND u.id != ?
-    AND uf.following_id IS NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM user_blocks ub
-      WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-         OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-    )
-  GROUP BY u.id
-  ORDER BY u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC
-  LIMIT ?`;
+const STARTER_PACK_TOPIC_ORDER_BY =
+  'u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC';
 
-const STARTER_PACK_FALLBACK_USERS_AUTH_SQL = `SELECT
-    u.id,
-    u.nickname,
-    u.avatar_seed,
-    COALESCE(up.avatar_url, '') AS avatar_url,
-    COALESCE(up.bio, '') AS bio,
-    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-    COALESCE(oa.badge_label, '') AS official_badge,
-    u.followers_count,
-    u.posts_count
-  FROM users u
-  LEFT JOIN user_follows uf2
-    ON uf2.follower_id = ? AND uf2.following_id = u.id
-  LEFT JOIN user_profiles up ON up.user_id = u.id
-  LEFT JOIN official_accounts oa ON oa.user_id = u.id
-  WHERE u.id != ?
-    AND uf2.following_id IS NULL
-    AND NOT EXISTS (
-      SELECT 1 FROM user_blocks ub
-      WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-         OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-    )
-  ORDER BY u.followers_count DESC, u.posts_count DESC, u.created_at DESC
-  LIMIT ?`;
+const STARTER_PACK_TOPIC_USERS_GUEST_SQL = buildRecommendedUsersQuery({
+  authenticated: false,
+  extraSelect: ['COUNT(DISTINCT pt.post_id) AS topic_posts_count'],
+  fromClause: STARTER_PACK_TOPIC_FROM_CLAUSE,
+  whereClauses: ['pt.tag = ?'],
+  groupBy: 'u.id',
+  orderBy: STARTER_PACK_TOPIC_ORDER_BY,
+});
+
+const STARTER_PACK_TOPIC_USERS_AUTH_SQL = buildRecommendedUsersQuery({
+  authenticated: true,
+  extraSelect: ['COUNT(DISTINCT pt.post_id) AS topic_posts_count'],
+  fromClause: STARTER_PACK_TOPIC_FROM_CLAUSE,
+  whereClauses: ['pt.tag = ?'],
+  groupBy: 'u.id',
+  orderBy: STARTER_PACK_TOPIC_ORDER_BY,
+});
+
+const STARTER_PACK_FALLBACK_USERS_AUTH_SQL =
+  DISCOVER_RECOMMENDED_USERS_QUERIES.authenticated;
 
 discoverRoutes.get('/starter-packs', async (c) => {
   const limitRaw = c.req.query('limit');
@@ -335,7 +350,7 @@ discoverRoutes.get('/starter-packs', async (c) => {
   const topicRows = (topicsRes.results ?? []) as TopicAggregateRow[];
   const fallbackUsers = (
     (fallbackUsersRes.results ?? []) as RecommendedUserRow[]
-  ).map((u) => mapStarterPackUser(u));
+  ).map((u) => mapRecommendedUser(u, { includeTopicPostsCount: true }));
 
   const packs: Array<{
     id: string;
@@ -344,7 +359,7 @@ discoverRoutes.get('/starter-packs', async (c) => {
     description: string;
     postsCount: number;
     heatScore: number;
-    users: ReturnType<typeof mapStarterPackUser>[];
+    users: MappedStarterPackUser[];
   }> = [];
 
   if (topicRows.length > 0) {
@@ -353,9 +368,9 @@ discoverRoutes.get('/starter-packs', async (c) => {
         viewerId
           ? c.env.DB.prepare(STARTER_PACK_TOPIC_USERS_AUTH_SQL).bind(
               viewerId,
+              viewerId,
+              viewerId,
               topic.tag,
-              viewerId,
-              viewerId,
               viewerId,
               usersPerPack,
             )
@@ -370,7 +385,9 @@ discoverRoutes.get('/starter-packs', async (c) => {
       const topic = topicRows[i];
       const rawUsers = (topicUserResults[i]?.results ??
         []) as StarterPackUserRow[];
-      const packUsers = rawUsers.map((u) => mapStarterPackUser(u));
+      const packUsers = rawUsers.map((u) =>
+        mapRecommendedUser(u, { includeTopicPostsCount: true }),
+      );
       const seenIds = new Set(packUsers.map((u) => u.id));
 
       if (packUsers.length < usersPerPack) {
