@@ -16,8 +16,8 @@ import {
   buildSitemapXml,
   escapeXml,
   formatRfc2822Date,
-  handleAdminAsset,
   inferImageMimeType,
+  isNoIndexPath,
   noIndexApiMiddleware,
   normalizeIsoDate,
   normalizeTopicTagParam,
@@ -39,8 +39,6 @@ app.use('/api/*', noIndexApiMiddleware);
 app.route('/', seoRoutes);
 app.get('/api/health', (c) => c.json({ ok: true }));
 app.all('/api/*', (c) => c.json({ error: 'API route not found' }, 404));
-app.all('/admin', handleAdminAsset);
-app.all('/admin/*', handleAdminAsset);
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
     type AssetFetchInput = Parameters<typeof c.env.ASSETS.fetch>[0];
@@ -883,27 +881,15 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     }
   });
 
-  it('adds X-Robots-Tag: noindex, nofollow on /admin, /admin/*, and /api/* without affecting public routes', async () => {
+  it('adds X-Robots-Tag: noindex, nofollow on /api/* without affecting public routes and marks /admin paths as noindex', async () => {
     const { assets, fetchedUrls } = createMockAssets(
-      '<!doctype html><html><title>系统管理后台</title></html>',
+      '<!doctype html><html><title>首页</title></html>',
     );
 
-    const adminRes = await app.fetch(
-      new Request('https://community.example.com/admin'),
-      { DB: rawDb, ASSETS: assets } as never,
-    );
-    assert.equal(adminRes.status, 200);
-    assert.equal(adminRes.headers.get('x-robots-tag'), 'noindex, nofollow');
-    assert.equal(adminRes.headers.get('x-asset-source'), 'static');
-    assert.ok((await adminRes.text()).includes('系统管理后台'));
-
-    const adminSubRes = await app.fetch(
-      new Request('https://community.example.com/admin/settings'),
-      { DB: rawDb, ASSETS: assets } as never,
-    );
-    assert.equal(adminSubRes.status, 200);
-    assert.equal(adminSubRes.headers.get('x-robots-tag'), 'noindex, nofollow');
-    assert.equal(fetchedUrls.length, 2);
+    assert.equal(isNoIndexPath('/admin'), true);
+    assert.equal(isNoIndexPath('/admin/settings'), true);
+    assert.equal(isNoIndexPath('/api/health'), true);
+    assert.equal(isNoIndexPath('/'), false);
 
     const apiHealthRes = await app.fetch(
       new Request('https://community.example.com/api/health'),
@@ -928,6 +914,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.equal(publicRes.status, 200);
     assert.equal(publicRes.headers.get('x-robots-tag'), null);
+    assert.equal(fetchedUrls.length, 1);
   });
 
   it('outputs up to 4 deduplicated images with XML-escaped custom alt, legacy fallback, and malformed images_json tolerance in /sitemap-posts-1.xml', async () => {

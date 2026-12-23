@@ -138,17 +138,6 @@ export const noIndexApiMiddleware: MiddlewareHandler<AppEnv> = async (
   c.res = withNoIndexHeader(c.res);
 };
 
-export async function handleAdminAsset(c: Context<AppEnv>): Promise<Response> {
-  if (c.env.ASSETS) {
-    type AssetFetchInput = Parameters<typeof c.env.ASSETS.fetch>[0];
-    const assetRes = await c.env.ASSETS.fetch(
-      c.req.raw as unknown as AssetFetchInput,
-    );
-    return withNoIndexHeader(assetRes as unknown as Response);
-  }
-  return withNoIndexHeader(c.text('Not Found', 404));
-}
-
 function stripInvalidXmlChars(value: string): string {
   let out = '';
   for (let i = 0; i < value.length; i += 1) {
