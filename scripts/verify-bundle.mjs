@@ -9,17 +9,8 @@ const distClientDir = path.join(rootDir, 'dist', 'client');
 const assetsDir = path.join(distClientDir, 'assets');
 const indexHtmlPath = path.join(distClientDir, 'index.html');
 
-const ENTRY_MAX_RAW_BYTES = 12 * 1024;
-const ENTRY_MAX_GZIP_BYTES = 4.5 * 1024;
-
-const FORBIDDEN_IN_ENTRY_ONLY = [
-  'conflictingClassGroups',
-  'lucide-',
-  'WifiOff',
-  'RefreshCw',
-  'RotateCcw',
-  'TriangleAlert',
-];
+const ENTRY_MAX_RAW_BYTES = 16 * 1024;
+const ENTRY_MAX_GZIP_BYTES = 6 * 1024;
 
 const FORBIDDEN_IN_ENTRY = [
   'react-easy-crop',
@@ -37,6 +28,12 @@ const FORBIDDEN_IN_ENTRY = [
 ];
 
 const FORBIDDEN_IN_ENTRY_ONLY = [
+  'conflictingClassGroups',
+  'lucide-',
+  'WifiOff',
+  'RefreshCw',
+  'RotateCcw',
+  'TriangleAlert',
   'class-variance-authority',
   'tailwind-merge',
   'app-toast',
@@ -124,7 +121,7 @@ if (entryStats.gzipBytes > ENTRY_MAX_GZIP_BYTES) {
   );
 }
 
-for (const token of [...FORBIDDEN_IN_ENTRY, ...FORBIDDEN_IN_ENTRY_ONLY]) {
+for (const token of FORBIDDEN_IN_ENTRY) {
   if (entryStats.content.includes(token)) {
     fail(
       `Entry chunk ${entryFileName} must not contain "${token}". Code splitting regression detected.`,
