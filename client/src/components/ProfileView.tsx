@@ -1259,6 +1259,7 @@ export function ProfileView({
                     <PostCard
                       key={post.id}
                       post={post}
+                      currentUserId={currentUser?.id ?? null}
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
@@ -1266,6 +1267,7 @@ export function ProfileView({
                       onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
+                      onRequireAuth={onRequireAuth}
                       onToast={onToast}
                       onOpenAuthor={onOpenUserProfile}
                     />
@@ -1293,6 +1295,7 @@ export function ProfileView({
                     <PostCard
                       key={post.id}
                       post={post}
+                      currentUserId={currentUser?.id ?? null}
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
@@ -1300,6 +1303,7 @@ export function ProfileView({
                       onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}
+                      onRequireAuth={onRequireAuth}
                       onToast={onToast}
                       onOpenAuthor={onOpenUserProfile}
                     />
@@ -1328,6 +1332,7 @@ export function ProfileView({
                       <PostCard
                         key={post.id}
                         post={post}
+                        currentUserId={currentUser?.id ?? null}
                         onOpen={onOpenPost}
                         onToggleLike={handleTogglePostLike}
                         onToggleBookmark={handleTogglePostBookmark}
@@ -1335,6 +1340,7 @@ export function ProfileView({
                         onQuotePost={onQuotePost}
                         onShareViaDm={onShareViaDm}
                         onPostShared={handlePostSharedLocal}
+                        onRequireAuth={onRequireAuth}
                         onToast={onToast}
                         onOpenAuthor={onOpenUserProfile}
                       />

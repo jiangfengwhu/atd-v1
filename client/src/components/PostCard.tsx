@@ -19,12 +19,18 @@ import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import { PostPollCard } from '@/components/PostPollCard';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { RepostMenu } from '@/components/RepostMenu';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { SharePostMenu } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
-import type { PostItem, PostMentionItem, ShareChannel } from '@/lib/api';
+import type {
+  PollSummary,
+  PostItem,
+  PostMentionItem,
+  ShareChannel,
+} from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
 import {
@@ -65,6 +71,8 @@ interface PostCardProps {
   onEditPost?: (post: PostItem) => void;
   onDeletePost?: (post: PostItem) => void;
   onViewHistory?: (post: PostItem) => void;
+  onRequireAuth?: () => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
 }
 
 export const PostCard = React.memo(function PostCard({
@@ -87,6 +95,8 @@ export const PostCard = React.memo(function PostCard({
   onEditPost,
   onDeletePost,
   onViewHistory,
+  onRequireAuth,
+  onPollUpdated,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
   const postImages = React.useMemo(() => normalizePostImages(post), [post]);
@@ -164,7 +174,7 @@ export const PostCard = React.memo(function PostCard({
         const interactiveEl =
           e.target instanceof Element
             ? e.target.closest(
-                'a, button, [role="button"], [role="menu"], [role="dialog"]',
+                'a, button, [role="button"], [role="menu"], [role="dialog"], [data-poll-card="true"]',
               )
             : null;
         if (interactiveEl && interactiveEl !== e.currentTarget) {
@@ -401,8 +411,17 @@ export const PostCard = React.memo(function PostCard({
             </div>
           )}
 
-          {/* Media Images */}
-          {postImages.length > 0 && !allImagesFailed ? (
+          {/* Media Images or Poll */}
+          {post.poll ? (
+            <PostPollCard
+              postId={post.id}
+              poll={post.poll}
+              isAuthenticated={Boolean(currentUserId)}
+              onRequireAuth={onRequireAuth}
+              onPollUpdated={onPollUpdated}
+              onToast={onToast}
+            />
+          ) : postImages.length > 0 && !allImagesFailed ? (
             <PostImagesGrid
               images={postImages}
               fallbackAlt={post.content.slice(0, 40) || '动态配图'}

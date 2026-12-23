@@ -14,9 +14,17 @@ import {
   type PostMentionRow,
   type ResolvedMention,
 } from './mentions';
+import {
+  buildPollsStatementsForPostIds,
+  mapPollRows,
+  type PollSummary,
+  type PostPollOptionRow,
+  type PostPollRow,
+  type PostPollVoteRow,
+} from './polls';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
-export type { PostImageItem };
+export type { PollSummary, PostImageItem };
 
 const QUERY_CHUNK_SIZE = 50;
 
@@ -100,6 +108,7 @@ export interface SerializedPost {
   tags: string[];
   mentions: ResolvedMention[];
   feedbackTicket: FeedbackTicketSummary | null;
+  poll?: PollSummary | null;
   likesCount: number;
   commentsCount: number;
   viewsCount: number;
@@ -226,6 +235,7 @@ export function serializePost(
   feedbackTicket: FeedbackTicketSummary | null = null,
   quotedPost: QuotedPostSummary | null = null,
   repostedByMeOverride?: boolean,
+  poll: PollSummary | null = null,
 ): SerializedPost {
   const isOfficial = Boolean(row.author_is_official);
   const repostedBy: RepostedByMeta | undefined =
@@ -250,6 +260,7 @@ export function serializePost(
     tags: parseTagsJson(row.tags_json),
     mentions,
     feedbackTicket,
+    ...(poll ? { poll } : {}),
     likesCount: Number(row.likes_count),
     commentsCount: Number(row.comments_count),
     viewsCount: Number(row.views_count ?? 0),
@@ -434,6 +445,7 @@ export async function fetchPostEnrichments(
   ticketsMap: Map<string, FeedbackTicketSummary>;
   quotedPostsMap: Map<string, QuotedPostSummary>;
   repostedPostIds: Set<string>;
+  pollsMap: Map<string, PollSummary>;
 }> {
   if (postIds.length === 0) {
     return {
@@ -441,6 +453,7 @@ export async function fetchPostEnrichments(
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
       repostedPostIds: new Set(),
+      pollsMap: new Map(),
     };
   }
 
@@ -455,12 +468,20 @@ export async function fetchPostEnrichments(
     postIds,
     options?.viewerId,
   );
+  const { pollStmts, optionStmts, voteStmts } = buildPollsStatementsForPostIds(
+    db,
+    postIds,
+    options?.viewerId,
+  );
 
   const batchResults = await db.batch([
     ...mentionStmts,
     ...ticketStmts,
     ...quotedPostStmts,
     ...repostStateStmts,
+    ...pollStmts,
+    ...optionStmts,
+    ...voteStmts,
   ]);
 
   let cursor = 0;
@@ -500,11 +521,32 @@ export async function fetchPostEnrichments(
     }
   }
 
+  const pollRows: PostPollRow[] = [];
+  for (let i = 0; i < pollStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as PostPollRow[] | undefined;
+    if (rows) pollRows.push(...rows);
+  }
+
+  const pollOptionRows: PostPollOptionRow[] = [];
+  for (let i = 0; i < optionStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as
+      | PostPollOptionRow[]
+      | undefined;
+    if (rows) pollOptionRows.push(...rows);
+  }
+
+  const pollVoteRows: PostPollVoteRow[] = [];
+  for (let i = 0; i < voteStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as PostPollVoteRow[] | undefined;
+    if (rows) pollVoteRows.push(...rows);
+  }
+
   return {
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
     quotedPostsMap,
     repostedPostIds,
+    pollsMap: mapPollRows(pollRows, pollOptionRows, pollVoteRows),
   };
 }
 
@@ -522,7 +564,7 @@ export async function hydratePosts(
     .map((row) => row.quoted_post_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
 
-  const { mentionsMap, ticketsMap, quotedPostsMap, repostedPostIds } =
+  const { mentionsMap, ticketsMap, quotedPostsMap, repostedPostIds, pollsMap } =
     await fetchPostEnrichments(db, postIds, {
       quotedPostIds,
       viewerId,
@@ -542,6 +584,7 @@ export async function hydratePosts(
       ticketsMap.get(row.id) ?? null,
       quotedPost,
       repostedByMe,
+      pollsMap.get(row.id) ?? null,
     );
   });
 }
