@@ -20,14 +20,17 @@ import {
   buildTopicSeoUrl,
   buildUserSeoDocument,
   classifySeoRoute,
+  DEFAULT_INDEX_ROBOTS,
   escapeHtml,
   extractPostHeadline,
   HOME_SEO_PAGE_SIZE,
   handleEdgeSeoRequest,
   hasNonIndexableFeedQuery,
   isCrawlerUserAgent,
+  MIN_INDEXABLE_TOPIC_POSTS,
   parseHomeSeoQuery,
   renderTagsHtml,
+  resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
   resolvePublicPostImages,
   type SeoDocument,
@@ -2424,25 +2427,25 @@ describe('buildPostSeoDocument', () => {
     // All 4 images rendered in fallbackHtml with per-image alt (3rd falls back to headline)
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" /></figure>',
+        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" referrerpolicy="no-referrer" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题" referrerpolicy="no-referrer" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" /></figure>',
+        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" referrerpolicy="no-referrer" /></figure>',
       ),
       true,
     );
@@ -2471,7 +2474,7 @@ describe('buildPostSeoDocument', () => {
     assert.equal(legacyDoc.ogImageAlt, '历史单图帖子标题');
     assert.equal(
       legacyDoc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
       ),
       true,
     );
@@ -2495,7 +2498,7 @@ describe('buildPostSeoDocument', () => {
     assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试');
     assert.equal(
       brokenDoc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试" /></figure>',
+        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
       ),
       true,
     );
@@ -2777,6 +2780,8 @@ function createUserMockD1(options: {
     nickname: string;
     bio: string;
     avatar_url: string;
+    banner_url?: string;
+    links_json?: string;
     created_at: string;
     is_official?: number;
     official_badge?: string;
@@ -3031,6 +3036,102 @@ describe('visitor-mode query trimming for browser vs crawler', () => {
     assert.equal(crawlerMock.queries.length, 6);
     assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="user"'));
     assert.ok(crawlerDoc.fallbackHtml.includes('动态 25 · 关注 12 · 粉丝 100'));
+    assert.equal(crawlerDoc.twitterCard, 'summary');
+  });
+
+  it('uses banner_url with summary_large_image and outputs escaped external links in JSON-LD and crawler HTML', async () => {
+    const linksJson = JSON.stringify([
+      { label: 'GitHub <主页>', url: 'https://github.com/creator' },
+      { label: '个人博客', url: 'https://blog.example.com/posts?a=1&b=2' },
+      { label: 'Evil', url: 'javascript:alert(1)' },
+    ]);
+
+    const crawlerMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'creator-1',
+        nickname: '独立开发者',
+        bio: '全栈工程师与开源作者',
+        avatar_url: '/api/uploads/avatar-creator',
+        banner_url: '/api/uploads/banner-creator',
+        links_json: linksJson,
+        created_at: '2026-03-01T00:00:00.000Z',
+      },
+      postsCount: 8,
+      followersCount: 42,
+      followingCount: 10,
+      recentPosts: [],
+    });
+
+    const crawlerDoc = await buildUserSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'creator-1',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(crawlerDoc.status, 200);
+    assert.equal(
+      crawlerDoc.ogImage,
+      'https://dev.example.com/api/uploads/banner-creator',
+    );
+    assert.equal(crawlerDoc.twitterCard, 'summary_large_image');
+
+    const mainEntity = crawlerDoc.jsonLd?.mainEntity as Record<string, unknown>;
+    assert.equal(
+      mainEntity.image,
+      'https://dev.example.com/api/uploads/avatar-creator',
+    );
+    assert.deepEqual(mainEntity.sameAs, [
+      'https://github.com/creator',
+      'https://blog.example.com/posts?a=1&b=2',
+    ]);
+
+    assert.ok(crawlerDoc.fallbackHtml.includes('<ul aria-label="外部链接">'));
+    assert.ok(
+      crawlerDoc.fallbackHtml.includes(
+        'href="https://github.com/creator" target="_blank" rel="noopener noreferrer nofollow">GitHub &lt;主页&gt;</a>',
+      ),
+    );
+    assert.ok(
+      crawlerDoc.fallbackHtml.includes(
+        'href="https://blog.example.com/posts?a=1&amp;b=2" target="_blank" rel="noopener noreferrer nofollow">个人博客</a>',
+      ),
+    );
+    assert.equal(crawlerDoc.fallbackHtml.includes('javascript:'), false);
+
+    // Browser mode should also emit banner ogImage and summary_large_image
+    const browserMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'creator-1',
+        nickname: '独立开发者',
+        bio: '全栈工程师与开源作者',
+        avatar_url: '/api/uploads/avatar-creator',
+        banner_url: '/api/uploads/banner-creator',
+        links_json: linksJson,
+        created_at: '2026-03-01T00:00:00.000Z',
+      },
+    });
+    const browserDoc = await buildUserSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'creator-1',
+      { visitorMode: 'browser' },
+    );
+    assert.equal(
+      browserDoc.ogImage,
+      'https://dev.example.com/api/uploads/banner-creator',
+    );
+    assert.equal(browserDoc.twitterCard, 'summary_large_image');
+    const browserEntity = browserDoc.jsonLd?.mainEntity as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(browserEntity.sameAs, [
+      'https://github.com/creator',
+      'https://blog.example.com/posts?a=1&b=2',
+    ]);
   });
 
   it('trims topic D1 queries in browser mode and skips 24-post list and fallback image query', async () => {
@@ -3567,5 +3668,545 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
         globalObj.caches = originalCaches;
       }
     }
+  });
+});
+
+describe('topic indexability threshold and single-post noindex', () => {
+  it('resolves MIN_INDEXABLE_TOPIC_POSTS with safe positive integer fallback', () => {
+    assert.equal(MIN_INDEXABLE_TOPIC_POSTS, 2);
+    assert.equal(resolveMinIndexableTopicPosts(undefined), 2);
+    assert.equal(resolveMinIndexableTopicPosts(null), 2);
+    assert.equal(resolveMinIndexableTopicPosts(1), 1);
+    assert.equal(resolveMinIndexableTopicPosts(5), 5);
+    assert.equal(resolveMinIndexableTopicPosts('3'), 3);
+    assert.equal(resolveMinIndexableTopicPosts(' 4 '), 4);
+    assert.equal(resolveMinIndexableTopicPosts(0), 2);
+    assert.equal(resolveMinIndexableTopicPosts(-3), 2);
+    assert.equal(resolveMinIndexableTopicPosts(1.5), 2);
+    assert.equal(resolveMinIndexableTopicPosts(Number.NaN), 2);
+    assert.equal(resolveMinIndexableTopicPosts(Number.POSITIVE_INFINITY), 2);
+    assert.equal(resolveMinIndexableTopicPosts('0'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('-2'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('1.5'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('2px'), 2);
+    assert.equal(resolveMinIndexableTopicPosts(''), 2);
+    assert.equal(resolveMinIndexableTopicPosts('   '), 2);
+  });
+
+  it('outputs HTTP 200 with noindex, follow for single-post topics and keeps 2+ post topics indexable', async () => {
+    const tag = '单帖边界测试';
+    const makeSinglePostDb = (totalPosts: number) =>
+      createTopicMockD1({
+        siteName: '极客社区',
+        topicStats: [
+          {
+            tag,
+            posts_count: totalPosts,
+            heat_score: totalPosts * 10,
+            updated_at: '2026-07-01T10:00:00.000Z',
+          },
+        ],
+        posts:
+          totalPosts > 0
+            ? [
+                {
+                  id: 'post-single-1',
+                  author_id: 'author-1',
+                  content: '单帖话题下的唯一正文内容，应保留站内链接。',
+                  tags_json: JSON.stringify([tag]),
+                  likes_count: 3,
+                  comments_count: 1,
+                  created_at: '2026-07-01T09:00:00.000Z',
+                  author_nickname: '测试作者',
+                },
+              ]
+            : [],
+      });
+
+    // 0 posts -> 404 + noindex, nofollow
+    const zeroDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(0).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(zeroDoc.status, 404);
+    assert.equal(zeroDoc.robots, 'noindex, nofollow');
+
+    // 1 post -> 200 + noindex, follow, preserves content & internal post link
+    const singleDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(1).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(singleDoc.status, 200);
+    assert.equal(singleDoc.robots, 'noindex, follow');
+    assert.equal(
+      singleDoc.canonicalUrl,
+      `https://dev.example.com/topics/${encodeURIComponent(tag)}`,
+    );
+    assert.ok(singleDoc.fallbackHtml.includes('href="/posts/post-single-1"'));
+    assert.ok(
+      buildHeadTagsHtml(singleDoc).includes(
+        '<meta name="robots" content="noindex, follow" />',
+      ),
+    );
+
+    // 2 posts -> 200 + indexable (robots undefined, emits DEFAULT_INDEX_ROBOTS)
+    const twoDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(2).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(twoDoc.status, 200);
+    assert.equal(twoDoc.robots, undefined);
+    assert.ok(
+      buildHeadTagsHtml(twoDoc).includes(
+        `<meta name="robots" content="${DEFAULT_INDEX_ROBOTS}" />`,
+      ),
+    );
+
+    // Multi-post (5 posts) -> 200 + indexable
+    const multiDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(5).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(multiDoc.status, 200);
+    assert.equal(multiDoc.robots, undefined);
+
+    // Custom threshold = 3 makes 2-post topic noindex, follow and 3-post topic indexable
+    const customThinDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(2).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: 3 },
+    );
+    assert.equal(customThinDoc.status, 200);
+    assert.equal(customThinDoc.robots, 'noindex, follow');
+
+    const customIndexableDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(3).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: '3' },
+    );
+    assert.equal(customIndexableDoc.status, 200);
+    assert.equal(customIndexableDoc.robots, undefined);
+
+    // Custom threshold = 1 makes 1-post topic indexable
+    const thresholdOneDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(1).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: 1 },
+    );
+    assert.equal(thresholdOneDoc.status, 200);
+    assert.equal(thresholdOneDoc.robots, undefined);
+
+    // Invalid threshold falls back to default (2)
+    const invalidThresholdDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(1).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: '0' },
+    );
+    assert.equal(invalidThresholdDoc.status, 200);
+    assert.equal(invalidThresholdDoc.robots, 'noindex, follow');
+  });
+
+  it('passes c.env.MIN_INDEXABLE_TOPIC_POSTS through handleEdgeSeoRequest for topic pages', async () => {
+    const globalObj = globalThis as unknown as {
+      HTMLRewriter?: unknown;
+      caches?: unknown;
+    };
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    const originalCaches = globalObj.caches;
+    let lastHeadHtml = '';
+
+    class CaptureHeadHtmlRewriter {
+      private handlers: Array<{
+        selector: string;
+        handler: { element?: (el: unknown) => void };
+      }> = [];
+
+      on(selector: string, handler: { element?: (el: unknown) => void }) {
+        this.handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        for (const { selector, handler } of this.handlers) {
+          if (selector === 'head' && handler.element) {
+            handler.element({
+              append(chunk: string) {
+                lastHeadHtml = chunk;
+              },
+            });
+          }
+        }
+        return new Response(lastHeadHtml, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+    }
+
+    globalObj.HTMLRewriter = CaptureHeadHtmlRewriter;
+    globalObj.caches = undefined;
+
+    try {
+      const mockAssets = {
+        async fetch() {
+          return new Response(
+            '<!doctype html><html><head><title>App</title></head><body><div id="root"></div></body></html>',
+            {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            },
+          );
+        },
+      } as unknown as Fetcher;
+
+      const makeApp = () => {
+        const testApp = new Hono<AppEnv>();
+        testApp.all('*', (c) => handleEdgeSeoRequest(c));
+        return testApp;
+      };
+
+      const topicMock = createTopicMockD1({
+        siteName: '极客社区',
+        topicStats: [
+          {
+            tag: 'EdgeEnvTopic',
+            posts_count: 2,
+            heat_score: 20,
+            updated_at: '2026-07-01T10:00:00.000Z',
+          },
+        ],
+        posts: [
+          {
+            id: 'p-env-1',
+            author_id: 'u-env-1',
+            content: '环境变量阈值透传测试',
+            tags_json: JSON.stringify(['EdgeEnvTopic']),
+            likes_count: 1,
+            comments_count: 0,
+            created_at: '2026-07-01T10:00:00.000Z',
+            author_nickname: 'EnvAuthor',
+          },
+        ],
+      });
+
+      const testApp = makeApp();
+      const resWithHigherThreshold = await testApp.fetch(
+        new Request('https://dev.example.com/topics/EdgeEnvTopic', {
+          headers: { 'User-Agent': 'Googlebot/2.1' },
+        }),
+        {
+          DB: topicMock.db,
+          ASSETS: mockAssets,
+          MIN_INDEXABLE_TOPIC_POSTS: '3',
+        } as never,
+      );
+      assert.equal(resWithHigherThreshold.status, 200);
+      assert.ok(
+        lastHeadHtml.includes(
+          '<meta name="robots" content="noindex, follow" />',
+        ),
+      );
+
+      lastHeadHtml = '';
+      const resWithDefaultThreshold = await testApp.fetch(
+        new Request('https://dev.example.com/topics/EdgeEnvTopic', {
+          headers: { 'User-Agent': 'Googlebot/2.1' },
+        }),
+        {
+          DB: topicMock.db,
+          ASSETS: mockAssets,
+        } as never,
+      );
+      assert.equal(resWithDefaultThreshold.status, 200);
+      assert.ok(
+        lastHeadHtml.includes(
+          `<meta name="robots" content="${DEFAULT_INDEX_ROBOTS}" />`,
+        ),
+      );
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+      if (originalCaches === undefined) {
+        delete globalObj.caches;
+      } else {
+        globalObj.caches = originalCaches;
+      }
+    }
+  });
+});
+
+describe('Indexable public page max-image-preview:large and crawler fallback image attributes', () => {
+  it('outputs index, follow, max-image-preview:large on indexable public pages while preserving noindex on non-indexable pages', async () => {
+    const homeMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-home-1',
+          author_id: 'u-1',
+          content: '首页测试动态',
+          tags_json: '[]',
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-12-23T00:00:00.000Z',
+          author_nickname: '测试作者',
+        },
+      ],
+    });
+    const homeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+    );
+    assert.equal(homeDoc.robots, undefined);
+    assert.ok(
+      buildHeadTagsHtml(homeDoc).includes(
+        `<meta name="robots" content="${DEFAULT_INDEX_ROBOTS}" />`,
+      ),
+    );
+
+    const postDoc: SeoDocument = {
+      status: 200,
+      title: '帖子详情 - dev社区',
+      description: '帖子正文摘要',
+      canonicalUrl: 'https://dev.example.com/posts/p1',
+      ogType: 'article',
+      ogSiteName: 'dev社区',
+      fallbackHtml: '<main>post</main>',
+      cacheControl: 'public, max-age=60',
+    };
+    const userDoc: SeoDocument = {
+      status: 200,
+      title: '作者主页 - dev社区',
+      description: '作者简介',
+      canonicalUrl: 'https://dev.example.com/users/u1',
+      ogType: 'profile',
+      ogSiteName: 'dev社区',
+      fallbackHtml: '<main>user</main>',
+      cacheControl: 'public, max-age=60',
+    };
+    const topicDoc: SeoDocument = {
+      status: 200,
+      title: '#AI - dev社区',
+      description: '话题讨论',
+      canonicalUrl: 'https://dev.example.com/topics/AI',
+      ogType: 'website',
+      ogSiteName: 'dev社区',
+      fallbackHtml: '<main>topic</main>',
+      cacheControl: 'public, max-age=60',
+    };
+
+    for (const doc of [homeDoc, postDoc, userDoc, topicDoc]) {
+      const headHtml = buildHeadTagsHtml(doc);
+      assert.ok(
+        headHtml.includes(
+          `<meta name="robots" content="${DEFAULT_INDEX_ROBOTS}" />`,
+        ),
+      );
+      const headRes = applySeoRewriter(
+        new Response('<html><head><title>t</title></head><body></body></html>'),
+        doc,
+        'HEAD',
+      );
+      assert.equal(headRes.headers.get('X-Robots-Tag'), DEFAULT_INDEX_ROBOTS);
+    }
+
+    // Non-indexable pages must preserve noindex and must NOT emit max-image-preview:large
+    const searchDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('q=TypeScript'),
+    );
+    assert.equal(searchDoc.robots, 'noindex, follow');
+    assert.ok(
+      buildHeadTagsHtml(searchDoc).includes(
+        '<meta name="robots" content="noindex, follow" />',
+      ),
+    );
+    assert.equal(
+      buildHeadTagsHtml(searchDoc).includes('max-image-preview:large'),
+      false,
+    );
+
+    const outOfRangeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('page=99'),
+    );
+    assert.equal(outOfRangeDoc.robots, 'noindex, follow');
+    assert.equal(
+      applySeoRewriter(new Response(''), outOfRangeDoc, 'HEAD').headers.get(
+        'X-Robots-Tag',
+      ),
+      'noindex, follow',
+    );
+
+    const privateDoc: SeoDocument = {
+      status: 200,
+      title: '私信 - dev社区',
+      description: '私信页面',
+      robots: 'noindex, nofollow',
+      ogSiteName: 'dev社区',
+      fallbackHtml: '<main>private</main>',
+      cacheControl: 'private, no-store',
+    };
+    assert.equal(
+      applySeoRewriter(new Response(''), privateDoc, 'HEAD').headers.get(
+        'X-Robots-Tag',
+      ),
+      'noindex, nofollow',
+    );
+    assert.equal(
+      buildHeadTagsHtml(privateDoc).includes('max-image-preview:large'),
+      false,
+    );
+
+    const notFoundDoc: SeoDocument = {
+      status: 404,
+      title: '不存在 - dev社区',
+      description: '页面不存在',
+      robots: 'noindex, nofollow',
+      ogSiteName: 'dev社区',
+      fallbackHtml: '<main>404</main>',
+      cacheControl: 'no-store',
+    };
+    assert.equal(
+      applySeoRewriter(new Response(''), notFoundDoc, 'HEAD').headers.get(
+        'X-Robots-Tag',
+      ),
+      'noindex, nofollow',
+    );
+
+    // Non-200 status without explicit robots must NOT be marked indexable
+    const serverErrDoc: SeoDocument = {
+      status: 500,
+      title: '错误',
+      description: '服务器错误',
+      ogSiteName: 'dev社区',
+      fallbackHtml: '',
+      cacheControl: 'no-store',
+    };
+    assert.equal(
+      buildHeadTagsHtml(serverErrDoc).includes('name="robots"'),
+      false,
+    );
+    assert.equal(
+      applySeoRewriter(new Response(''), serverErrDoc, 'HEAD').headers.get(
+        'X-Robots-Tag',
+      ),
+      null,
+    );
+  });
+
+  it('adds referrerpolicy="no-referrer" to all crawler fallback images and fetchpriority="high" only to the first image', async () => {
+    const mockDb = {
+      prepare(sql: string) {
+        const stmt = {
+          sql,
+          bind() {
+            return stmt;
+          },
+          async first() {
+            if (sql.includes('FROM admin_config')) {
+              return { site_name: 'dev社区' };
+            }
+            if (sql.includes('FROM posts p')) {
+              return {
+                id: 'post-multi-img',
+                author_id: 'u-1',
+                content: '多图帖子标题\n\n正文内容',
+                image_url: 'https://cdn.example.com/first.jpg',
+                images_json: JSON.stringify([
+                  {
+                    url: 'https://cdn.example.com/first.jpg',
+                    alt: '第一张配图',
+                  },
+                  {
+                    url: 'https://cdn.example.com/second.jpg',
+                    alt: '第二张配图',
+                  },
+                ]),
+                tags_json: '["AI"]',
+                likes_count: 3,
+                comments_count: 0,
+                created_at: '2026-12-23T00:00:00.000Z',
+                updated_at: '2026-12-23T00:00:00.000Z',
+                author_nickname: '测试作者',
+                author_is_official: 0,
+                author_official_badge: '',
+                quoted_post_id: null,
+                quoted_id: null,
+                quoted_content: null,
+                quoted_author_id: null,
+                quoted_author_nickname: null,
+              };
+            }
+            return null;
+          },
+          async all() {
+            return { results: [], success: true, meta: {} };
+          },
+        };
+        return stmt as unknown as D1PreparedStatement;
+      },
+      async batch(stmts: D1PreparedStatement[]) {
+        const results = [];
+        for (const s of stmts) {
+          const typed = s as unknown as {
+            sql: string;
+            first: () => Promise<unknown>;
+          };
+          if (typed.sql.includes('FROM comments')) {
+            results.push({ results: [], success: true, meta: {} });
+          } else {
+            const row = await typed.first();
+            results.push({
+              results: row ? [row] : [],
+              success: true,
+              meta: {},
+            });
+          }
+        }
+        return results as D1Result[];
+      },
+    } as unknown as D1Database;
+
+    const doc = await buildPostSeoDocument(
+      mockDb,
+      'https://dev.example.com',
+      'post-multi-img',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(doc.status, 200);
+    assert.ok(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/first.jpg" alt="第一张配图" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+      ),
+    );
+    assert.ok(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/second.jpg" alt="第二张配图" referrerpolicy="no-referrer" /></figure>',
+      ),
+    );
+    assert.equal(
+      (doc.fallbackHtml.match(/fetchpriority="high"/g) ?? []).length,
+      1,
+    );
   });
 });

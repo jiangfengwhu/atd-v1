@@ -4,7 +4,6 @@ import {
   Ban,
   Bookmark,
   ChevronRight,
-  CornerDownRight,
   Eye,
   Flag,
   Hash,
@@ -19,8 +18,6 @@ import {
   Pin,
   PinOff,
   RefreshCw,
-  Send,
-  Sparkles,
   Trash2,
   UserCheck,
   VolumeX,
@@ -31,7 +28,6 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
-import { MentionTextarea } from '@/components/MentionTextarea';
 import {
   MuteOptionsDialog,
   type MuteTarget,
@@ -44,6 +40,12 @@ import {
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
 import { PostPollCard } from '@/components/PostPollCard';
+import { CommentComposer } from '@/components/post-detail/CommentComposer';
+import { InlineReplyComposer } from '@/components/post-detail/InlineReplyComposer';
+import {
+  getPostSummaryTitle,
+  RelatedPostsList,
+} from '@/components/post-detail/RelatedPostsList';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { RepostMenu } from '@/components/RepostMenu';
@@ -58,6 +60,7 @@ import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
   applyOptimisticToggleOnPost,
+  applyPostSyncToList,
   type PostSyncState,
   type ShareSyncState,
   usePostActions,
@@ -69,12 +72,14 @@ import {
   type CommentItem,
   type CommentPagination,
   type FeedbackTicketStatus,
+  type PollSummary,
   type PostItem,
   type ShareChannel,
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import { getPerfHook } from '@/lib/perfHook';
 import {
   loadRelatedPostsParallel,
   type PostDetailUpdateMeta,
@@ -119,26 +124,7 @@ function mergeCommentsChronologically(
   );
 }
 
-export function getPostSummaryTitle(post: PostItem): string {
-  const firstNonEmptyLine = post.content
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-
-  if (!firstNonEmptyLine) {
-    return `${post.author.nickname} 的动态`;
-  }
-
-  const normalized = firstNonEmptyLine.replace(/\s+/g, ' ').trim();
-  if (!normalized) {
-    return `${post.author.nickname} 的动态`;
-  }
-
-  const maxLength = 42;
-  return normalized.length > maxLength
-    ? `${normalized.slice(0, maxLength)}…`
-    : normalized;
-}
+export { getPostSummaryTitle };
 
 interface PostDetailViewProps {
   postId: string;
@@ -199,6 +185,7 @@ export function PostDetailView({
   onSelectTag,
   onPostLoaded,
 }: PostDetailViewProps) {
+  getPerfHook()?.onPostDetailRender?.(postId);
   const [post, setPost] = React.useState<PostItem | null>(null);
   const [threadPosts, setThreadPosts] = React.useState<PostItem[]>([]);
   const [expandedSiblingCwIds, setExpandedSiblingCwIds] = React.useState<
@@ -212,14 +199,12 @@ export function PostDetailView({
     string | null
   >(null);
   const [loading, setLoading] = React.useState(true);
-  const [commentText, setCommentText] = React.useState('');
   const [submittingComment, setSubmittingComment] = React.useState(false);
   const [replyTarget, setReplyTarget] = React.useState<{
     commentId: string;
     replyToUserId?: string;
     replyToNickname: string;
   } | null>(null);
-  const [replyText, setReplyText] = React.useState('');
   const [submittingReply, setSubmittingReply] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [togglingPin, setTogglingPin] = React.useState(false);
@@ -283,7 +268,6 @@ export function PostDetailView({
     string | null
   >(null);
 
-  const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const activePostIdRef = React.useRef(postId);
   activePostIdRef.current = postId;
   const onPostUpdatedRef = React.useRef(onPostUpdated);
@@ -340,7 +324,6 @@ export function PostDetailView({
     setDeleteReplyTarget(null);
     setDeleteReplyError(null);
     setReplyTarget(null);
-    setReplyText('');
     setSelectedTicketStatus('');
     setRelatedPosts([]);
     setThreadPosts([]);
@@ -839,14 +822,22 @@ export function PostDetailView({
         ),
       );
     },
-    onPostSynced: (syncedPostId, patch) => {
-      setPost((prev) =>
-        prev && prev.id === syncedPostId ? { ...prev, ...patch } : prev,
-      );
+    onPostSynced: (syncedPostId, patch, pinContext) => {
+      setPost((prev) => {
+        if (!prev) return prev;
+        if (prev.id === syncedPostId) {
+          return { ...prev, ...patch };
+        }
+        if (pinContext && prev.author.id === pinContext.authorId) {
+          const shouldBePinned = pinContext.pinnedPostId === prev.id;
+          if (Boolean(prev.isPinned) !== shouldBePinned) {
+            return { ...prev, isPinned: shouldBePinned };
+          }
+        }
+        return prev;
+      });
       setThreadPosts((prev) =>
-        prev.map((item) =>
-          item.id === syncedPostId ? { ...item, ...patch } : item,
-        ),
+        applyPostSyncToList(prev, syncedPostId, patch, pinContext),
       );
     },
     onPostShared: (sharedPostId, sharesCount, channel) => {
@@ -921,113 +912,145 @@ export function PostDetailView({
     return merged.slice(0, 8);
   }, [post?.tags, effectiveTopics]);
 
-  const handleTagLinkClick = (tag: string, e?: React.MouseEvent) => {
-    if (!onSelectTag) return;
-    if (e) {
-      handleClientNavigation(e, () => onSelectTag(tag));
-      return;
-    }
-    onSelectTag(tag);
-  };
+  const handleTagLinkClick = React.useCallback(
+    (tag: string, e?: React.MouseEvent) => {
+      if (!onSelectTag) return;
+      if (e) {
+        handleClientNavigation(e, () => onSelectTag(tag));
+        return;
+      }
+      onSelectTag(tag);
+    },
+    [onSelectTag],
+  );
 
-  const handleAuthorLinkClick = (userId: string, e?: React.MouseEvent) => {
-    if (!onOpenAuthor) return;
-    if (e) {
-      handleClientNavigation(e, () => onOpenAuthor(userId));
-      return;
-    }
-    onOpenAuthor(userId);
-  };
+  const handleAuthorLinkClick = React.useCallback(
+    (userId: string, e?: React.MouseEvent) => {
+      if (!onOpenAuthor) return;
+      if (e) {
+        handleClientNavigation(e, () => onOpenAuthor(userId));
+        return;
+      }
+      onOpenAuthor(userId);
+    },
+    [onOpenAuthor],
+  );
+
+  const handleSelectTag = React.useCallback(
+    (tag: string) => {
+      handleTagLinkClick(tag);
+    },
+    [handleTagLinkClick],
+  );
+
+  const handleSelectMention = React.useCallback(
+    (mention: { userId: string }) => {
+      handleAuthorLinkClick(mention.userId);
+    },
+    [handleAuthorLinkClick],
+  );
 
   const handleHomeLinkClick = (e: React.MouseEvent) => {
     handleClientNavigation(e, onGoFeed);
   };
 
-  const handleRelatedPostClick = (
-    targetPostId: string,
-    e: React.MouseEvent,
-  ) => {
-    handleClientNavigation(e, () => onOpenPost(targetPostId));
-  };
+  const handleRelatedPostClick = React.useCallback(
+    (targetPostId: string, e: React.MouseEvent) => {
+      handleClientNavigation(e, () => onOpenPost(targetPostId));
+    },
+    [onOpenPost],
+  );
 
-  const submitComment = async () => {
-    if (!post || submittingComment) return;
-    const canAdminUpdate = Boolean(
-      isAdmin && post.feedbackTicket && selectedTicketStatus,
-    );
-    if (post.canReply === false && !canAdminUpdate) {
-      return;
-    }
-    if (!currentUser && !canAdminUpdate) {
-      onRequireAuth();
-      return;
-    }
-    const text = commentText.trim();
-    if (!text) return;
+  const handlePollUpdated = React.useCallback(
+    (_postId: string, updatedPoll: PollSummary) => {
+      setPost((prev) => {
+        if (!prev) return prev;
+        const nextPost = { ...prev, poll: updatedPoll };
+        onPostUpdatedRef.current(nextPost, { kind: 'engagement' });
+        return nextPost;
+      });
+    },
+    [],
+  );
 
-    setSubmittingComment(true);
-    setActionError(null);
-    try {
-      const res = await api.addComment(
-        post.id,
-        text,
-        canAdminUpdate && selectedTicketStatus
-          ? {
-              ticketStatus: selectedTicketStatus,
-              ...(post.canReply === false ? { asOfficial: true } : {}),
-            }
-          : undefined,
+  const handleThreadSiblingPollUpdated = React.useCallback(
+    (targetPostId: string, updatedPoll: PollSummary) => {
+      setThreadPosts((prev) =>
+        prev.map((tp) =>
+          tp.id === targetPostId ? { ...tp, poll: updatedPoll } : tp,
+        ),
       );
-      setComments((prev) =>
-        mergeCommentsChronologically(prev, [
-          { ...res.comment, replies: res.comment.replies ?? [] },
-        ]),
-      );
-      setCommentPagination((prev) => ({
-        ...prev,
-        totalTopLevel: prev.totalTopLevel + 1,
-      }));
-      const updated = {
-        ...post,
-        commentsCount: post.commentsCount + 1,
-        ...(res.feedbackTicket ? { feedbackTicket: res.feedbackTicket } : {}),
-      };
-      setPost(updated);
-      onPostUpdated(updated, { kind: 'engagement' });
-      setCommentText('');
-      setSelectedTicketStatus('');
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : '发表评论失败');
-    } finally {
-      setSubmittingComment(false);
-    }
-  };
+    },
+    [],
+  );
 
-  const handleAddComment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await submitComment();
-  };
+  const handleAllImagesError = React.useCallback(() => {
+    setFailedImagesKey(imagesKey);
+  }, [imagesKey]);
 
-  const handleInsertAtSymbol = () => {
-    const el = commentTextareaRef.current;
-    if (!el) return;
-    const start = el.selectionStart ?? commentText.length;
-    const end = el.selectionEnd ?? commentText.length;
-    const needsLeadingSpace = start > 0 && !/\s/.test(commentText[start - 1]);
-    const insertText = needsLeadingSpace ? ' @' : '@';
-    const nextValue =
-      `${commentText.slice(0, start)}${insertText}${commentText.slice(end)}`.slice(
-        0,
-        1000,
+  const submitComment = React.useCallback(
+    async (rawText: string): Promise<boolean> => {
+      if (!post || submittingComment) return false;
+      const canAdminUpdate = Boolean(
+        isAdmin && post.feedbackTicket && selectedTicketStatus,
       );
-    const nextCaret = Math.min(start + insertText.length, 1000);
-    setCommentText(nextValue);
-    window.requestAnimationFrame(() => {
-      el.focus();
-      el.setSelectionRange(nextCaret, nextCaret);
-      el.dispatchEvent(new Event('click', { bubbles: true }));
-    });
-  };
+      if (post.canReply === false && !canAdminUpdate) {
+        return false;
+      }
+      if (!currentUser && !canAdminUpdate) {
+        onRequireAuth();
+        return false;
+      }
+      const text = rawText.trim();
+      if (!text) return false;
+
+      setSubmittingComment(true);
+      setActionError(null);
+      try {
+        const res = await api.addComment(
+          post.id,
+          text,
+          canAdminUpdate && selectedTicketStatus
+            ? {
+                ticketStatus: selectedTicketStatus,
+                ...(post.canReply === false ? { asOfficial: true } : {}),
+              }
+            : undefined,
+        );
+        setComments((prev) =>
+          mergeCommentsChronologically(prev, [
+            { ...res.comment, replies: res.comment.replies ?? [] },
+          ]),
+        );
+        setCommentPagination((prev) => ({
+          ...prev,
+          totalTopLevel: prev.totalTopLevel + 1,
+        }));
+        const updated = {
+          ...post,
+          commentsCount: post.commentsCount + 1,
+          ...(res.feedbackTicket ? { feedbackTicket: res.feedbackTicket } : {}),
+        };
+        setPost(updated);
+        onPostUpdatedRef.current(updated, { kind: 'engagement' });
+        setSelectedTicketStatus('');
+        return true;
+      } catch (err) {
+        setActionError(err instanceof ApiError ? err.message : '发表评论失败');
+        return false;
+      } finally {
+        setSubmittingComment(false);
+      }
+    },
+    [
+      currentUser,
+      isAdmin,
+      onRequireAuth,
+      post,
+      selectedTicketStatus,
+      submittingComment,
+    ],
+  );
 
   const handleLoadMoreComments = async () => {
     if (
@@ -1075,50 +1098,52 @@ export function PostDetailView({
       return;
     }
     setReplyTarget({ commentId, replyToNickname, replyToUserId });
-    setReplyText('');
   };
 
-  const submitReply = async () => {
-    if (!post || !replyTarget || submittingReply) return;
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    const text = replyText.trim();
-    if (!text) return;
+  const handleCancelReply = React.useCallback(() => {
+    setReplyTarget(null);
+  }, []);
 
-    setSubmittingReply(true);
-    setActionError(null);
-    try {
-      const res = await api.addReply(
-        post.id,
-        replyTarget.commentId,
-        text,
-        replyTarget.replyToUserId,
-      );
-      setComments((prev) =>
-        prev.map((cm) =>
-          cm.id === replyTarget.commentId
-            ? { ...cm, replies: [...(cm.replies ?? []), res.reply] }
-            : cm,
-        ),
-      );
-      const updated = { ...post, commentsCount: post.commentsCount + 1 };
-      setPost(updated);
-      onPostUpdated(updated, { kind: 'engagement' });
-      setReplyTarget(null);
-      setReplyText('');
-    } catch (err) {
-      setActionError(err instanceof ApiError ? err.message : '发表回复失败');
-    } finally {
-      setSubmittingReply(false);
-    }
-  };
+  const submitReply = React.useCallback(
+    async (rawText: string): Promise<boolean> => {
+      if (!post || !replyTarget || submittingReply) return false;
+      if (!currentUser) {
+        onRequireAuth();
+        return false;
+      }
+      const text = rawText.trim();
+      if (!text) return false;
 
-  const handleSubmitReply = async (e: React.FormEvent) => {
-    e.preventDefault();
-    await submitReply();
-  };
+      setSubmittingReply(true);
+      setActionError(null);
+      try {
+        const res = await api.addReply(
+          post.id,
+          replyTarget.commentId,
+          text,
+          replyTarget.replyToUserId,
+        );
+        setComments((prev) =>
+          prev.map((cm) =>
+            cm.id === replyTarget.commentId
+              ? { ...cm, replies: [...(cm.replies ?? []), res.reply] }
+              : cm,
+          ),
+        );
+        const updated = { ...post, commentsCount: post.commentsCount + 1 };
+        setPost(updated);
+        onPostUpdatedRef.current(updated, { kind: 'engagement' });
+        setReplyTarget(null);
+        return true;
+      } catch (err) {
+        setActionError(err instanceof ApiError ? err.message : '发表回复失败');
+        return false;
+      } finally {
+        setSubmittingReply(false);
+      }
+    },
+    [currentUser, onRequireAuth, post, replyTarget, submittingReply],
+  );
 
   const openEditMode = React.useCallback(() => {
     setIsEditingPost(true);
@@ -1187,7 +1212,6 @@ export function PostDetailView({
       }));
       if (replyTarget?.commentId === deleteCommentTarget.id) {
         setReplyTarget(null);
-        setReplyText('');
       }
       const updated = { ...post, commentsCount: res.commentsCount };
       setPost(updated);
@@ -1438,10 +1462,8 @@ export function PostDetailView({
                               <HashtagText
                                 content={item.content}
                                 mentions={item.mentions}
-                                onSelectTag={(tag) => handleTagLinkClick(tag)}
-                                onSelectMention={(mention) =>
-                                  handleAuthorLinkClick(mention.userId)
-                                }
+                                onSelectTag={handleSelectTag}
+                                onSelectMention={handleSelectMention}
                               />
                             </p>
                             {item.poll ? (
@@ -1450,15 +1472,7 @@ export function PostDetailView({
                                 poll={item.poll}
                                 isAuthenticated={Boolean(currentUser)}
                                 onRequireAuth={onRequireAuth}
-                                onPollUpdated={(_pid, updatedPoll) => {
-                                  setThreadPosts((prev) =>
-                                    prev.map((tp) =>
-                                      tp.id === item.id
-                                        ? { ...tp, poll: updatedPoll }
-                                        : tp,
-                                    ),
-                                  );
-                                }}
+                                onPollUpdated={handleThreadSiblingPollUpdated}
                                 onToast={onToast}
                               />
                             ) : itemImages.length > 0 ? (
@@ -1729,6 +1743,7 @@ export function PostDetailView({
                                   setPost(updatedPost);
                                   onPostUpdated(updatedPost, {
                                     kind: 'engagement',
+                                    pinChanged: true,
                                   });
                                   onToast?.(
                                     nextPinned
@@ -1990,12 +2005,8 @@ export function PostDetailView({
                                     <HashtagText
                                       content={post.content}
                                       mentions={post.mentions}
-                                      onSelectTag={(tag) =>
-                                        handleTagLinkClick(tag)
-                                      }
-                                      onSelectMention={(mention) =>
-                                        handleAuthorLinkClick(mention.userId)
-                                      }
+                                      onSelectTag={handleSelectTag}
+                                      onSelectMention={handleSelectMention}
                                     />
                                   </p>
                                 )}
@@ -2006,19 +2017,7 @@ export function PostDetailView({
                                     poll={post.poll}
                                     isAuthenticated={Boolean(currentUser)}
                                     onRequireAuth={onRequireAuth}
-                                    onPollUpdated={(_postId, updatedPoll) => {
-                                      setPost((prev) => {
-                                        if (!prev) return prev;
-                                        const nextPost = {
-                                          ...prev,
-                                          poll: updatedPoll,
-                                        };
-                                        onPostUpdated(nextPost, {
-                                          kind: 'engagement',
-                                        });
-                                        return nextPost;
-                                      });
-                                    }}
+                                    onPollUpdated={handlePollUpdated}
                                     onToast={onToast}
                                   />
                                 ) : postImages.length > 0 &&
@@ -2029,9 +2028,7 @@ export function PostDetailView({
                                     fallbackAlt={headingTitle || '动态配图'}
                                     variant="detail"
                                     isSensitive={Boolean(post.isSensitive)}
-                                    onAllImagesError={() =>
-                                      setFailedImagesKey(imagesKey)
-                                    }
+                                    onAllImagesError={handleAllImagesError}
                                   />
                                 ) : primaryPreviewUrl ? (
                                   <LinkPreview url={primaryPreviewUrl} />
@@ -2245,65 +2242,17 @@ export function PostDetailView({
                 </span>
               </div>
             ) : (
-              <form onSubmit={handleAddComment}>
-                <div className="rounded-2xl border border-line-strong bg-surface-subtle p-3 transition-colors focus-within:border-accent focus-within:bg-surface focus-within:ring-2 focus-within:ring-accent/20">
-                  <MentionTextarea
-                    textareaRef={commentTextareaRef}
-                    testId="comment-mention-textarea"
-                    ariaLabel="发表评论"
-                    value={commentText}
-                    onChange={setCommentText}
-                    onSubmitShortcut={() => {
-                      void submitComment();
-                    }}
-                    placeholder={
-                      currentUser ||
-                      (isAdmin && post.feedbackTicket && selectedTicketStatus)
-                        ? '写下你的评论或补充建议，支持换行与 @提及...'
-                        : '登录后即可发表评论'
-                    }
-                    maxLength={1000}
-                    rows={2}
-                    minHeight={56}
-                    maxHeight={200}
-                    disabled={submittingComment}
-                    popoverClassName="mt-14"
-                  />
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
-                    <div className="flex items-center gap-2 text-xs text-ink-muted">
-                      <button
-                        type="button"
-                        onClick={handleInsertAtSymbol}
-                        aria-label="插入 @提及"
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
-                      >
-                        <AtSign className="h-3.5 w-3.5" />
-                        <span>提及</span>
-                      </button>
-                      <span className="hidden sm:inline text-[11px] text-ink-muted">
-                        Cmd+Enter 发送
-                      </span>
-                      {commentText.length > 0 && (
-                        <span className="text-[11px] tabular-nums text-ink-muted">
-                          {commentText.length}/1000
-                        </span>
-                      )}
-                    </div>
-                    <Button
-                      type="submit"
-                      disabled={submittingComment || !commentText.trim()}
-                      className="h-8 shrink-0 rounded-full px-4 text-xs"
-                    >
-                      {submittingComment ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Send className="h-3.5 w-3.5" />
-                      )}
-                      发送
-                    </Button>
-                  </div>
-                </div>
-              </form>
+              <CommentComposer
+                key={post.id}
+                submitting={submittingComment}
+                placeholder={
+                  currentUser ||
+                  (isAdmin && post.feedbackTicket && selectedTicketStatus)
+                    ? '写下你的评论或补充建议，支持换行与 @提及...'
+                    : '登录后即可发表评论'
+                }
+                onSubmitComment={submitComment}
+              />
             )}
 
             {comments.length === 0 ? (
@@ -2465,10 +2414,8 @@ export function PostDetailView({
                             <HashtagText
                               content={cm.content}
                               mentions={cm.mentions}
-                              onSelectTag={(tag) => handleTagLinkClick(tag)}
-                              onSelectMention={(mention) =>
-                                handleAuthorLinkClick(mention.userId)
-                              }
+                              onSelectTag={handleSelectTag}
+                              onSelectMention={handleSelectMention}
                             />
                           </p>
                         </div>
@@ -2609,12 +2556,8 @@ export function PostDetailView({
                                   <HashtagText
                                     content={rp.content}
                                     mentions={rp.mentions}
-                                    onSelectTag={(tag) =>
-                                      handleTagLinkClick(tag)
-                                    }
-                                    onSelectMention={(mention) =>
-                                      handleAuthorLinkClick(mention.userId)
-                                    }
+                                    onSelectTag={handleSelectTag}
+                                    onSelectMention={handleSelectMention}
                                   />
                                 </p>
                               </div>
@@ -2624,62 +2567,13 @@ export function PostDetailView({
                       )}
 
                       {isReplyingHere && (
-                        <form
-                          onSubmit={handleSubmitReply}
-                          className="ml-6 sm:ml-8 flex items-start gap-2 pt-1.5"
-                        >
-                          <CornerDownRight className="mt-2.5 h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                          <div className="min-w-0 flex-1 rounded-xl border border-line-strong bg-surface p-2.5 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
-                            <MentionTextarea
-                              testId="reply-mention-textarea"
-                              ariaLabel={`回复 @${replyTarget.replyToNickname}`}
-                              value={replyText}
-                              onChange={setReplyText}
-                              onSubmitShortcut={() => {
-                                void submitReply();
-                              }}
-                              placeholder={`回复 @${replyTarget.replyToNickname}...`}
-                              maxLength={1000}
-                              rows={2}
-                              minHeight={44}
-                              maxHeight={160}
-                              disabled={submittingReply}
-                              autoFocus
-                              textareaClassName="text-xs leading-relaxed"
-                              popoverClassName="mt-12"
-                            />
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2">
-                              <span className="text-[11px] text-ink-muted">
-                                支持 @提及 · Cmd+Enter 发送
-                              </span>
-                              <div className="flex items-center gap-1.5">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => setReplyTarget(null)}
-                                  className="h-7 rounded-full px-2.5 text-xs"
-                                >
-                                  取消
-                                </Button>
-                                <Button
-                                  type="submit"
-                                  size="sm"
-                                  disabled={
-                                    submittingReply || !replyText.trim()
-                                  }
-                                  className="h-7 rounded-full px-3 text-xs"
-                                >
-                                  {submittingReply ? (
-                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                  ) : (
-                                    '发送'
-                                  )}
-                                </Button>
-                              </div>
-                            </div>
-                          </div>
-                        </form>
+                        <InlineReplyComposer
+                          key={`${replyTarget.commentId}:${replyTarget.replyToUserId ?? ''}`}
+                          replyToNickname={replyTarget.replyToNickname}
+                          submitting={submittingReply}
+                          onCancel={handleCancelReply}
+                          onSubmitReply={submitReply}
+                        />
                       )}
                     </li>
                   );
@@ -2762,44 +2656,11 @@ export function PostDetailView({
               )}
 
               {relatedPosts.length > 0 && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-ink-primary">
-                    <Sparkles className="h-3.5 w-3.5 text-warning" />
-                    <h2>{relatedLabel}</h2>
-                  </div>
-                  <ul className="divide-y divide-line-subtle">
-                    {relatedPosts.map((item) => {
-                      const itemTitle = getPostSummaryTitle(item);
-                      return (
-                        <li
-                          key={item.id}
-                          className="py-2.5 first:pt-0 last:pb-0"
-                        >
-                          <a
-                            href={buildPostHref(item.id)}
-                            onClick={(e) => handleRelatedPostClick(item.id, e)}
-                            className="group block rounded-xl px-2 py-1.5 -mx-2 transition-colors hover:bg-surface-subtle"
-                          >
-                            <p className="line-clamp-2 text-sm font-semibold text-ink-primary transition-colors group-hover:text-accent-text">
-                              {itemTitle}
-                            </p>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-ink-muted">
-                              <span>{item.author.nickname}</span>
-                              <span>·</span>
-                              <time dateTime={item.createdAt}>
-                                {formatRelativeTime(item.createdAt)}
-                              </time>
-                              <span>·</span>
-                              <span>{item.likesCount} 赞</span>
-                              <span>·</span>
-                              <span>{item.commentsCount} 评论</span>
-                            </div>
-                          </a>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </div>
+                <RelatedPostsList
+                  label={relatedLabel}
+                  posts={relatedPosts}
+                  onSelectPost={handleRelatedPostClick}
+                />
               )}
             </aside>
           )}

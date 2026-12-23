@@ -9,29 +9,21 @@ import {
   RefreshCw,
   Repeat2,
   Settings,
-  UserCheck,
   UserPlus,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import { NotificationPreferencesDialog } from '@/components/NotificationPreferencesDialog';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   ApiError,
   api,
   type NotificationItem,
-  type NotificationPreferences,
   type NotificationType,
   type UnreadByType,
 } from '@/lib/api';
@@ -102,96 +94,6 @@ const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   quote: 0,
 };
 
-const DEFAULT_PREFERENCES: NotificationPreferences = {
-  like: true,
-  comment: true,
-  mention: true,
-  repost: true,
-  quote: true,
-  follow: true,
-  onlyFromFollowing: false,
-};
-
-const PREFERENCE_TYPE_ITEMS: Array<{
-  key: NotificationType;
-  label: string;
-  description: string;
-  icon: typeof AtSign;
-}> = [
-  {
-    key: 'mention',
-    label: '@提及',
-    description: '在动态或评论中 @提及你时提醒',
-    icon: AtSign,
-  },
-  {
-    key: 'comment',
-    label: '评论与回复',
-    description: '有人评论你的动态或回复你的评论时提醒',
-    icon: MessageCircle,
-  },
-  {
-    key: 'like',
-    label: '点赞',
-    description: '有人赞了你的动态时提醒',
-    icon: Heart,
-  },
-  {
-    key: 'repost',
-    label: '转发',
-    description: '有人转发你的动态时提醒',
-    icon: Repeat2,
-  },
-  {
-    key: 'quote',
-    label: '引用',
-    description: '有人引用转发你的动态时提醒',
-    icon: Quote,
-  },
-  {
-    key: 'follow',
-    label: '关注',
-    description: '有新用户关注你时提醒',
-    icon: UserPlus,
-  },
-];
-
-function PreferenceSwitch({
-  checked,
-  disabled,
-  label,
-  onToggle,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  label: string;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onToggle}
-      className={cn(
-        'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
-        checked
-          ? 'border-accent bg-accent'
-          : 'border-line-strong bg-surface-muted',
-      )}
-    >
-      <span
-        className={cn(
-          'pointer-events-none inline-block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform',
-          checked ? 'translate-x-[22px]' : 'translate-x-[2px]',
-        )}
-      />
-    </button>
-  );
-}
-
 function getTypeMeta(
   type: NotificationType,
   commentId?: string | null,
@@ -254,13 +156,6 @@ export function NotificationsView({
   const [markingCategory, setMarkingCategory] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
-  const [preferences, setPreferences] =
-    React.useState<NotificationPreferences>(DEFAULT_PREFERENCES);
-  const [loadingPreferences, setLoadingPreferences] = React.useState(false);
-  const [preferencesError, setPreferencesError] = React.useState<string | null>(
-    null,
-  );
-  const [savingPreferences, setSavingPreferences] = React.useState(false);
   const isMountedRef = React.useRef(true);
   const markingIdsRef = React.useRef<Set<string>>(new Set());
   const allReadVersionRef = React.useRef(0);
@@ -567,55 +462,8 @@ export function NotificationsView({
     }
   };
 
-  const loadPreferences = React.useCallback(async () => {
-    setLoadingPreferences(true);
-    setPreferencesError(null);
-    try {
-      const res = await api.getNotificationPreferences();
-      if (!isMountedRef.current) return;
-      setPreferences(res.preferences);
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      setPreferencesError(
-        err instanceof ApiError ? err.message : '加载通知设置失败，请稍后重试',
-      );
-    } finally {
-      if (isMountedRef.current) {
-        setLoadingPreferences(false);
-      }
-    }
-  }, []);
-
   const handleOpenSettings = () => {
     setSettingsOpen(true);
-    void loadPreferences();
-  };
-
-  const handleTogglePreference = async (key: keyof NotificationPreferences) => {
-    if (savingPreferences || loadingPreferences) return;
-    const prevPreferences = preferences;
-    const nextPreferences: NotificationPreferences = {
-      ...prevPreferences,
-      [key]: !prevPreferences[key],
-    };
-    setPreferences(nextPreferences);
-    setSavingPreferences(true);
-    try {
-      const res = await api.updateNotificationPreferences(nextPreferences);
-      if (!isMountedRef.current) return;
-      setPreferences(res.preferences);
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      setPreferences(prevPreferences);
-      onToast?.(
-        err instanceof ApiError ? err.message : '保存通知设置失败，请稍后重试',
-        'error',
-      );
-    } finally {
-      if (isMountedRef.current) {
-        setSavingPreferences(false);
-      }
-    }
   };
 
   const getTabUnreadCount = (tab: FilterType) => {
@@ -959,121 +807,11 @@ export function NotificationsView({
           />
         </div>
       )}
-      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>通知设置</DialogTitle>
-            <DialogDescription>
-              按类型与关注关系管理互动提醒，关闭后仅拦截新通知，不影响已有记录。
-            </DialogDescription>
-          </DialogHeader>
-
-          {loadingPreferences ? (
-            <div className="flex h-44 items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-accent-text" />
-            </div>
-          ) : preferencesError ? (
-            <div className="mt-4 space-y-3">
-              <Banner variant="danger" className="rounded-2xl px-4">
-                {preferencesError}
-              </Banner>
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void loadPreferences()}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  重新加载
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="mt-4 space-y-4">
-              <div className="rounded-2xl border border-line-subtle bg-surface-subtle p-3.5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface text-accent-text">
-                      <UserCheck className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-ink-primary">
-                        仅接收我关注的人的通知
-                      </p>
-                      <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
-                        开启后仅接收你已关注用户的互动提醒，未关注用户产生的新互动与关注提醒将不会推送。
-                      </p>
-                    </div>
-                  </div>
-                  <PreferenceSwitch
-                    checked={preferences.onlyFromFollowing}
-                    disabled={savingPreferences}
-                    label="仅接收我关注的人的通知"
-                    onToggle={() =>
-                      void handleTogglePreference('onlyFromFollowing')
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <p className="px-1 text-xs font-semibold text-ink-muted">
-                  通知类型
-                </p>
-                <div className="divide-y divide-line-subtle rounded-2xl border border-line-subtle bg-surface">
-                  {PREFERENCE_TYPE_ITEMS.map((item) => {
-                    const Icon = item.icon;
-                    return (
-                      <div
-                        key={item.key}
-                        className="flex items-center justify-between gap-3 px-3.5 py-3"
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
-                            <Icon className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium text-ink-primary">
-                              {item.label}
-                            </p>
-                            <p className="truncate text-xs text-ink-muted">
-                              {item.description}
-                            </p>
-                          </div>
-                        </div>
-                        <PreferenceSwitch
-                          checked={preferences[item.key]}
-                          disabled={savingPreferences}
-                          label={item.label}
-                          onToggle={() => void handleTogglePreference(item.key)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-1 text-xs text-ink-muted">
-                <span>
-                  {savingPreferences
-                    ? '正在保存设置...'
-                    : '修改将自动保存并即时生效'}
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setSettingsOpen(false)}
-                  className="h-8 rounded-full px-4 text-xs"
-                >
-                  完成
-                </Button>
-              </div>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      <NotificationPreferencesDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        onToast={onToast}
+      />
     </div>
   );
 }

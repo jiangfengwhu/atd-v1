@@ -2,8 +2,13 @@ import type { D1Database } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import type { AppEnv } from '../types';
+import { runInBackground } from './background';
 import { parsePostImages } from './posts-query';
-import { isValidImageUrl, makeContentPreview } from './validation';
+import {
+  isValidImageUrl,
+  makeContentPreview,
+  parseProfileLinksJson,
+} from './validation';
 
 const DEFAULT_SITE_NAME = 'dev社区';
 const PUBLIC_CACHE_CONTROL =
@@ -12,7 +17,29 @@ const PRIVATE_CACHE_CONTROL = 'private, no-store';
 const NOT_FOUND_CACHE_CONTROL = 'no-store';
 const NOINDEX_ROBOTS = 'noindex, nofollow';
 const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
+export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
+export const MIN_INDEXABLE_TOPIC_POSTS = 2;
+
+export function resolveMinIndexableTopicPosts(
+  value?: string | number | null,
+): number {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 1
+      ? value
+      : MIN_INDEXABLE_TOPIC_POSTS;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed >= 1) {
+        return parsed;
+      }
+    }
+  }
+  return MIN_INDEXABLE_TOPIC_POSTS;
+}
 
 export type HomeSeoSort = 'latest' | 'hot';
 
@@ -22,6 +49,7 @@ export type SeoCacheStatus = 'HIT' | 'MISS' | 'BYPASS';
 
 export interface BuildSeoDocumentOptions {
   visitorMode?: SeoVisitorMode;
+  minIndexableTopicPosts?: string | number | null;
 }
 
 export interface HomeSeoQuery {
@@ -128,6 +156,8 @@ interface SeoUserProfileRow {
   nickname: string;
   bio: string;
   avatar_url: string;
+  banner_url?: string;
+  links_json?: string;
   created_at: string;
   is_official: number;
   official_badge: string;
@@ -370,33 +400,15 @@ export function hasNonIndexableFeedQuery(
     .some((value) => value.trim() === 'following');
 }
 
-function buildHomeSeoPath(sort: HomeSeoSort, page: number): string {
-  const params = new URLSearchParams();
-  if (sort === 'hot') {
-    params.set('sort', 'hot');
-  }
-  if (Number.isSafeInteger(page) && page > 1) {
-    params.set('page', String(page));
-  }
-  const query = params.toString();
-  return query ? `/?${query}` : '/';
+function normalizeOrigin(origin: string): string {
+  return origin.replace(/\/+$/, '');
 }
 
-export function buildHomeSeoUrl(
-  origin: string,
+function buildFeedSeoPath(
+  basePath: string,
   sort: HomeSeoSort,
   page: number,
 ): string {
-  const normalizedOrigin = origin.replace(/\/+$/, '');
-  return `${normalizedOrigin}${buildHomeSeoPath(sort, page)}`;
-}
-
-function buildTopicSeoPath(
-  tag: string,
-  sort: HomeSeoSort,
-  page: number,
-): string {
-  const basePath = `/topics/${encodeURIComponent(tag)}`;
   const params = new URLSearchParams();
   if (sort === 'hot') {
     params.set('sort', 'hot');
@@ -408,24 +420,186 @@ function buildTopicSeoPath(
   return query ? `${basePath}?${query}` : basePath;
 }
 
+function buildFeedSeoUrl(
+  origin: string,
+  basePath: string,
+  sort: HomeSeoSort,
+  page: number,
+): string {
+  return `${normalizeOrigin(origin)}${buildFeedSeoPath(basePath, sort, page)}`;
+}
+
+export function buildHomeSeoUrl(
+  origin: string,
+  sort: HomeSeoSort,
+  page: number,
+): string {
+  return buildFeedSeoUrl(origin, '/', sort, page);
+}
+
 export function buildTopicSeoUrl(
   origin: string,
   tag: string,
   sort: HomeSeoSort,
   page: number,
 ): string {
-  const normalizedOrigin = origin.replace(/\/+$/, '');
-  return `${normalizedOrigin}${buildTopicSeoPath(tag, sort, page)}`;
+  return buildFeedSeoUrl(
+    origin,
+    `/topics/${encodeURIComponent(tag)}`,
+    sort,
+    page,
+  );
 }
 
 export function buildSiteRssUrl(origin: string): string {
-  const normalizedOrigin = origin.replace(/\/+$/, '');
-  return `${normalizedOrigin}/rss.xml`;
+  return `${normalizeOrigin(origin)}/rss.xml`;
 }
 
 export function buildTopicRssUrl(origin: string, tag: string): string {
-  const normalizedOrigin = origin.replace(/\/+$/, '');
-  return `${normalizedOrigin}/topics/${encodeURIComponent(tag)}/rss.xml`;
+  return `${normalizeOrigin(origin)}/topics/${encodeURIComponent(tag)}/rss.xml`;
+}
+
+interface FeedListContext {
+  basePath: string;
+  sort: HomeSeoSort;
+  page: number;
+  totalPages: number;
+  isOutOfRange: boolean;
+  hasFilterQuery: boolean;
+}
+
+function buildFeedPaginationLinks(
+  origin: string,
+  ctx: FeedListContext,
+): { canonicalUrl: string; prevUrl?: string; nextUrl?: string } {
+  const { basePath, sort, page, totalPages, isOutOfRange, hasFilterQuery } =
+    ctx;
+  const canonicalUrl = hasFilterQuery
+    ? buildFeedSeoUrl(origin, basePath, 'latest', 1)
+    : buildFeedSeoUrl(origin, basePath, sort, page);
+  const prevUrl =
+    !isOutOfRange && !hasFilterQuery && page > 1
+      ? buildFeedSeoUrl(origin, basePath, sort, page - 1)
+      : undefined;
+  const nextUrl =
+    !isOutOfRange && !hasFilterQuery && page < totalPages
+      ? buildFeedSeoUrl(origin, basePath, sort, page + 1)
+      : undefined;
+  return { canonicalUrl, prevUrl, nextUrl };
+}
+
+function renderFeedPostListHtml(posts: readonly SeoHomePostRow[]): string {
+  return posts
+    .map((post) => {
+      const postPath = `/posts/${encodeURIComponent(post.id)}`;
+      const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
+      const headline = extractPostHeadline(post.content, 60);
+      const excerpt = makeContentPreview(post.content, 140);
+      const tags = parseTagsJson(post.tags_json);
+      return [
+        '<li class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">',
+        `<h3 class="text-base font-semibold"><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
+        `<p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(excerpt)}</p>`,
+        renderTagsHtml(tags),
+        `<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a> · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
+        '</li>',
+      ].join('');
+    })
+    .join('');
+}
+
+function renderFeedSortNavHtml(
+  basePath: string,
+  sort: HomeSeoSort,
+  ariaLabel: string,
+): string {
+  const hotPath = buildFeedSeoPath(basePath, 'hot', 1);
+  return [
+    `<nav aria-label="${escapeHtml(ariaLabel)}" class="mb-4 flex items-center gap-3 text-sm">`,
+    `<a href="${escapeHtml(basePath)}"${sort === 'latest' ? ' aria-current="page"' : ''}>最新</a>`,
+    `<a href="${escapeHtml(hotPath)}"${sort === 'hot' ? ' aria-current="page"' : ''}>最热</a>`,
+    '</nav>',
+  ].join('');
+}
+
+function renderFeedPaginationNavHtml(
+  ctx: FeedListContext,
+  hasPaginationLinks: boolean,
+  rootLabel: string,
+): string {
+  const { basePath, sort, page, totalPages, isOutOfRange } = ctx;
+  if (isOutOfRange) {
+    const lastValidPath = buildFeedSeoPath(basePath, sort, totalPages);
+    const links: string[] = [];
+    if (lastValidPath !== basePath) {
+      links.push(
+        `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
+      );
+    }
+    links.push(
+      `<a href="${escapeHtml(basePath)}">${escapeHtml(rootLabel)}</a>`,
+    );
+    return `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
+  }
+
+  if (hasPaginationLinks) {
+    const parts: string[] = [];
+    if (page > 1) {
+      parts.push(
+        `<a href="${escapeHtml(buildFeedSeoPath(basePath, sort, page - 1))}" rel="prev">上一页</a>`,
+      );
+    }
+    parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
+    if (page < totalPages) {
+      parts.push(
+        `<a href="${escapeHtml(buildFeedSeoPath(basePath, sort, page + 1))}" rel="next">下一页</a>`,
+      );
+    }
+    return `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
+  }
+
+  return '';
+}
+
+function renderFeedSectionHtml(
+  posts: readonly SeoHomePostRow[],
+  sort: HomeSeoSort,
+  isOutOfRange: boolean,
+  sectionAriaLabel: string,
+): string {
+  const postListHtml = renderFeedPostListHtml(posts);
+  const sectionHeading = sort === 'hot' ? '最热动态' : '最新动态';
+  const emptyText = isOutOfRange
+    ? '当前页码超出范围，暂无动态'
+    : '暂无公开动态';
+  return [
+    `<section aria-label="${escapeHtml(sectionAriaLabel)}">`,
+    `<h2 class="mb-4 text-lg font-semibold">${escapeHtml(sectionHeading)}</h2>`,
+    postListHtml
+      ? `<ul class="space-y-4">${postListHtml}</ul>`
+      : `<p>${emptyText}</p>`,
+    '</section>',
+  ].join('');
+}
+
+function findFirstPublicOgImage(
+  rows: ReadonlyArray<{
+    image_url?: string | null;
+    images_json?: string | null;
+  }>,
+  origin: string,
+): string | null {
+  for (const row of rows) {
+    const resolved = resolvePublicPostImages(
+      row.images_json,
+      row.image_url,
+      origin,
+    )[0]?.url;
+    if (resolved) {
+      return resolved;
+    }
+  }
+  return null;
 }
 
 function buildSiteRssFeedLink(origin: string, siteName: string): RssFeedLink {
@@ -521,17 +695,18 @@ export async function buildHomeSeoDocument(
     );
   }
 
-  const canonicalUrl = hasFilterQuery
-    ? buildHomeSeoUrl(origin, 'latest', 1)
-    : buildHomeSeoUrl(origin, sort, page);
-  const prevUrl =
-    !isOutOfRange && !hasFilterQuery && page > 1
-      ? buildHomeSeoUrl(origin, sort, page - 1)
-      : undefined;
-  const nextUrl =
-    !isOutOfRange && !hasFilterQuery && page < totalPages
-      ? buildHomeSeoUrl(origin, sort, page + 1)
-      : undefined;
+  const feedCtx: FeedListContext = {
+    basePath: '/',
+    sort,
+    page,
+    totalPages,
+    isOutOfRange,
+    hasFilterQuery,
+  };
+  const { canonicalUrl, prevUrl, nextUrl } = buildFeedPaginationLinks(
+    origin,
+    feedCtx,
+  );
 
   let title: string;
   if (sort === 'hot') {
@@ -551,90 +726,24 @@ export async function buildHomeSeoDocument(
   let homeOgImage: string | null = null;
 
   if (includeFallbackHtml) {
-    const postListHtml = posts
-      .map((post) => {
-        const postPath = `/posts/${encodeURIComponent(post.id)}`;
-        const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
-        const headline = extractPostHeadline(post.content, 60);
-        const excerpt = makeContentPreview(post.content, 140);
-        const tags = parseTagsJson(post.tags_json);
-        return [
-          '<li class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">',
-          `<h3 class="text-base font-semibold"><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
-          `<p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(excerpt)}</p>`,
-          renderTagsHtml(tags),
-          `<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a> · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
-          '</li>',
-        ].join('');
-      })
-      .join('');
-
-    const sortNavHtml = [
-      '<nav aria-label="动态流排序" class="mb-4 flex items-center gap-3 text-sm">',
-      `<a href="/"${sort === 'latest' ? ' aria-current="page"' : ''}>最新</a>`,
-      `<a href="/?sort=hot"${sort === 'hot' ? ' aria-current="page"' : ''}>最热</a>`,
-      '</nav>',
-    ].join('');
-
-    let paginationNavHtml = '';
-    if (isOutOfRange) {
-      const lastValidPath = buildHomeSeoPath(sort, totalPages);
-      const links: string[] = [];
-      if (lastValidPath !== '/') {
-        links.push(
-          `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
-        );
-      }
-      links.push('<a href="/">返回首页</a>');
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
-    } else if (prevUrl || nextUrl) {
-      const parts: string[] = [];
-      if (page > 1) {
-        const prevPath = buildHomeSeoPath(sort, page - 1);
-        parts.push(`<a href="${escapeHtml(prevPath)}" rel="prev">上一页</a>`);
-      }
-      parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
-      if (page < totalPages) {
-        const nextPath = buildHomeSeoPath(sort, page + 1);
-        parts.push(`<a href="${escapeHtml(nextPath)}" rel="next">下一页</a>`);
-      }
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
-    }
-
     const sectionAriaLabel = sort === 'hot' ? '最热公开帖子' : '最新公开帖子';
-    const sectionHeading = sort === 'hot' ? '最热动态' : '最新动态';
-    const emptyText = isOutOfRange
-      ? '当前页码超出范围，暂无动态'
-      : '暂无公开动态';
-
     fallbackHtml = [
       '<main data-edge-seo="home" class="mx-auto max-w-3xl px-4 py-8">',
       `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400"><a href="/rss.xml" type="application/rss+xml">RSS 订阅</a></p></header>`,
-      sortNavHtml,
-      `<section aria-label="${escapeHtml(sectionAriaLabel)}">`,
-      `<h2 class="mb-4 text-lg font-semibold">${escapeHtml(sectionHeading)}</h2>`,
-      postListHtml
-        ? `<ul class="space-y-4">${postListHtml}</ul>`
-        : `<p>${emptyText}</p>`,
-      '</section>',
-      paginationNavHtml,
+      renderFeedSortNavHtml('/', sort, '动态流排序'),
+      renderFeedSectionHtml(posts, sort, isOutOfRange, sectionAriaLabel),
+      renderFeedPaginationNavHtml(
+        feedCtx,
+        Boolean(prevUrl || nextUrl),
+        '返回首页',
+      ),
       '</main>',
     ].join('');
 
-    for (const post of posts) {
-      const resolved = resolvePublicPostImages(
-        post.images_json,
-        post.image_url,
-        origin,
-      )[0]?.url;
-      if (resolved) {
-        homeOgImage = resolved;
-        break;
-      }
-    }
+    homeOgImage = findFirstPublicOgImage(posts, origin);
   }
 
-  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const normalizedOrigin = normalizeOrigin(origin);
 
   return {
     status: 200,
@@ -980,8 +1089,8 @@ export async function buildPostSeoDocument(
 
     const imageHtml = postImages
       .map(
-        (img) =>
-          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" /></figure>`,
+        (img, index) =>
+          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" referrerpolicy="no-referrer"${index === 0 ? ' fetchpriority="high"' : ''} /></figure>`,
       )
       .join('');
 
@@ -1086,6 +1195,8 @@ export async function buildUserSeoDocument(
           `SELECT u.id, u.nickname, u.created_at,
                   COALESCE(up.avatar_url, '') AS avatar_url,
                   COALESCE(up.bio, '') AS bio,
+                  COALESCE(up.banner_url, '') AS banner_url,
+                  COALESCE(up.links_json, '[]') AS links_json,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
                   COALESCE(oa.badge_label, '') AS official_badge
            FROM users u
@@ -1125,7 +1236,9 @@ export async function buildUserSeoDocument(
         .prepare(
           `SELECT u.id, u.nickname, u.created_at,
                   COALESCE(up.avatar_url, '') AS avatar_url,
-                  COALESCE(up.bio, '') AS bio
+                  COALESCE(up.bio, '') AS bio,
+                  COALESCE(up.banner_url, '') AS banner_url,
+                  COALESCE(up.links_json, '[]') AS links_json
            FROM users u
            LEFT JOIN user_profiles up ON up.user_id = u.id
            WHERE u.id = ?
@@ -1168,6 +1281,12 @@ export async function buildUserSeoDocument(
       : `${profile.nickname}在${siteName}的个人主页。`;
   const canonicalUrl = `${origin}/users/${encodeURIComponent(profile.id)}`;
   const avatarUrl = resolvePublicImageUrl(profile.avatar_url, origin);
+  const bannerUrl = resolvePublicImageUrl(profile.banner_url ?? '', origin);
+  const profileLinks = parseProfileLinksJson(profile.links_json);
+  const ogImage = bannerUrl ?? avatarUrl;
+  const twitterCard: 'summary' | 'summary_large_image' = bannerUrl
+    ? 'summary_large_image'
+    : 'summary';
 
   const mainEntity: Record<string, unknown> = {
     '@type': 'Person',
@@ -1191,6 +1310,9 @@ export async function buildUserSeoDocument(
   }
   if (avatarUrl) {
     mainEntity.image = avatarUrl;
+  }
+  if (profileLinks.length > 0) {
+    mainEntity.sameAs = profileLinks.map((link) => link.url);
   }
 
   const jsonLd: Record<string, unknown> = {
@@ -1227,11 +1349,22 @@ export async function buildUserSeoDocument(
         ? ` <span>[${escapeHtml(profile.official_badge || '官方')}]</span>`
         : '';
 
+    const linksHtml =
+      profileLinks.length > 0
+        ? `<ul aria-label="外部链接">${profileLinks
+            .map(
+              (link) =>
+                `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(link.label)}</a></li>`,
+            )
+            .join('')}</ul>`
+        : '';
+
     fallbackHtml = [
       '<main data-edge-seo="user">',
       '<header>',
       `<h1>${escapeHtml(profile.nickname)}${badgeHtml}</h1>`,
       `<p>${escapeHtml(description)}</p>`,
+      linksHtml,
       `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount}</p>`,
       '</header>',
       '<section aria-label="近期动态">',
@@ -1251,8 +1384,8 @@ export async function buildUserSeoDocument(
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     ogType: 'profile',
     ogSiteName: siteName,
-    ogImage: avatarUrl,
-    twitterCard: 'summary',
+    ogImage,
+    twitterCard,
     jsonLd,
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,
@@ -1349,17 +1482,7 @@ export async function buildTopicSeoDocument(
 
   let ogImage: string | null = null;
   if (includeFallbackHtml) {
-    for (const post of posts) {
-      const resolved = resolvePublicPostImages(
-        post.images_json,
-        post.image_url,
-        origin,
-      )[0]?.url;
-      if (resolved) {
-        ogImage = resolved;
-        break;
-      }
-    }
+    ogImage = findFirstPublicOgImage(posts, origin);
 
     if (!ogImage && !isOutOfRange && posts.length < totalPosts) {
       const fallbackImageResult = await db
@@ -1377,31 +1500,26 @@ export async function buildTopicSeoDocument(
         )
         .bind(normalizedTag)
         .all<SeoTopicImageRow>();
-      for (const row of fallbackImageResult?.results ?? []) {
-        const resolved = resolvePublicPostImages(
-          row.images_json,
-          row.image_url,
-          origin,
-        )[0]?.url;
-        if (resolved) {
-          ogImage = resolved;
-          break;
-        }
-      }
+      ogImage = findFirstPublicOgImage(
+        fallbackImageResult?.results ?? [],
+        origin,
+      );
     }
   }
 
-  const canonicalUrl = hasFilterQuery
-    ? buildTopicSeoUrl(origin, normalizedTag, 'latest', 1)
-    : buildTopicSeoUrl(origin, normalizedTag, sort, page);
-  const prevUrl =
-    !isOutOfRange && !hasFilterQuery && page > 1
-      ? buildTopicSeoUrl(origin, normalizedTag, sort, page - 1)
-      : undefined;
-  const nextUrl =
-    !isOutOfRange && !hasFilterQuery && page < totalPages
-      ? buildTopicSeoUrl(origin, normalizedTag, sort, page + 1)
-      : undefined;
+  const topicBasePath = `/topics/${encodeURIComponent(normalizedTag)}`;
+  const feedCtx: FeedListContext = {
+    basePath: topicBasePath,
+    sort,
+    page,
+    totalPages,
+    isOutOfRange,
+    hasFilterQuery,
+  };
+  const { canonicalUrl, prevUrl, nextUrl } = buildFeedPaginationLinks(
+    origin,
+    feedCtx,
+  );
 
   let title: string;
   if (sort === 'hot') {
@@ -1440,79 +1558,26 @@ export async function buildTopicSeoDocument(
 
   let fallbackHtml = '';
   if (includeFallbackHtml) {
-    const postListHtml = posts
-      .map((post) => {
-        const postPath = `/posts/${encodeURIComponent(post.id)}`;
-        const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
-        const headline = extractPostHeadline(post.content, 60);
-        const excerpt = makeContentPreview(post.content, 140);
-        const tags = parseTagsJson(post.tags_json);
-        return [
-          '<li class="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">',
-          `<h3 class="text-base font-semibold"><a href="${escapeHtml(postPath)}">${escapeHtml(headline)}</a></h3>`,
-          `<p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(excerpt)}</p>`,
-          renderTagsHtml(tags),
-          `<p class="mt-2 text-xs text-slate-500 dark:text-slate-400">作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a> · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time> · ${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
-          '</li>',
-        ].join('');
-      })
-      .join('');
-
-    const topicHomePath = buildTopicSeoPath(normalizedTag, 'latest', 1);
-    const topicHotPath = buildTopicSeoPath(normalizedTag, 'hot', 1);
-    const sortNavHtml = [
-      '<nav aria-label="话题排序" class="mb-4 flex items-center gap-3 text-sm">',
-      `<a href="${escapeHtml(topicHomePath)}"${sort === 'latest' ? ' aria-current="page"' : ''}>最新</a>`,
-      `<a href="${escapeHtml(topicHotPath)}"${sort === 'hot' ? ' aria-current="page"' : ''}>最热</a>`,
-      '</nav>',
-    ].join('');
-
-    let paginationNavHtml = '';
-    if (isOutOfRange) {
-      const lastValidPath = buildTopicSeoPath(normalizedTag, sort, totalPages);
-      const links: string[] = [];
-      if (lastValidPath !== topicHomePath) {
-        links.push(
-          `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
-        );
-      }
-      links.push(`<a href="${escapeHtml(topicHomePath)}">返回话题首页</a>`);
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
-    } else if (prevUrl || nextUrl) {
-      const parts: string[] = [];
-      if (page > 1) {
-        const prevPath = buildTopicSeoPath(normalizedTag, sort, page - 1);
-        parts.push(`<a href="${escapeHtml(prevPath)}" rel="prev">上一页</a>`);
-      }
-      parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
-      if (page < totalPages) {
-        const nextPath = buildTopicSeoPath(normalizedTag, sort, page + 1);
-        parts.push(`<a href="${escapeHtml(nextPath)}" rel="next">下一页</a>`);
-      }
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
-    }
-
-    const sectionHeading = sort === 'hot' ? '最热动态' : '最新动态';
-    const emptyText = isOutOfRange
-      ? '当前页码超出范围，暂无动态'
-      : '暂无公开动态';
-
-    const topicRssPath = `/topics/${encodeURIComponent(normalizedTag)}/rss.xml`;
+    const topicRssPath = `${topicBasePath}/rss.xml`;
     fallbackHtml = [
       '<main data-edge-seo="topic" class="mx-auto max-w-3xl px-4 py-8">',
       `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPosts} 条公开动态 · <a href="${escapeHtml(topicRssPath)}" type="application/rss+xml">订阅 #${escapeHtml(normalizedTag)} RSS</a></p></header>`,
-      sortNavHtml,
-      '<section aria-label="话题动态列表">',
-      `<h2 class="mb-4 text-lg font-semibold">${escapeHtml(sectionHeading)}</h2>`,
-      postListHtml
-        ? `<ul class="space-y-4">${postListHtml}</ul>`
-        : `<p>${emptyText}</p>`,
-      '</section>',
-      paginationNavHtml,
+      renderFeedSortNavHtml(topicBasePath, sort, '话题排序'),
+      renderFeedSectionHtml(posts, sort, isOutOfRange, '话题动态列表'),
+      renderFeedPaginationNavHtml(
+        feedCtx,
+        Boolean(prevUrl || nextUrl),
+        '返回话题首页',
+      ),
       '<p class="mt-6"><a href="/">返回社区首页</a></p>',
       '</main>',
     ].join('');
   }
+
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    options?.minIndexableTopicPosts,
+  );
+  const isThinTopic = totalPosts < minIndexableTopicPosts;
 
   return {
     status: 200,
@@ -1525,7 +1590,10 @@ export async function buildTopicSeoDocument(
       buildSiteRssFeedLink(origin, siteName),
       buildTopicRssFeedLink(origin, siteName, normalizedTag),
     ],
-    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots:
+      isOutOfRange || hasFilterQuery || isThinTopic
+        ? NOINDEX_FOLLOW_ROBOTS
+        : undefined,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage,
@@ -1558,6 +1626,16 @@ function buildPrivateSeoDocument(
   };
 }
 
+function resolveEffectiveRobots(
+  doc: Pick<SeoDocument, 'robots' | 'status'>,
+): string | undefined {
+  const explicit = doc.robots?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  return doc.status === 200 ? DEFAULT_INDEX_ROBOTS : undefined;
+}
+
 export function buildHeadTagsHtml(doc: SeoDocument): string {
   const tags: string[] = [];
 
@@ -1565,8 +1643,9 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
     `<meta name="description" content="${escapeHtml(doc.description)}" />`,
   );
 
-  if (doc.robots) {
-    tags.push(`<meta name="robots" content="${escapeHtml(doc.robots)}" />`);
+  const robots = resolveEffectiveRobots(doc);
+  if (robots) {
+    tags.push(`<meta name="robots" content="${escapeHtml(robots)}" />`);
   }
 
   if (doc.canonicalUrl) {
@@ -1725,8 +1804,9 @@ export function applySeoRewriter(
   }
   headers.delete('Content-Length');
   headers.delete('ETag');
-  if (doc.robots) {
-    headers.set('X-Robots-Tag', doc.robots);
+  const robots = resolveEffectiveRobots(doc);
+  if (robots) {
+    headers.set('X-Robots-Tag', robots);
   }
 
   if (method === 'HEAD') {
@@ -1800,24 +1880,15 @@ export function buildEdgeSeoCacheKey(
     return null;
   }
 
-  const normalizedOrigin = reqUrl.origin.replace(/\/+$/, '');
+  const normalizedOrigin = normalizeOrigin(reqUrl.origin);
   const params = new URLSearchParams();
   let pathname: string;
 
-  if (routeMatch.kind === 'home') {
-    pathname = '/';
-    const { sort, page } = parseHomeSeoQuery(reqUrl.searchParams);
-    if (sort === 'hot') {
-      params.set('sort', 'hot');
-    }
-    if (page > 1) {
-      params.set('page', String(page));
-    }
-    if (hasNonIndexableFeedQuery(reqUrl.searchParams)) {
-      params.set('__filtered', '1');
-    }
-  } else if (routeMatch.kind === 'topic') {
-    pathname = `/topics/${encodeURIComponent(routeMatch.tag)}`;
+  if (routeMatch.kind === 'home' || routeMatch.kind === 'topic') {
+    pathname =
+      routeMatch.kind === 'home'
+        ? '/'
+        : `/topics/${encodeURIComponent(routeMatch.tag)}`;
     const { sort, page } = parseHomeSeoQuery(reqUrl.searchParams);
     if (sort === 'hot') {
       params.set('sort', 'hot');
@@ -1861,8 +1932,12 @@ async function buildPublicSeoDocument(
   routeMatch: PublicSeoRouteMatch,
   searchParams: URLSearchParams,
   visitorMode: SeoVisitorMode,
+  minIndexableTopicPosts?: string | number | null,
 ): Promise<SeoDocument> {
-  const options: BuildSeoDocumentOptions = { visitorMode };
+  const options: BuildSeoDocumentOptions = {
+    visitorMode,
+    minIndexableTopicPosts,
+  };
   if (routeMatch.kind === 'home') {
     return await buildHomeSeoDocument(db, origin, searchParams, options);
   }
@@ -1972,6 +2047,7 @@ export async function handleEdgeSeoRequest(
     routeMatch,
     reqUrl.searchParams,
     visitorMode,
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
   ).then(
     (doc) => ({ ok: true as const, doc }),
     (err: unknown) => ({ ok: false as const, err }),
@@ -2020,22 +2096,15 @@ export async function handleEdgeSeoRequest(
 
   if (shouldCache && edgeCache && cacheKey) {
     const responseToCache = response.clone();
-    const putPromise = edgeCache.put(cacheKey, responseToCache).catch((err) => {
-      console.error('Edge SEO cache put failed:', err);
-    });
-
-    let execCtx: { waitUntil(promise: Promise<unknown>): void } | undefined;
-    try {
-      execCtx = c.executionCtx;
-    } catch {
-      execCtx = undefined;
-    }
-
-    if (execCtx) {
-      execCtx.waitUntil(putPromise);
-    } else {
-      await putPromise;
-    }
+    await runInBackground(
+      c,
+      () =>
+        edgeCache.put(cacheKey, responseToCache).catch((err) => {
+          console.error('Edge SEO cache put failed:', err);
+        }),
+      'edge-seo-cache-put',
+      { awaitFallback: true },
+    );
   }
 
   return response;

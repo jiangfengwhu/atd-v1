@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
 import { pushUserEvent } from './realtime';
 import {
@@ -205,22 +208,55 @@ export function serializeNotification(row: NotificationRow) {
   };
 }
 
-export async function getNotificationsUnreadByType(
-  db: D1Database,
+export interface UnreadByTypeRow {
+  type: NotificationType;
+  cnt: number;
+}
+
+export interface UnreadByTypeQueryOptions {
+  nowIso?: string;
+  hasMutedWordRules?: boolean;
+}
+
+export function mapUnreadByTypeRows(
+  rows?: ReadonlyArray<UnreadByTypeRow> | null,
+): UnreadByType {
+  const summary: UnreadByType = {
+    comment: 0,
+    like: 0,
+    follow: 0,
+    mention: 0,
+    repost: 0,
+    quote: 0,
+  };
+  for (const row of rows ?? []) {
+    if (
+      row.type === 'comment' ||
+      row.type === 'like' ||
+      row.type === 'follow' ||
+      row.type === 'mention' ||
+      row.type === 'repost' ||
+      row.type === 'quote'
+    ) {
+      summary[row.type] = Number(row.cnt ?? 0);
+    }
+  }
+  return summary;
+}
+
+export function buildNotificationsUnreadByTypeQuery(
   userId: string,
-): Promise<UnreadByType> {
-  const nowIso = new Date().toISOString();
+  options?: UnreadByTypeQueryOptions,
+): { sql: string; params: string[] } {
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const hasMutedWordRules = options?.hasMutedWordRules ?? false;
   const safety = buildNotificationVisibilityFilter(
     'n.actor_id',
     userId,
     nowIso,
   );
-  const hasMutedWordRules = await hasActiveMutedWords(db, userId, {
-    nowIso,
-    onlyMuteNotifications: true,
-  });
   const clauses = [...safety.clauses];
-  const params = [...safety.params];
+  const params = [userId, ...safety.params];
   if (hasMutedWordRules) {
     const mutedWords = buildNotificationMutedWordsFilter(
       'n',
@@ -234,38 +270,42 @@ export async function getNotificationsUnreadByType(
   const fromSql = hasMutedWordRules
     ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
     : 'FROM notifications n';
-  const rows = await db
-    .prepare(
-      `SELECT n.type, COUNT(*) AS cnt
+  const sql = `SELECT n.type, COUNT(*) AS cnt
        ${fromSql}
        WHERE n.recipient_id = ? AND n.is_read = 0
          AND ${clauses.join(' AND ')}
-       GROUP BY n.type`,
-    )
-    .bind(userId, ...params)
-    .all<{ type: NotificationType; cnt: number }>();
+       GROUP BY n.type`;
+  return { sql, params };
+}
 
-  const summary: UnreadByType = {
-    comment: 0,
-    like: 0,
-    follow: 0,
-    mention: 0,
-    repost: 0,
-    quote: 0,
-  };
-  for (const row of rows.results ?? []) {
-    if (
-      row.type === 'comment' ||
-      row.type === 'like' ||
-      row.type === 'follow' ||
-      row.type === 'mention' ||
-      row.type === 'repost' ||
-      row.type === 'quote'
-    ) {
-      summary[row.type] = Number(row.cnt ?? 0);
-    }
-  }
-  return summary;
+export function buildNotificationsUnreadByTypeStatement(
+  db: D1Database,
+  userId: string,
+  options?: UnreadByTypeQueryOptions,
+): D1PreparedStatement {
+  const { sql, params } = buildNotificationsUnreadByTypeQuery(userId, options);
+  return db.prepare(sql).bind(...params);
+}
+
+export async function getNotificationsUnreadByType(
+  db: D1Database,
+  userId: string,
+  options?: UnreadByTypeQueryOptions,
+): Promise<UnreadByType> {
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const hasMutedWordRules =
+    typeof options?.hasMutedWordRules === 'boolean'
+      ? options.hasMutedWordRules
+      : await hasActiveMutedWords(db, userId, {
+          nowIso,
+          onlyMuteNotifications: true,
+        });
+  const rows = await buildNotificationsUnreadByTypeStatement(db, userId, {
+    nowIso,
+    hasMutedWordRules,
+  }).all<UnreadByTypeRow>();
+
+  return mapUnreadByTypeRows(rows.results);
 }
 
 export function sumUnreadByType(unreadByType: UnreadByType): number {

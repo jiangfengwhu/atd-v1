@@ -7,8 +7,10 @@ import {
   CornerDownRight,
   Download,
   Edit3,
+  ExternalLink,
   FileText,
   Heart,
+  ImagePlus,
   ListPlus,
   Loader2,
   Lock,
@@ -46,10 +48,12 @@ import { useFollowToggle } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   applyOptimisticToggleInList,
+  applyPostSyncToList,
   type PostSyncPatch,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
+  sortProfilePostsWithPinned,
   usePostActions,
 } from '@/hooks/usePostActions';
 import {
@@ -57,6 +61,7 @@ import {
   api,
   type CommentActivityItem,
   type FollowUserItem,
+  type PollSummary,
   type PostItem,
   type PublicUserProfile,
   type ReplyActivityItem,
@@ -129,6 +134,7 @@ interface ProfilePostListTabProps {
     sharesCount: number,
     channel: ShareChannel,
   ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onRequireAuth: () => void;
   onToast?: ShowToastFn;
   onOpenAuthor: (userId: string) => void;
@@ -148,6 +154,7 @@ function ProfilePostListTab({
   onQuotePost,
   onShareViaDm,
   onPostShared,
+  onPollUpdated,
   onRequireAuth,
   onToast,
   onOpenAuthor,
@@ -174,6 +181,7 @@ function ProfilePostListTab({
               onQuotePost={onQuotePost}
               onShareViaDm={onShareViaDm}
               onPostShared={onPostShared}
+              onPollUpdated={onPollUpdated}
               onRequireAuth={onRequireAuth}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}
@@ -219,6 +227,7 @@ function KeyboardActivatableActivityItem({
 }
 
 interface ProfileViewProps {
+  hidden?: boolean;
   userId: string;
   currentUser: UserProfile | null;
   refreshKey?: number;
@@ -245,6 +254,8 @@ interface ProfileViewProps {
     bookmarked: boolean,
     bookmarksCount: number,
   ) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
+  onPinChanged?: (postId: string, pinned: boolean, authorId: string) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
   onUserListsChanged?: () => void;
   onProfileLoaded?: (
@@ -254,6 +265,7 @@ interface ProfileViewProps {
 }
 
 export function ProfileView({
+  hidden = false,
   userId,
   currentUser,
   refreshKey = 0,
@@ -272,6 +284,8 @@ export function ProfileView({
   onToast,
   onLikeChanged,
   onBookmarkChanged,
+  onPollUpdated,
+  onPinChanged,
   onCurrentUserUpdated,
   onUserListsChanged,
   onProfileLoaded,
@@ -282,6 +296,11 @@ export function ProfileView({
 
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
   const [loadedTab, setLoadedTab] = React.useState<ActivityTab>('posts');
+  const prevUserIdRef = React.useRef(userId);
+  const effectiveTab: ActivityTab =
+    prevUserIdRef.current !== userId ? 'posts' : activeTab;
+  const lastLoadedProfileKeyRef = React.useRef<string | null>(null);
+  const lastLoadedActivityKeyRef = React.useRef<string | null>(null);
 
   const { isFollowPending, toggleFollow } = useFollowToggle({
     currentUser,
@@ -307,8 +326,17 @@ export function ProfileView({
   >(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
+  const [cropMode, setCropMode] = React.useState<'avatar' | 'banner'>('avatar');
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
+  const [uploadingBanner, setUploadingBanner] = React.useState(false);
+  const [bannerLoadFailed, setBannerLoadFailed] = React.useState(false);
+
+  const profileBannerUrl = profile?.bannerUrl ?? '';
+  React.useEffect(() => {
+    void profileBannerUrl;
+    setBannerLoadFailed(false);
+  }, [profileBannerUrl]);
 
   const [addToListOpen, setAddToListOpen] = React.useState(false);
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
@@ -327,7 +355,12 @@ export function ProfileView({
     getId: (item) => item.id,
     defaultErrorMessage: '加载动态记录失败',
     fetchPage: async (offset, limit) => {
-      const res = await api.getUserActivity(userId, activeTab, limit, offset);
+      const res = await api.getUserActivity(
+        userId,
+        effectiveTab,
+        limit,
+        offset,
+      );
       return {
         items: res.items,
         total: res.total,
@@ -337,8 +370,17 @@ export function ProfileView({
 
   useSafetySync((event) => {
     if (isMutedWordSafetyAction(event.action)) {
+      if (hidden) {
+        lastLoadedActivityKeyRef.current = null;
+        return;
+      }
       void activity.refreshSilent(async (offset, limit) => {
-        const res = await api.getUserActivity(userId, activeTab, limit, offset);
+        const res = await api.getUserActivity(
+          userId,
+          effectiveTab,
+          limit,
+          offset,
+        );
         return {
           items: res.items,
           total: res.total,
@@ -381,7 +423,6 @@ export function ProfileView({
       };
     });
   });
-
   const follows = usePaginatedList<FollowUserItem>({
     pageSize: 30,
     getId: (u) => u.id,
@@ -419,6 +460,8 @@ export function ProfileView({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      lastLoadedProfileKeyRef.current = null;
+      lastLoadedActivityKeyRef.current = null;
     };
   }, []);
 
@@ -459,19 +502,27 @@ export function ProfileView({
   );
 
   React.useEffect(() => {
-    void userId;
-    setActiveTab('posts');
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId;
+      setActiveTab('posts');
+    }
   }, [userId]);
 
   React.useEffect(() => {
-    void refreshKey;
-    loadProfile();
-  }, [loadProfile, refreshKey]);
+    if (hidden) return;
+    const nextKey = `${userId}:${refreshKey}`;
+    if (lastLoadedProfileKeyRef.current === nextKey) return;
+    lastLoadedProfileKeyRef.current = nextKey;
+    void loadProfile();
+  }, [hidden, userId, refreshKey, loadProfile]);
 
   React.useEffect(() => {
-    void refreshKey;
-    loadActivity(activeTab);
-  }, [activeTab, loadActivity, refreshKey]);
+    if (hidden) return;
+    const nextKey = `${userId}:${effectiveTab}:${refreshKey}`;
+    if (lastLoadedActivityKeyRef.current === nextKey) return;
+    lastLoadedActivityKeyRef.current = nextKey;
+    void loadActivity(effectiveTab);
+  }, [hidden, userId, effectiveTab, refreshKey, loadActivity]);
 
   const followPending = profile ? isFollowPending(profile.id) : false;
 
@@ -682,31 +733,66 @@ export function ProfileView({
     const file = e.target.files?.[0];
     if (!file) return;
     if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropMode('avatar');
     setCropFileName(file.name || 'avatar.png');
     setCropSrc(URL.createObjectURL(file));
     e.target.value = '';
   };
 
-  const handleAvatarCropped = async (croppedFile: File) => {
+  const handleBannerFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (cropSrc) URL.revokeObjectURL(cropSrc);
+    setCropMode('banner');
+    setCropFileName(file.name || 'banner.png');
+    setCropSrc(URL.createObjectURL(file));
+    e.target.value = '';
+  };
+
+  const handleImageCropped = async (croppedFile: File) => {
     if (!profile) return;
-    setUploadingAvatar(true);
+    const target = cropMode;
+    if (target === 'banner') {
+      setUploadingBanner(true);
+    } else {
+      setUploadingAvatar(true);
+    }
     try {
       const uploaded = await api.uploadImage(croppedFile);
-      const updated = await api.updateProfile({ avatarUrl: uploaded.url });
+      const updated =
+        target === 'banner'
+          ? await api.updateProfile({ bannerUrl: uploaded.url })
+          : await api.updateProfile({ avatarUrl: uploaded.url });
       setProfile((prev) =>
-        prev ? { ...prev, avatarUrl: updated.user.avatarUrl ?? '' } : prev,
+        prev
+          ? target === 'banner'
+            ? { ...prev, bannerUrl: updated.user.bannerUrl ?? '' }
+            : { ...prev, avatarUrl: updated.user.avatarUrl ?? '' }
+          : prev,
       );
+      if (target === 'banner') {
+        setBannerLoadFailed(false);
+        onToast?.('主页封面已更新');
+      }
       onCurrentUserUpdated(updated.user);
     } catch (err) {
       if (err instanceof ApiError && err.kind === 'unauthorized') {
         return;
       }
       onToast?.(
-        err instanceof ApiError ? err.message : '头像更新失败',
+        err instanceof ApiError
+          ? err.message
+          : target === 'banner'
+            ? '封面更新失败'
+            : '头像更新失败',
         'error',
       );
     } finally {
-      setUploadingAvatar(false);
+      if (target === 'banner') {
+        setUploadingBanner(false);
+      } else {
+        setUploadingAvatar(false);
+      }
     }
   };
 
@@ -914,10 +1000,19 @@ export function ProfileView({
         setPostItems((prev) => patchPostInList(prev, postId, { sharesCount }));
       }
     },
-    onPostSynced: (postId, patch) => {
+    onPostSynced: (postId, patch, pinContext) => {
       const existing = isPostTab
         ? (activity.items as PostItem[]).find((item) => item.id === postId)
         : undefined;
+      if (pinContext) {
+        setProfile((prev) =>
+          prev &&
+          prev.id === pinContext.authorId &&
+          prev.pinnedPostId !== pinContext.pinnedPostId
+            ? { ...prev, pinnedPostId: pinContext.pinnedPostId }
+            : prev,
+        );
+      }
       if (isPostTab) {
         if (
           loadedTab === 'bookmarks' &&
@@ -926,7 +1021,22 @@ export function ProfileView({
         ) {
           activity.removeItem(postId, true);
         } else {
-          setPostItems((prev) => patchPostInList(prev, postId, patch));
+          setPostItems((prev) => {
+            const patched = applyPostSyncToList(
+              prev,
+              postId,
+              patch,
+              pinContext,
+            );
+            if (
+              loadedTab === 'posts' &&
+              pinContext &&
+              profile?.id === pinContext.authorId
+            ) {
+              return sortProfilePostsWithPinned(patched);
+            }
+            return patched;
+          });
         }
       }
 
@@ -960,18 +1070,10 @@ export function ProfileView({
               ...item,
               isPinned: nextPinned ? item.id === targetPost.id : false,
             }));
-            return updated.sort((a, b) => {
-              const pinDiff =
-                Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
-              if (pinDiff !== 0) return pinDiff;
-              const aEventAt = a.repostedBy?.repostedAt ?? a.createdAt;
-              const bEventAt = b.repostedBy?.repostedAt ?? b.createdAt;
-              const timeDiff = bEventAt.localeCompare(aEventAt);
-              if (timeDiff !== 0) return timeDiff;
-              return b.id.localeCompare(a.id);
-            });
+            return sortProfilePostsWithPinned(updated);
           });
         }
+        onPinChanged?.(targetPost.id, nextPinned, targetPost.author.id);
         onToast?.(nextPinned ? '已置顶到个人主页' : '已取消置顶');
       } catch (err) {
         onToast?.(
@@ -981,7 +1083,21 @@ export function ProfileView({
         pinningPostRef.current = false;
       }
     },
-    [activity.setItems, loadedTab, onToast, profile?.isSelf],
+    [activity.setItems, loadedTab, onPinChanged, onToast, profile?.isSelf],
+  );
+
+  const handlePollUpdatedLocal = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      if (isPostTab) {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            poll: updatedPoll,
+          }),
+        );
+      }
+      onPollUpdated?.(postId, updatedPoll);
+    },
+    [activity.setItems, isPostTab, onPollUpdated],
   );
 
   if (loadingProfile) {
@@ -1040,6 +1156,7 @@ export function ProfileView({
     onQuotePost,
     onShareViaDm,
     onPostShared: handlePostSharedLocal,
+    onPollUpdated: handlePollUpdatedLocal,
     onRequireAuth,
     onToast,
     onOpenAuthor: onOpenUserProfile,
@@ -1049,55 +1166,82 @@ export function ProfileView({
     <div className="space-y-6">
       {/* Profile Header Card */}
       <section className="overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card">
-        <div className="h-24 bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted" />
+        <div
+          data-testid="profile-banner"
+          className="relative aspect-[3/1] max-h-56 w-full overflow-hidden bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted"
+        >
+          {profile.bannerUrl && !bannerLoadFailed && (
+            <>
+              <img
+                src={profile.bannerUrl}
+                alt={`${profile.nickname}的主页封面`}
+                loading="lazy"
+                onError={() => setBannerLoadFailed(true)}
+                className="h-full w-full object-cover"
+              />
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/30 to-transparent" />
+            </>
+          )}
+          {profile.isSelf && !profile.isOfficial && (
+            <label
+              data-testid="profile-banner-upload-trigger"
+              title={profile.bannerUrl ? '更换主页封面' : '上传主页封面'}
+              className="absolute right-3 top-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-white/25 bg-black/50 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur-sm transition hover:bg-black/65"
+            >
+              {uploadingBanner ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <ImagePlus className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {uploadingBanner
+                  ? '上传中...'
+                  : profile.bannerUrl
+                    ? '更换封面'
+                    : '上传封面'}
+              </span>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleBannerFileSelect}
+                disabled={uploadingBanner}
+                className="sr-only"
+              />
+            </label>
+          )}
+        </div>
         <div className="px-6 pb-6">
-          <div className="-mt-10 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-            <div className="flex items-end gap-4">
-              <div className="relative group">
-                <AvatarBadge
-                  nickname={profile.nickname}
-                  seed={profile.avatarSeed}
-                  avatarUrl={profile.avatarUrl}
-                  size="xl"
-                  className="ring-4 ring-surface"
-                />
-                {profile.isSelf && (
-                  <label
-                    title="更换头像"
-                    className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line-subtle bg-surface-elevated text-ink-secondary shadow-sm transition hover:bg-accent-soft hover:text-accent-text"
-                  >
-                    {uploadingAvatar ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Camera className="h-3.5 w-3.5" />
-                    )}
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      onChange={handleAvatarFileSelect}
-                      disabled={uploadingAvatar}
-                      className="sr-only"
-                    />
-                  </label>
-                )}
-              </div>
-
-              <div className="pt-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
-                    {profile.nickname}
-                  </h1>
-                  {profile.isOfficial && (
-                    <OfficialBadge label={profile.officialBadge} size="lg" />
+          <div className="relative z-10 flex flex-wrap items-end justify-between gap-3">
+            <div className="relative group -mt-10 shrink-0">
+              <AvatarBadge
+                nickname={profile.nickname}
+                seed={profile.avatarSeed}
+                avatarUrl={profile.avatarUrl}
+                size="xl"
+                className="ring-4 ring-surface"
+              />
+              {profile.isSelf && (
+                <label
+                  title="更换头像"
+                  className="absolute -bottom-1 -right-1 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line-subtle bg-surface-elevated text-ink-secondary shadow-sm transition hover:bg-accent-soft hover:text-accent-text"
+                >
+                  {uploadingAvatar ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" />
                   )}
-                </div>
-                {profile.isSelf && profile.email && (
-                  <p className="text-xs text-ink-muted">{profile.email}</p>
-                )}
-              </div>
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    onChange={handleAvatarFileSelect}
+                    disabled={uploadingAvatar}
+                    className="sr-only"
+                  />
+                </label>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 pt-3">
               {profile.isSelf ? (
                 <>
                   <Button
@@ -1261,6 +1405,22 @@ export function ProfileView({
             </div>
           </div>
 
+          <div className="mt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
+                {profile.nickname}
+              </h1>
+              {profile.isOfficial && (
+                <OfficialBadge label={profile.officialBadge} size="lg" />
+              )}
+            </div>
+            {profile.isSelf && profile.email && (
+              <p className="mt-0.5 break-all text-xs text-ink-muted">
+                {profile.email}
+              </p>
+            )}
+          </div>
+
           {!profile.isSelf && profile.isBlockedByMe && (
             <Banner
               variant="danger"
@@ -1336,6 +1496,27 @@ export function ProfileView({
             {profile.bio || '这个人很低调，还没有填写个人简介 ✨'}
           </p>
 
+          {profile.links && profile.links.length > 0 && (
+            <div
+              data-testid="profile-links-list"
+              className="mt-3 flex flex-wrap items-center gap-2"
+            >
+              {profile.links.map((link) => (
+                <a
+                  key={link.url}
+                  href={link.url}
+                  target="_blank"
+                  rel="noopener noreferrer nofollow"
+                  title={`${link.label} (${link.url})`}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line-subtle bg-surface-subtle px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text"
+                >
+                  <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+                  <span className="max-w-[200px] truncate">{link.label}</span>
+                </a>
+              ))}
+            </div>
+          )}
+
           <div className="mt-5 flex flex-wrap items-center gap-6 border-t border-line-subtle pt-4 text-sm">
             <div className="flex items-baseline gap-1.5">
               <span className="font-bold text-ink-primary tabular-nums">
@@ -1369,7 +1550,7 @@ export function ProfileView({
 
       {/* Activity Tabs */}
       <Tabs.Root
-        value={activeTab}
+        value={effectiveTab}
         onValueChange={(v) => setActiveTab(v as ActivityTab)}
         className="space-y-4"
       >
@@ -1429,7 +1610,7 @@ export function ProfileView({
           })}
         </Tabs.List>
 
-        {activity.loading || loadedTab !== activeTab ? (
+        {activity.loading || loadedTab !== effectiveTab ? (
           <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
             <Loader2 className="h-6 w-6 animate-spin text-accent" />
           </div>
@@ -1442,7 +1623,7 @@ export function ProfileView({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => loadActivity(activeTab)}
+              onClick={() => loadActivity(effectiveTab)}
               className="mt-3"
             >
               重新加载
@@ -1721,13 +1902,13 @@ export function ProfileView({
           <ImageCropDialog
             open={Boolean(cropSrc)}
             imageSrc={cropSrc}
-            mode="avatar"
+            mode={cropMode}
             fileName={cropFileName}
             onClose={() => {
               if (cropSrc) URL.revokeObjectURL(cropSrc);
               setCropSrc(null);
             }}
-            onConfirm={handleAvatarCropped}
+            onConfirm={handleImageCropped}
           />
         </React.Suspense>
       )}
