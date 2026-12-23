@@ -118,7 +118,7 @@ test.describe
 
         // AC2: Type draft for Peer A before switching to Peer B
         const draftA = `给联系人甲的未发送草稿-${suffix}`;
-        const composerInput = chatPane.locator('form input');
+        const composerInput = chatPane.locator('form textarea');
         const sendButton = chatPane.locator('form button[type="submit"]');
         await composerInput.fill(draftA);
         await expect(composerInput).toHaveValue(draftA);
@@ -342,7 +342,7 @@ test.describe
 
         // Keep an in-progress draft in Peer A's composer before disconnecting
         const inProgressDraft = `断线期间正在编辑的草稿-${suffix}`;
-        const composerInput = chatPane.locator('form input');
+        const composerInput = chatPane.locator('form textarea');
         await composerInput.fill(inProgressDraft);
 
         // Hold back the next WS connection so we can observe the reconnecting banner
