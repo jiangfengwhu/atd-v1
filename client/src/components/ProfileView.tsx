@@ -631,6 +631,31 @@ export function ProfileView({
         }
       };
     },
+    onRepostOptimistic: (postId, currentlyReposted) => {
+      if (!isPostTab) return undefined;
+      const target = (activity.items as PostItem[]).find(
+        (item) => item.id === postId,
+      );
+      if (!target) return undefined;
+      const prevReposted = Boolean(target.repostedByMe);
+      const prevCount = target.repostsCount ?? 0;
+      const nextReposted = !currentlyReposted;
+      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
+      activity.setItems((prev) =>
+        patchPostInList(prev as PostItem[], postId, {
+          repostedByMe: nextReposted,
+          repostsCount: nextCount,
+        }),
+      );
+      return () => {
+        activity.setItems((prev) =>
+          patchPostInList(prev as PostItem[], postId, {
+            repostedByMe: prevReposted,
+            repostsCount: prevCount,
+          }),
+        );
+      };
+    },
     onLikeToggled: (postId, res) => {
       if (isPostTab) {
         activity.setItems((prev) =>
