@@ -223,6 +223,7 @@ function KeyboardActivatableActivityItem({
 }
 
 interface ProfileViewProps {
+  hidden?: boolean;
   userId: string;
   currentUser: UserProfile | null;
   refreshKey?: number;
@@ -260,6 +261,7 @@ interface ProfileViewProps {
 }
 
 export function ProfileView({
+  hidden = false,
   userId,
   currentUser,
   refreshKey = 0,
@@ -290,6 +292,11 @@ export function ProfileView({
 
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
   const [loadedTab, setLoadedTab] = React.useState<ActivityTab>('posts');
+  const prevUserIdRef = React.useRef(userId);
+  const effectiveTab: ActivityTab =
+    prevUserIdRef.current !== userId ? 'posts' : activeTab;
+  const lastLoadedProfileKeyRef = React.useRef<string | null>(null);
+  const lastLoadedActivityKeyRef = React.useRef<string | null>(null);
 
   const { isFollowPending, toggleFollow } = useFollowToggle({
     currentUser,
@@ -380,7 +387,12 @@ export function ProfileView({
     getId: (item) => item.id,
     defaultErrorMessage: '加载动态记录失败',
     fetchPage: async (offset, limit) => {
-      const res = await api.getUserActivity(userId, activeTab, limit, offset);
+      const res = await api.getUserActivity(
+        userId,
+        effectiveTab,
+        limit,
+        offset,
+      );
       return {
         items: res.items,
         total: res.total,
@@ -425,6 +437,8 @@ export function ProfileView({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      lastLoadedProfileKeyRef.current = null;
+      lastLoadedActivityKeyRef.current = null;
     };
   }, []);
 
@@ -465,19 +479,27 @@ export function ProfileView({
   );
 
   React.useEffect(() => {
-    void userId;
-    setActiveTab('posts');
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId;
+      setActiveTab('posts');
+    }
   }, [userId]);
 
   React.useEffect(() => {
-    void refreshKey;
-    loadProfile();
-  }, [loadProfile, refreshKey]);
+    if (hidden) return;
+    const nextKey = `${userId}:${refreshKey}`;
+    if (lastLoadedProfileKeyRef.current === nextKey) return;
+    lastLoadedProfileKeyRef.current = nextKey;
+    void loadProfile();
+  }, [hidden, userId, refreshKey, loadProfile]);
 
   React.useEffect(() => {
-    void refreshKey;
-    loadActivity(activeTab);
-  }, [activeTab, loadActivity, refreshKey]);
+    if (hidden) return;
+    const nextKey = `${userId}:${effectiveTab}:${refreshKey}`;
+    if (lastLoadedActivityKeyRef.current === nextKey) return;
+    lastLoadedActivityKeyRef.current = nextKey;
+    void loadActivity(effectiveTab);
+  }, [hidden, userId, effectiveTab, refreshKey, loadActivity]);
 
   const followPending = profile ? isFollowPending(profile.id) : false;
 
@@ -1505,7 +1527,7 @@ export function ProfileView({
 
       {/* Activity Tabs */}
       <Tabs.Root
-        value={activeTab}
+        value={effectiveTab}
         onValueChange={(v) => setActiveTab(v as ActivityTab)}
         className="space-y-4"
       >
@@ -1565,7 +1587,7 @@ export function ProfileView({
           })}
         </Tabs.List>
 
-        {activity.loading || loadedTab !== activeTab ? (
+        {activity.loading || loadedTab !== effectiveTab ? (
           <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
             <Loader2 className="h-6 w-6 animate-spin text-accent" />
           </div>
@@ -1578,7 +1600,7 @@ export function ProfileView({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => loadActivity(activeTab)}
+              onClick={() => loadActivity(effectiveTab)}
               className="mt-3"
             >
               重新加载
