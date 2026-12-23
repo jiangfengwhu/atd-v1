@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { AuthGateCard } from '@/components/AuthGateCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { DiscoverSidebar } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
@@ -54,6 +55,7 @@ import { useToast } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyOptimisticToggleInList,
   type PostSyncPatch,
   type PostSyncState,
   patchPostInList,
@@ -187,6 +189,11 @@ const ProfileView = React.lazy(() =>
 const SafetyListsDialog = React.lazy(() =>
   import('@/components/SafetyListsDialog').then((m) => ({
     default: m.SafetyListsDialog,
+  })),
+);
+const DataExportDialog = React.lazy(() =>
+  import('@/components/DataExportDialog').then((m) => ({
+    default: m.DataExportDialog,
   })),
 );
 const ShareViaDmDialog = React.lazy(() =>
@@ -349,6 +356,7 @@ export function CommunityPage() {
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [dataExportOpen, setDataExportOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [onboardingInitialStep, setOnboardingInitialStep] = React.useState<
@@ -1017,7 +1025,11 @@ export function CommunityPage() {
         event.type === 'notification:read'
       ) {
         setNotificationsUnread(event.unreadCount);
-      } else if (event.type === 'dm:new' || event.type === 'dm:read') {
+      } else if (
+        event.type === 'dm:new' ||
+        event.type === 'dm:read' ||
+        event.type === 'dm:recalled'
+      ) {
         setMessagesUnread(event.totalUnread);
       } else if (event.type === 'connected' && event.reconnected) {
         void loadUnreadSummary(userRef.current);
@@ -1176,96 +1188,98 @@ export function CommunityPage() {
     goFeedRef.current();
   }, []);
 
-  const selectUserList = React.useCallback(
-    (listId: string) => {
-      setActiveListId(listId);
-      setPage(1);
-      setActiveNav('feed');
-      setViewingUserId(null);
-      setDetailPostId(null);
-      setAccountMenuOpen(false);
-      setListMenuOpen(false);
-      resetScrollPositionAndSnapshot();
+  const syncFeedBrowserUrlWithOverrides = React.useCallback(
+    (overrides: FeedBrowserUrlOptions = {}) => {
       syncUrl(
         buildFeedBrowserUrl({
-          tag: activeTag,
-          listId,
-          query: activeQueryRef.current,
-          author: authorFilterRef.current,
-          since: sinceFilterRef.current,
-          until: untilFilterRef.current,
+          tag: 'tag' in overrides ? overrides.tag : activeTagRef.current,
+          listId:
+            'listId' in overrides ? overrides.listId : activeListIdRef.current,
+          sort: 'sort' in overrides ? overrides.sort : sortRef.current,
+          query:
+            'query' in overrides ? overrides.query : activeQueryRef.current,
+          author:
+            'author' in overrides ? overrides.author : authorFilterRef.current,
+          since:
+            'since' in overrides ? overrides.since : sinceFilterRef.current,
+          until:
+            'until' in overrides ? overrides.until : untilFilterRef.current,
+          page: overrides.page,
         }),
       );
     },
-    [activeTag, resetScrollPositionAndSnapshot, syncUrl],
+    [syncUrl],
+  );
+
+  const navigateToFeedWithReset = React.useCallback(
+    (options?: {
+      switchToFeed?: boolean;
+      closeListMenu?: boolean;
+      urlOverrides?: FeedBrowserUrlOptions;
+      skipUrlSync?: boolean;
+    }) => {
+      setPage(1);
+      if (options?.switchToFeed) {
+        setActiveNav('feed');
+        setViewingUserId(null);
+        setDetailPostId(null);
+        setAccountMenuOpen(false);
+      }
+      if (options?.closeListMenu) {
+        setListMenuOpen(false);
+      }
+      resetScrollPositionAndSnapshot();
+      if (!options?.skipUrlSync) {
+        syncFeedBrowserUrlWithOverrides(options?.urlOverrides);
+      }
+    },
+    [resetScrollPositionAndSnapshot, syncFeedBrowserUrlWithOverrides],
+  );
+
+  const selectUserList = React.useCallback(
+    (listId: string) => {
+      setActiveListId(listId);
+      navigateToFeedWithReset({
+        switchToFeed: true,
+        closeListMenu: true,
+        urlOverrides: { listId, sort: undefined },
+      });
+    },
+    [navigateToFeedWithReset],
   );
 
   const clearActiveList = React.useCallback(() => {
     setActiveListId('');
-    setPage(1);
-    setListMenuOpen(false);
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        sort: sortRef.current,
-        query: activeQueryRef.current,
-        author: authorFilterRef.current,
-        since: sinceFilterRef.current,
-        until: untilFilterRef.current,
-      }),
-    );
-  }, [activeTag, resetScrollPositionAndSnapshot, syncUrl]);
+    navigateToFeedWithReset({
+      closeListMenu: true,
+      urlOverrides: { listId: '' },
+    });
+  }, [navigateToFeedWithReset]);
 
   const selectTopicTag = React.useCallback(
     (nextTag: string) => {
       setActiveTag(nextTag);
-      setPage(1);
-      setActiveNav('feed');
-      setViewingUserId(null);
-      setDetailPostId(null);
-      setAccountMenuOpen(false);
-      resetScrollPositionAndSnapshot();
-      syncUrl(
-        buildFeedBrowserUrl({
-          tag: nextTag,
-          listId: activeListIdRef.current,
-          sort: sortRef.current,
-          query: activeQueryRef.current,
-          author: authorFilterRef.current,
-          since: sinceFilterRef.current,
-          until: untilFilterRef.current,
-        }),
-      );
+      navigateToFeedWithReset({
+        switchToFeed: true,
+        urlOverrides: { tag: nextTag },
+      });
     },
-    [resetScrollPositionAndSnapshot, syncUrl],
+    [navigateToFeedWithReset],
   );
 
   const handleToggleTopicTag = React.useCallback(
     (tag: string) => {
       setActiveTag((prevTag) => {
         const nextTag = prevTag === tag ? '' : tag;
-        syncUrl(
-          buildFeedBrowserUrl({
-            tag: nextTag,
-            listId: activeListIdRef.current,
-            sort: sortRef.current,
-            query: activeQueryRef.current,
-            author: authorFilterRef.current,
-            since: sinceFilterRef.current,
-            until: untilFilterRef.current,
-          }),
-        );
+        syncFeedBrowserUrlWithOverrides({ tag: nextTag });
         return nextTag;
       });
-      setPage(1);
-      setActiveNav('feed');
-      setViewingUserId(null);
-      setDetailPostId(null);
-      setAccountMenuOpen(false);
-      resetScrollPositionAndSnapshot();
+      navigateToFeedWithReset({
+        switchToFeed: true,
+        skipUrlSync: true,
+      });
     },
-    [resetScrollPositionAndSnapshot, syncUrl],
+    [navigateToFeedWithReset, syncFeedBrowserUrlWithOverrides],
   );
 
   const openStarterPacksEntry = React.useCallback(() => {
@@ -1286,13 +1300,7 @@ export function CommunityPage() {
     options?: { resetFilters?: boolean },
   ) => {
     setActiveListId('');
-    setListMenuOpen(false);
-    setActiveNav('feed');
-    setDetailPostId(null);
-    setViewingUserId(null);
-    setAccountMenuOpen(false);
     setSort(nextSort);
-    setPage(1);
     if (options?.resetFilters) {
       setSearchInput('');
       setActiveQuery('');
@@ -1300,21 +1308,26 @@ export function CommunityPage() {
       setSinceFilter('');
       setUntilFilter('');
       setActiveTag('');
-      resetScrollPositionAndSnapshot();
-      syncUrl(buildFeedBrowserUrl({ sort: nextSort }));
+      navigateToFeedWithReset({
+        switchToFeed: true,
+        closeListMenu: true,
+        urlOverrides: {
+          tag: '',
+          listId: '',
+          sort: nextSort,
+          query: '',
+          author: '',
+          since: '',
+          until: '',
+        },
+      });
       return;
     }
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        sort: nextSort,
-        query: activeQuery,
-        author: authorFilter,
-        since: sinceFilter,
-        until: untilFilter,
-      }),
-    );
+    navigateToFeedWithReset({
+      switchToFeed: true,
+      closeListMenu: true,
+      urlOverrides: { listId: '', sort: nextSort },
+    });
   };
 
   const resetAllFilters = () => {
@@ -1325,9 +1338,16 @@ export function CommunityPage() {
     setUntilFilter('');
     setActiveTag('');
     setActiveListId('');
-    setPage(1);
-    resetScrollPositionAndSnapshot();
-    syncUrl(buildFeedBrowserUrl({ sort }));
+    navigateToFeedWithReset({
+      urlOverrides: {
+        tag: '',
+        listId: '',
+        query: '',
+        author: '',
+        since: '',
+        until: '',
+      },
+    });
   };
 
   const clearFeedFiltersPreserveList = () => {
@@ -1424,21 +1444,10 @@ export function CommunityPage() {
     setSearchInput(val);
     if (!val.trim() && activeQuery) {
       setActiveQuery('');
-      setPage(1);
-      resetScrollPositionAndSnapshot();
-      if (activeNav === 'feed') {
-        syncUrl(
-          buildFeedBrowserUrl({
-            tag: activeTag,
-            listId: activeListId,
-            sort,
-            query: '',
-            author: authorFilter,
-            since: sinceFilter,
-            until: untilFilter,
-          }),
-        );
-      }
+      navigateToFeedWithReset({
+        skipUrlSync: activeNav !== 'feed',
+        urlOverrides: { query: '' },
+      });
     }
   };
 
@@ -1446,89 +1455,31 @@ export function CommunityPage() {
     e.preventDefault();
     const nextQuery = searchInput.trim();
     setActiveQuery(nextQuery);
-    setPage(1);
-    setDetailPostId(null);
-    setActiveNav('feed');
-    setViewingUserId(null);
-    setAccountMenuOpen(false);
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        listId: activeListId,
-        sort,
-        query: nextQuery,
-        author: authorFilter,
-        since: sinceFilter,
-        until: untilFilter,
-      }),
-    );
+    navigateToFeedWithReset({
+      switchToFeed: true,
+      urlOverrides: { query: nextQuery },
+    });
   };
 
   const handleClearSearch = () => {
     setSearchInput('');
     setActiveQuery('');
-    setPage(1);
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        listId: activeListId,
-        sort,
-        query: '',
-        author: authorFilter,
-        since: sinceFilter,
-        until: untilFilter,
-      }),
-    );
+    navigateToFeedWithReset({ urlOverrides: { query: '' } });
   };
 
   const handleClearAuthorFilter = () => {
     setAuthorFilter('');
-    setPage(1);
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        listId: activeListId,
-        sort,
-        query: activeQuery,
-        since: sinceFilter,
-        until: untilFilter,
-      }),
-    );
+    navigateToFeedWithReset({ urlOverrides: { author: '' } });
   };
 
   const handleClearSinceFilter = () => {
     setSinceFilter('');
-    setPage(1);
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        listId: activeListId,
-        sort,
-        query: activeQuery,
-        author: authorFilter,
-        until: untilFilter,
-      }),
-    );
+    navigateToFeedWithReset({ urlOverrides: { since: '' } });
   };
 
   const handleClearUntilFilter = () => {
     setUntilFilter('');
-    setPage(1);
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        listId: activeListId,
-        sort,
-        query: activeQuery,
-        author: authorFilter,
-        since: sinceFilter,
-      }),
-    );
+    navigateToFeedWithReset({ urlOverrides: { until: '' } });
   };
 
   const applyStructuredFilters = ({
@@ -1542,23 +1493,14 @@ export function CommunityPage() {
     setAuthorFilter(nextAuthor);
     setSinceFilter(nextSince);
     setUntilFilter(nextUntil);
-    setPage(1);
-    setDetailPostId(null);
-    setActiveNav('feed');
-    setViewingUserId(null);
-    setAccountMenuOpen(false);
-    resetScrollPositionAndSnapshot();
-    syncUrl(
-      buildFeedBrowserUrl({
-        tag: activeTag,
-        listId: activeListId,
-        sort,
-        query: activeQuery,
+    navigateToFeedWithReset({
+      switchToFeed: true,
+      urlOverrides: {
         author: nextAuthor,
         since: nextSince,
         until: nextUntil,
-      }),
-    );
+      },
+    });
   };
 
   const hasActiveFilters = Boolean(
@@ -1620,72 +1562,19 @@ export function CommunityPage() {
     currentUser: user,
     onRequireAuth: requireAuthThen,
     onActionError: showErrorToast,
-    onLikeOptimistic: (postId) => {
-      const target = posts.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevLiked = target.likedByMe;
-      const prevCount = target.likesCount;
-      const nextLiked = !prevLiked;
-      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          likedByMe: nextLiked,
-          likesCount: nextCount,
-        }),
-      );
-      return () => {
-        setPosts((prev) =>
-          patchPostInList(prev, postId, {
-            likedByMe: prevLiked,
-            likesCount: prevCount,
-          }),
-        );
-      };
-    },
-    onBookmarkOptimistic: (postId) => {
-      const target = posts.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevBookmarked = target.bookmarkedByMe;
-      const prevCount = target.bookmarksCount;
-      const nextBookmarked = !prevBookmarked;
-      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          bookmarkedByMe: nextBookmarked,
-          bookmarksCount: nextCount,
-        }),
-      );
-      return () => {
-        setPosts((prev) =>
-          patchPostInList(prev, postId, {
-            bookmarkedByMe: prevBookmarked,
-            bookmarksCount: prevCount,
-          }),
-        );
-      };
-    },
-    onRepostOptimistic: (postId, currentlyReposted) => {
-      const target = posts.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevReposted = Boolean(target.repostedByMe);
-      const prevCount = target.repostsCount ?? 0;
-      const nextReposted = !currentlyReposted;
-      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          repostedByMe: nextReposted,
-          repostsCount: nextCount,
-        }),
-      );
-      return () => {
-        setPosts((prev) =>
-          patchPostInList(prev, postId, {
-            repostedByMe: prevReposted,
-            repostsCount: prevCount,
-          }),
-        );
-      };
-    },
+    onLikeOptimistic: (postId) =>
+      applyOptimisticToggleInList(posts, setPosts, postId, 'like')?.rollback,
+    onBookmarkOptimistic: (postId) =>
+      applyOptimisticToggleInList(posts, setPosts, postId, 'bookmark')
+        ?.rollback,
+    onRepostOptimistic: (postId, currentlyReposted) =>
+      applyOptimisticToggleInList(
+        posts,
+        setPosts,
+        postId,
+        'repost',
+        currentlyReposted,
+      )?.rollback,
     onLikeToggled: (postId, res) => {
       const patch = {
         likedByMe: res.liked,
@@ -1839,7 +1728,7 @@ export function CommunityPage() {
     setHistoryPostId(targetPost.id);
   }, []);
 
-  const handleBookmarksBookmarkChanged = React.useCallback(
+  const handlePostBookmarkChanged = React.useCallback(
     (postId: string, bookmarked: boolean, bookmarksCount: number) => {
       const patch = {
         bookmarkedByMe: bookmarked,
@@ -1851,7 +1740,7 @@ export function CommunityPage() {
     [setPosts, emitPostSync],
   );
 
-  const handleBookmarksLikeChanged = React.useCallback(
+  const handlePostLikeChanged = React.useCallback(
     (postId: string, liked: boolean, likesCount: number) => {
       const patch = {
         likedByMe: liked,
@@ -1861,6 +1750,49 @@ export function CommunityPage() {
       emitPostSync(postId, patch);
     },
     [setPosts, emitPostSync],
+  );
+
+  const syncUpdatedPost = React.useCallback(
+    (
+      updated: PostItem,
+      options?: {
+        includeEngagement?: boolean;
+        refreshDiscover?: boolean;
+        toastMessage?: string;
+      },
+    ) => {
+      setPosts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      const patch: PostSyncPatch = {
+        content: updated.content,
+        imageUrl: updated.imageUrl,
+        images: updated.images,
+        tags: updated.tags,
+        mentions: updated.mentions,
+        updatedAt: updated.updatedAt,
+        editedAt: updated.editedAt,
+      };
+      if (options?.includeEngagement) {
+        patch.viewsCount = updated.viewsCount;
+        patch.likesCount = updated.likesCount;
+        patch.likedByMe = updated.likedByMe;
+        patch.bookmarksCount = updated.bookmarksCount;
+        patch.bookmarkedByMe = updated.bookmarkedByMe;
+        patch.commentsCount = updated.commentsCount;
+        patch.sharesCount = updated.sharesCount;
+        patch.repostsCount = updated.repostsCount;
+        patch.quotesCount = updated.quotesCount;
+        patch.repostedByMe = updated.repostedByMe;
+        patch.feedbackTicket = updated.feedbackTicket;
+      }
+      emitPostSync(updated.id, patch);
+      if (options?.refreshDiscover) {
+        setDiscoverRefreshKey((k) => k + 1);
+      }
+      if (options?.toastMessage) {
+        showToast(options.toastMessage);
+      }
+    },
+    [setPosts, emitPostSync, showToast],
   );
 
   const applyAccountTransition = (
@@ -3016,46 +2948,26 @@ export function CommunityPage() {
 
                     {/* Feed Content */}
                     {activeListId && authLoaded && !user ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                        <Lock className="h-10 w-10 text-ink-muted" />
-                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                          登录后查看自定义列表动态
-                        </h2>
-                        <p className="mt-1 text-xs text-ink-secondary">
-                          私密列表仅对本人可见，请先登录账号以访问该列表时间线
-                        </p>
-                        <div className="mt-5 flex items-center gap-2">
-                          <Button
-                            variant="gradient"
-                            onClick={() => requireAuthThen()}
-                          >
-                            立即登录
-                          </Button>
-                          <Button variant="outline" onClick={clearActiveList}>
-                            返回全部动态
-                          </Button>
-                        </div>
-                      </div>
+                      <AuthGateCard
+                        icon={<Lock className="h-10 w-10 text-ink-muted" />}
+                        title="登录后查看自定义列表动态"
+                        description="私密列表仅对本人可见，请先登录账号以访问该列表时间线"
+                        onLogin={() => requireAuthThen()}
+                        secondaryAction={{
+                          label: '返回全部动态',
+                          onClick: clearActiveList,
+                        }}
+                      />
                     ) : sort === 'following' &&
                       !activeListId &&
                       authLoaded &&
                       !user ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                        <Users className="h-10 w-10 text-ink-muted" />
-                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                          登录后查看「我的关注」动态
-                        </h2>
-                        <p className="mt-1 text-xs text-ink-secondary">
-                          关注感兴趣的开发者，在这里集中浏览他们的最新分享
-                        </p>
-                        <Button
-                          variant="gradient"
-                          className="mt-5"
-                          onClick={() => requireAuthThen()}
-                        >
-                          立即登录
-                        </Button>
-                      </div>
+                      <AuthGateCard
+                        icon={<Users className="h-10 w-10 text-ink-muted" />}
+                        title="登录后查看「我的关注」动态"
+                        description="关注感兴趣的开发者，在这里集中浏览他们的最新分享"
+                        onLogin={() => requireAuthThen()}
+                      />
                     ) : loading ? (
                       <div className="space-y-2.5">
                         {[140, 180, 120, 160].map((h) => (
@@ -3420,32 +3332,11 @@ export function CommunityPage() {
                       onOpenPost={openPostDetail}
                       onRequireAuth={handleRequireAuth}
                       onPostUpdated={(updated, meta) => {
-                        setPosts((prev) =>
-                          prev.map((p) => (p.id === updated.id ? updated : p)),
-                        );
-                        emitPostSync(updated.id, {
-                          content: updated.content,
-                          imageUrl: updated.imageUrl,
-                          images: updated.images,
-                          tags: updated.tags,
-                          mentions: updated.mentions,
-                          updatedAt: updated.updatedAt,
-                          editedAt: updated.editedAt,
-                          viewsCount: updated.viewsCount,
-                          likesCount: updated.likesCount,
-                          likedByMe: updated.likedByMe,
-                          bookmarksCount: updated.bookmarksCount,
-                          bookmarkedByMe: updated.bookmarkedByMe,
-                          commentsCount: updated.commentsCount,
-                          sharesCount: updated.sharesCount,
-                          repostsCount: updated.repostsCount,
-                          quotesCount: updated.quotesCount,
-                          repostedByMe: updated.repostedByMe,
-                          feedbackTicket: updated.feedbackTicket,
+                        syncUpdatedPost(updated, {
+                          includeEngagement: true,
+                          refreshDiscover:
+                            shouldRefreshDiscoverForPostUpdate(meta),
                         });
-                        if (shouldRefreshDiscoverForPostUpdate(meta)) {
-                          setDiscoverRefreshKey((k) => k + 1);
-                        }
                       }}
                       onPostDeleted={(deletedId) => {
                         removePost(deletedId, true);
@@ -3497,27 +3388,17 @@ export function CommunityPage() {
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
                           onGoFeed={handleGoFeed}
-                          onBookmarkChanged={handleBookmarksBookmarkChanged}
-                          onLikeChanged={handleBookmarksLikeChanged}
+                          onBookmarkChanged={handlePostBookmarkChanged}
+                          onLikeChanged={handlePostLikeChanged}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                        <Bookmark className="h-10 w-10 text-ink-muted" />
-                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                          登录后查看个人收藏
-                        </h2>
-                        <p className="mt-1 text-xs text-ink-secondary">
-                          保存你喜欢的技术文章与动态，随时在收藏页集中回顾
-                        </p>
-                        <Button
-                          variant="gradient"
-                          className="mt-5"
-                          onClick={() => requireAuthThen()}
-                        >
-                          立即登录
-                        </Button>
-                      </div>
+                      <AuthGateCard
+                        icon={<Bookmark className="h-10 w-10 text-ink-muted" />}
+                        title="登录后查看个人收藏"
+                        description="保存你喜欢的技术文章与动态，随时在收藏页集中回顾"
+                        onLogin={() => requireAuthThen()}
+                      />
                     ) : (
                       <ViewFallback />
                     )}
@@ -3537,22 +3418,12 @@ export function CommunityPage() {
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                        <Bell className="h-10 w-10 text-ink-muted" />
-                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                          登录后查看通知中心
-                        </h2>
-                        <p className="mt-1 text-xs text-ink-secondary">
-                          实时接收好友的点赞、评论与新增关注提醒
-                        </p>
-                        <Button
-                          variant="gradient"
-                          className="mt-5"
-                          onClick={goNotifications}
-                        >
-                          立即登录
-                        </Button>
-                      </div>
+                      <AuthGateCard
+                        icon={<Bell className="h-10 w-10 text-ink-muted" />}
+                        title="登录后查看通知中心"
+                        description="实时接收好友的点赞、评论与新增关注提醒"
+                        onLogin={goNotifications}
+                      />
                     ) : (
                       <ViewFallback />
                     )}
@@ -3573,22 +3444,14 @@ export function CommunityPage() {
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                        <MessageSquare className="h-10 w-10 text-ink-muted" />
-                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                          登录后查看站内私信
-                        </h2>
-                        <p className="mt-1 text-xs text-ink-secondary">
-                          使用邮箱验证码登录，即可与社区好友实时发送私信
-                        </p>
-                        <Button
-                          variant="gradient"
-                          className="mt-5"
-                          onClick={() => goMessages()}
-                        >
-                          立即登录
-                        </Button>
-                      </div>
+                      <AuthGateCard
+                        icon={
+                          <MessageSquare className="h-10 w-10 text-ink-muted" />
+                        }
+                        title="登录后查看站内私信"
+                        description="使用邮箱验证码登录，即可与社区好友实时发送私信"
+                        onLogin={() => goMessages()}
+                      />
                     ) : (
                       <ViewFallback />
                     )}
@@ -3610,6 +3473,7 @@ export function CommunityPage() {
                           onRequireAuth={() => requireAuthThen()}
                           onOpenEditProfile={() => setProfileOpen(true)}
                           onOpenSafetyLists={() => setSafetyListsOpen(true)}
+                          onOpenDataExport={() => setDataExportOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onStartMessage={(peerId) => goMessages(peerId)}
@@ -3623,30 +3487,8 @@ export function CommunityPage() {
                               feedLoadedKeyRef.current = null;
                             }
                           }}
-                          onLikeChanged={(postId, liked, likesCount) => {
-                            const patch = {
-                              likedByMe: liked,
-                              likesCount,
-                            };
-                            setPosts((prev) =>
-                              patchPostInList(prev, postId, patch),
-                            );
-                            emitPostSync(postId, patch);
-                          }}
-                          onBookmarkChanged={(
-                            postId,
-                            bookmarked,
-                            bookmarksCount,
-                          ) => {
-                            const patch = {
-                              bookmarkedByMe: bookmarked,
-                              bookmarksCount,
-                            };
-                            setPosts((prev) =>
-                              patchPostInList(prev, postId, patch),
-                            );
-                            emitPostSync(postId, patch);
-                          }}
+                          onLikeChanged={handlePostLikeChanged}
+                          onBookmarkChanged={handlePostBookmarkChanged}
                           onCurrentUserUpdated={(updated) => {
                             setUser(updated);
                             setProfileRefreshKey((k) => k + 1);
@@ -3662,22 +3504,12 @@ export function CommunityPage() {
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
-                        <UserIcon className="h-10 w-10 text-ink-muted" />
-                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
-                          登录后查看个人主页
-                        </h2>
-                        <p className="mt-1 text-xs text-ink-secondary">
-                          管理个人头像、简介、关注与粉丝，以及历史互动记录
-                        </p>
-                        <Button
-                          variant="gradient"
-                          className="mt-5"
-                          onClick={goMyProfile}
-                        >
-                          立即登录
-                        </Button>
-                      </div>
+                      <AuthGateCard
+                        icon={<UserIcon className="h-10 w-10 text-ink-muted" />}
+                        title="登录后查看个人主页"
+                        description="管理个人头像、简介、关注与粉丝，以及历史互动记录"
+                        onLogin={goMyProfile}
+                      />
                     ) : (
                       <ViewFallback />
                     )}
@@ -4010,6 +3842,7 @@ export function CommunityPage() {
                 setListsManagerOpen(true);
               }}
               onOpenSafetyLists={() => setSafetyListsOpen(true)}
+              onOpenDataExport={() => setDataExportOpen(true)}
               onLogout={handleLogout}
             />
           </React.Suspense>
@@ -4027,6 +3860,7 @@ export function CommunityPage() {
               open={safetyListsOpen}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
+              onOpenDataExport={() => setDataExportOpen(true)}
               onChanged={(msg) => {
                 showToast(msg);
                 feedLoadedKeyRef.current = null;
@@ -4037,6 +3871,22 @@ export function CommunityPage() {
                 setBookmarksRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
               }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && dataExportOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[dataExportOpen, user.id]}
+          onClose={() => setDataExportOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <DataExportDialog
+              open={dataExportOpen}
+              onOpenChange={setDataExportOpen}
+              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -4195,20 +4045,10 @@ export function CommunityPage() {
                 if (!open) setEditingPost(null);
               }}
               onSaved={(updated) => {
-                setPosts((prev) =>
-                  prev.map((p) => (p.id === updated.id ? updated : p)),
-                );
-                emitPostSync(updated.id, {
-                  content: updated.content,
-                  imageUrl: updated.imageUrl,
-                  images: updated.images,
-                  tags: updated.tags,
-                  mentions: updated.mentions,
-                  updatedAt: updated.updatedAt,
-                  editedAt: updated.editedAt,
+                syncUpdatedPost(updated, {
+                  refreshDiscover: true,
+                  toastMessage: '动态已更新',
                 });
-                setDiscoverRefreshKey((k) => k + 1);
-                showToast('动态已更新');
               }}
             />
           </React.Suspense>

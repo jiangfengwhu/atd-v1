@@ -193,3 +193,70 @@ test('topic helpers: normalizeInitialTag, formatInitialTagPrefix, and contentCon
   assert.equal(contentContainsTag('没有任何话题的正文', 'Rust'), false);
   assert.equal(contentContainsTag('https://example.com/#Rust', 'Rust'), false);
 });
+
+test('multi-post thread drafts: roundtrip, activeIndex clamping, and legacy single-post compatibility', () => {
+  const storage = new MemoryStorage();
+  withMockWindow(storage, () => {
+    const key = getPostDraftStorageKey('user-thread');
+    assert.ok(key);
+
+    // 1. Multi-post roundtrip with activeIndex
+    const saved = writePostDraft(key, {
+      posts: [
+        {
+          content: '第一条串联内容',
+          dismissedImageUrls: ['https://a.com/1.png'],
+        },
+        { content: '第二条串联内容', dismissedImageUrls: [] },
+        { content: '第三条串联内容' },
+      ],
+      activeIndex: 2,
+      updatedAt: 1700000001000,
+    });
+    assert.equal(saved, true);
+
+    const restored = readPostDraft(key);
+    assert.ok(restored);
+    assert.equal(restored.content, '第一条串联内容');
+    assert.deepEqual(restored.dismissedImageUrls, ['https://a.com/1.png']);
+    assert.equal(restored.activeIndex, 2);
+    assert.equal(restored.posts?.length, 3);
+    assert.equal(restored.posts?.[1]?.content, '第二条串联内容');
+    assert.equal(restored.posts?.[2]?.content, '第三条串联内容');
+
+    // 2. Out-of-bounds activeIndex is clamped to [0, posts.length - 1]
+    writePostDraft(key, {
+      posts: [{ content: 'A' }, { content: 'B' }],
+      activeIndex: 99,
+    });
+    const clamped = readPostDraft(key);
+    assert.equal(clamped?.activeIndex, 1);
+
+    // 3. All-empty multi-post draft clears storage key
+    writePostDraft(key, {
+      posts: [{ content: '   ' }, { content: '\n' }],
+      activeIndex: 1,
+    });
+    assert.equal(storage.getItem(key), null);
+    assert.equal(readPostDraft(key), null);
+
+    // 4. Legacy single-post draft (without `posts` field) is read losslessly
+    storage.setItem(
+      key,
+      JSON.stringify({
+        content: '旧版单帖草稿内容',
+        dismissedImageUrls: ['https://legacy.example/img.jpg'],
+        updatedAt: 1699999999000,
+      }),
+    );
+    const legacy = readPostDraft(key);
+    assert.ok(legacy);
+    assert.equal(legacy.content, '旧版单帖草稿内容');
+    assert.deepEqual(legacy.dismissedImageUrls, [
+      'https://legacy.example/img.jpg',
+    ]);
+    assert.equal(legacy.posts?.length, 1);
+    assert.equal(legacy.posts?.[0]?.content, '旧版单帖草稿内容');
+    assert.equal(legacy.activeIndex, 0);
+  });
+});
