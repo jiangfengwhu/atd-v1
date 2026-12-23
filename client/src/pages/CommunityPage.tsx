@@ -30,10 +30,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import {
-  DiscoverSidebar,
-  MobileDiscoverDrawer,
-} from '@/components/DiscoverSidebar';
+import { DiscoverSidebar } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import {
   FeedFilterPanel,
@@ -42,11 +39,8 @@ import {
 } from '@/components/FeedFilterPanel';
 import { FeedPostList } from '@/components/FeedPostList';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
-import {
-  MuteOptionsDialog,
-  type MuteTarget,
-} from '@/components/MuteOptionsDialog';
-import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import type { MuteTarget } from '@/components/MuteOptionsDialog';
+import type { ReportTarget } from '@/components/ReportDialog';
 import {
   DialogLoadingFallback,
   InlineComposerSkeleton,
@@ -136,6 +130,21 @@ const MessagesView = React.lazy(() =>
 const MobileAccountDialog = React.lazy(() =>
   import('@/components/MobileAccountDialog').then((m) => ({
     default: m.MobileAccountDialog,
+  })),
+);
+const MobileDiscoverDrawer = React.lazy(() =>
+  import('@/components/MobileDiscoverDrawer').then((m) => ({
+    default: m.MobileDiscoverDrawer,
+  })),
+);
+const MuteOptionsDialog = React.lazy(() =>
+  import('@/components/MuteOptionsDialog').then((m) => ({
+    default: m.MuteOptionsDialog,
+  })),
+);
+const ReportDialog = React.lazy(() =>
+  import('@/components/ReportDialog').then((m) => ({
+    default: m.ReportDialog,
   })),
 );
 const NotificationsView = React.lazy(() =>
@@ -3867,40 +3876,59 @@ export function CommunityPage() {
         </ErrorBoundary>
       )}
 
-      <MobileDiscoverDrawer
-        open={discoverDrawerOpen}
-        onOpenChange={setDiscoverDrawerOpen}
-        currentUser={user}
-        activeTag={activeTag}
-        sort={sort}
-        refreshKey={discoverRefreshKey}
-        topics={discoverTopics}
-        topicsLoading={discoverTopicsLoading}
-        topicsError={discoverTopicsError}
-        onReloadTopics={loadDiscoverTopics}
-        onSelectTag={selectTopicTag}
-        onOpenUserProfile={goUserProfile}
-        onOpenStarterPacks={openStarterPacksEntry}
-        onRequireAuth={() => requireAuthThen()}
-        onToast={showToast}
-        onFollowChanged={() => {
-          if (activeNav === 'feed' && sort === 'following') {
-            feedLoadedKeyRef.current = null;
-            void loadPosts();
-          }
-        }}
-      />
+      {discoverDrawerOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          onClose={() => setDiscoverDrawerOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <MobileDiscoverDrawer
+              open={discoverDrawerOpen}
+              onOpenChange={setDiscoverDrawerOpen}
+              currentUser={user}
+              activeTag={activeTag}
+              sort={sort}
+              refreshKey={discoverRefreshKey}
+              topics={discoverTopics}
+              topicsLoading={discoverTopicsLoading}
+              topicsError={discoverTopicsError}
+              onReloadTopics={loadDiscoverTopics}
+              onSelectTag={selectTopicTag}
+              onOpenUserProfile={goUserProfile}
+              onOpenStarterPacks={openStarterPacksEntry}
+              onRequireAuth={() => requireAuthThen()}
+              onToast={showToast}
+              onFollowChanged={() => {
+                if (activeNav === 'feed' && sort === 'following') {
+                  feedLoadedKeyRef.current = null;
+                  void loadPosts();
+                }
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <MuteOptionsDialog
-        open={Boolean(feedMuteTarget)}
-        target={feedMuteTarget}
-        onOpenChange={(open) => {
-          if (!open) setFeedMuteTarget(null);
-        }}
-        onMuted={(result) => {
-          showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
-        }}
-      />
+      {feedMuteTarget && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[feedMuteTarget.userId]}
+          onClose={() => setFeedMuteTarget(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <MuteOptionsDialog
+              open={Boolean(feedMuteTarget)}
+              target={feedMuteTarget}
+              onOpenChange={(open) => {
+                if (!open) setFeedMuteTarget(null);
+              }}
+              onMuted={(result) => {
+                showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       {feedBlockTarget && (
         <ErrorBoundary
@@ -3962,20 +3990,30 @@ export function CommunityPage() {
         </ErrorBoundary>
       )}
 
-      <ReportDialog
-        open={Boolean(feedReportTarget)}
-        target={feedReportTarget}
-        onOpenChange={(open) => {
-          if (!open) setFeedReportTarget(null);
-        }}
-        onSubmitted={(msg) => showToast(msg)}
-        onQuickMuted={(_authorId, nickname) => {
-          showToast(`已屏蔽 ${nickname || '该用户'}`);
-        }}
-        onQuickBlocked={(_authorId, nickname) => {
-          showToast(`已拉黑 ${nickname || '该用户'}`);
-        }}
-      />
+      {feedReportTarget && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[feedReportTarget.targetType, feedReportTarget.targetId]}
+          onClose={() => setFeedReportTarget(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ReportDialog
+              open={Boolean(feedReportTarget)}
+              target={feedReportTarget}
+              onOpenChange={(open) => {
+                if (!open) setFeedReportTarget(null);
+              }}
+              onSubmitted={(msg) => showToast(msg)}
+              onQuickMuted={(_authorId, nickname) => {
+                showToast(`已屏蔽 ${nickname || '该用户'}`);
+              }}
+              onQuickBlocked={(_authorId, nickname) => {
+                showToast(`已拉黑 ${nickname || '该用户'}`);
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       {editingPost && (
         <ErrorBoundary

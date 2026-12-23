@@ -1,25 +1,29 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type {
-  Response as CfResponse,
   D1Database,
   D1PreparedStatement,
   D1Result,
+  Fetcher,
 } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
 import { FEED_PAGE_SIZE } from '../shared/feed';
 import {
   appendVaryHeader,
   applySeoRewriter,
+  buildEdgeSeoCacheKey,
   buildHeadTagsHtml,
   buildHomeSeoDocument,
   buildHomeSeoUrl,
   buildPostSeoDocument,
   buildTopicSeoDocument,
   buildTopicSeoUrl,
+  buildUserSeoDocument,
   classifySeoRoute,
   escapeHtml,
   extractPostHeadline,
   HOME_SEO_PAGE_SIZE,
+  handleEdgeSeoRequest,
   hasNonIndexableFeedQuery,
   isCrawlerUserAgent,
   parseHomeSeoQuery,
@@ -29,6 +33,7 @@ import {
   type SeoDocument,
   serializeJsonLd,
 } from '../src/lib/edge-seo';
+import type { AppEnv } from '../src/types';
 
 interface RecordedStatement {
   sql: string;
@@ -1583,7 +1588,7 @@ describe('edge-seo helpers', () => {
     assert.equal(wildcardHeaders.get('Vary'), '*');
   });
 
-  it('applySeoRewriter injects #root fallbackHtml only for crawlers while preserving head SEO, status, and Vary: User-Agent', async () => {
+  it('applySeoRewriter injects #root fallbackHtml only for crawlers while preserving head SEO, status, and omitting Vary: User-Agent', async () => {
     type Handler = {
       element(el: {
         setInnerContent(content: string, opts?: { html?: boolean }): void;
@@ -1678,21 +1683,23 @@ describe('edge-seo helpers', () => {
         cacheControl: 'public, max-age=60',
       };
 
-      // 1. Normal browser request: full <head> SEO & JSON-LD, empty #root, Vary: User-Agent
+      // 1. Normal browser request: full <head> SEO & JSON-LD, empty #root, preserves existing Vary without User-Agent
       const browserBase = new Response(baseHtml, {
         status: 200,
         headers: {
           'Content-Type': 'text/html; charset=utf-8',
           Vary: 'Accept-Encoding',
         },
-      }) as unknown as CfResponse;
+      });
       const browserRes = applySeoRewriter(browserBase, doc, 'GET', {
         injectFallbackHtml: false,
       });
       assert.equal(browserRes.status, 200);
+      assert.equal(browserRes.headers.get('Vary'), 'Accept-Encoding');
       assert.equal(
-        browserRes.headers.get('Vary'),
-        'Accept-Encoding, User-Agent',
+        browserRes.headers.get('Vary')?.toLowerCase().includes('user-agent') ??
+          false,
+        false,
       );
       const browserHtml = await browserRes.text();
       assert.equal(
@@ -1709,16 +1716,16 @@ describe('edge-seo helpers', () => {
       assert.equal(browserHtml.includes('<div id="root"></div>'), true);
       assert.equal(browserHtml.includes('data-edge-seo="post"'), false);
 
-      // 2. Crawler request: full <head> SEO & JSON-LD AND #root fallbackHtml injected
+      // 2. Crawler request: full <head> SEO & JSON-LD AND #root fallbackHtml injected, no Vary: User-Agent
       const crawlerBase = new Response(baseHtml, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }) as unknown as CfResponse;
+      });
       const crawlerRes = applySeoRewriter(crawlerBase, doc, 'GET', {
         injectFallbackHtml: true,
       });
       assert.equal(crawlerRes.status, 200);
-      assert.equal(crawlerRes.headers.get('Vary'), 'User-Agent');
+      assert.equal(crawlerRes.headers.get('Vary'), null);
       const crawlerHtml = await crawlerRes.text();
       assert.equal(
         crawlerHtml.includes('<title>测试帖子 - 作者 | dev社区</title>'),
@@ -1732,7 +1739,7 @@ describe('edge-seo helpers', () => {
         true,
       );
 
-      // 3. 404 status and HEAD request keep X-Robots-Tag and Vary: User-Agent
+      // 3. 404 status and HEAD request keep X-Robots-Tag without Vary: User-Agent
       const notFoundDoc: SeoDocument = {
         status: 404,
         title: '帖子不存在 - dev社区',
@@ -1746,7 +1753,7 @@ describe('edge-seo helpers', () => {
       const notFoundBase = new Response(baseHtml, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }) as unknown as CfResponse;
+      });
       const notFoundBrowserRes = applySeoRewriter(
         notFoundBase,
         notFoundDoc,
@@ -1758,7 +1765,7 @@ describe('edge-seo helpers', () => {
         notFoundBrowserRes.headers.get('X-Robots-Tag'),
         'noindex, nofollow',
       );
-      assert.equal(notFoundBrowserRes.headers.get('Vary'), 'User-Agent');
+      assert.equal(notFoundBrowserRes.headers.get('Vary'), null);
       const notFoundBrowserHtml = await notFoundBrowserRes.text();
       assert.equal(notFoundBrowserHtml.includes('<div id="root"></div>'), true);
       assert.equal(
@@ -1769,12 +1776,12 @@ describe('edge-seo helpers', () => {
       const headBase = new Response(baseHtml, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }) as unknown as CfResponse;
+      });
       const headRes = applySeoRewriter(headBase, notFoundDoc, 'HEAD', {
         injectFallbackHtml: false,
       });
       assert.equal(headRes.status, 404);
-      assert.equal(headRes.headers.get('Vary'), 'User-Agent');
+      assert.equal(headRes.headers.get('Vary'), null);
       assert.equal(headRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
       assert.equal(await headRes.text(), '');
     } finally {
@@ -2694,7 +2701,7 @@ describe('RSS autodiscovery link tags in edge SEO documents', () => {
         return this;
       }
 
-      transform(res: CfResponse) {
+      transform(res: Response) {
         const removeHandler = this.handlers.get(
           'link[rel="alternate"][type="application/rss+xml"]',
         );
@@ -2728,7 +2735,7 @@ describe('RSS autodiscovery link tags in edge SEO documents', () => {
           status: 200,
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         },
-      ) as unknown as CfResponse;
+      );
 
       const doc: SeoDocument = {
         status: 200,
@@ -2759,6 +2766,806 @@ describe('RSS autodiscovery link tags in edge SEO documents', () => {
     } finally {
       (globalThis as unknown as { HTMLRewriter: unknown }).HTMLRewriter =
         OriginalHTMLRewriter;
+    }
+  });
+});
+
+function createUserMockD1(options: {
+  siteName?: string;
+  user?: {
+    id: string;
+    nickname: string;
+    bio: string;
+    avatar_url: string;
+    created_at: string;
+    is_official?: number;
+    official_badge?: string;
+  } | null;
+  postsCount?: number;
+  followersCount?: number;
+  followingCount?: number;
+  recentPosts?: Array<{
+    id: string;
+    content: string;
+    tags_json: string;
+    likes_count: number;
+    comments_count: number;
+    created_at: string;
+  }>;
+}): { db: D1Database; batchCalls: () => number; queries: string[] } {
+  let batchCount = 0;
+  const queries: string[] = [];
+
+  const db = {
+    prepare(query: string) {
+      const stmt = {
+        query,
+        params: [] as unknown[],
+        bind(...values: unknown[]) {
+          return { ...stmt, params: values };
+        },
+        async first() {
+          queries.push(query);
+          if (query.includes('FROM admin_config')) {
+            return { site_name: options.siteName ?? 'dev社区' };
+          }
+          return null;
+        },
+      };
+      return stmt as unknown as D1PreparedStatement;
+    },
+    async batch<T = unknown>(
+      statements: D1PreparedStatement[],
+    ): Promise<D1Result<T>[]> {
+      batchCount += 1;
+      return statements.map((s) => {
+        const sql = (s as unknown as { query?: string }).query ?? '';
+        queries.push(sql);
+        let results: unknown[] = [];
+        if (sql.includes('FROM admin_config')) {
+          results = [{ site_name: options.siteName ?? 'dev社区' }];
+        } else if (sql.includes('FROM users u')) {
+          results = options.user ? [options.user] : [];
+        } else if (
+          sql.includes('COUNT(*)') &&
+          sql.includes('FROM posts WHERE author_id')
+        ) {
+          results = [{ cnt: options.postsCount ?? 0 }];
+        } else if (
+          sql.includes('COUNT(*)') &&
+          sql.includes('following_id = ?')
+        ) {
+          results = [{ cnt: options.followersCount ?? 0 }];
+        } else if (
+          sql.includes('COUNT(*)') &&
+          sql.includes('follower_id = ?')
+        ) {
+          results = [{ cnt: options.followingCount ?? 0 }];
+        } else if (sql.includes('FROM posts') && sql.includes('LIMIT 12')) {
+          results = options.recentPosts ?? [];
+        }
+        return {
+          results: results as T[],
+          success: true,
+          meta: {} as D1Result['meta'],
+        };
+      });
+    },
+  } as unknown as D1Database;
+
+  return {
+    db,
+    batchCalls: () => batchCount,
+    queries,
+  };
+}
+
+describe('visitor-mode query trimming for browser vs crawler', () => {
+  it('trims home page D1 queries in browser mode and skips 24-post query and fallbackHtml', async () => {
+    const page1Mock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: 60,
+      posts: [],
+    });
+    const page1Doc = await buildHomeSeoDocument(
+      page1Mock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'browser' },
+    );
+    assert.equal(page1Mock.getBatchCalls(), 1);
+    assert.equal(page1Mock.statements.length, 1);
+    assert.ok(page1Mock.statements[0].sql.includes('FROM admin_config'));
+    assert.equal(page1Doc.status, 200);
+    assert.equal(page1Doc.title, '极客社区');
+    assert.equal(page1Doc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(page1Doc.fallbackHtml, '');
+    assert.equal(page1Doc.jsonLd?.['@type'], 'WebSite');
+
+    const page999Mock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: HOME_SEO_PAGE_SIZE + 5,
+      posts: [],
+    });
+    const page999Doc = await buildHomeSeoDocument(
+      page999Mock.db,
+      'https://dev.example.com',
+      new URLSearchParams('page=999'),
+      { visitorMode: 'browser' },
+    );
+    assert.equal(page999Mock.statements.length, 2);
+    assert.equal(
+      page999Mock.statements.some((s) => s.sql.includes('LIMIT ? OFFSET ?')),
+      false,
+    );
+    assert.equal(page999Doc.robots, 'noindex, follow');
+    assert.equal(page999Doc.fallbackHtml, '');
+  });
+
+  it('trims post detail D1 queries in browser mode and skips 15-comment query and quoted/official JOINs', async () => {
+    const mock = createPostMockD1({
+      siteName: '极客社区',
+      post: makeBasePostRow({
+        id: 'post-trim-1',
+        content: '轻量帖子标题。正文详情内容',
+        image_url: '/api/uploads/cover-1',
+        tags_json: JSON.stringify(['Cloudflare']),
+      }),
+      comments: [
+        {
+          id: 'c-1',
+          content: '不该被浏览器查询的评论',
+          created_at: '2026-04-10T09:00:00.000Z',
+          author_id: 'u-2',
+          author_nickname: '评论者',
+        },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-trim-1',
+      { visitorMode: 'browser' },
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    assert.equal(mock.queries.length, 2);
+    assert.equal(
+      mock.queries.some((q) => q.includes('FROM comments')),
+      false,
+    );
+    const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
+    assert.ok(postQuery);
+    assert.equal(postQuery.includes('LEFT JOIN posts qp'), false);
+    assert.equal(postQuery.includes('LEFT JOIN official_accounts'), false);
+    assert.equal(doc.status, 200);
+    assert.equal(doc.title, '轻量帖子标题 - 架构师A | 极客社区');
+    assert.equal(doc.ogImage, 'https://dev.example.com/api/uploads/cover-1');
+    assert.equal(doc.twitterCard, 'summary_large_image');
+    assert.equal(doc.fallbackHtml, '');
+
+    const missingMock = createPostMockD1({ siteName: '极客社区', post: null });
+    const missingDoc = await buildPostSeoDocument(
+      missingMock.db,
+      'https://dev.example.com',
+      'missing-post',
+      { visitorMode: 'browser' },
+    );
+    assert.equal(missingDoc.status, 404);
+    assert.equal(missingDoc.fallbackHtml, '');
+  });
+
+  it('trims user profile D1 queries in browser mode and skips 3 COUNT(*) and 12-post queries', async () => {
+    const browserMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'user-42',
+        nickname: '测试工程师',
+        bio: '',
+        avatar_url: '/api/uploads/avatar-42',
+        created_at: '2026-03-01T00:00:00.000Z',
+      },
+      postsCount: 25,
+      followersCount: 100,
+      followingCount: 12,
+    });
+
+    const browserDoc = await buildUserSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'user-42',
+      { visitorMode: 'browser' },
+    );
+
+    assert.equal(browserMock.batchCalls(), 1);
+    assert.equal(browserMock.queries.length, 2);
+    assert.equal(
+      browserMock.queries.some((q) => q.includes('COUNT(*)')),
+      false,
+    );
+    assert.equal(
+      browserMock.queries.some((q) => q.includes('LIMIT 12')),
+      false,
+    );
+    assert.equal(browserDoc.status, 200);
+    assert.equal(browserDoc.title, '测试工程师的主页 - 极客社区');
+    assert.equal(browserDoc.description, '测试工程师在极客社区的个人主页。');
+    assert.equal(
+      browserDoc.ogImage,
+      'https://dev.example.com/api/uploads/avatar-42',
+    );
+    assert.equal(browserDoc.fallbackHtml, '');
+
+    const crawlerMock = createUserMockD1({
+      siteName: '极客社区',
+      user: {
+        id: 'user-42',
+        nickname: '测试工程师',
+        bio: '',
+        avatar_url: '/api/uploads/avatar-42',
+        created_at: '2026-03-01T00:00:00.000Z',
+        is_official: 1,
+        official_badge: '官方',
+      },
+      postsCount: 25,
+      followersCount: 100,
+      followingCount: 12,
+      recentPosts: [
+        {
+          id: 'p-1',
+          content: '近期动态标题。内容',
+          tags_json: '["SEO"]',
+          likes_count: 5,
+          comments_count: 2,
+          created_at: '2026-04-01T00:00:00.000Z',
+        },
+      ],
+    });
+    const crawlerDoc = await buildUserSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'user-42',
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(crawlerMock.queries.length, 6);
+    assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="user"'));
+    assert.ok(crawlerDoc.fallbackHtml.includes('动态 25 · 关注 12 · 粉丝 100'));
+  });
+
+  it('trims topic D1 queries in browser mode and skips 24-post list and fallback image query', async () => {
+    const mock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: FEED_PAGE_SIZE + 5,
+      posts: [],
+      fallbackImages: [{ image_url: 'https://cdn.example.com/cover.png' }],
+    });
+
+    const doc = await buildTopicSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      '网络安全',
+      new URLSearchParams('sort=hot&page=2'),
+      { visitorMode: 'browser' },
+    );
+
+    assert.equal(mock.batchCalls(), 1);
+    assert.equal(mock.queries.length, 2);
+    assert.equal(mock.fallbackImageCalls(), 0);
+    assert.equal(
+      mock.queries.some((q) => q.includes('LIMIT ? OFFSET ?')),
+      false,
+    );
+    assert.equal(doc.status, 200);
+    assert.equal(doc.title, '#网络安全 - 最热动态 - 第 2 页 - 极客社区');
+    assert.equal(
+      doc.canonicalUrl,
+      `https://dev.example.com/topics/${encodeURIComponent('网络安全')}?sort=hot&page=2`,
+    );
+    assert.equal(doc.fallbackHtml, '');
+
+    const missingMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 0,
+    });
+    const missingDoc = await buildTopicSeoDocument(
+      missingMock.db,
+      'https://dev.example.com',
+      '不存在的话题',
+      new URLSearchParams(),
+      { visitorMode: 'browser' },
+    );
+    assert.equal(missingDoc.status, 404);
+    assert.equal(missingDoc.fallbackHtml, '');
+  });
+});
+
+describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
+  it('normalizes query parameters and separates browser/crawler cache buckets while rejecting private routes', () => {
+    const homeWithUtm = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/?utm_source=twitter&fbclid=123'),
+      { kind: 'home' },
+      'browser',
+    );
+    const homeClean = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/'),
+      { kind: 'home' },
+      'browser',
+    );
+    assert.ok(homeWithUtm && homeClean);
+    assert.equal(homeWithUtm.url, homeClean.url);
+    assert.equal(
+      homeClean.url,
+      'https://dev.example.com/?__seo_visitor=browser',
+    );
+
+    const homeCrawler = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/'),
+      { kind: 'home' },
+      'crawler',
+    );
+    assert.equal(
+      homeCrawler?.url,
+      'https://dev.example.com/?__seo_visitor=crawler',
+    );
+
+    const homeHotPage2 = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/?sort=hot&page=2&ref=share'),
+      { kind: 'home' },
+      'browser',
+    );
+    assert.equal(
+      homeHotPage2?.url,
+      'https://dev.example.com/?sort=hot&page=2&__seo_visitor=browser',
+    );
+
+    const homeFilteredA = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/?q=Cloudflare&utm_campaign=spring'),
+      { kind: 'home' },
+      'browser',
+    );
+    const homeFilteredB = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/?author=alice'),
+      { kind: 'home' },
+      'browser',
+    );
+    assert.equal(homeFilteredA?.url, homeFilteredB?.url);
+    assert.notEqual(homeFilteredA?.url, homeClean.url);
+
+    const postWithParams = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/posts/p-1/?utm_medium=social'),
+      { kind: 'post', id: 'p-1' },
+      'browser',
+    );
+    assert.equal(
+      postWithParams?.url,
+      'https://dev.example.com/posts/p-1?__seo_visitor=browser',
+    );
+
+    const topicWithParams = buildEdgeSeoCacheKey(
+      new URL(
+        `https://dev.example.com/topics/${encodeURIComponent('网络安全')}?sort=hot&page=2&utm_source=x`,
+      ),
+      { kind: 'topic', tag: '网络安全' },
+      'crawler',
+    );
+    assert.equal(
+      topicWithParams?.url,
+      `https://dev.example.com/topics/${encodeURIComponent('网络安全')}?sort=hot&page=2&__seo_visitor=crawler`,
+    );
+
+    assert.equal(
+      buildEdgeSeoCacheKey(
+        new URL('https://dev.example.com/admin'),
+        { kind: 'private', label: '管理后台' },
+        'browser',
+      ),
+      null,
+    );
+    assert.equal(
+      buildEdgeSeoCacheKey(
+        new URL('https://dev.example.com/assets/app.js'),
+        { kind: 'passthrough' },
+        'browser',
+      ),
+      null,
+    );
+  });
+
+  it('parallelizes template fetch with D1 query, caches browser and crawler buckets separately, and never caches private/404/HEAD/D1-error responses', async () => {
+    type Handler = {
+      element(el: {
+        setInnerContent(content: string, opts?: { html?: boolean }): void;
+        append(content: string, opts?: { html?: boolean }): void;
+        remove(): void;
+      }): void;
+    };
+
+    class MockHTMLRewriter {
+      private handlers: Array<{ selector: string; handler: Handler }> = [];
+
+      on(selector: string, handler: Handler) {
+        this.handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        const handlers = this.handlers;
+        const transformedStream = response.text().then((rawHtml) => {
+          let html = rawHtml;
+          for (const { selector, handler } of handlers) {
+            if (selector === 'title') {
+              handler.element({
+                setInnerContent(content: string) {
+                  html = html.replace(
+                    /<title>[\s\S]*?<\/title>/,
+                    `<title>${escapeHtml(content)}</title>`,
+                  );
+                },
+                append() {},
+                remove() {},
+              });
+            } else if (selector === 'head') {
+              handler.element({
+                setInnerContent() {},
+                append(content: string) {
+                  html = html.replace('</head>', `${content}</head>`);
+                },
+                remove() {},
+              });
+            } else if (selector === '#root') {
+              handler.element({
+                setInnerContent(content: string) {
+                  html = html.replace(
+                    '<div id="root"></div>',
+                    `<div id="root">${content}</div>`,
+                  );
+                },
+                append() {},
+                remove() {},
+              });
+            }
+          }
+          return html;
+        });
+
+        const stream = new ReadableStream({
+          async start(controller) {
+            const text = await transformedStream;
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+    }
+
+    const cacheStore = new Map<
+      string,
+      { status: number; headers: [string, string][]; body: string }
+    >();
+    const cachePutKeys: string[] = [];
+    const mockDefaultCache = {
+      async match(req: Request | string): Promise<Response | undefined> {
+        const key = typeof req === 'string' ? req : req.url;
+        const entry = cacheStore.get(key);
+        if (!entry) return undefined;
+        return new Response(entry.body, {
+          status: entry.status,
+          headers: entry.headers,
+        });
+      },
+      async put(req: Request | string, res: Response): Promise<void> {
+        const key = typeof req === 'string' ? req : req.url;
+        cachePutKeys.push(key);
+        const body = await res.text();
+        cacheStore.set(key, {
+          status: res.status,
+          headers: Array.from(res.headers.entries()),
+          body,
+        });
+      },
+    };
+
+    const globalObj = globalThis as unknown as {
+      HTMLRewriter?: unknown;
+      caches?: unknown;
+    };
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    const originalCaches = globalObj.caches;
+    globalObj.HTMLRewriter = MockHTMLRewriter;
+    globalObj.caches = { default: mockDefaultCache };
+
+    const baseHtml =
+      '<!doctype html><html><head><title>dev社区</title></head><body><div id="root"></div></body></html>';
+
+    const events: string[] = [];
+    let assetsFetchCount = 0;
+    let dbBatchCount = 0;
+    let failDb = false;
+
+    const mockAssets = {
+      async fetch(input: Request | string) {
+        assetsFetchCount += 1;
+        events.push('assets:start');
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        events.push('assets:end');
+        const req = typeof input === 'string' ? new Request(input) : input;
+        if (req.method === 'POST') {
+          return new Response('POST passthrough', { status: 200 });
+        }
+        return new Response(baseHtml, {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        });
+      },
+    } as unknown as Fetcher;
+
+    const mockDb = {
+      prepare(sql: string) {
+        const stmt = {
+          sql,
+          params: [] as unknown[],
+          bind(...values: unknown[]) {
+            return { ...stmt, params: values };
+          },
+          async first() {
+            if (failDb) throw new Error('D1 unavailable');
+            return { site_name: 'dev社区' };
+          },
+        };
+        return stmt as unknown as D1PreparedStatement;
+      },
+      async batch<T = unknown>(
+        statements: D1PreparedStatement[],
+      ): Promise<D1Result<T>[]> {
+        dbBatchCount += 1;
+        events.push('db:start');
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        events.push('db:end');
+        if (failDb) {
+          throw new Error('D1 unavailable');
+        }
+        return statements.map((s) => {
+          const typed = s as unknown as { sql?: string; params?: unknown[] };
+          const sql = typed.sql ?? '';
+          const params = typed.params ?? [];
+          let results: unknown[] = [];
+          if (sql.includes('FROM admin_config')) {
+            results = [{ site_name: 'dev社区' }];
+          } else if (sql.includes('COUNT(*)') && sql.includes('FROM posts')) {
+            results = [{ cnt: 1 }];
+          } else if (
+            sql.includes('FROM posts p') &&
+            sql.includes('WHERE p.id = ?')
+          ) {
+            results =
+              params[0] === 'missing-404'
+                ? []
+                : [makeBasePostRow({ id: String(params[0]) })];
+          } else if (sql.includes('FROM posts p')) {
+            results = [
+              {
+                id: 'p-1',
+                author_id: 'u-1',
+                content: '首页公开动态',
+                image_url: '',
+                tags_json: '[]',
+                likes_count: 1,
+                comments_count: 0,
+                created_at: '2026-04-10T08:00:00.000Z',
+                author_nickname: '作者A',
+              },
+            ];
+          }
+          return {
+            results: results as T[],
+            success: true,
+            meta: {} as D1Result['meta'],
+          };
+        });
+      },
+    } as unknown as D1Database;
+
+    const testApp = new Hono<AppEnv>();
+    testApp.all('*', (c) => handleEdgeSeoRequest(c));
+
+    const waitUntilPromises: Promise<unknown>[] = [];
+    const execCtx = {
+      waitUntil(promise: Promise<unknown>) {
+        waitUntilPromises.push(promise);
+      },
+      passThroughOnException() {},
+    };
+
+    const browserUa =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+    const crawlerUa =
+      'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+    try {
+      // 1. Browser miss on `/` runs ASSETS.fetch and D1 in parallel, sets MISS, omits Vary: User-Agent, and writes cache via waitUntil
+      const res1 = await testApp.fetch(
+        new Request('https://dev.example.com/?utm_source=x', {
+          headers: { 'User-Agent': browserUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(res1.status, 200);
+      assert.equal(res1.headers.get('X-Edge-Seo-Cache'), 'MISS');
+      assert.equal(res1.headers.get('Vary'), null);
+      const html1 = await res1.text();
+      assert.ok(html1.includes('<div id="root"></div>'));
+      assert.equal(html1.includes('data-edge-seo="home"'), false);
+
+      // Verify parallel execution: both started before either finished
+      assert.equal(
+        events.indexOf('assets:start') < events.indexOf('db:end'),
+        true,
+      );
+      assert.equal(
+        events.indexOf('db:start') < events.indexOf('assets:end'),
+        true,
+      );
+
+      await Promise.all(waitUntilPromises.splice(0));
+      assert.equal(cachePutKeys.length, 1);
+      assert.equal(
+        cachePutKeys[0],
+        'https://dev.example.com/?__seo_visitor=browser',
+      );
+
+      // 2. Second browser request (clean URL without utm) hits browser cache with 0 additional D1/ASSETS calls
+      const prevAssets = assetsFetchCount;
+      const prevDb = dbBatchCount;
+      const res2 = await testApp.fetch(
+        new Request('https://dev.example.com/', {
+          headers: { 'User-Agent': browserUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(res2.status, 200);
+      assert.equal(res2.headers.get('X-Edge-Seo-Cache'), 'HIT');
+      assert.equal(res2.headers.get('Vary'), null);
+      assert.equal(assetsFetchCount, prevAssets);
+      assert.equal(dbBatchCount, prevDb);
+
+      // 3. HEAD request on cached `/` returns HIT with empty body
+      const headHitRes = await testApp.fetch(
+        new Request('https://dev.example.com/', {
+          method: 'HEAD',
+          headers: { 'User-Agent': browserUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(headHitRes.status, 200);
+      assert.equal(headHitRes.headers.get('X-Edge-Seo-Cache'), 'HIT');
+      assert.equal(await headHitRes.text(), '');
+
+      // 4. Crawler request misses browser bucket, populates crawler bucket with fallbackHtml, then hits on repeat
+      const crawlerRes1 = await testApp.fetch(
+        new Request('https://dev.example.com/', {
+          headers: { 'User-Agent': crawlerUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(crawlerRes1.status, 200);
+      assert.equal(crawlerRes1.headers.get('X-Edge-Seo-Cache'), 'MISS');
+      const crawlerHtml1 = await crawlerRes1.text();
+      assert.ok(crawlerHtml1.includes('data-edge-seo="home"'));
+      await Promise.all(waitUntilPromises.splice(0));
+
+      const dbBeforeCrawlerHit = dbBatchCount;
+      const crawlerRes2 = await testApp.fetch(
+        new Request('https://dev.example.com/', {
+          headers: { 'User-Agent': crawlerUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(crawlerRes2.status, 200);
+      assert.equal(crawlerRes2.headers.get('X-Edge-Seo-Cache'), 'HIT');
+      assert.equal(dbBatchCount, dbBeforeCrawlerHit);
+      const crawlerHtml2 = await crawlerRes2.text();
+      assert.ok(crawlerHtml2.includes('data-edge-seo="home"'));
+
+      // 5. HEAD miss on uncached post does NOT write to cache
+      const putsBeforeHeadMiss = cachePutKeys.length;
+      const headMissRes = await testApp.fetch(
+        new Request('https://dev.example.com/posts/post-head-only', {
+          method: 'HEAD',
+          headers: { 'User-Agent': browserUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(headMissRes.status, 200);
+      assert.equal(headMissRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+      assert.equal(await headMissRes.text(), '');
+      await Promise.all(waitUntilPromises.splice(0));
+      assert.equal(cachePutKeys.length, putsBeforeHeadMiss);
+
+      // 6. 404 page is NEVER cached
+      const putsBefore404 = cachePutKeys.length;
+      const notFoundRes = await testApp.fetch(
+        new Request('https://dev.example.com/posts/missing-404', {
+          headers: { 'User-Agent': browserUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(notFoundRes.status, 404);
+      assert.equal(notFoundRes.headers.get('Cache-Control'), 'no-store');
+      assert.equal(notFoundRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+      await Promise.all(waitUntilPromises.splice(0));
+      assert.equal(cachePutKeys.length, putsBefore404);
+
+      // 7. Private routes are NEVER cached
+      const putsBeforePrivate = cachePutKeys.length;
+      for (const privPath of [
+        '/admin',
+        '/bookmarks',
+        '/notifications',
+        '/messages',
+        '/profile',
+      ]) {
+        const privRes = await testApp.fetch(
+          new Request(`https://dev.example.com${privPath}`, {
+            headers: { 'User-Agent': browserUa },
+          }),
+          { DB: mockDb, ASSETS: mockAssets } as never,
+          execCtx as never,
+        );
+        assert.equal(privRes.status, 200);
+        assert.equal(privRes.headers.get('Cache-Control'), 'private, no-store');
+        assert.equal(privRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+      }
+      await Promise.all(waitUntilPromises.splice(0));
+      assert.equal(cachePutKeys.length, putsBeforePrivate);
+
+      // 8. D1 error falls back to raw index.html with no-store and NEVER caches
+      failDb = true;
+      const putsBeforeD1Error = cachePutKeys.length;
+      const errRes = await testApp.fetch(
+        new Request('https://dev.example.com/posts/post-d1-fail', {
+          headers: { 'User-Agent': browserUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(errRes.status, 200);
+      assert.equal(errRes.headers.get('Cache-Control'), 'no-store');
+      assert.equal(errRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+      await Promise.all(waitUntilPromises.splice(0));
+      assert.equal(cachePutKeys.length, putsBeforeD1Error);
+
+      // 9. Non-GET/HEAD request bypasses edge SEO and cache completely
+      const postRes = await testApp.fetch(
+        new Request('https://dev.example.com/', { method: 'POST' }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(postRes.status, 200);
+      assert.equal(await postRes.text(), 'POST passthrough');
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+      if (originalCaches === undefined) {
+        delete globalObj.caches;
+      } else {
+        globalObj.caches = originalCaches;
+      }
     }
   });
 });

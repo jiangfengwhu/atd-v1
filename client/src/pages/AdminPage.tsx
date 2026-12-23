@@ -46,16 +46,18 @@ import {
   type AdminReportItem,
   type AdminSettings,
   type AdminTrendsStatusResponse,
+  adminApi,
+  type TrendFilterMode,
+  type TrendGeo,
+} from '@/lib/adminApi';
+import {
   ApiError,
-  api,
   type FeedbackTicketStatus,
   type PostImageItem,
   type ReportStatus,
   type ReportTargetType,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
-  type TrendFilterMode,
-  type TrendGeo,
 } from '@/lib/api';
 import { buildPostHref, buildUserHref } from '@/lib/routes';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -247,7 +249,7 @@ export function AdminPage() {
       setLoadingPosts(true);
       setPostsErr(null);
       try {
-        const postRes = await api.adminListPosts({
+        const postRes = await adminApi.adminListPosts({
           q: nextQuery,
           limit: ADMIN_POSTS_PAGE_SIZE,
           offset: nextOffset,
@@ -270,7 +272,7 @@ export function AdminPage() {
     setLoadingSettings(true);
     setSettingsLoadErr(null);
     try {
-      const cfg = await api.adminGetSettings();
+      const cfg = await adminApi.adminGetSettings();
       setSettings(cfg);
       setResendFromEmail(cfg.resendFromEmail);
       setSiteName(cfg.siteName);
@@ -289,7 +291,7 @@ export function AdminPage() {
     setLoadingTickets(true);
     setTicketsLoadErr(null);
     try {
-      const ticketRes = await api.adminListFeedbackTickets();
+      const ticketRes = await adminApi.adminListFeedbackTickets();
       setTickets(ticketRes.tickets);
     } catch (err) {
       setTicketsLoadErr(
@@ -306,7 +308,7 @@ export function AdminPage() {
     setLoadingTrends(true);
     setTrendsLoadErr(null);
     try {
-      const trendsRes = await api.adminGetTrendsStatus();
+      const trendsRes = await adminApi.adminGetTrendsStatus();
       setTrendsStatus(trendsRes);
       setTrendEnabled(trendsRes.config.enabled);
       setTrendGeo(trendsRes.config.geo);
@@ -333,11 +335,11 @@ export function AdminPage() {
     try {
       const [settingsRes, postsRes, ticketsRes, trendsRes, reportsRes] =
         await Promise.allSettled([
-          api.adminGetSettings(),
-          api.adminListPosts({ limit: ADMIN_POSTS_PAGE_SIZE, offset: 0 }),
-          api.adminListFeedbackTickets(),
-          api.adminGetTrendsStatus(),
-          api.adminListReports({
+          adminApi.adminGetSettings(),
+          adminApi.adminListPosts({ limit: ADMIN_POSTS_PAGE_SIZE, offset: 0 }),
+          adminApi.adminListFeedbackTickets(),
+          adminApi.adminGetTrendsStatus(),
+          adminApi.adminListReports({
             status: 'pending',
             targetType: 'all',
             limit: ADMIN_REPORTS_PAGE_SIZE,
@@ -434,7 +436,7 @@ export function AdminPage() {
       setLoadingReports(true);
       setReportErr(null);
       try {
-        const res = await api.adminListReports({
+        const res = await adminApi.adminListReports({
           status: nextStatus,
           targetType: nextType,
           limit: ADMIN_REPORTS_PAGE_SIZE,
@@ -449,7 +451,7 @@ export function AdminPage() {
                     ADMIN_REPORTS_PAGE_SIZE,
                 )
               : 0;
-          const prevRes = await api.adminListReports({
+          const prevRes = await adminApi.adminListReports({
             status: nextStatus,
             targetType: nextType,
             limit: ADMIN_REPORTS_PAGE_SIZE,
@@ -496,7 +498,7 @@ export function AdminPage() {
 
   React.useEffect(() => {
     document.title = '系统管理后台';
-    api
+    adminApi
       .adminMe()
       .then((res) => {
         if (res.authenticated) {
@@ -523,7 +525,7 @@ export function AdminPage() {
     setLoginError(null);
     setLoggingIn(true);
     try {
-      const res = await api.adminLogin(loginPassword);
+      const res = await adminApi.adminLogin(loginPassword);
       resetUnauthorizedThrottle('admin');
       setAuthenticated(true);
       setMustChangeDefault(res.mustChangeDefaultPassword);
@@ -552,7 +554,7 @@ export function AdminPage() {
       if (resendApiKey.trim()) {
         payload.resendApiKey = resendApiKey.trim();
       }
-      const res = await api.adminSaveSettings(payload);
+      const res = await adminApi.adminSaveSettings(payload);
       setResendApiKey('');
       setSettings((prev) =>
         prev
@@ -579,7 +581,7 @@ export function AdminPage() {
     setClearKeyError(null);
     setClearingKey(true);
     try {
-      const res = await api.adminSaveSettings({ resendApiKey: '' });
+      const res = await adminApi.adminSaveSettings({ resendApiKey: '' });
       setSettings((prev) =>
         prev
           ? {
@@ -625,7 +627,7 @@ export function AdminPage() {
     }
     setSavingPwd(true);
     try {
-      await api.adminChangePassword(currentPassword, newPassword);
+      await adminApi.adminChangePassword(currentPassword, newPassword);
       setMustChangeDefault(false);
       setCurrentPassword('');
       setNewPassword('');
@@ -644,7 +646,7 @@ export function AdminPage() {
     setDeletingId(id);
     setDeleteError(null);
     try {
-      await api.adminDeletePost(id);
+      await adminApi.adminDeletePost(id);
       const remainingInPage = posts.filter((p) => p.id !== id);
       const nextTotal = Math.max(0, postsTotal - 1);
       setSettings((prev) =>
@@ -680,7 +682,7 @@ export function AdminPage() {
   };
 
   const handleLogout = async () => {
-    await api.adminLogout().catch(() => {});
+    await adminApi.adminLogout().catch(() => {});
     setAuthenticated(false);
     setHasLoadedDashboardOnce(false);
     setSettingsLoadErr(null);
@@ -725,7 +727,7 @@ export function AdminPage() {
         report.resolutionNote ??
         ''
       ).trim();
-      const res = await api.adminHandleReport(report.id, {
+      const res = await adminApi.adminHandleReport(report.id, {
         status,
         resolutionNote: note,
         deleteTarget,
@@ -769,7 +771,7 @@ export function AdminPage() {
     setTrendsErr(null);
     setSavingTrendsConfig(true);
     try {
-      const res = await api.adminUpdateTrendsConfig({
+      const res = await adminApi.adminUpdateTrendsConfig({
         enabled: trendEnabled,
         geo: trendGeo,
         maxPostsPerRun: trendMaxPosts,
@@ -790,7 +792,7 @@ export function AdminPage() {
     setTrendsErr(null);
     setSyncingTrends(true);
     try {
-      const res = await api.adminTriggerTrendsSync({
+      const res = await adminApi.adminTriggerTrendsSync({
         geo: trendGeo,
         maxPostsPerRun: trendMaxPosts,
         filterMode: trendFilterMode,
@@ -802,7 +804,7 @@ export function AdminPage() {
       await loadDashboard();
     } catch (err) {
       setTrendsErr(err instanceof ApiError ? err.message : '手动同步失败');
-      api
+      adminApi
         .adminGetTrendsStatus()
         .then((fresh) => setTrendsStatus(fresh))
         .catch(() => {});
@@ -855,7 +857,7 @@ export function AdminPage() {
     setReplyingTicketId(ticket.id);
     setTicketErr(null);
     try {
-      const res = await api.adminReplyFeedbackTicket(ticket.id, {
+      const res = await adminApi.adminReplyFeedbackTicket(ticket.id, {
         status: targetStatus,
         content: replyContent,
       });

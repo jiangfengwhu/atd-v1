@@ -21,15 +21,9 @@ import {
 } from '@/components/FeedFilterPanel';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import type { ShowToastFn } from '@/components/ui/toast';
+import { useFollowToggle } from '@/hooks/useFollowToggle';
 import {
   ApiError,
   api,
@@ -89,11 +83,12 @@ export function DiscoverCards({
   const [users, setUsers] = React.useState<RecommendedUserItem[]>([]);
   const [usersLoading, setUsersLoading] = React.useState(true);
   const [usersError, setUsersError] = React.useState<string | null>(null);
-  const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
-    () => new Set(),
-  );
   const [batchFollowing, setBatchFollowing] = React.useState(false);
-  const followInFlightRef = React.useRef<Set<string>>(new Set());
+  const { isFollowPending, toggleFollow } = useFollowToggle({
+    currentUser,
+    onRequireAuth,
+    onToast,
+  });
 
   const loadLocalTopics = React.useCallback(async () => {
     setLocalTopicsLoading(true);
@@ -145,13 +140,6 @@ export function DiscoverCards({
   const effectiveSort: FeedSort = sort === 'hot' ? 'hot' : 'latest';
 
   const handleToggleFollow = async (targetId: string) => {
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    if (followInFlightRef.current.has(targetId)) {
-      return;
-    }
     const target = users.find((u) => u.id === targetId);
     if (!target) return;
 
@@ -163,66 +151,49 @@ export function DiscoverCards({
       prevFollowersCount + (nextFollowing ? 1 : -1),
     );
 
-    followInFlightRef.current.add(targetId);
-    setFollowPendingIds((prev) => {
-      const next = new Set(prev);
-      next.add(targetId);
-      return next;
+    await toggleFollow({
+      targetId,
+      onOptimistic: () => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? {
+                  ...u,
+                  isFollowing: nextFollowing,
+                  followersCount: nextFollowersCount,
+                }
+              : u,
+          ),
+        );
+      },
+      onSuccess: (res) => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? {
+                  ...u,
+                  isFollowing: res.following,
+                  followersCount: res.followersCount,
+                }
+              : u,
+          ),
+        );
+        onFollowChanged?.(targetId, res.following);
+      },
+      onRollback: () => {
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.id === targetId
+              ? {
+                  ...u,
+                  isFollowing: prevFollowing,
+                  followersCount: prevFollowersCount,
+                }
+              : u,
+          ),
+        );
+      },
     });
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === targetId
-          ? {
-              ...u,
-              isFollowing: nextFollowing,
-              followersCount: nextFollowersCount,
-            }
-          : u,
-      ),
-    );
-
-    try {
-      const res = await api.toggleFollow(targetId);
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === targetId
-            ? {
-                ...u,
-                isFollowing: res.following,
-                followersCount: res.followersCount,
-              }
-            : u,
-        ),
-      );
-      onFollowChanged?.(targetId, res.following);
-    } catch (err) {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === targetId
-            ? {
-                ...u,
-                isFollowing: prevFollowing,
-                followersCount: prevFollowersCount,
-              }
-            : u,
-        ),
-      );
-      if (err instanceof ApiError && err.kind === 'unauthorized') {
-        return;
-      }
-      onToast?.(
-        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        'error',
-      );
-    } finally {
-      followInFlightRef.current.delete(targetId);
-      setFollowPendingIds((prev) => {
-        if (!prev.has(targetId)) return prev;
-        const next = new Set(prev);
-        next.delete(targetId);
-        return next;
-      });
-    }
   };
 
   const unfollowedUsers = React.useMemo(
@@ -488,7 +459,7 @@ export function DiscoverCards({
         ) : (
           <ul className="space-y-3">
             {users.map((u) => {
-              const pending = followPendingIds.has(u.id);
+              const pending = isFollowPending(u.id);
               return (
                 <li
                   key={u.id}
@@ -656,67 +627,5 @@ export function DiscoverSidebar({
         </a>
       </div>
     </aside>
-  );
-}
-
-interface MobileDiscoverDrawerProps extends DiscoverCardsProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}
-
-export function MobileDiscoverDrawer({
-  open,
-  onOpenChange,
-  onSelectTag,
-  onOpenUserProfile,
-  onOpenStarterPacks,
-  onRequireAuth,
-  ...cardProps
-}: MobileDiscoverDrawerProps) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        data-testid="mobile-discover-drawer"
-        className="max-h-[85vh] max-w-md p-5 sm:p-6"
-      >
-        <DialogHeader className="pr-8">
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-accent-soft text-accent-text">
-              <Flame className="h-3.5 w-3.5" />
-            </span>
-            <span>发现与推荐</span>
-          </DialogTitle>
-          <DialogDescription className="text-xs">
-            浏览社区热门话题，关注更多活跃创作者
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="mt-4">
-          <DiscoverCards
-            {...cardProps}
-            onSelectTag={(tag) => {
-              onSelectTag(tag);
-              onOpenChange(false);
-            }}
-            onOpenUserProfile={(userId) => {
-              onOpenUserProfile(userId);
-              onOpenChange(false);
-            }}
-            onOpenStarterPacks={
-              onOpenStarterPacks
-                ? () => {
-                    onOpenChange(false);
-                    onOpenStarterPacks();
-                  }
-                : undefined
-            }
-            onRequireAuth={() => {
-              onOpenChange(false);
-              onRequireAuth();
-            }}
-          />
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }

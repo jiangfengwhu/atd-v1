@@ -21,6 +21,7 @@ import {
   buildTrendPostDraft,
   extractCoverImageFromHtml,
   fetchArticleCoverImage,
+  fetchGoogleTrendsRss,
   isBlockedSsrfHost,
   isLowResTrendThumbnailUrl,
   MAX_TREND_IMAGE_URL_LENGTH,
@@ -1293,5 +1294,57 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         `${row.id} must no longer use encrypted-tbn thumbnail`,
       );
     }
+  });
+
+  it('14. fetchGoogleTrendsRss translates both TimeoutError and AbortError into Chinese timeout error message', async () => {
+    let observedSignal: AbortSignal | null | undefined;
+    const timeoutErrorFetch: typeof fetch = async (_input, init) => {
+      observedSignal = init?.signal;
+      throw new DOMException(
+        'The operation was aborted due to timeout',
+        'TimeoutError',
+      );
+    };
+
+    await assert.rejects(
+      () => fetchGoogleTrendsRss('US', timeoutErrorFetch),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, '请求 Google Trends RSS 超时（超过 8 秒）');
+        return true;
+      },
+    );
+    assert.ok(
+      observedSignal instanceof AbortSignal,
+      'fetchGoogleTrendsRss must pass an AbortSignal to fetchImpl',
+    );
+
+    const abortErrorFetch: typeof fetch = async () => {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      throw err;
+    };
+
+    await assert.rejects(
+      () => fetchGoogleTrendsRss('US', abortErrorFetch),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, '请求 Google Trends RSS 超时（超过 8 秒）');
+        return true;
+      },
+    );
+
+    const networkErrorFetch: typeof fetch = async () => {
+      throw new Error('ECONNRESET');
+    };
+
+    await assert.rejects(
+      () => fetchGoogleTrendsRss('US', networkErrorFetch),
+      (err: unknown) => {
+        assert.ok(err instanceof Error);
+        assert.equal(err.message, 'ECONNRESET');
+        return true;
+      },
+    );
   });
 });
