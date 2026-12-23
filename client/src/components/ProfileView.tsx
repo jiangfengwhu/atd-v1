@@ -8,6 +8,7 @@ import {
   Edit3,
   FileText,
   Heart,
+  ListPlus,
   Loader2,
   Lock,
   MessageCircle,
@@ -18,6 +19,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import * as React from 'react';
+import { AddToListDialog } from '@/components/AddToListDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
@@ -98,6 +100,7 @@ interface ProfileViewProps {
     bookmarksCount: number,
   ) => void;
   onCurrentUserUpdated: (user: UserProfile) => void;
+  onUserListsChanged?: () => void;
   onProfileLoaded?: (
     profile: PublicUserProfile | null,
     error: string | null,
@@ -123,6 +126,7 @@ export function ProfileView({
   onLikeChanged,
   onBookmarkChanged,
   onCurrentUserUpdated,
+  onUserListsChanged,
   onProfileLoaded,
 }: ProfileViewProps) {
   const [profile, setProfile] = React.useState<PublicUserProfile | null>(null);
@@ -156,6 +160,7 @@ export function ProfileView({
   const [cropFileName, setCropFileName] = React.useState('avatar.png');
   const [uploadingAvatar, setUploadingAvatar] = React.useState(false);
 
+  const [addToListOpen, setAddToListOpen] = React.useState(false);
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
     null,
   );
@@ -1125,6 +1130,27 @@ export function ProfileView({
                       </Button>
                     );
                   })()}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="profile-add-to-list-btn"
+                    disabled={
+                      Boolean(profile.isBlockedByMe) ||
+                      Boolean(profile.hasBlockedMe)
+                    }
+                    onClick={() => {
+                      if (!currentUser) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setAddToListOpen(true);
+                    }}
+                    className="h-9 px-3.5"
+                  >
+                    <ListPlus className="h-3.5 w-3.5" />
+                    加入列表
+                  </Button>
                   <SafetyActionMenu
                     ariaLabel="用户安全操作"
                     triggerTestId="profile-safety-menu"
@@ -1891,6 +1917,16 @@ export function ProfileView({
           );
         }}
       />
+
+      {!profile.isSelf && (
+        <AddToListDialog
+          open={addToListOpen}
+          onOpenChange={setAddToListOpen}
+          targetUser={{ id: profile.id, nickname: profile.nickname }}
+          onToast={onToast}
+          onListsChanged={onUserListsChanged}
+        />
+      )}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
+  buildFeedBrowserUrl,
   buildFeedHref,
   buildTopicHref,
   parseRouteLocation,
@@ -50,6 +51,7 @@ describe('frontend route search & filter encoding/decoding', () => {
       detailPostId: null,
       detailCommentId: null,
       activeTag: '架构',
+      listId: '',
       query: 'from:Alice "edge cache"',
       author: 'Alice',
       since: '2026-05-01',
@@ -57,6 +59,19 @@ describe('frontend route search & filter encoding/decoding', () => {
       sort: 'hot',
       page: 3,
     });
+  });
+
+  it('encodes and decodes listId in feed URLs and defaults to empty on non-feed routes', () => {
+    const href = buildFeedBrowserUrl({ listId: 'list-abc-123', query: 'ts' });
+    assert.equal(href, '/?listId=list-abc-123&q=ts');
+    const url = new URL(href, 'https://example.com');
+    const parsed = parseRouteLocation(url.pathname, url.search);
+    assert.equal(parsed.view, 'feed');
+    assert.equal(parsed.listId, 'list-abc-123');
+    assert.equal(parsed.query, 'ts');
+
+    const nonFeed = parseRouteLocation('/profile', '?listId=list-abc-123');
+    assert.equal(nonFeed.listId, '');
   });
 
   it('supports legacy tag query param together with search filters and trims whitespace', () => {

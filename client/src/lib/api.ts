@@ -289,6 +289,28 @@ export interface MutedUserItem {
   mutedAt: string;
 }
 
+export interface UserListItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  membersCount: number;
+  createdAt: string;
+  updatedAt: string;
+  isMember?: boolean;
+}
+
+export interface UserListMemberItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  addedAt: string;
+}
+
 export type MutedWordTarget = 'content' | 'tag' | 'both';
 export type MutedWordActorScope = 'all' | 'exclude_following';
 
@@ -935,6 +957,7 @@ export const api = {
     author?: string;
     since?: string;
     until?: string;
+    listId?: string;
     sort?: 'latest' | 'hot' | 'following';
     limit?: number;
     offset?: number;
@@ -945,6 +968,7 @@ export const api = {
     if (params.author) sp.set('author', params.author);
     if (params.since) sp.set('since', params.since);
     if (params.until) sp.set('until', params.until);
+    if (params.listId) sp.set('listId', params.listId);
     if (params.sort) sp.set('sort', params.sort);
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
@@ -1578,4 +1602,64 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+
+  // Private User Lists
+  listUserLists: (memberUserId?: string) => {
+    const qs = memberUserId
+      ? `?memberUserId=${encodeURIComponent(memberUserId)}`
+      : '';
+    return requestJson<{ lists: UserListItem[] }>(`/api/lists${qs}`);
+  },
+
+  getUserListMemberships: (userId: string) =>
+    requestJson<{
+      userId: string;
+      listIds: string[];
+      lists: Array<UserListItem & { isMember: boolean }>;
+    }>(`/api/lists/memberships/${encodeURIComponent(userId)}`),
+
+  createUserList: (payload: { name: string; description?: string }) =>
+    requestJson<{ ok: true; list: UserListItem }>('/api/lists', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateUserList: (
+    listId: string,
+    payload: { name?: string; description?: string },
+  ) =>
+    requestJson<{ ok: true; list: UserListItem }>(
+      `/api/lists/${encodeURIComponent(listId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteUserList: (listId: string) =>
+    requestJson<{ ok: true }>(`/api/lists/${encodeURIComponent(listId)}`, {
+      method: 'DELETE',
+    }),
+
+  getUserListMembers: (listId: string) =>
+    requestJson<{ list: UserListItem; members: UserListMemberItem[] }>(
+      `/api/lists/${encodeURIComponent(listId)}/members`,
+    ),
+
+  addUserListMember: (listId: string, userId: string) =>
+    requestJson<{ ok: true; added: boolean; membersCount: number }>(
+      `/api/lists/${encodeURIComponent(listId)}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      },
+    ),
+
+  removeUserListMember: (listId: string, userId: string) =>
+    requestJson<{ ok: true; removed: boolean; membersCount: number }>(
+      `/api/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
 };

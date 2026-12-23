@@ -380,6 +380,7 @@ postRoutes.get('/', async (c) => {
   const authorRaw = c.req.query('author') || '';
   const sinceRaw = c.req.query('since') || '';
   const untilRaw = c.req.query('until') || '';
+  const listId = (c.req.query('listId') || '').trim();
   const sort = c.req.query('sort') || 'latest';
   const limitRaw = c.req.query('limit');
   const offsetRaw = c.req.query('offset');
@@ -410,11 +411,28 @@ postRoutes.get('/', async (c) => {
   }
 
   const user = await getSessionUser(c);
-  if (sort === 'following' && !user) {
+  if (listId && !user) {
+    return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+  }
+  if (!listId && sort === 'following' && !user) {
     return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
   }
   if (parsedSearch.requireCurrentUser && !user) {
     return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
+  }
+
+  if (listId && user) {
+    const listRow = await c.env.DB.prepare(
+      'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
+    )
+      .bind(listId)
+      .first<{ id: string; owner_id: string }>();
+    if (!listRow) {
+      return c.json({ error: '列表不存在' }, 404);
+    }
+    if (listRow.owner_id !== user.id) {
+      return c.json({ error: '无权访问该私密列表' }, 403);
+    }
   }
 
   const tag = parsedSearch.explicitTag;
@@ -483,7 +501,69 @@ postRoutes.get('/', async (c) => {
   let listQuery: string;
   let listBindings: (string | number)[];
 
-  if (sort === 'following' && user) {
+  if (listId && user) {
+    const reposterSafety = buildAuthorVisibilityFilter('pr.user_id', user.id);
+    const listCte = `WITH list_events AS (
+      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+      FROM posts p
+      JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
+      UNION ALL
+      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+      FROM post_reposts pr
+      JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
+      JOIN posts p ON p.id = pr.post_id
+      WHERE ${reposterSafety.clauses.join(' AND ')}
+    ),
+    ranked_events AS (
+      SELECT post_id, event_at, repost_user_id,
+             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+      FROM list_events
+    ),
+    deduped_events AS (
+      SELECT post_id, event_at, repost_user_id
+      FROM ranked_events
+      WHERE rn = 1
+    )`;
+
+    const listFromSql = tag
+      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+    const listCountFromSql = needsAuthorJoin
+      ? `${listFromSql} JOIN users u ON u.id = p.author_id`
+      : listFromSql;
+
+    countQuery = `${listCte}\nSELECT COUNT(*) AS total ${listCountFromSql} ${whereSql}`;
+    countBindings = [listId, listId, ...reposterSafety.params, ...filterParams];
+
+    listQuery = `${listCte}\n${buildPostSelectQuery({
+      fromClause: listFromSql,
+      includeViewerState: true,
+      extraSelectSql: [
+        'de.repost_user_id AS reposted_by_id,',
+        'ru.nickname AS reposted_by_nickname,',
+        'ru.avatar_seed AS reposted_by_avatar_seed,',
+        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
+        'CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at',
+      ].join('\n       '),
+      extraJoinSql: [
+        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
+        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+      ].join('\n'),
+      whereClause: whereSql,
+      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    })}`;
+    listBindings = [
+      listId,
+      listId,
+      ...reposterSafety.params,
+      user.id,
+      user.id,
+      ...filterParams,
+      limit,
+      offset,
+    ];
+  } else if (sort === 'following' && user) {
     const followingCte = `WITH following_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
       FROM posts p
