@@ -5,6 +5,7 @@ import {
   Bookmark,
   ChevronRight,
   Eye,
+  EyeOff,
   Flag,
   Hash,
   Heart,
@@ -20,6 +21,7 @@ import {
   RefreshCw,
   Trash2,
   UserCheck,
+  Users,
   VolumeX,
 } from 'lucide-react';
 import * as React from 'react';
@@ -84,6 +86,7 @@ import {
   loadRelatedPostsParallel,
   type PostDetailUpdateMeta,
 } from '@/lib/postDetailOrchestration';
+import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
@@ -91,7 +94,11 @@ import {
   buildUserHref,
   handleClientNavigation,
 } from '@/lib/routes';
-import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
+import {
+  emitSafetySync,
+  isMutedWordSafetyAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
@@ -393,7 +400,35 @@ export function PostDetailView({
     setAuthorBlocked(false);
   }, [postId, currentUserId]);
 
+  const silentRefreshSeqRef = React.useRef(0);
+
   useSafetySync((event) => {
+    if (isMutedWordSafetyAction(event.action)) {
+      const targetPostId = activePostIdRef.current;
+      const seq = ++silentRefreshSeqRef.current;
+      api
+        .getPost(targetPostId)
+        .then((res) => {
+          if (
+            silentRefreshSeqRef.current !== seq ||
+            activePostIdRef.current !== targetPostId
+          ) {
+            return;
+          }
+          setPost(res.post);
+          setComments(res.comments);
+          setCommentPagination(
+            res.commentPagination ?? {
+              totalTopLevel: res.comments.length,
+              hasMore: false,
+              nextCursor: null,
+            },
+          );
+        })
+        .catch(() => {});
+      return;
+    }
+
     if (event.action === 'block' || event.action === 'mute') {
       setComments((prev) =>
         prev
@@ -2138,23 +2173,46 @@ export function PostDetailView({
                 <MessageCircle className="h-4 w-4 text-ink-secondary" />
                 <h2>评论 ({post.commentsCount})</h2>
               </div>
-              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
-                <span
-                  data-testid="detail-reply-policy-badge"
-                  className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
-                >
-                  {post.replyPolicy === 'following' ? (
-                    <UserCheck className="h-3 w-3 shrink-0" />
-                  ) : post.replyPolicy === 'mentioned' ? (
-                    <AtSign className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <Lock className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>
-                    {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {post.visibility && post.visibility !== 'public' && (
+                  <span
+                    data-testid="detail-visibility-badge"
+                    title={getPostVisibilityOption(post.visibility).description}
+                    className={cn(
+                      'inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium',
+                      post.visibility === 'followers'
+                        ? 'bg-accent-soft text-accent-text'
+                        : 'bg-surface-muted text-ink-secondary',
+                    )}
+                  >
+                    {post.visibility === 'followers' ? (
+                      <Users className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <EyeOff className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>
+                      {getPostVisibilityOption(post.visibility).badgeLabel}
+                    </span>
                   </span>
-                </span>
-              )}
+                )}
+                {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+                  <span
+                    data-testid="detail-reply-policy-badge"
+                    className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  >
+                    {post.replyPolicy === 'following' ? (
+                      <UserCheck className="h-3 w-3 shrink-0" />
+                    ) : post.replyPolicy === 'mentioned' ? (
+                      <AtSign className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <Lock className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>
+                      {getReplyPolicyOption(post.replyPolicy).badgeLabel}
+                    </span>
+                  </span>
+                )}
+              </div>
             </div>
 
             {actionError && (

@@ -25,6 +25,7 @@ import * as React from 'react';
 import { AddToListDialog } from '@/components/AddToListDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import {
   MuteOptionsDialog,
@@ -72,7 +73,11 @@ import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
 } from '@/lib/dm-state';
-import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
+import {
+  emitSafetySync,
+  isMutedWordSafetyAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const ImageCropDialog = React.lazy(() =>
@@ -343,7 +348,48 @@ export function ProfileView({
   const [safetyBusy, setSafetyBusy] = React.useState(false);
   const [safetyError, setSafetyError] = React.useState<string | null>(null);
 
+  const activity = usePaginatedList<
+    PostItem | CommentActivityItem | ReplyActivityItem
+  >({
+    pageSize: 24,
+    initialLoading: true,
+    getId: (item) => item.id,
+    defaultErrorMessage: '加载动态记录失败',
+    fetchPage: async (offset, limit) => {
+      const res = await api.getUserActivity(
+        userId,
+        effectiveTab,
+        limit,
+        offset,
+      );
+      return {
+        items: res.items,
+        total: res.total,
+      };
+    },
+  });
+
   useSafetySync((event) => {
+    if (isMutedWordSafetyAction(event.action)) {
+      if (hidden) {
+        lastLoadedActivityKeyRef.current = null;
+        return;
+      }
+      void activity.refreshSilent(async (offset, limit) => {
+        const res = await api.getUserActivity(
+          userId,
+          effectiveTab,
+          limit,
+          offset,
+        );
+        return {
+          items: res.items,
+          total: res.total,
+        };
+      });
+      return;
+    }
+
     setProfile((prev) => {
       if (!prev || prev.isSelf || prev.id !== event.userId) return prev;
       if (event.action === 'block') {
@@ -378,28 +424,6 @@ export function ProfileView({
       };
     });
   });
-
-  const activity = usePaginatedList<
-    PostItem | CommentActivityItem | ReplyActivityItem
-  >({
-    pageSize: 24,
-    initialLoading: true,
-    getId: (item) => item.id,
-    defaultErrorMessage: '加载动态记录失败',
-    fetchPage: async (offset, limit) => {
-      const res = await api.getUserActivity(
-        userId,
-        effectiveTab,
-        limit,
-        offset,
-      );
-      return {
-        items: res.items,
-        total: res.total,
-      };
-    },
-  });
-
   const follows = usePaginatedList<FollowUserItem>({
     pageSize: 30,
     getId: (u) => u.id,
@@ -1649,9 +1673,12 @@ export function ProfileView({
                         onActivate={() => onOpenPost(item.postId)}
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-                          <span className="font-medium text-ink-secondary truncate">
-                            评论了动态：{item.postContentPreview}
-                          </span>
+                          <ProtectedSummaryText
+                            prefix="评论了动态："
+                            text={item.postContentPreview}
+                            contentWarning={item.postContentWarning}
+                            className="min-w-0 font-medium text-ink-secondary truncate"
+                          />
                           <span className="shrink-0">
                             {formatRelativeTime(item.createdAt)}
                           </span>
@@ -1719,9 +1746,12 @@ export function ProfileView({
                           <span className="line-clamp-1">
                             原评论：{item.parentCommentContent}
                           </span>
-                          <span className="mt-0.5 block font-medium text-ink-primary truncate">
-                            来源动态：{item.postContentPreview}
-                          </span>
+                          <ProtectedSummaryText
+                            prefix="来源动态："
+                            text={item.postContentPreview}
+                            contentWarning={item.postContentWarning}
+                            className="mt-0.5 block font-medium text-ink-primary truncate"
+                          />
                         </div>
                       </KeyboardActivatableActivityItem>
                     ))}

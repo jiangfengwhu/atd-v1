@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Crop,
+  EyeOff,
   FileText,
   FolderOpen,
   Globe,
@@ -17,10 +18,12 @@ import {
   Save,
   Trash2,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostImageAltEditor } from '@/components/PostImageAltEditor';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
@@ -33,6 +36,7 @@ import { UserHoverCard } from '@/components/UserHoverCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
+import { useThreadMediaUploadQueues } from '@/hooks/useMediaUploadQueue';
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import {
   ApiError,
@@ -40,6 +44,7 @@ import {
   type CreatePollPayload,
   type MentionCandidateItem,
   type PostItem,
+  type PostVisibility,
   type ReplyPolicy,
   type UserProfile,
 } from '@/lib/api';
@@ -67,22 +72,16 @@ import {
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import {
-  compressImageFile,
-  formatImageSize,
-  MAX_IMAGE_EXPORT_BYTES,
-} from '@/lib/image-crop';
+  isSupportedImageFile,
+  MAX_POST_IMAGES,
+  MAX_UPLOAD_CONCURRENCY,
+} from '@/lib/mediaUploadQueue';
 import {
   extractMentionTokens,
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
-import {
-  isGifImageFile,
-  isSupportedImageFile,
-  MAX_POST_IMAGES,
-  movePostImageById,
-  updatePostImageAltById,
-} from '@/lib/post-image-utils';
+import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
 import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
@@ -126,20 +125,9 @@ function createInitialPollOptions(): ComposerPollOptionItem[] {
   return [createPollOption(''), createPollOption('')];
 }
 
-interface ComposerImageItem {
-  id: string;
-  file: File;
-  previewUrl: string;
-  alt: string;
-  uploadedUrl?: string;
-  autoCompressedSize: string | null;
-  oversizedGif: boolean;
-}
-
 interface ComposerPostItem {
   id: string;
   content: string;
-  images: ComposerImageItem[];
   pollEnabled: boolean;
   pollOptions: ComposerPollOptionItem[];
   pollMultiple: boolean;
@@ -164,7 +152,6 @@ function createComposerPostItem(
   return {
     id: `composer_post_${composerPostSeq}`,
     content,
-    images: [],
     pollEnabled: Boolean(draftConfig?.poll?.enabled),
     pollOptions: draftConfig
       ? createPollOptionsFromDraft(draftConfig)
@@ -181,7 +168,6 @@ function createComposerPostItem(
     sensitiveManualOverride: Boolean(draftConfig),
   };
 }
-
 function createComposerPostsFromDraft(draft: PostDraft): {
   posts: ComposerPostItem[];
   activeIndex: number;
@@ -208,7 +194,6 @@ function createComposerPostsFromDraft(draft: PostDraft): {
   );
   return { posts, activeIndex };
 }
-
 const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
   id: 'official_feedback',
   nickname: '官方反馈',
@@ -246,16 +231,6 @@ function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
   return [];
 }
 
-function makeImageItemId(): string {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
-    return crypto.randomUUID();
-  }
-  return `img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-}
-
 function formatDraftTimestamp(ts: number): string {
   const diffMs = Date.now() - ts;
   if (diffMs < 60_000) return '刚刚';
@@ -279,7 +254,6 @@ function createPollOptionsFromDraft(
   }
   return createInitialPollOptions();
 }
-
 export interface ComposerUnsavedMediaState {
   hasLocalImage: boolean;
   compressingImage: boolean;
@@ -415,19 +389,15 @@ export function PostComposer({
   const activePost = threadPosts[safeActiveIndex] ?? threadPosts[0];
   const isThreadMode = threadPosts.length > 1;
 
+  const threadQueues = useThreadMediaUploadQueues({
+    maxImages: MAX_POST_IMAGES,
+    maxConcurrency: MAX_UPLOAD_CONCURRENCY,
+  });
+
   const updatePostAtIndex = React.useCallback(
     (index: number, updater: (prev: ComposerPostItem) => ComposerPostItem) => {
       setThreadPosts((prev) =>
         prev.map((item, idx) => (idx === index ? updater(item) : item)),
-      );
-    },
-    [],
-  );
-
-  const updatePostById = React.useCallback(
-    (postId: string, updater: (prev: ComposerPostItem) => ComposerPostItem) => {
-      setThreadPosts((prev) =>
-        prev.map((item) => (item.id === postId ? updater(item) : item)),
       );
     },
     [],
@@ -447,7 +417,7 @@ export function PostComposer({
   );
 
   const content = activePost.content;
-  const images = activePost.images;
+  const images = threadQueues.getItems(activePost.id);
   const pollEnabled = activePost.pollEnabled;
   const pollOptions = activePost.pollOptions;
   const pollMultiple = activePost.pollMultiple;
@@ -460,20 +430,41 @@ export function PostComposer({
   const contentWarning = activePost.contentWarning;
   const isSensitive = activePost.isSensitive;
 
+  let compressingImage = false;
+  let uploadingImages = false;
+  let hasFailedImages = false;
+  let hasLocalImage = false;
+  let activeUploadedCount = 0;
+  let activeFailedCount = 0;
+  for (const postItem of threadPosts) {
+    const postImages = threadQueues.getItems(postItem.id);
+    if (postImages.length > 0) {
+      hasLocalImage = true;
+    }
+    for (const img of postImages) {
+      if (img.status === 'compressing') {
+        compressingImage = true;
+        uploadingImages = true;
+      } else if (img.status === 'queued' || img.status === 'uploading') {
+        uploadingImages = true;
+      } else if (img.status === 'error' || img.status === 'aborted') {
+        hasFailedImages = true;
+      }
+    }
+  }
+  for (const img of images) {
+    if (img.status === 'uploaded') {
+      activeUploadedCount += 1;
+    } else if (img.status === 'error' || img.status === 'aborted') {
+      activeFailedCount += 1;
+    }
+  }
+
   const setContent = React.useCallback(
     (next: React.SetStateAction<string>) => {
       updateActivePost((prev) => ({
         ...prev,
         content: typeof next === 'function' ? next(prev.content) : next,
-      }));
-    },
-    [updateActivePost],
-  );
-  const setImages = React.useCallback(
-    (next: React.SetStateAction<ComposerImageItem[]>) => {
-      updateActivePost((prev) => ({
-        ...prev,
-        images: typeof next === 'function' ? next(prev.images) : next,
       }));
     },
     [updateActivePost],
@@ -593,8 +584,6 @@ export function PostComposer({
     },
     [updateActivePost],
   );
-
-  const [compressingImage, setCompressingImage] = React.useState(false);
   const [imageNotice, setImageNotice] = React.useState<string | null>(null);
   const [restoredDraft, setRestoredDraft] = React.useState(
     initialDraftBootstrap.restored,
@@ -612,6 +601,15 @@ export function PostComposer({
   >(null);
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
+  const isQuotingFollowersOnly = quotedPost?.visibility === 'followers';
+  const [visibility, setVisibility] = React.useState<PostVisibility>(() =>
+    quotedPost?.visibility === 'followers' ? 'followers' : 'public',
+  );
+  React.useEffect(() => {
+    if (isQuotingFollowersOnly) {
+      setVisibility('followers');
+    }
+  }, [isQuotingFollowersOnly]);
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     initialDraftBootstrap.replyPolicy,
   );
@@ -626,9 +624,6 @@ export function PostComposer({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const dragDepthRef = React.useRef(0);
   const isHandlingPasteRef = React.useRef(false);
-  const compressionSeqRef = React.useRef(0);
-  const imagesRef = React.useRef<ComposerImageItem[]>([]);
-  const createdObjectUrlsRef = React.useRef<Set<string>>(new Set());
   const checkedMentionTokensRef = React.useRef<Set<string>>(
     new Set(OFFICIAL_MENTION_ALIASES),
   );
@@ -665,18 +660,24 @@ export function PostComposer({
     replyPolicy,
   };
 
-  const applyDraftFields = React.useCallback((draft: PostDraft | null) => {
-    if (!draft) {
-      setThreadPosts([createComposerPostItem('', [])]);
-      setActivePostIndex(0);
-      setReplyPolicy('everyone');
-      return;
-    }
-    const { posts, activeIndex } = createComposerPostsFromDraft(draft);
-    setThreadPosts(posts);
-    setActivePostIndex(activeIndex);
-    setReplyPolicy(draft.replyPolicy ?? 'everyone');
-  }, []);
+  const { disposeAll: disposeAllQueues } = threadQueues;
+
+  const applyDraftFields = React.useCallback(
+    (draft: PostDraft | null) => {
+      disposeAllQueues();
+      if (!draft) {
+        setThreadPosts([createComposerPostItem('', [])]);
+        setActivePostIndex(0);
+        setReplyPolicy('everyone');
+        return;
+      }
+      const { posts, activeIndex } = createComposerPostsFromDraft(draft);
+      setThreadPosts(posts);
+      setActivePostIndex(activeIndex);
+      setReplyPolicy(draft.replyPolicy ?? 'everyone');
+    },
+    [disposeAllQueues],
+  );
 
   const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
     const s = draftStateRef.current;
@@ -791,31 +792,6 @@ export function PostComposer({
   const flushPendingDraftSave = React.useCallback(() => {
     void persistDraftNow(false);
   }, [persistDraftNow]);
-
-  imagesRef.current = images;
-
-  const createTrackedObjectUrl = React.useCallback((file: File): string => {
-    const url = URL.createObjectURL(file);
-    createdObjectUrlsRef.current.add(url);
-    return url;
-  }, []);
-
-  const revokeTrackedObjectUrl = React.useCallback((url: string) => {
-    if (createdObjectUrlsRef.current.has(url)) {
-      URL.revokeObjectURL(url);
-      createdObjectUrlsRef.current.delete(url);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    const urls = createdObjectUrlsRef.current;
-    return () => {
-      for (const url of urls) {
-        URL.revokeObjectURL(url);
-      }
-      urls.clear();
-    };
-  }, []);
 
   React.useLayoutEffect(() => {
     void content;
@@ -1138,9 +1114,9 @@ export function PostComposer({
   }, [draftKey, instanceId, cancelPendingDraftSave, applyDraftFields]);
 
   // Compute dirty state for close guard and beforeunload protection
-  const hasLocalImage = threadPosts.some((p) => p.images.length > 0);
   const cropOpen = Boolean(cropTargetId);
-  const hasUnsavedLocalMedia = Boolean(hasLocalImage || compressingImage);
+  const isProcessingMedia = Boolean(compressingImage || uploadingImages);
+  const hasUnsavedLocalMedia = Boolean(hasLocalImage || isProcessingMedia);
   const isUnmodifiedTopicPrefill =
     threadPosts.length === 1 &&
     autoPrefilledTextRef.current !== null &&
@@ -1179,7 +1155,7 @@ export function PostComposer({
   React.useEffect(() => {
     onUnsavedMediaChange?.({
       hasLocalImage,
-      compressingImage,
+      compressingImage: isProcessingMedia,
       cropOpen,
       hasDraftChanges,
       hasTextContent,
@@ -1192,7 +1168,7 @@ export function PostComposer({
   }, [
     onUnsavedMediaChange,
     hasLocalImage,
-    compressingImage,
+    isProcessingMedia,
     cropOpen,
     hasDraftChanges,
     hasTextContent,
@@ -1235,10 +1211,10 @@ export function PostComposer({
   );
 
   const handleSubmitShortcut = React.useCallback(() => {
-    if (!submitting && !compressingImage) {
+    if (!submitting && !uploadingImages && !hasFailedImages) {
       submitPostRef.current();
     }
-  }, [submitting, compressingImage]);
+  }, [submitting, uploadingImages, hasFailedImages]);
 
   const {
     mentionTrigger,
@@ -1440,20 +1416,14 @@ export function PostComposer({
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
-    compressionSeqRef.current += 1;
-    for (const postItem of threadPostsRef.current) {
-      for (const img of postItem.images) {
-        revokeTrackedObjectUrl(img.previewUrl);
-      }
-    }
     applyDraftFields(null);
     setRestoredDraft(false);
     setDraftSaveFailed(false);
     setDraftActionNotice(null);
     setDraftsPanelOpen(false);
-    setCompressingImage(false);
     setImageNotice(null);
     setCropTargetId(null);
+    setVisibility(isQuotingFollowersOnly ? 'followers' : 'public');
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
@@ -1480,11 +1450,6 @@ export function PostComposer({
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
-    for (const postItem of threadPostsRef.current) {
-      for (const img of postItem.images) {
-        revokeTrackedObjectUrl(img.previewUrl);
-      }
-    }
     applyDraftFields(null);
     setRestoredDraft(false);
     setDraftSaveFailed(false);
@@ -1511,7 +1476,6 @@ export function PostComposer({
     textareaRef.current?.focus();
   }, [
     cancelPendingDraftSave,
-    revokeTrackedObjectUrl,
     applyDraftFields,
     resetMentionState,
     isMultiDraftMode,
@@ -1660,9 +1624,7 @@ export function PostComposer({
     }
     const target = threadPosts[index];
     if (target) {
-      for (const img of target.images) {
-        revokeTrackedObjectUrl(img.previewUrl);
-      }
+      threadQueues.disposePost(target.id);
     }
     resetMentionState();
     setCropTargetId(null);
@@ -1704,7 +1666,7 @@ export function PostComposer({
       !contentContainsTag(content, normalizedInitialTag),
   );
 
-  const acceptImageFiles = async (
+  const acceptImageFiles = (
     incomingFiles: File[],
     source: 'select' | 'drop' | 'paste',
   ) => {
@@ -1729,8 +1691,7 @@ export function PostComposer({
       return;
     }
 
-    const currentCount = imagesRef.current.length;
-    const remainingSlots = MAX_POST_IMAGES - currentCount;
+    const remainingSlots = MAX_POST_IMAGES - images.length;
     if (remainingSlots <= 0) {
       setImageNotice(`单条动态最多支持 ${MAX_POST_IMAGES} 张图片，已达到上限`);
       return;
@@ -1747,117 +1708,11 @@ export function PostComposer({
       setImageNotice(null);
     }
 
-    const filesToProcess = supportedFiles.slice(0, remainingSlots);
-    const needsCompression = filesToProcess.some(
-      (file) =>
-        file.size > MAX_IMAGE_EXPORT_BYTES &&
-        file.size <= 10 * 1024 * 1024 &&
-        !isGifImageFile(file),
-    );
-
-    const targetPostId = activePost.id;
-    const seq = ++compressionSeqRef.current;
-    if (needsCompression) {
-      setCompressingImage(true);
-    }
-
-    const addedItems: ComposerImageItem[] = [];
-    let lastError: string | null = null;
-
-    try {
-      for (const file of filesToProcess) {
-        if (seq !== compressionSeqRef.current) return;
-
-        if (file.size > 10 * 1024 * 1024) {
-          lastError = '原始图片过大，请选择 10MB 以内的图片';
-          continue;
-        }
-
-        // Preserve GIF animation: skip lossy canvas re-encoding and surface immediate guidance
-        if (isGifImageFile(file) && file.size > MAX_IMAGE_EXPORT_BYTES) {
-          addedItems.push({
-            id: makeImageItemId(),
-            file,
-            previewUrl: createTrackedObjectUrl(file),
-            alt: '',
-            autoCompressedSize: null,
-            oversizedGif: true,
-          });
-          lastError = `GIF 动图超过 2MB 限制（当前 ${formatImageSize(file.size)}），为保留动图效果不会自动压缩。请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`;
-          continue;
-        }
-
-        if (file.size <= MAX_IMAGE_EXPORT_BYTES) {
-          addedItems.push({
-            id: makeImageItemId(),
-            file,
-            previewUrl: createTrackedObjectUrl(file),
-            alt: '',
-            autoCompressedSize: null,
-            oversizedGif: false,
-          });
-          continue;
-        }
-
-        try {
-          const { file: compressedFile, compressed } = await compressImageFile(
-            file,
-            MAX_IMAGE_EXPORT_BYTES,
-          );
-          if (seq !== compressionSeqRef.current) return;
-          if (compressedFile.size > MAX_IMAGE_EXPORT_BYTES) {
-            lastError =
-              '图片体积过大，自动压缩后仍超过 2MB，请选择更小的图片或尝试裁剪';
-            continue;
-          }
-          addedItems.push({
-            id: makeImageItemId(),
-            file: compressedFile,
-            previewUrl: createTrackedObjectUrl(compressedFile),
-            alt: '',
-            autoCompressedSize: compressed
-              ? formatImageSize(compressedFile.size)
-              : null,
-            oversizedGif: false,
-          });
-        } catch (err) {
-          if (seq !== compressionSeqRef.current) return;
-          lastError =
-            err instanceof Error
-              ? err.message
-              : '图片自动压缩失败，请选择 2MB 以内的图片后重试';
-        }
-      }
-
-      if (seq !== compressionSeqRef.current) {
-        for (const item of addedItems) {
-          revokeTrackedObjectUrl(item.previewUrl);
-        }
-        return;
-      }
-
-      if (addedItems.length > 0) {
-        updatePostById(targetPostId, (prevPost) => {
-          const slots = Math.max(0, MAX_POST_IMAGES - prevPost.images.length);
-          const accepted = addedItems.slice(0, slots);
-          const dropped = addedItems.slice(slots);
-          for (const d of dropped) {
-            revokeTrackedObjectUrl(d.previewUrl);
-          }
-          return {
-            ...prevPost,
-            images: [...prevPost.images, ...accepted],
-          };
-        });
-      }
-
-      if (lastError) {
-        setError(lastError);
-      }
-    } finally {
-      if (seq === compressionSeqRef.current) {
-        setCompressingImage(false);
-      }
+    const result = threadQueues.enqueueFiles(activePost.id, supportedFiles);
+    if (result.oversizedGifMessages.length > 0) {
+      setError(result.oversizedGifMessages[0]);
+    } else if (result.rejectedOversizedCount > 0) {
+      setError('原始图片过大，请选择 10MB 以内的图片');
     }
   };
 
@@ -1865,7 +1720,7 @@ export function PostComposer({
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
     if (files.length === 0) return;
-    void acceptImageFiles(files, 'select');
+    acceptImageFiles(files, 'select');
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -1990,12 +1845,12 @@ export function PostComposer({
   };
 
   const removeImageById = (id: string) => {
-    const target = imagesRef.current.find((img) => img.id === id);
+    const target = images.find((img) => img.id === id);
     if (!target) return;
-    revokeTrackedObjectUrl(target.previewUrl);
-
-    const next = imagesRef.current.filter((img) => img.id !== id);
-    setImages(next);
+    const hasOtherOversizedGif = images.some(
+      (img) => img.id !== id && img.oversizedGif,
+    );
+    threadQueues.removeItem(activePost.id, id);
     setImageNotice(null);
     if (editingAltId === id) {
       setEditingAltId(null);
@@ -2003,17 +1858,17 @@ export function PostComposer({
     if (cropTargetId === id) {
       setCropTargetId(null);
     }
-    if (target.oversizedGif && !next.some((img) => img.oversizedGif)) {
+    if (target.oversizedGif && !hasOtherOversizedGif) {
       setError(null);
     }
   };
 
   const moveImage = (id: string, direction: -1 | 1) => {
-    setImages((prev) => movePostImageById(prev, id, direction));
+    threadQueues.moveItem(activePost.id, id, direction);
   };
 
   const updateImageAlt = (id: string, nextAlt: string) => {
-    setImages((prev) => updatePostImageAltById(prev, id, nextAlt));
+    threadQueues.updateItemAlt(activePost.id, id, nextAlt);
   };
 
   const clearAutoImage = () => {
@@ -2028,7 +1883,7 @@ export function PostComposer({
   };
 
   const getAutoImageUrlForPost = (postItem: ComposerPostItem): string => {
-    if (postItem.images.length > 0) return '';
+    if (threadQueues.getItems(postItem.id).length > 0) return '';
     const urls = extractUrlsFromContent(postItem.content);
     const candidate = urls.find(
       (url) =>
@@ -2061,21 +1916,36 @@ export function PostComposer({
       return { ok: false, error: `${prefix}正文内容不能超过 5000 个字符` };
     }
 
-    const oversizedItem = postItem.images.find(
-      (img) => img.file.size > MAX_IMAGE_EXPORT_BYTES,
+    const postImages = threadQueues.getItems(postItem.id);
+    const postUploading = postImages.some(
+      (img) =>
+        img.status === 'queued' ||
+        img.status === 'compressing' ||
+        img.status === 'uploading',
     );
-    if (oversizedItem) {
+    if (postUploading) {
       return {
         ok: false,
-        error: oversizedItem.oversizedGif
-          ? `${prefix}GIF 动图超过 2MB 限制（当前 ${formatImageSize(oversizedItem.file.size)}），请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`
-          : `${prefix}图片大小不能超过 2MB，请先点击「裁剪编辑」进行压缩裁剪`,
+        error: `${prefix}图片仍在上传中，请稍候上传完成后再发布`,
+      };
+    }
+
+    const firstFailed = postImages.find(
+      (img) => img.status === 'error' || img.status === 'aborted',
+    );
+    if (firstFailed) {
+      return {
+        ok: false,
+        error:
+          firstFailed.oversizedGif && firstFailed.errorMessage
+            ? `${prefix}${firstFailed.errorMessage}`
+            : `${prefix}存在上传失败的图片，请先点击图片上的「重试」或移除后再发布`,
       };
     }
 
     let pollPayload: CreatePollPayload | undefined;
     if (postItem.pollEnabled) {
-      if (postItem.images.length > 0) {
+      if (postImages.length > 0) {
         return {
           ok: false,
           error: `${prefix}图片与投票不可同时添加，请仅选择其一`,
@@ -2133,7 +2003,7 @@ export function PostComposer({
   };
 
   const submitPost = async () => {
-    if (compressingImage) return;
+    if (submitting || uploadingImages) return;
     setError(null);
 
     const snapshotPosts = [...threadPostsRef.current];
@@ -2181,22 +2051,18 @@ export function PostComposer({
         const { postItem, trimmedContent, trimmedCw, pollPayload, autoUrl } =
           validatedMeta[i];
         const payloadImages: Array<{ url: string; alt: string }> = [];
+        const postImages = threadQueues.getItems(postItem.id);
 
-        if (!pollPayload && postItem.images.length > 0) {
-          for (const item of postItem.images) {
-            let url = item.uploadedUrl;
-            if (!url) {
-              const uploaded = await api.uploadImage(item.file);
-              url = uploaded.url;
-              updatePostById(postItem.id, (prevPost) => ({
-                ...prevPost,
-                images: prevPost.images.map((curr) =>
-                  curr.id === item.id ? { ...curr, uploadedUrl: url } : curr,
-                ),
-              }));
+        if (!pollPayload && postImages.length > 0) {
+          for (const item of postImages) {
+            if (item.status !== 'uploaded' || !item.uploadedUrl) {
+              setActivePostIndex(i);
+              setError('部分图片尚未上传完成，请重试后再发布');
+              setSubmitting(false);
+              return;
             }
             payloadImages.push({
-              url,
+              url: item.uploadedUrl,
               alt: item.alt.trim(),
             });
           }
@@ -2223,9 +2089,14 @@ export function PostComposer({
         });
       }
 
+      const effectiveVisibility: PostVisibility = isQuotingFollowersOnly
+        ? 'followers'
+        : visibility;
+
       if (builtPayloads.length === 1) {
         const res = await api.createPost({
           ...builtPayloads[0],
+          visibility: effectiveVisibility,
           replyPolicy,
         });
         resetForm();
@@ -2233,6 +2104,7 @@ export function PostComposer({
       } else {
         const res = await api.createThread({
           posts: builtPayloads,
+          visibility: effectiveVisibility,
           replyPolicy,
         });
         resetForm();
@@ -2261,76 +2133,79 @@ export function PostComposer({
     item: ComposerPostItem,
     index: number,
     hasNext: boolean,
-  ) => (
-    <div
-      key={item.id}
-      data-testid={`composer-thread-item-${index}`}
-      className="flex gap-2.5"
-    >
-      <div className="flex flex-col items-center pt-1">
-        <button
-          type="button"
-          onClick={() => handleFocusThreadPost(index)}
-          aria-label={`切换到第 ${index + 1} 条串联`}
-          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-[11px] font-bold text-ink-secondary transition hover:border-accent hover:text-accent-text"
-        >
-          {index + 1}
-        </button>
-        {hasNext && <div className="mt-1 w-0.5 flex-1 bg-line-strong" />}
-      </div>
-      <div className="min-w-0 flex-1 pb-2.5">
-        <div className="group flex items-start justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-surface">
+  ) => {
+    const itemImageCount = threadQueues.getItems(item.id).length;
+    return (
+      <div
+        key={item.id}
+        data-testid={`composer-thread-item-${index}`}
+        className="flex gap-2.5"
+      >
+        <div className="flex flex-col items-center pt-1">
           <button
             type="button"
             onClick={() => handleFocusThreadPost(index)}
-            className="min-w-0 flex-1 cursor-pointer space-y-1 text-left focus:outline-none"
+            aria-label={`切换到第 ${index + 1} 条串联`}
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-subtle text-[11px] font-bold text-ink-secondary transition hover:border-accent hover:text-accent-text"
           >
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-              <span className="font-semibold text-ink-secondary">
-                串联 {index + 1}/{threadPosts.length}
-              </span>
-              {item.images.length > 0 && (
-                <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px]">
-                  {item.images.length} 张图
-                </span>
-              )}
-              {item.pollEnabled && (
-                <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent-text">
-                  含投票
-                </span>
-              )}
-              {item.cwEnabled && item.contentWarning.trim() && (
-                <span className="rounded-full bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning-fg">
-                  CW
-                </span>
-              )}
-              <span className="tabular-nums">{item.content.length}/5000</span>
-            </div>
-            <p
-              className={cn(
-                'line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed',
-                item.content.trim()
-                  ? 'text-ink-primary'
-                  : 'italic text-ink-muted',
-              )}
+            {index + 1}
+          </button>
+          {hasNext && <div className="mt-1 w-0.5 flex-1 bg-line-strong" />}
+        </div>
+        <div className="min-w-0 flex-1 pb-2.5">
+          <div className="group flex items-start justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/70 px-3 py-2 text-left transition hover:border-accent/50 hover:bg-surface">
+            <button
+              type="button"
+              onClick={() => handleFocusThreadPost(index)}
+              className="min-w-0 flex-1 cursor-pointer space-y-1 text-left focus:outline-none"
             >
-              {item.content.trim() || '（待填写正文，点击编辑此条串联）'}
-            </p>
-          </button>
-          <button
-            type="button"
-            data-testid={`composer-remove-thread-post-${index}`}
-            aria-label={`删除第 ${index + 1} 条串联`}
-            disabled={submitting}
-            onClick={() => handleRemoveThreadPost(index)}
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                <span className="font-semibold text-ink-secondary">
+                  串联 {index + 1}/{threadPosts.length}
+                </span>
+                {itemImageCount > 0 && (
+                  <span className="rounded-full bg-surface-muted px-1.5 py-0.5 text-[10px]">
+                    {itemImageCount} 张图
+                  </span>
+                )}
+                {item.pollEnabled && (
+                  <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] text-accent-text">
+                    含投票
+                  </span>
+                )}
+                {item.cwEnabled && item.contentWarning.trim() && (
+                  <span className="rounded-full bg-warning-bg px-1.5 py-0.5 text-[10px] text-warning-fg">
+                    CW
+                  </span>
+                )}
+                <span className="tabular-nums">{item.content.length}/5000</span>
+              </div>
+              <p
+                className={cn(
+                  'line-clamp-2 whitespace-pre-wrap break-words text-xs leading-relaxed',
+                  item.content.trim()
+                    ? 'text-ink-primary'
+                    : 'italic text-ink-muted',
+                )}
+              >
+                {item.content.trim() || '（待填写正文，点击编辑此条串联）'}
+              </p>
+            </button>
+            <button
+              type="button"
+              data-testid={`composer-remove-thread-post-${index}`}
+              aria-label={`删除第 ${index + 1} 条串联`}
+              disabled={submitting}
+              onClick={() => handleRemoveThreadPost(index)}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg disabled:pointer-events-none disabled:opacity-50"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <>
@@ -2937,8 +2812,17 @@ export function PostComposer({
                   getImageSrc={(item) => item.previewUrl}
                   editingAltId={editingAltId}
                   testIdPrefix="composer"
+                  getItemUploadStatus={(item) => item.status}
+                  isItemFailed={(item) =>
+                    item.status === 'error' || item.status === 'aborted'
+                  }
+                  isItemUploading={(item) =>
+                    item.status === 'queued' ||
+                    item.status === 'compressing' ||
+                    item.status === 'uploading'
+                  }
                   renderTopLeft={(item) =>
-                    item.autoCompressedSize ? (
+                    item.autoCompressedSize && item.status === 'uploaded' ? (
                       <span
                         data-testid="image-compression-badge"
                         className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
@@ -2947,17 +2831,33 @@ export function PostComposer({
                       </span>
                     ) : null
                   }
-                  renderTopRightExtra={(item, idx) => (
-                    <button
-                      type="button"
-                      data-testid={`composer-image-crop-btn-${idx}`}
-                      onClick={() => setCropTargetId(item.id)}
-                      className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
-                    >
-                      <Crop className="h-3 w-3" />
-                      <span>裁剪编辑</span>
-                    </button>
+                  renderOverlay={(item, idx) => (
+                    <MediaUploadStatusOverlay
+                      item={item}
+                      index={idx}
+                      testIdPrefix="composer-image"
+                      onCancel={removeImageById}
+                      onRetry={(itemId) =>
+                        threadQueues.retryItem(activePost.id, itemId)
+                      }
+                    />
                   )}
+                  renderTopRightExtra={(item, idx) =>
+                    item.file &&
+                    item.status !== 'queued' &&
+                    item.status !== 'compressing' &&
+                    item.status !== 'uploading' ? (
+                      <button
+                        type="button"
+                        data-testid={`composer-image-crop-btn-${idx}`}
+                        onClick={() => setCropTargetId(item.id)}
+                        className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
+                      >
+                        <Crop className="h-3 w-3" />
+                        <span>裁剪编辑</span>
+                      </button>
+                    ) : null
+                  }
                   onRemove={removeImageById}
                   onToggleAlt={(id) =>
                     setEditingAltId((prev) => (prev === id ? null : id))
@@ -3269,6 +3169,28 @@ export function PostComposer({
               </div>
             )}
 
+            {(uploadingImages || (hasFailedImages && !oversizedGifItem)) && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="composer-upload-status-hint"
+                className={cn(
+                  'rounded-xl border px-3 py-2 text-xs font-medium',
+                  hasFailedImages
+                    ? 'border-danger-border bg-danger-bg text-danger-fg'
+                    : 'border-info-border bg-info-bg text-info-fg',
+                )}
+              >
+                {hasFailedImages
+                  ? activeFailedCount > 0
+                    ? `有 ${activeFailedCount} 张图片上传失败，请点击卡片上的「重试」或移除后再发布`
+                    : '其他串联动态存在上传失败的图片，请切换处理后再发布'
+                  : images.length > 0
+                    ? `正在上传图片（已完成 ${activeUploadedCount}/${images.length}），上传完成后即可发布`
+                    : '其他串联动态的图片正在上传中，上传完成后即可发布'}
+              </div>
+            )}
+
             {isThreadMode &&
               threadPosts.slice(safeActiveIndex + 1).map((item, relIdx) => {
                 const realIdx = safeActiveIndex + 1 + relIdx;
@@ -3293,30 +3215,20 @@ export function PostComposer({
                     multiple
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     onChange={handleFileSelect}
-                    disabled={
-                      submitting ||
-                      compressingImage ||
-                      isAtImageLimit ||
-                      pollEnabled
-                    }
+                    disabled={submitting || isAtImageLimit || pollEnabled}
                     aria-label="选择图片"
                     className="sr-only"
                   />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={
-                      submitting ||
-                      compressingImage ||
-                      isAtImageLimit ||
-                      pollEnabled
-                    }
+                    disabled={submitting || isAtImageLimit || pollEnabled}
                     title={pollEnabled ? '图片与投票不可同时添加' : undefined}
                     data-testid="composer-image-picker-button"
                     aria-label="添加图片"
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
                   >
-                    {compressingImage ? (
+                    {uploadingImages ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
                     ) : (
                       <ImagePlus className="h-3.5 w-3.5 text-ink-secondary" />
@@ -3370,14 +3282,17 @@ export function PostComposer({
                       setError(null);
                       setPollEnabled((prev) => {
                         const next = !prev;
-                        if (next && editingAltId === '__auto__') {
-                          setEditingAltId(null);
+                        if (next) {
+                          threadQueues.resetPost(activePost.id, []);
+                          if (editingAltId === '__auto__') {
+                            setEditingAltId(null);
+                          }
                         }
                         return next;
                       });
                     }}
                     disabled={
-                      submitting || compressingImage || images.length > 0
+                      submitting || uploadingImages || images.length > 0
                     }
                     title={
                       images.length > 0
@@ -3425,6 +3340,54 @@ export function PostComposer({
                         : ''}
                     </span>
                   </button>
+
+                  <label
+                    title={
+                      isQuotingFollowersOnly
+                        ? '引用仅关注者动态时，可见范围自动锁定为“仅关注者”'
+                        : POST_VISIBILITY_OPTIONS.find(
+                            (opt) => opt.value === visibility,
+                          )?.description
+                    }
+                    className={cn(
+                      'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
+                      visibility === 'followers'
+                        ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
+                        : visibility === 'unlisted'
+                          ? 'border-line-strong bg-surface-subtle text-ink-primary'
+                          : 'border-line-subtle',
+                    )}
+                  >
+                    {visibility === 'public' ? (
+                      <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : visibility === 'unlisted' ? (
+                      <EyeOff className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : (
+                      <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    )}
+                    <select
+                      aria-label="可见范围"
+                      data-testid="composer-visibility-select"
+                      value={isQuotingFollowersOnly ? 'followers' : visibility}
+                      onChange={(e) =>
+                        setVisibility(e.target.value as PostVisibility)
+                      }
+                      disabled={submitting || isQuotingFollowersOnly}
+                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
+                    >
+                      {POST_VISIBILITY_OPTIONS.map((opt) => (
+                        <option
+                          key={opt.value}
+                          value={opt.value}
+                          disabled={
+                            isQuotingFollowersOnly && opt.value !== 'followers'
+                          }
+                        >
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
                   <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
                     {replyPolicy === 'everyone' ? (
@@ -3475,17 +3438,22 @@ export function PostComposer({
                     variant="gradient"
                     size={compact ? 'sm' : 'default'}
                     disabled={
-                      submitting || compressingImage || hasAnyEmptyThreadPost
+                      submitting ||
+                      uploadingImages ||
+                      hasFailedImages ||
+                      hasAnyEmptyThreadPost
                     }
                     className={cn(
                       compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm',
                     )}
                   >
-                    {submitting ? (
+                    {submitting || uploadingImages ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        发布中...
+                        {submitting ? '发布中...' : '图片上传中...'}
                       </>
+                    ) : hasFailedImages ? (
+                      '请先处理失败图片'
                     ) : isThreadMode ? (
                       `发布串联（${threadPosts.length} 条）`
                     ) : (
@@ -3499,7 +3467,7 @@ export function PostComposer({
         </div>
       </form>
 
-      {cropTarget && (
+      {cropTarget?.file && (
         <React.Suspense fallback={null}>
           <ImageCropDialog
             open={Boolean(cropTarget)}
@@ -3508,23 +3476,10 @@ export function PostComposer({
             fileName={cropTarget.file.name || 'post-image.png'}
             onClose={() => setCropTargetId(null)}
             onConfirm={(croppedFile) => {
-              const targetId = cropTarget.id;
-              const oldUrl = cropTarget.previewUrl;
-              const nextUrl = createTrackedObjectUrl(croppedFile);
-              revokeTrackedObjectUrl(oldUrl);
-              setImages((prev) =>
-                prev.map((img) =>
-                  img.id === targetId
-                    ? {
-                        ...img,
-                        file: croppedFile,
-                        previewUrl: nextUrl,
-                        uploadedUrl: undefined,
-                        autoCompressedSize: null,
-                        oversizedGif: false,
-                      }
-                    : img,
-                ),
+              threadQueues.replaceItemFile(
+                activePost.id,
+                cropTarget.id,
+                croppedFile,
               );
               setError(null);
               setCropTargetId(null);

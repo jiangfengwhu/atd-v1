@@ -154,6 +154,44 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
       await expect(list).toContainText('仅话题');
       await expect(list).toContainText('排除已关注');
 
+      // 5. Duplicate keyword overwrite hint when typing an existing keyword
+      await input.fill(spoilerWord);
+      const overwriteHint = dialog.locator(
+        '[data-testid="muted-word-overwrite-hint"]',
+      );
+      await expect(overwriteHint).toBeVisible();
+      await expect(overwriteHint).toContainText('覆盖更新');
+      await expect(submitBtn).toContainText('更新规则');
+      await input.fill('');
+      await expect(overwriteHint).toBeHidden();
+      await expect(submitBtn).toContainText('添加');
+
+      // 6. In-place edit existing rule via 编辑 button
+      const spoilerItem = dialog
+        .locator('[data-testid="muted-word-item"]')
+        .filter({ hasText: spoilerWord });
+      await spoilerItem.locator('[data-testid="muted-word-edit-btn"]').click();
+      await expect(input).toHaveValue(spoilerWord);
+      await expect(overwriteHint).toContainText('正在编辑规则');
+      await expect(submitBtn).toContainText('更新规则');
+      await expect(
+        dialog.locator('[data-testid="muted-word-cancel-edit-btn"]'),
+      ).toBeVisible();
+
+      // Change duration to 24h and actorScope to all, then capture edit-mode screenshot
+      await dialog
+        .locator('[data-testid="muted-word-duration-select"]')
+        .selectOption('24');
+      await page.screenshot({
+        path: '/tmp/muted-words-dialog-edit.png',
+      });
+
+      await submitBtn.click();
+      await expect(
+        dialog.locator('[data-testid="muted-word-cancel-edit-btn"]'),
+      ).toBeHidden();
+      await expect(spoilerItem).toContainText('剩余约 1 天');
+
       // Capture screenshot of the SafetyListsDialog 屏蔽词 tab
       await page.screenshot({
         path: '/tmp/muted-words-dialog.png',
@@ -198,6 +236,151 @@ test.describe('Muted words & topics management UI and feed filtering', () => {
       });
       await expect(page.getByText(topicPostText)).toBeVisible();
       await expect(page.getByText(normalPostText)).toBeVisible();
+    } finally {
+      await ctxAuthor.dispose();
+    }
+  });
+
+  test('Muted words filter comments, profile, bookmarks, and suppress realtime notifications', async ({
+    page,
+    playwright,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:8787';
+    const ctxAuthor = await playwright.request.newContext({ baseURL: origin });
+
+    const uniq = Date.now().toString(36);
+    const spoilerWord = `剧透屏蔽${uniq}`;
+    const authorSpoilerPost = `作者剧透贴 ${spoilerWord}`;
+    const authorNormalPost = `作者正常贴 ${uniq}`;
+    const strangerSpoilerComment = `陌生人剧透评论 ${spoilerWord}`;
+    const selfSpoilerComment = `我自己剧透评论 ${spoilerWord}`;
+    const normalComment = `正常评论内容 ${uniq}`;
+
+    try {
+      const author = await loginApiUser(
+        ctxAuthor,
+        makeEmail('mw-cross-author'),
+        `CrossAuthor_${uniq.slice(-4)}`,
+      );
+
+      await page.setViewportSize({ width: 1280, height: 840 });
+      await loginPageUser(
+        page,
+        makeEmail('mw-cross-viewer'),
+        `CrossViewer_${uniq.slice(-4)}`,
+      );
+
+      // Author creates a spoiler post and a normal post
+      const spoilerPostRes = await ctxAuthor.post('/api/posts', {
+        data: { content: authorSpoilerPost },
+      });
+      expect(spoilerPostRes.status()).toBe(201);
+      const spoilerPostId = (await spoilerPostRes.json()).post.id as string;
+
+      const normalPostRes = await ctxAuthor.post('/api/posts', {
+        data: { content: authorNormalPost },
+      });
+      expect(normalPostRes.status()).toBe(201);
+      const normalPostId = (await normalPostRes.json()).post.id as string;
+
+      // Viewer creates their own post so author can comment on it to trigger notification
+      const viewerPostRes = await page.request.post('/api/posts', {
+        data: { content: `我的测试动态 ${uniq}` },
+      });
+      expect(viewerPostRes.status()).toBe(201);
+      const viewerPostId = (await viewerPostRes.json()).post.id as string;
+
+      // Bookmark both author posts as viewer
+      expect(
+        (
+          await page.request.post(`/api/posts/${spoilerPostId}/bookmark`)
+        ).status(),
+      ).toBe(200);
+      expect(
+        (
+          await page.request.post(`/api/posts/${normalPostId}/bookmark`)
+        ).status(),
+      ).toBe(200);
+
+      // Seed comments on normalPost: stranger spoiler, stranger normal, viewer self spoiler
+      expect(
+        (
+          await ctxAuthor.post(`/api/posts/${normalPostId}/comments`, {
+            data: { content: strangerSpoilerComment },
+          })
+        ).status(),
+      ).toBe(201);
+      expect(
+        (
+          await ctxAuthor.post(`/api/posts/${normalPostId}/comments`, {
+            data: { content: normalComment },
+          })
+        ).status(),
+      ).toBe(201);
+      expect(
+        (
+          await page.request.post(`/api/posts/${normalPostId}/comments`, {
+            data: { content: selfSpoilerComment },
+          })
+        ).status(),
+      ).toBe(201);
+
+      // Viewer adds muted word rule with muteNotifications = true
+      const addRuleRes = await page.request.post('/api/users/me/muted-words', {
+        data: {
+          keyword: spoilerWord,
+          target: 'both',
+          actorScope: 'all',
+          muteNotifications: true,
+        },
+      });
+      expect(addRuleRes.status()).toBe(200);
+
+      // 1. Open Post Detail -> stranger spoiler comment is hidden; normal & self spoiler comments visible
+      await page.goto(`/posts/${normalPostId}`, { waitUntil: 'networkidle' });
+      await expect(page.getByText(normalComment)).toBeVisible({
+        timeout: 10000,
+      });
+      await expect(page.getByText(selfSpoilerComment)).toBeVisible();
+      await expect(page.getByText(strangerSpoilerComment)).toHaveCount(0);
+
+      // 2. Open Bookmarks -> spoiler post hidden, normal post visible
+      await page.goto('/bookmarks', { waitUntil: 'networkidle' });
+      await expect(page.getByText(authorNormalPost)).toBeVisible({
+        timeout: 10000,
+      });
+      await expect(page.getByText(authorSpoilerPost)).toHaveCount(0);
+
+      // 3. Open Author's Profile -> spoiler post hidden, normal post visible
+      await page.goto(`/users/${author.id}`, { waitUntil: 'networkidle' });
+      await expect(page.getByText(authorNormalPost)).toBeVisible({
+        timeout: 10000,
+      });
+      await expect(page.getByText(authorSpoilerPost)).toHaveCount(0);
+
+      // 4. Open Notifications -> author comments with spoilerWord on viewer's post -> suppressed from realtime push
+      await page.goto('/notifications', { waitUntil: 'networkidle' });
+      const mutedCommentText = `实时静音测试 ${spoilerWord}`;
+      expect(
+        (
+          await ctxAuthor.post(`/api/posts/${viewerPostId}/comments`, {
+            data: { content: mutedCommentText },
+          })
+        ).status(),
+      ).toBe(201);
+
+      // Wait briefly to confirm no realtime notification:new is inserted
+      await page.waitForTimeout(1000);
+      await expect(page.getByText(mutedCommentText)).toHaveCount(0);
+
+      // Unread count remains 0
+      const unreadRes = await page.request.get(
+        '/api/notifications/unread-count',
+      );
+      expect(unreadRes.status()).toBe(200);
+      const unreadJson = await unreadRes.json();
+      expect(unreadJson.notificationsUnread).toBe(0);
     } finally {
       await ctxAuthor.dispose();
     }

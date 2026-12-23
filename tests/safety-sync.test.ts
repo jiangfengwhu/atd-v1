@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   emitSafetySync,
   filterPostsExcludingSafetyUser,
+  isMutedWordSafetyAction,
   type SafetyFilterablePost,
   type SafetySyncEvent,
   shouldHidePostForSafetyUser,
@@ -116,4 +117,56 @@ test('filterPostsExcludingSafetyUser: filters both authored posts and repost car
     filtered.map((p) => p.id),
     ['unrelated-post', 'reposted-by-someone-else'],
   );
+});
+
+test('safetySync: dispatches muted word add/update/delete events and identifies them via isMutedWordSafetyAction', () => {
+  const received: SafetySyncEvent[] = [];
+  const unsub = subscribeSafetySync((event) => {
+    received.push(event);
+  });
+
+  try {
+    assert.equal(isMutedWordSafetyAction('block'), false);
+    assert.equal(isMutedWordSafetyAction('unblock'), false);
+    assert.equal(isMutedWordSafetyAction('mute'), false);
+    assert.equal(isMutedWordSafetyAction('unmute'), false);
+    assert.equal(isMutedWordSafetyAction('muted_word_add'), true);
+    assert.equal(isMutedWordSafetyAction('muted_word_update'), true);
+    assert.equal(isMutedWordSafetyAction('muted_word_delete'), true);
+
+    const added = emitSafetySync({
+      userId: '',
+      action: 'muted_word_add',
+      ruleId: 'rule-1',
+      keyword: 'spoiler',
+      muteNotifications: true,
+      expiresAt: null,
+    });
+    const updated = emitSafetySync({
+      userId: '',
+      action: 'muted_word_update',
+      ruleId: 'rule-1',
+      keyword: 'spoiler',
+      muteNotifications: false,
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+    const deleted = emitSafetySync({
+      userId: '',
+      action: 'muted_word_delete',
+      ruleId: 'rule-1',
+      keyword: 'spoiler',
+    });
+
+    assert.equal(received.length, 3);
+    assert.deepEqual(
+      received.map((e) => e.action),
+      ['muted_word_add', 'muted_word_update', 'muted_word_delete'],
+    );
+    assert.equal(added.keyword, 'spoiler');
+    assert.equal(updated.muteNotifications, false);
+    assert.equal(deleted.ruleId, 'rule-1');
+    assert.ok(updated.seq > added.seq && deleted.seq > updated.seq);
+  } finally {
+    unsub();
+  }
 });

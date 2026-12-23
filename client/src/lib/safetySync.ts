@@ -1,6 +1,13 @@
 import * as React from 'react';
 
-export type SafetyAction = 'block' | 'unblock' | 'mute' | 'unmute';
+export type SafetyAction =
+  | 'block'
+  | 'unblock'
+  | 'mute'
+  | 'unmute'
+  | 'muted_word_add'
+  | 'muted_word_update'
+  | 'muted_word_delete';
 
 export interface SafetySyncEvent {
   userId: string;
@@ -8,7 +15,17 @@ export interface SafetySyncEvent {
   nickname?: string;
   muteNotifications?: boolean;
   expiresAt?: string | null;
+  ruleId?: string;
+  keyword?: string;
   seq: number;
+}
+
+export function isMutedWordSafetyAction(action: SafetyAction): boolean {
+  return (
+    action === 'muted_word_add' ||
+    action === 'muted_word_update' ||
+    action === 'muted_word_delete'
+  );
 }
 
 export type SafetySyncPayload = Omit<SafetySyncEvent, 'seq'>;

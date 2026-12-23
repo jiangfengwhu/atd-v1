@@ -27,6 +27,7 @@
     "tests/dm-permissions-and-scroll.test.ts",
     "tests/dm-recipient-search.test.ts",
     "tests/draft-storage.test.ts",
+    "tests/media-upload-queue.test.ts",
     "tests/notification-preferences-queue.test.ts",
     "tests/post-actions-optimistic.test.ts",
     "tests/post-detail-orchestration.test.ts",

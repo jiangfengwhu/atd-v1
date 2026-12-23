@@ -192,6 +192,12 @@ test.describe
       const oversizedPng = createOversizedValidPng(2.6 * 1024 * 1024);
       expect(oversizedPng.length).toBeGreaterThan(2 * 1024 * 1024);
 
+      const uploadPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/uploads') &&
+          res.request().method() === 'POST',
+      );
+
       const fileInput = dialog.locator('input[type="file"]');
       await fileInput.setInputFiles({
         name: 'smartphone-photo.png',
@@ -199,7 +205,10 @@ test.describe
         buffer: oversizedPng,
       });
 
-      // Wait for compression to complete and preview + badge to appear
+      const uploadRes = await uploadPromise;
+      expect(uploadRes.status()).toBe(201);
+
+      // Wait for compression + upload to complete and preview + badge to appear
       await expect(dialog.locator('img[alt="配图预览"]')).toBeVisible({
         timeout: 15000,
       });
@@ -218,11 +227,6 @@ test.describe
       const postText = `自动压缩图片发布测试-${Date.now()} #开发日常`;
       await dialog.locator('textarea').fill(postText);
 
-      const uploadPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes('/api/uploads') &&
-          res.request().method() === 'POST',
-      );
       const postPromise = page.waitForResponse(
         (res) =>
           res.url().endsWith('/api/posts') && res.request().method() === 'POST',
@@ -230,8 +234,6 @@ test.describe
 
       await dialog.locator('button[type="submit"]').click();
 
-      const uploadRes = await uploadPromise;
-      expect(uploadRes.status()).toBe(201);
       const postRes = await postPromise;
       expect(postRes.status()).toBe(201);
 

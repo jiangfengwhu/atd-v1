@@ -35,6 +35,7 @@ import {
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
+import { isMutedWordSafetyAction, useSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 interface BookmarksViewProps {
@@ -141,6 +142,7 @@ export const BookmarksView = React.memo(function BookmarksView({
     error,
     loadMoreError,
     loadInitial: loadBookmarks,
+    refreshSilent: refreshBookmarksSilent,
     loadMore: loadMoreBookmarks,
     setItems,
     removeItem,
@@ -232,6 +234,16 @@ export const BookmarksView = React.memo(function BookmarksView({
     },
     [searchInput],
   );
+
+  useSafetySync((event) => {
+    if (isMutedWordSafetyAction(event.action)) {
+      if (hidden) {
+        lastLoadedBookmarksKeyRef.current = null;
+        return;
+      }
+      void refreshBookmarksSilent();
+    }
+  });
 
   const handleActionError = React.useCallback(
     (msg: string) => onToast?.(msg, 'error'),

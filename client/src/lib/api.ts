@@ -4,6 +4,7 @@ export type { ProfileLink };
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
+export type PostVisibility = 'public' | 'unlisted' | 'followers';
 
 export interface UserProfile {
   id: string;
@@ -18,6 +19,31 @@ export interface UserProfile {
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
+}
+
+export type SessionClientType = 'desktop' | 'mobile' | 'tablet' | 'web';
+
+export interface ActiveSessionItem {
+  id: string;
+  deviceLabel: string;
+  clientType: SessionClientType;
+  createdAt: string;
+  lastActiveAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface OtpSendResponse {
+  ok: true;
+  expiresInSeconds: number;
+  deliveryMode: 'resend' | 'dev_fallback';
+  devCode?: string;
+}
+
+export interface AccountClosedResponse {
+  ok: true;
+  activeUser: UserProfile | null;
+  accounts: AccountSummary[];
 }
 
 export interface PostAuthor {
@@ -81,6 +107,7 @@ export interface QuotedPostSummary {
   tags: string[];
   contentWarning?: string;
   isSensitive?: boolean;
+  visibility?: PostVisibility;
   author: PostAuthor | null;
   createdAt: string | null;
   editedAt?: string | null;
@@ -149,6 +176,7 @@ export interface PostItem {
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   replyPolicy?: ReplyPolicy;
+  visibility?: PostVisibility;
   canReply?: boolean;
   replyDisabledReason?: string | null;
   threadRootId?: string | null;
@@ -388,6 +416,8 @@ export interface CommentActivityItem {
   id: string;
   postId: string;
   postContentPreview: string;
+  postContentWarning?: string;
+  postIsSensitive?: boolean;
   content: string;
   author: PostAuthor;
   createdAt: string;
@@ -398,6 +428,8 @@ export interface ReplyActivityItem {
   commentId: string;
   postId: string;
   postContentPreview: string;
+  postContentWarning?: string;
+  postIsSensitive?: boolean;
   parentCommentContent: string;
   content: string;
   direction: 'sent' | 'received';
@@ -505,6 +537,8 @@ export interface NotificationItem {
     id: string;
     contentPreview: string;
     imageUrl: string;
+    contentWarning?: string;
+    isSensitive?: boolean;
   } | null;
   commentId: string | null;
 }
@@ -723,6 +757,183 @@ export async function requestJson<T>(
   return data as T;
 }
 
+export interface UploadImageOptions {
+  onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  skipUnauthorizedEvent?: boolean;
+}
+
+export interface UploadedImageResponse {
+  ok: true;
+  id: string;
+  url: string;
+  mimeType: string;
+  sizeBytes: number;
+}
+
+export function uploadImageWithXhr(
+  file: File,
+  options?: UploadImageOptions,
+): Promise<UploadedImageResponse> {
+  const {
+    onProgress,
+    signal,
+    timeoutMs = UPLOAD_REQUEST_TIMEOUT_MS,
+    skipUnauthorizedEvent = false,
+  } = options ?? {};
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return Promise.reject(
+      new ApiError(0, '当前处于离线状态，请检查网络连接后重试', 'offline'),
+    );
+  }
+
+  if (signal?.aborted) {
+    return Promise.reject(new ApiError(0, '请求已取消', 'aborted'));
+  }
+
+  return new Promise<UploadedImageResponse>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (signal) {
+        signal.removeEventListener('abort', onExternalAbort);
+      }
+    };
+
+    const settleResolve = (value: UploadedImageResponse) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const settleReject = (err: ApiError) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onExternalAbort = () => {
+      try {
+        xhr.abort();
+      } catch {
+        // Ignore abort errors from already-closed XHR
+      }
+      settleReject(new ApiError(0, '请求已取消', 'aborted'));
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+
+    if (timeoutMs > 0) {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        try {
+          xhr.abort();
+        } catch {
+          // Ignore abort errors
+        }
+        settleReject(
+          new ApiError(0, '请求超时，请检查网络连接后重试', 'timeout'),
+        );
+      }, timeoutMs);
+    }
+
+    xhr.open('POST', '/api/uploads', true);
+    xhr.withCredentials = true;
+
+    if (xhr.upload && onProgress) {
+      xhr.upload.onprogress = (event) => {
+        if (settled) return;
+        if (event.lengthComputable && event.total > 0) {
+          const percent = Math.min(
+            100,
+            Math.max(0, Math.round((event.loaded / event.total) * 100)),
+          );
+          onProgress(percent);
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      let data: Record<string, unknown> = {};
+      if (xhr.responseText) {
+        try {
+          const parsed: unknown = JSON.parse(xhr.responseText);
+          if (parsed && typeof parsed === 'object') {
+            data = parsed as Record<string, unknown>;
+          }
+        } catch {
+          data = {};
+        }
+      }
+
+      if (xhr.status >= 200 && xhr.status < 300) {
+        settleResolve(data as unknown as UploadedImageResponse);
+        return;
+      }
+
+      const message =
+        typeof data.error === 'string'
+          ? data.error
+          : `请求失败 (${xhr.status})`;
+      if (xhr.status === 401) {
+        if (!skipUnauthorizedEvent) {
+          dispatchUnauthorizedEvent('/api/uploads', message);
+        }
+        settleReject(new ApiError(401, message, 'unauthorized'));
+        return;
+      }
+      settleReject(new ApiError(xhr.status, message, 'server'));
+    };
+
+    xhr.onerror = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        settleReject(
+          new ApiError(0, '当前处于离线状态，请检查网络连接后重试', 'offline'),
+        );
+        return;
+      }
+      settleReject(new ApiError(0, '网络连接异常，请稍后重试', 'network'));
+    };
+
+    xhr.onabort = () => {
+      if (timedOut) {
+        settleReject(
+          new ApiError(0, '请求超时，请检查网络连接后重试', 'timeout'),
+        );
+        return;
+      }
+      settleReject(new ApiError(0, '请求已取消', 'aborted'));
+    };
+
+    xhr.ontimeout = () => {
+      settleReject(
+        new ApiError(0, '请求超时，请检查网络连接后重试', 'timeout'),
+      );
+    };
+
+    const form = new FormData();
+    form.append('file', file);
+    try {
+      xhr.send(form);
+    } catch {
+      settleReject(new ApiError(0, '网络连接异常，请稍后重试', 'network'));
+    }
+  });
+}
+
 export const api = {
   // Auth
   me: () =>
@@ -742,13 +953,15 @@ export const api = {
     }),
 
   verifyCode: (payload: { email: string; code: string; nickname?: string }) =>
-    requestJson<{ ok: true; isNewUser: boolean; user: UserProfile }>(
-      '/api/auth/verify-code',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
+    requestJson<{
+      ok: true;
+      isNewUser: boolean;
+      reactivated?: boolean;
+      user: UserProfile;
+    }>('/api/auth/verify-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   logout: (payload?: { userId?: string; all?: boolean }) =>
     requestJson<{
@@ -790,6 +1003,69 @@ export const api = {
       body: JSON.stringify(
         typeof payload === 'string' ? { nickname: payload } : payload,
       ),
+    }),
+
+  // Account Security Center
+  listSessions: () =>
+    requestJson<{ sessions: ActiveSessionItem[] }>('/api/auth/sessions'),
+
+  revokeSession: (sessionId: string) =>
+    requestJson<{ ok: true; revokedSessionId: string }>(
+      `/api/auth/sessions/${encodeURIComponent(sessionId)}`,
+      { method: 'DELETE' },
+    ),
+
+  revokeOtherSessions: () =>
+    requestJson<{ ok: true; revokedCount: number }>(
+      '/api/auth/sessions/revoke-others',
+      { method: 'POST' },
+    ),
+
+  sendChangeEmailCurrentCode: () =>
+    requestJson<OtpSendResponse>('/api/auth/email/send-current-code', {
+      method: 'POST',
+    }),
+
+  sendChangeEmailNewCode: (payload: {
+    newEmail: string;
+    currentCode: string;
+  }) =>
+    requestJson<OtpSendResponse>('/api/auth/email/send-new-code', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  confirmChangeEmail: (payload: {
+    newEmail: string;
+    currentCode: string;
+    newCode: string;
+  }) =>
+    requestJson<{
+      ok: true;
+      user: UserProfile;
+      revokedOtherSessionsCount: number;
+    }>('/api/auth/email/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deactivateAccount: () =>
+    requestJson<AccountClosedResponse>('/api/auth/deactivate', {
+      method: 'POST',
+    }),
+
+  sendDeleteAccountCode: () =>
+    requestJson<OtpSendResponse>('/api/auth/delete/send-code', {
+      method: 'POST',
+    }),
+
+  confirmDeleteAccount: (payload: {
+    code: string;
+    confirmAcknowledge: boolean;
+  }) =>
+    requestJson<AccountClosedResponse>('/api/auth/delete/confirm', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   // Users & Social
@@ -960,6 +1236,7 @@ export const api = {
     isSensitive?: boolean;
     quotedPostId?: string;
     replyPolicy?: ReplyPolicy;
+    visibility?: PostVisibility;
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
@@ -979,6 +1256,7 @@ export const api = {
       poll?: CreatePollPayload;
     }>;
     replyPolicy?: ReplyPolicy;
+    visibility?: PostVisibility;
   }) =>
     requestJson<{
       ok: true;
@@ -1023,6 +1301,8 @@ export const api = {
     requestJson<{
       postId: string;
       editedAt: string | null;
+      contentWarning?: string;
+      isSensitive?: boolean;
       history: PostEditHistoryItem[];
     }>(`/api/posts/${encodeURIComponent(id)}/history?limit=${limit}`),
 
@@ -1158,20 +1438,8 @@ export const api = {
       },
     ),
 
-  uploadImage: (file: File) => {
-    const form = new FormData();
-    form.append('file', file);
-    return requestJson<{
-      ok: true;
-      id: string;
-      url: string;
-      mimeType: string;
-      sizeBytes: number;
-    }>('/api/uploads', {
-      method: 'POST',
-      body: form,
-    });
-  },
+  uploadImage: (file: File, options?: UploadImageOptions) =>
+    uploadImageWithXhr(file, options),
 
   // Direct Messages
   getDmPrivacy: () =>
