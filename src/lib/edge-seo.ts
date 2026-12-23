@@ -19,6 +19,27 @@ const NOINDEX_ROBOTS = 'noindex, nofollow';
 const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
+export const MIN_INDEXABLE_TOPIC_POSTS = 2;
+
+export function resolveMinIndexableTopicPosts(
+  value?: string | number | null,
+): number {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 1
+      ? value
+      : MIN_INDEXABLE_TOPIC_POSTS;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed >= 1) {
+        return parsed;
+      }
+    }
+  }
+  return MIN_INDEXABLE_TOPIC_POSTS;
+}
 
 export type HomeSeoSort = 'latest' | 'hot';
 
@@ -28,6 +49,7 @@ export type SeoCacheStatus = 'HIT' | 'MISS' | 'BYPASS';
 
 export interface BuildSeoDocumentOptions {
   visitorMode?: SeoVisitorMode;
+  minIndexableTopicPosts?: string | number | null;
 }
 
 export interface HomeSeoQuery {
@@ -1552,6 +1574,11 @@ export async function buildTopicSeoDocument(
     ].join('');
   }
 
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    options?.minIndexableTopicPosts,
+  );
+  const isThinTopic = totalPosts < minIndexableTopicPosts;
+
   return {
     status: 200,
     title,
@@ -1563,7 +1590,10 @@ export async function buildTopicSeoDocument(
       buildSiteRssFeedLink(origin, siteName),
       buildTopicRssFeedLink(origin, siteName, normalizedTag),
     ],
-    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots:
+      isOutOfRange || hasFilterQuery || isThinTopic
+        ? NOINDEX_FOLLOW_ROBOTS
+        : undefined,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage,
@@ -1902,8 +1932,12 @@ async function buildPublicSeoDocument(
   routeMatch: PublicSeoRouteMatch,
   searchParams: URLSearchParams,
   visitorMode: SeoVisitorMode,
+  minIndexableTopicPosts?: string | number | null,
 ): Promise<SeoDocument> {
-  const options: BuildSeoDocumentOptions = { visitorMode };
+  const options: BuildSeoDocumentOptions = {
+    visitorMode,
+    minIndexableTopicPosts,
+  };
   if (routeMatch.kind === 'home') {
     return await buildHomeSeoDocument(db, origin, searchParams, options);
   }
@@ -2013,6 +2047,7 @@ export async function handleEdgeSeoRequest(
     routeMatch,
     reqUrl.searchParams,
     visitorMode,
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
   ).then(
     (doc) => ({ ok: true as const, doc }),
     (err: unknown) => ({ ok: false as const, err }),

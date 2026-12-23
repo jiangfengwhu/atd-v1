@@ -3,12 +3,16 @@ import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
 import {
   extractPostHeadline,
+  MIN_INDEXABLE_TOPIC_POSTS,
+  resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
   resolvePublicPostImages,
 } from '../lib/edge-seo';
 import { parsePostImages } from '../lib/posts-query';
 import { MAX_HASHTAG_LENGTH } from '../lib/validation';
 import type { AppEnv } from '../types';
+
+export { MIN_INDEXABLE_TOPIC_POSTS, resolveMinIndexableTopicPosts };
 
 export const SITEMAP_PAGE_SIZE = 2000;
 export const NOINDEX_HEADER_VALUE = 'noindex, nofollow';
@@ -618,6 +622,7 @@ async function withSitemapEdgeCache(
 interface SitemapShardOptions<TRow> {
   page: number;
   sql: string;
+  params?: ReadonlyArray<unknown>;
   label: string;
   mapRow: (row: TRow, origin: string) => SitemapUrlEntry | null;
 }
@@ -631,7 +636,7 @@ async function handleSitemapShard<TRow>(
 
   try {
     const result = await c.env.DB.prepare(options.sql)
-      .bind(SITEMAP_PAGE_SIZE, offset)
+      .bind(...(options.params ?? []), SITEMAP_PAGE_SIZE, offset)
       .all<TRow>();
 
     const rows = result?.results ?? [];
@@ -671,14 +676,18 @@ async function handleTopicsShard(
   c: Context<AppEnv>,
   page: number,
 ): Promise<Response> {
+  const minTopicPosts = resolveMinIndexableTopicPosts(
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
+  );
   return await handleSitemapShard<SitemapTopicRow>(c, {
     page,
     label: 'topics',
     sql: `SELECT tag, updated_at
           FROM topic_stats
-          WHERE posts_count > 0 AND TRIM(tag) != ''
+          WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''
           ORDER BY heat_score DESC, posts_count DESC, tag ASC
           LIMIT ? OFFSET ?`,
+    params: [minTopicPosts],
     mapRow(topic, origin) {
       const tag = topic.tag?.trim();
       if (!tag) {
@@ -701,6 +710,7 @@ async function handleUsersShard(
     label: 'users',
     sql: `SELECT id, updated_at, created_at
           FROM users
+          WHERE posts_count > 0
           ORDER BY created_at DESC, id DESC
           LIMIT ? OFFSET ?`,
     mapRow(user, origin) {
@@ -775,17 +785,26 @@ interface SitemapLastmodSummary {
   latestTimestamp: string | null;
 }
 
-function buildSitemapLastmodStatements(db: AppEnv['Bindings']['DB']) {
+function buildSitemapLastmodStatements(
+  db: AppEnv['Bindings']['DB'],
+  minTopicPosts: number = MIN_INDEXABLE_TOPIC_POSTS,
+) {
   return [
     db.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM posts'),
     db.prepare('SELECT MAX(created_at) AS latest_lastmod FROM posts'),
-    db.prepare('SELECT MAX(updated_at) AS latest_lastmod FROM users'),
-    db.prepare('SELECT MAX(created_at) AS latest_lastmod FROM users'),
     db.prepare(
-      `SELECT MAX(updated_at) AS latest_lastmod
-       FROM topic_stats
-       WHERE posts_count > 0 AND TRIM(tag) != ''`,
+      'SELECT MAX(updated_at) AS latest_lastmod FROM users WHERE posts_count > 0',
     ),
+    db.prepare(
+      'SELECT MAX(created_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+    ),
+    db
+      .prepare(
+        `SELECT MAX(updated_at) AS latest_lastmod
+         FROM topic_stats
+         WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+      )
+      .bind(minTopicPosts),
   ] as const;
 }
 
@@ -903,6 +922,9 @@ seoRoutes.get('/robots.txt', (c) => {
 seoRoutes.get('/sitemap.xml', async (c) => {
   return await withSitemapEdgeCache(c, async () => {
     const origin = resolveSiteOrigin(c);
+    const minTopicPosts = resolveMinIndexableTopicPosts(
+      c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    );
 
     try {
       const [
@@ -912,13 +934,15 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         ...lastmodResults
       ] = await c.env.DB.batch([
         c.env.DB.prepare('SELECT COUNT(*) AS total FROM posts'),
-        c.env.DB.prepare('SELECT COUNT(*) AS total FROM users'),
+        c.env.DB.prepare(
+          'SELECT COUNT(*) AS total FROM users WHERE posts_count > 0',
+        ),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
            FROM topic_stats
-           WHERE posts_count > 0 AND TRIM(tag) != ''`,
-        ),
-        ...buildSitemapLastmodStatements(c.env.DB),
+           WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+        ).bind(minTopicPosts),
+        ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
 
       const postsTotal = Math.max(
@@ -1011,10 +1035,13 @@ seoRoutes.get('/sitemap.xml', async (c) => {
 seoRoutes.get('/sitemap-static.xml', async (c) => {
   return await withSitemapEdgeCache(c, async () => {
     const origin = resolveSiteOrigin(c);
+    const minTopicPosts = resolveMinIndexableTopicPosts(
+      c.env.MIN_INDEXABLE_TOPIC_POSTS,
+    );
 
     try {
       const lastmodResults = await c.env.DB.batch([
-        ...buildSitemapLastmodStatements(c.env.DB),
+        ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
       const { latestTimestamp } = reduceSitemapLastmodResults(lastmodResults);
 

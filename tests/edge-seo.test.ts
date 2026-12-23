@@ -27,8 +27,10 @@ import {
   handleEdgeSeoRequest,
   hasNonIndexableFeedQuery,
   isCrawlerUserAgent,
+  MIN_INDEXABLE_TOPIC_POSTS,
   parseHomeSeoQuery,
   renderTagsHtml,
+  resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
   resolvePublicPostImages,
   type SeoDocument,
@@ -3654,6 +3656,285 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(postRes.status, 200);
       assert.equal(await postRes.text(), 'POST passthrough');
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+      if (originalCaches === undefined) {
+        delete globalObj.caches;
+      } else {
+        globalObj.caches = originalCaches;
+      }
+    }
+  });
+});
+
+describe('topic indexability threshold and single-post noindex', () => {
+  it('resolves MIN_INDEXABLE_TOPIC_POSTS with safe positive integer fallback', () => {
+    assert.equal(MIN_INDEXABLE_TOPIC_POSTS, 2);
+    assert.equal(resolveMinIndexableTopicPosts(undefined), 2);
+    assert.equal(resolveMinIndexableTopicPosts(null), 2);
+    assert.equal(resolveMinIndexableTopicPosts(1), 1);
+    assert.equal(resolveMinIndexableTopicPosts(5), 5);
+    assert.equal(resolveMinIndexableTopicPosts('3'), 3);
+    assert.equal(resolveMinIndexableTopicPosts(' 4 '), 4);
+    assert.equal(resolveMinIndexableTopicPosts(0), 2);
+    assert.equal(resolveMinIndexableTopicPosts(-3), 2);
+    assert.equal(resolveMinIndexableTopicPosts(1.5), 2);
+    assert.equal(resolveMinIndexableTopicPosts(Number.NaN), 2);
+    assert.equal(resolveMinIndexableTopicPosts(Number.POSITIVE_INFINITY), 2);
+    assert.equal(resolveMinIndexableTopicPosts('0'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('-2'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('1.5'), 2);
+    assert.equal(resolveMinIndexableTopicPosts('2px'), 2);
+    assert.equal(resolveMinIndexableTopicPosts(''), 2);
+    assert.equal(resolveMinIndexableTopicPosts('   '), 2);
+  });
+
+  it('outputs HTTP 200 with noindex, follow for single-post topics and keeps 2+ post topics indexable', async () => {
+    const tag = '单帖边界测试';
+    const makeSinglePostDb = (totalPosts: number) =>
+      createTopicMockD1({
+        siteName: '极客社区',
+        topicStats: [
+          {
+            tag,
+            posts_count: totalPosts,
+            heat_score: totalPosts * 10,
+            updated_at: '2026-07-01T10:00:00.000Z',
+          },
+        ],
+        posts:
+          totalPosts > 0
+            ? [
+                {
+                  id: 'post-single-1',
+                  author_id: 'author-1',
+                  content: '单帖话题下的唯一正文内容，应保留站内链接。',
+                  tags_json: JSON.stringify([tag]),
+                  likes_count: 3,
+                  comments_count: 1,
+                  created_at: '2026-07-01T09:00:00.000Z',
+                  author_nickname: '测试作者',
+                },
+              ]
+            : [],
+      });
+
+    // 0 posts -> 404 + noindex, nofollow
+    const zeroDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(0).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(zeroDoc.status, 404);
+    assert.equal(zeroDoc.robots, 'noindex, nofollow');
+
+    // 1 post -> 200 + noindex, follow, preserves content & internal post link
+    const singleDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(1).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(singleDoc.status, 200);
+    assert.equal(singleDoc.robots, 'noindex, follow');
+    assert.equal(
+      singleDoc.canonicalUrl,
+      `https://dev.example.com/topics/${encodeURIComponent(tag)}`,
+    );
+    assert.ok(singleDoc.fallbackHtml.includes('href="/posts/post-single-1"'));
+    assert.ok(
+      buildHeadTagsHtml(singleDoc).includes(
+        '<meta name="robots" content="noindex, follow" />',
+      ),
+    );
+
+    // 2 posts -> 200 + indexable (robots undefined, emits DEFAULT_INDEX_ROBOTS)
+    const twoDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(2).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(twoDoc.status, 200);
+    assert.equal(twoDoc.robots, undefined);
+    assert.ok(
+      buildHeadTagsHtml(twoDoc).includes(
+        `<meta name="robots" content="${DEFAULT_INDEX_ROBOTS}" />`,
+      ),
+    );
+
+    // Multi-post (5 posts) -> 200 + indexable
+    const multiDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(5).db,
+      'https://dev.example.com',
+      tag,
+    );
+    assert.equal(multiDoc.status, 200);
+    assert.equal(multiDoc.robots, undefined);
+
+    // Custom threshold = 3 makes 2-post topic noindex, follow and 3-post topic indexable
+    const customThinDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(2).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: 3 },
+    );
+    assert.equal(customThinDoc.status, 200);
+    assert.equal(customThinDoc.robots, 'noindex, follow');
+
+    const customIndexableDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(3).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: '3' },
+    );
+    assert.equal(customIndexableDoc.status, 200);
+    assert.equal(customIndexableDoc.robots, undefined);
+
+    // Custom threshold = 1 makes 1-post topic indexable
+    const thresholdOneDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(1).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: 1 },
+    );
+    assert.equal(thresholdOneDoc.status, 200);
+    assert.equal(thresholdOneDoc.robots, undefined);
+
+    // Invalid threshold falls back to default (2)
+    const invalidThresholdDoc = await buildTopicSeoDocument(
+      makeSinglePostDb(1).db,
+      'https://dev.example.com',
+      tag,
+      undefined,
+      { minIndexableTopicPosts: '0' },
+    );
+    assert.equal(invalidThresholdDoc.status, 200);
+    assert.equal(invalidThresholdDoc.robots, 'noindex, follow');
+  });
+
+  it('passes c.env.MIN_INDEXABLE_TOPIC_POSTS through handleEdgeSeoRequest for topic pages', async () => {
+    const globalObj = globalThis as unknown as {
+      HTMLRewriter?: unknown;
+      caches?: unknown;
+    };
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    const originalCaches = globalObj.caches;
+    let lastHeadHtml = '';
+
+    class CaptureHeadHtmlRewriter {
+      private handlers: Array<{
+        selector: string;
+        handler: { element?: (el: unknown) => void };
+      }> = [];
+
+      on(selector: string, handler: { element?: (el: unknown) => void }) {
+        this.handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        for (const { selector, handler } of this.handlers) {
+          if (selector === 'head' && handler.element) {
+            handler.element({
+              append(chunk: string) {
+                lastHeadHtml = chunk;
+              },
+            });
+          }
+        }
+        return new Response(lastHeadHtml, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+    }
+
+    globalObj.HTMLRewriter = CaptureHeadHtmlRewriter;
+    globalObj.caches = undefined;
+
+    try {
+      const mockAssets = {
+        async fetch() {
+          return new Response(
+            '<!doctype html><html><head><title>App</title></head><body><div id="root"></div></body></html>',
+            {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            },
+          );
+        },
+      } as unknown as Fetcher;
+
+      const makeApp = () => {
+        const testApp = new Hono<AppEnv>();
+        testApp.all('*', (c) => handleEdgeSeoRequest(c));
+        return testApp;
+      };
+
+      const topicMock = createTopicMockD1({
+        siteName: '极客社区',
+        topicStats: [
+          {
+            tag: 'EdgeEnvTopic',
+            posts_count: 2,
+            heat_score: 20,
+            updated_at: '2026-07-01T10:00:00.000Z',
+          },
+        ],
+        posts: [
+          {
+            id: 'p-env-1',
+            author_id: 'u-env-1',
+            content: '环境变量阈值透传测试',
+            tags_json: JSON.stringify(['EdgeEnvTopic']),
+            likes_count: 1,
+            comments_count: 0,
+            created_at: '2026-07-01T10:00:00.000Z',
+            author_nickname: 'EnvAuthor',
+          },
+        ],
+      });
+
+      const testApp = makeApp();
+      const resWithHigherThreshold = await testApp.fetch(
+        new Request('https://dev.example.com/topics/EdgeEnvTopic', {
+          headers: { 'User-Agent': 'Googlebot/2.1' },
+        }),
+        {
+          DB: topicMock.db,
+          ASSETS: mockAssets,
+          MIN_INDEXABLE_TOPIC_POSTS: '3',
+        } as never,
+      );
+      assert.equal(resWithHigherThreshold.status, 200);
+      assert.ok(
+        lastHeadHtml.includes(
+          '<meta name="robots" content="noindex, follow" />',
+        ),
+      );
+
+      lastHeadHtml = '';
+      const resWithDefaultThreshold = await testApp.fetch(
+        new Request('https://dev.example.com/topics/EdgeEnvTopic', {
+          headers: { 'User-Agent': 'Googlebot/2.1' },
+        }),
+        {
+          DB: topicMock.db,
+          ASSETS: mockAssets,
+        } as never,
+      );
+      assert.equal(resWithDefaultThreshold.status, 200);
+      assert.ok(
+        lastHeadHtml.includes(
+          `<meta name="robots" content="${DEFAULT_INDEX_ROBOTS}" />`,
+        ),
+      );
     } finally {
       if (originalHtmlRewriter === undefined) {
         delete globalObj.HTMLRewriter;
