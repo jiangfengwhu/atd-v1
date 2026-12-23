@@ -2,6 +2,7 @@ import {
   AtSign,
   Bookmark,
   Eye,
+  FolderPlus,
   Hash,
   Heart,
   History,
@@ -58,6 +59,8 @@ interface PostCardProps {
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
+  onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
+  bookmarkCollectionNames?: string[];
   onToggleRepost?: (
     postId: string,
     currentlyReposted: boolean,
@@ -90,6 +93,8 @@ export const PostCard = React.memo(function PostCard({
   onOpen,
   onToggleLike,
   onToggleBookmark,
+  onManageBookmarkCollections,
+  bookmarkCollectionNames,
   onToggleRepost,
   onQuotePost,
   onShareViaDm,
@@ -590,6 +595,34 @@ export const PostCard = React.memo(function PostCard({
               />
               <span className="tabular-nums">{post.bookmarksCount ?? 0}</span>
             </button>
+
+            {onManageBookmarkCollections && (
+              <button
+                type="button"
+                data-testid={`post-bookmark-collections-${post.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onManageBookmarkCollections(post, e);
+                }}
+                aria-label="管理收藏夹"
+                title="加入或移出收藏夹"
+                className={cn(
+                  'relative z-[1] inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors',
+                  bookmarkCollectionNames && bookmarkCollectionNames.length > 0
+                    ? 'bg-accent-soft font-medium text-accent-text'
+                    : 'hover:bg-accent-soft hover:text-accent-text',
+                )}
+              >
+                <FolderPlus className="h-4 w-4" />
+                <span className="hidden text-xs sm:inline">
+                  {bookmarkCollectionNames && bookmarkCollectionNames.length > 0
+                    ? bookmarkCollectionNames.length === 1
+                      ? bookmarkCollectionNames[0]
+                      : `${bookmarkCollectionNames.length} 个收藏夹`
+                    : '收藏夹'}
+                </span>
+              </button>
+            )}
 
             <span
               role="status"

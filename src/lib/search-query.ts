@@ -8,11 +8,14 @@ export interface RawPostSearchParams {
   tag?: string | null;
 }
 
+export const MAX_SEARCH_KEYWORDS = 8;
+
 export interface ParsedPostSearchQuery {
   ok: true;
   keywords: string[];
   authors: string[];
   requireCurrentUser: boolean;
+  inBookmarks: boolean;
   sinceIso: string | null;
   untilIso: string | null;
   explicitTag: string;
@@ -181,6 +184,7 @@ export function parsePostSearchQuery(
   const authors: string[] = [];
   const authorSeen = new Set<string>();
   let requireCurrentUser = false;
+  let inBookmarks = false;
   const inlineTags: string[] = [];
   const inlineTagSeen = new Set<string>();
   if (explicitTag) {
@@ -230,7 +234,7 @@ export function parsePostSearchQuery(
       continue;
     }
 
-    const opMatch = token.value.match(/^(from|since|until):(.*)$/i);
+    const opMatch = token.value.match(/^(from|since|until|in):(.*)$/i);
     if (opMatch) {
       const opName = opMatch[1].toLowerCase();
       const opVal = opMatch[2].trim();
@@ -244,6 +248,13 @@ export function parsePostSearchQuery(
         sinceCandidates.push(opVal);
       } else if (opName === 'until') {
         untilCandidates.push(opVal);
+      } else if (opName === 'in') {
+        const scope = opVal.toLowerCase();
+        if (scope === 'bookmarks' || scope === 'library') {
+          inBookmarks = true;
+        } else {
+          addKeyword(token.value);
+        }
       }
       continue;
     }
@@ -289,10 +300,18 @@ export function parsePostSearchQuery(
     }
   }
 
+  if (keywords.length > MAX_SEARCH_KEYWORDS) {
+    return {
+      ok: false,
+      error: `单次搜索最多支持 ${MAX_SEARCH_KEYWORDS} 个关键词，请精简检索条件`,
+    };
+  }
+
   const hasFilters = Boolean(
     keywords.length > 0 ||
       authors.length > 0 ||
       requireCurrentUser ||
+      inBookmarks ||
       sinceIso !== null ||
       untilIso !== null ||
       inlineTags.length > 0,
@@ -303,6 +322,7 @@ export function parsePostSearchQuery(
     keywords,
     authors,
     requireCurrentUser,
+    inBookmarks,
     sinceIso,
     untilIso,
     explicitTag,
