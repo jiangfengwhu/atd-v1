@@ -10,6 +10,7 @@ import {
   buildNotificationVisibilityFilter,
   hasActiveMutedWords,
   shouldSuppressNotification,
+  shouldSuppressNotificationByMutedWords,
 } from './safety';
 
 export type NotificationType =
@@ -473,6 +474,19 @@ export async function createOrUpdateNotification(
         nowIso,
       )
       .run();
+  }
+
+  if (
+    await shouldSuppressNotificationByMutedWords(env.DB, {
+      recipientId,
+      actorId,
+      recipientFollowsActor,
+      postId,
+      contentPreview,
+      nowIso,
+    })
+  ) {
+    return;
   }
 
   const [notification, unreadByType] = await Promise.all([

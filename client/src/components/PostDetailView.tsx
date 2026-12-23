@@ -94,7 +94,11 @@ import {
   buildUserHref,
   handleClientNavigation,
 } from '@/lib/routes';
-import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
+import {
+  emitSafetySync,
+  isMutedWordSafetyAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
@@ -396,7 +400,35 @@ export function PostDetailView({
     setAuthorBlocked(false);
   }, [postId, currentUserId]);
 
+  const silentRefreshSeqRef = React.useRef(0);
+
   useSafetySync((event) => {
+    if (isMutedWordSafetyAction(event.action)) {
+      const targetPostId = activePostIdRef.current;
+      const seq = ++silentRefreshSeqRef.current;
+      api
+        .getPost(targetPostId)
+        .then((res) => {
+          if (
+            silentRefreshSeqRef.current !== seq ||
+            activePostIdRef.current !== targetPostId
+          ) {
+            return;
+          }
+          setPost(res.post);
+          setComments(res.comments);
+          setCommentPagination(
+            res.commentPagination ?? {
+              totalTopLevel: res.comments.length,
+              hasMore: false,
+              nextCursor: null,
+            },
+          );
+        })
+        .catch(() => {});
+      return;
+    }
+
     if (event.action === 'block' || event.action === 'mute') {
       setComments((prev) =>
         prev

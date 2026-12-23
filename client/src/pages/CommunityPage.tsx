@@ -101,6 +101,7 @@ import {
 import {
   emitSafetySync,
   filterPostsExcludingSafetyUser,
+  isMutedWordSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
@@ -908,6 +909,18 @@ export function CommunityPage() {
   }, [activeNav, currentFeedKey, loadPosts]);
 
   useSafetySync((event) => {
+    if (isMutedWordSafetyAction(event.action)) {
+      feedLoadedKeyRef.current = null;
+      setDiscoverRefreshKey((k) => k + 1);
+      if (activeNavRef.current === 'feed') {
+        void loadPosts();
+      }
+      if (user) {
+        void loadUnreadSummary(user);
+      }
+      return;
+    }
+
     if (event.action === 'block' || event.action === 'mute') {
       setPosts((prev) => filterPostsExcludingSafetyUser(prev, event.userId));
       setBookmarksRefreshKey((k) => k + 1);
@@ -4059,13 +4072,7 @@ export function CommunityPage() {
               onOpenDataExport={() => setDataExportOpen(true)}
               onChanged={(msg) => {
                 showToast(msg);
-                feedLoadedKeyRef.current = null;
-                if (activeNavRef.current === 'feed') {
-                  void loadPosts();
-                }
                 void loadUnreadSummary(user);
-                setBookmarksRefreshKey((k) => k + 1);
-                setDiscoverRefreshKey((k) => k + 1);
               }}
             />
           </React.Suspense>

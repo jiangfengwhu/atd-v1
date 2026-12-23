@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  DurableObjectNamespace,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
+import { createOrUpdateNotification } from '../src/lib/notifications';
 import { MAX_MUTED_WORDS_PER_USER } from '../src/lib/safety';
 import { authRoutes } from '../src/routes/auth';
 import { notificationRoutes } from '../src/routes/notifications';
@@ -677,6 +681,542 @@ describe('Muted words & topics CRUD, feed/search/notification filtering, and lim
     assert.equal(postsRes.status, 200);
     const postsJson = (await postsRes.json()) as { total: number };
     assert.equal(postsJson.total, 6);
+  });
+
+  it('suppresses realtime notification:new push when muted word rule with muteNotifications matches', async () => {
+    const pushedEvents: Array<{ userId: string; payload: unknown }> = [];
+    const mockRealtime = {
+      idFromName(name: string) {
+        return name as unknown as ReturnType<
+          DurableObjectNamespace['idFromName']
+        >;
+      },
+      get(id: unknown) {
+        return {
+          async fetch(_url: string, init?: RequestInit) {
+            const payload = init?.body ? JSON.parse(String(init.body)) : null;
+            pushedEvents.push({ userId: String(id), payload });
+            return new Response('ok', { status: 200 });
+          },
+        };
+      },
+    } as unknown as DurableObjectNamespace;
+
+    const env = { DB: db, USER_REALTIME: mockRealtime };
+
+    // Add spoilerWord rule with muteNotifications = true and exclude_following
+    const ruleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: spoilerWord,
+        target: 'content',
+        actorScope: 'exclude_following',
+        muteNotifications: true,
+      },
+    });
+    assert.equal(ruleRes.status, 200);
+    const ruleJson = (await ruleRes.json()) as { rule: { id: string } };
+
+    // Add tag-only rule with muteNotifications = true and actorScope = all
+    const tagRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `#${topicTag}`,
+        target: 'tag',
+        actorScope: 'all',
+        muteNotifications: true,
+      },
+    });
+    assert.equal(tagRuleRes.status, 200);
+    const tagRuleJson = (await tagRuleRes.json()) as { rule: { id: string } };
+
+    try {
+      // 1. Stranger comment with spoilerWord in contentPreview -> suppressed
+      await createOrUpdateNotification(env, {
+        recipientId: viewerId,
+        actorId: strangerId,
+        type: 'comment',
+        postId: `${prefix}_p_wildcard_nonmatch`,
+        contentPreview: `包含 ${spoilerWord} 的实时评论`,
+      });
+      assert.equal(pushedEvents.length, 0);
+
+      // 2. Stranger like on post with topicTag -> suppressed by tag rule
+      await createOrUpdateNotification(env, {
+        recipientId: viewerId,
+        actorId: strangerId,
+        type: 'like',
+        postId: `${prefix}_p_stranger_tag_only`,
+        contentPreview: '赞了你的动态',
+      });
+      assert.equal(pushedEvents.length, 0);
+
+      // 3. Stranger mention on post whose content contains spoilerWord -> suppressed
+      await createOrUpdateNotification(env, {
+        recipientId: viewerId,
+        actorId: strangerId,
+        type: 'mention',
+        postId: `${prefix}_p_stranger_content`,
+        contentPreview: '提到了你',
+      });
+      assert.equal(pushedEvents.length, 0);
+
+      // 4. Followed author comment with spoilerWord (on post without topicTag) -> NOT suppressed (exclude_following)
+      await createOrUpdateNotification(env, {
+        recipientId: viewerId,
+        actorId: followedId,
+        type: 'comment',
+        postId: `${prefix}_p_wildcard_nonmatch`,
+        contentPreview: `已关注用户的 ${spoilerWord} 评论`,
+      });
+      assert.equal(pushedEvents.length, 1);
+      assert.equal(
+        (pushedEvents[0]?.payload as { type?: string })?.type,
+        'notification:new',
+      );
+
+      // 5. Stranger comment with non-matching text on non-matching post -> pushed
+      await createOrUpdateNotification(env, {
+        recipientId: viewerId,
+        actorId: strangerId,
+        type: 'comment',
+        postId: `${prefix}_p_wildcard_nonmatch`,
+        contentPreview: '一条完全正常的评论',
+      });
+      assert.equal(pushedEvents.length, 2);
+
+      // 6. Updating spoilerWord rule to muteNotifications = false -> stranger spoiler pushes normally
+      await req('/api/users/me/muted-words', {
+        method: 'POST',
+        token: viewerToken,
+        body: {
+          keyword: spoilerWord,
+          target: 'content',
+          actorScope: 'all',
+          muteNotifications: false,
+        },
+      });
+      await createOrUpdateNotification(env, {
+        recipientId: viewerId,
+        actorId: strangerId,
+        type: 'comment',
+        postId: `${prefix}_p_wildcard_nonmatch`,
+        contentPreview: `未静音通知的 ${spoilerWord} 评论`,
+      });
+      assert.equal(pushedEvents.length, 3);
+    } finally {
+      await req(`/api/users/me/muted-words/${ruleJson.rule.id}`, {
+        method: 'DELETE',
+        token: viewerToken,
+      });
+      await req(`/api/users/me/muted-words/${tagRuleJson.rule.id}`, {
+        method: 'DELETE',
+        token: viewerToken,
+      });
+    }
+  });
+
+  it('filters comments and replies in post detail and comment pagination endpoints while preserving self-authored items', async () => {
+    const targetPostId = `${prefix}_p_wildcard_nonmatch`;
+    const cStrangerSpoiler = `${prefix}_c_stranger_spoiler`;
+    const cStrangerTagHash = `${prefix}_c_stranger_tag_hash`;
+    const cStrangerTagPlain = `${prefix}_c_stranger_tag_plain`;
+    const cFollowedSpoiler = `${prefix}_c_followed_spoiler`;
+    const cSelfSpoiler = `${prefix}_c_self_spoiler`;
+    const rStrangerSpoiler = `${prefix}_r_stranger_spoiler`;
+    const rSelfSpoiler = `${prefix}_r_self_spoiler`;
+    const rNormal = `${prefix}_r_normal`;
+
+    const commentsToSeed = [
+      {
+        id: cStrangerSpoiler,
+        authorId: strangerId,
+        content: `陌生人评论包含 ${spoilerWord}`,
+        createdAt: '2026-06-01T13:01:00.000Z',
+      },
+      {
+        id: cStrangerTagHash,
+        authorId: strangerId,
+        content: `陌生人带话题 #${topicTag} 的评论`,
+        createdAt: '2026-06-01T13:02:00.000Z',
+      },
+      {
+        id: cStrangerTagPlain,
+        authorId: strangerId,
+        content: `陌生人纯文本 ${topicTag} 不带井号`,
+        createdAt: '2026-06-01T13:03:00.000Z',
+      },
+      {
+        id: cFollowedSpoiler,
+        authorId: followedId,
+        content: `已关注用户的 ${spoilerWord} 评论`,
+        createdAt: '2026-06-01T13:04:00.000Z',
+      },
+      {
+        id: cSelfSpoiler,
+        authorId: viewerId,
+        content: `我自己的 ${spoilerWord} 评论`,
+        createdAt: '2026-06-01T13:05:00.000Z',
+      },
+    ];
+
+    for (const cm of commentsToSeed) {
+      await db
+        .prepare(
+          `INSERT INTO comments (id, post_id, author_id, content, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(cm.id, targetPostId, cm.authorId, cm.content, cm.createdAt)
+        .run();
+    }
+
+    const repliesToSeed = [
+      {
+        id: rStrangerSpoiler,
+        commentId: cSelfSpoiler,
+        authorId: strangerId,
+        content: `陌生人回复包含 ${spoilerWord}`,
+        createdAt: '2026-06-01T13:06:00.000Z',
+      },
+      {
+        id: rSelfSpoiler,
+        commentId: cSelfSpoiler,
+        authorId: viewerId,
+        content: `我自己回复包含 ${spoilerWord}`,
+        createdAt: '2026-06-01T13:07:00.000Z',
+      },
+      {
+        id: rNormal,
+        commentId: cSelfSpoiler,
+        authorId: strangerId,
+        content: '陌生人正常回复',
+        createdAt: '2026-06-01T13:08:00.000Z',
+      },
+    ];
+
+    for (const rp of repliesToSeed) {
+      await db
+        .prepare(
+          `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
+           VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+        )
+        .bind(
+          rp.id,
+          rp.commentId,
+          targetPostId,
+          rp.authorId,
+          rp.content,
+          rp.createdAt,
+        )
+        .run();
+    }
+
+    const spoilerRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: spoilerWord,
+        target: 'content',
+        actorScope: 'exclude_following',
+      },
+    });
+    const spoilerRule = (await spoilerRuleRes.json()) as {
+      rule: { id: string };
+    };
+
+    const tagRuleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: `#${topicTag}`,
+        target: 'tag',
+        actorScope: 'all',
+      },
+    });
+    const tagRule = (await tagRuleRes.json()) as { rule: { id: string } };
+
+    try {
+      // Check GET /api/posts/:id/comments
+      const commentsRes = await req(`/api/posts/${targetPostId}/comments`, {
+        token: viewerToken,
+      });
+      assert.equal(commentsRes.status, 200);
+      const commentsJson = (await commentsRes.json()) as {
+        comments: Array<{
+          id: string;
+          replies: Array<{ id: string }>;
+        }>;
+        commentPagination: { totalTopLevel: number };
+      };
+      const commentIds = commentsJson.comments.map((c) => c.id);
+      assert.equal(commentsJson.commentPagination.totalTopLevel, 3);
+      assert.deepEqual(commentIds, [
+        cStrangerTagPlain,
+        cFollowedSpoiler,
+        cSelfSpoiler,
+      ]);
+
+      const selfComment = commentsJson.comments.find(
+        (c) => c.id === cSelfSpoiler,
+      );
+      assert.ok(selfComment);
+      assert.deepEqual(
+        selfComment.replies.map((r) => r.id),
+        [rSelfSpoiler, rNormal],
+      );
+
+      // Check GET /api/posts/:id matches identical filtering
+      const detailRes = await req(`/api/posts/${targetPostId}`, {
+        token: viewerToken,
+      });
+      assert.equal(detailRes.status, 200);
+      const detailJson = (await detailRes.json()) as {
+        comments: Array<{ id: string; replies: Array<{ id: string }> }>;
+        commentPagination: { totalTopLevel: number };
+      };
+      assert.equal(detailJson.commentPagination.totalTopLevel, 3);
+      assert.deepEqual(
+        detailJson.comments.map((c) => c.id),
+        [cStrangerTagPlain, cFollowedSpoiler, cSelfSpoiler],
+      );
+      const detailSelfComment = detailJson.comments.find(
+        (c) => c.id === cSelfSpoiler,
+      );
+      assert.deepEqual(
+        detailSelfComment?.replies.map((r) => r.id),
+        [rSelfSpoiler, rNormal],
+      );
+    } finally {
+      await req(`/api/users/me/muted-words/${spoilerRule.rule.id}`, {
+        method: 'DELETE',
+        token: viewerToken,
+      });
+      await req(`/api/users/me/muted-words/${tagRule.rule.id}`, {
+        method: 'DELETE',
+        token: viewerToken,
+      });
+      await db
+        .prepare('DELETE FROM comment_replies WHERE post_id = ?')
+        .bind(targetPostId)
+        .run();
+      await db
+        .prepare('DELETE FROM comments WHERE post_id = ?')
+        .bind(targetPostId)
+        .run();
+    }
+  });
+
+  it('filters user profile posts, likes, bookmarks, comments, and replies tabs consistently', async () => {
+    const bookmarkStrangerPost = `${prefix}_p_stranger_content`;
+    const bookmarkSelfPost = `${prefix}_p_self_spoiler`;
+    const bookmarkNormalPost = `${prefix}_p_wildcard_nonmatch`;
+
+    // Viewer bookmarks stranger's spoiler post, viewer's own spoiler post, and a normal post
+    for (const pid of [
+      bookmarkStrangerPost,
+      bookmarkSelfPost,
+      bookmarkNormalPost,
+    ]) {
+      await db
+        .prepare(
+          'INSERT OR IGNORE INTO post_bookmarks (post_id, user_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(pid, viewerId, now)
+        .run();
+    }
+
+    // Stranger likes stranger's spoiler post, self's spoiler post, and normal post
+    for (const pid of [
+      bookmarkStrangerPost,
+      bookmarkSelfPost,
+      bookmarkNormalPost,
+    ]) {
+      await db
+        .prepare(
+          'INSERT OR IGNORE INTO post_likes (post_id, user_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(pid, strangerId, now)
+        .run();
+    }
+
+    // Stranger comments and replies (one matching spoilerWord, one normal)
+    const cProfileSpoiler = `${prefix}_c_prof_spoiler`;
+    const cProfileNormal = `${prefix}_c_prof_normal`;
+    const rProfileSpoiler = `${prefix}_r_prof_spoiler`;
+    const rProfileNormal = `${prefix}_r_prof_normal`;
+    await db
+      .prepare(
+        'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind(
+        cProfileSpoiler,
+        bookmarkNormalPost,
+        strangerId,
+        `个人主页里的 ${spoilerWord} 评论`,
+        now,
+      )
+      .run();
+    await db
+      .prepare(
+        'INSERT INTO comments (id, post_id, author_id, content, created_at) VALUES (?, ?, ?, ?, ?)',
+      )
+      .bind(
+        cProfileNormal,
+        bookmarkNormalPost,
+        strangerId,
+        '个人主页里的正常评论',
+        now,
+      )
+      .run();
+    await db
+      .prepare(
+        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?)',
+      )
+      .bind(
+        rProfileSpoiler,
+        cProfileNormal,
+        bookmarkNormalPost,
+        strangerId,
+        `个人主页里的 ${spoilerWord} 回复`,
+        now,
+      )
+      .run();
+    await db
+      .prepare(
+        'INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at) VALUES (?, ?, ?, ?, NULL, ?, ?)',
+      )
+      .bind(
+        rProfileNormal,
+        cProfileNormal,
+        bookmarkNormalPost,
+        strangerId,
+        '个人主页里的正常回复',
+        now,
+      )
+      .run();
+
+    const ruleRes = await req('/api/users/me/muted-words', {
+      method: 'POST',
+      token: viewerToken,
+      body: {
+        keyword: spoilerWord,
+        target: 'both',
+        actorScope: 'all',
+      },
+    });
+    const rule = (await ruleRes.json()) as { rule: { id: string } };
+
+    try {
+      // 1. Viewer's bookmarks: hides stranger's spoiler post, keeps viewer's own spoiler post & normal post
+      const bmRes = await req('/api/users/me/activity?tab=bookmarks', {
+        token: viewerToken,
+      });
+      assert.equal(bmRes.status, 200);
+      const bmJson = (await bmRes.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(bmJson.total, 2);
+      const bmIds = bmJson.items.map((p) => p.id);
+      assert.ok(!bmIds.includes(bookmarkStrangerPost));
+      assert.ok(bmIds.includes(bookmarkSelfPost));
+      assert.ok(bmIds.includes(bookmarkNormalPost));
+
+      // 2. Stranger's posts tab: hides stranger's spoiler post, keeps remaining 3 posts
+      const strangerPostsRes = await req(
+        `/api/users/${strangerId}/activity?tab=posts`,
+        { token: viewerToken },
+      );
+      assert.equal(strangerPostsRes.status, 200);
+      const strangerPostsJson = (await strangerPostsRes.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(strangerPostsJson.total, strangerPostsJson.items.length);
+      assert.ok(
+        !strangerPostsJson.items.some((p) => p.id === bookmarkStrangerPost),
+      );
+      assert.ok(
+        strangerPostsJson.items.some((p) => p.id === bookmarkNormalPost),
+      );
+
+      // 3. Viewer's own posts tab: keeps viewer's own spoiler post
+      const selfPostsRes = await req('/api/users/me/activity?tab=posts', {
+        token: viewerToken,
+      });
+      const selfPostsJson = (await selfPostsRes.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(selfPostsJson.total, 1);
+      assert.equal(selfPostsJson.items[0]?.id, bookmarkSelfPost);
+
+      // 4. Stranger's likes tab: hides stranger's spoiler post, keeps viewer's self spoiler post & normal post
+      const likesRes = await req(
+        `/api/users/${strangerId}/activity?tab=likes`,
+        { token: viewerToken },
+      );
+      const likesJson = (await likesRes.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(likesJson.total, 2);
+      assert.ok(!likesJson.items.some((p) => p.id === bookmarkStrangerPost));
+      assert.ok(likesJson.items.some((p) => p.id === bookmarkSelfPost));
+
+      // 5. Stranger's comments tab: hides spoiler comment, keeps normal comment
+      const commentsRes = await req(
+        `/api/users/${strangerId}/activity?tab=comments`,
+        { token: viewerToken },
+      );
+      const commentsJson = (await commentsRes.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(commentsJson.total, 1);
+      assert.deepEqual(
+        commentsJson.items.map((c) => c.id),
+        [cProfileNormal],
+      );
+
+      // 6. Stranger's replies tab: hides spoiler reply, keeps normal reply
+      const repliesRes = await req(
+        `/api/users/${strangerId}/activity?tab=replies`,
+        { token: viewerToken },
+      );
+      const repliesJson = (await repliesRes.json()) as {
+        items: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(repliesJson.total, 1);
+      assert.deepEqual(
+        repliesJson.items.map((r) => r.id),
+        [rProfileNormal],
+      );
+    } finally {
+      await req(`/api/users/me/muted-words/${rule.rule.id}`, {
+        method: 'DELETE',
+        token: viewerToken,
+      });
+      await db
+        .prepare('DELETE FROM post_bookmarks WHERE user_id = ?')
+        .bind(viewerId)
+        .run();
+      await db
+        .prepare('DELETE FROM post_likes WHERE user_id = ?')
+        .bind(strangerId)
+        .run();
+      await db
+        .prepare('DELETE FROM comment_replies WHERE id IN (?, ?)')
+        .bind(rProfileSpoiler, rProfileNormal)
+        .run();
+      await db
+        .prepare('DELETE FROM comments WHERE id IN (?, ?)')
+        .bind(cProfileSpoiler, cProfileNormal)
+        .run();
+    }
   });
 
   it('applies bounded following_events branches with muted words (content/tag/both, exclude_following, self-post repost exemption, pagination)', async () => {
