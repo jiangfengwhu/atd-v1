@@ -106,6 +106,7 @@ export interface PostItem {
   likedByMe: boolean;
   bookmarkedByMe: boolean;
   repostedByMe?: boolean;
+  isPinned?: boolean;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   author: PostAuthor;
@@ -202,6 +203,7 @@ export interface PublicUserProfile {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  pinnedPostId?: string | null;
   email?: string;
   isOfficial?: boolean;
   officialBadge?: string;
@@ -1393,6 +1395,20 @@ export const api = {
 
   listMutedUsers: () =>
     requestJson<{ users: MutedUserItem[] }>('/api/users/me/mutes'),
+
+  pinMyPost: (postId: string) =>
+    requestJson<{ ok: true; pinnedPostId: string }>(
+      '/api/users/me/pinned-post',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ postId }),
+      },
+    ),
+
+  unpinMyPost: () =>
+    requestJson<{ ok: true; pinnedPostId: null }>('/api/users/me/pinned-post', {
+      method: 'DELETE',
+    }),
 
   submitReport: (payload: {
     targetType: ReportTargetType;

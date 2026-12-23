@@ -150,6 +150,7 @@ describe('posts-query helper', () => {
       likedByMe: true,
       bookmarkedByMe: false,
       repostedByMe: false,
+      isPinned: false,
       quotedPost: null,
       author: {
         id: 'user-1',

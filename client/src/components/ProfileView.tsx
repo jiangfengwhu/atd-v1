@@ -840,6 +840,54 @@ export function ProfileView({
     onPostShared,
   });
 
+  const pinningPostRef = React.useRef(false);
+
+  const handleTogglePinPost = React.useCallback(
+    async (targetPost: PostItem) => {
+      if (!profile?.isSelf || pinningPostRef.current) return;
+      const nextPinned = !targetPost.isPinned;
+      pinningPostRef.current = true;
+      try {
+        if (nextPinned) {
+          await api.pinMyPost(targetPost.id);
+        } else {
+          await api.unpinMyPost();
+        }
+        setProfile((prev) =>
+          prev?.isSelf
+            ? { ...prev, pinnedPostId: nextPinned ? targetPost.id : null }
+            : prev,
+        );
+        if (loadedTab === 'posts') {
+          activity.setItems((prev) => {
+            const updated = (prev as PostItem[]).map((item) => ({
+              ...item,
+              isPinned: nextPinned ? item.id === targetPost.id : false,
+            }));
+            return updated.sort((a, b) => {
+              const pinDiff =
+                Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+              if (pinDiff !== 0) return pinDiff;
+              const aEventAt = a.repostedBy?.repostedAt ?? a.createdAt;
+              const bEventAt = b.repostedBy?.repostedAt ?? b.createdAt;
+              const timeDiff = bEventAt.localeCompare(aEventAt);
+              if (timeDiff !== 0) return timeDiff;
+              return b.id.localeCompare(a.id);
+            });
+          });
+        }
+        onToast?.(nextPinned ? '已置顶到个人主页' : '已取消置顶');
+      } catch (err) {
+        onToast?.(
+          err instanceof ApiError ? err.message : '置顶操作失败，请稍后重试',
+        );
+      } finally {
+        pinningPostRef.current = false;
+      }
+    },
+    [activity.setItems, loadedTab, onToast, profile?.isSelf],
+  );
+
   if (loadingProfile) {
     return (
       <div className="space-y-6">
@@ -1299,10 +1347,14 @@ export function ProfileView({
                     <PostCard
                       key={post.id}
                       post={post}
+                      currentUserId={currentUser?.id ?? null}
                       onOpen={onOpenPost}
                       onToggleLike={handleTogglePostLike}
                       onToggleBookmark={handleTogglePostBookmark}
                       onToggleRepost={handleTogglePostRepost}
+                      onTogglePin={
+                        profile.isSelf ? handleTogglePinPost : undefined
+                      }
                       onQuotePost={onQuotePost}
                       onShareViaDm={onShareViaDm}
                       onPostShared={handlePostSharedLocal}

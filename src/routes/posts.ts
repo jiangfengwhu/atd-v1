@@ -999,6 +999,8 @@ postRoutes.get('/:id', async (c) => {
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
+    extraSelectSql:
+      'CASE WHEN up.pinned_post_id = p.id THEN 1 ELSE 0 END AS is_pinned',
     whereClause: 'WHERE p.id = ?',
     limitClause: 'LIMIT 1',
   });
