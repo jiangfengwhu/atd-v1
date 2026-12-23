@@ -1,6 +1,9 @@
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
-import { ensureAdminConfig } from '../lib/admin-config';
+import {
+  ensureAdminConfig,
+  invalidateSiteNameCache,
+} from '../lib/admin-config';
 import { ADMIN_SESSION_COOKIE, isHttpsRequest } from '../lib/cookies';
 import {
   hashPasswordPBKDF2,
@@ -312,6 +315,8 @@ protectedAdmin.put('/settings', async (c) => {
   )
     .bind(nextApiKey, nextFromEmail, nextSiteName, nowIso)
     .run();
+
+  invalidateSiteNameCache();
 
   return c.json({
     ok: true,

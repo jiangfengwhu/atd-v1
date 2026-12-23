@@ -13,6 +13,28 @@ export interface AdminConfigRow {
   updated_at: string;
 }
 
+const SITE_NAME_CACHE_TTL_MS = 60_000;
+
+let cachedSiteName: { value: string; expiresAt: number } | null = null;
+
+export function getCachedSiteName(nowMs = Date.now()): string | null {
+  if (cachedSiteName && cachedSiteName.expiresAt > nowMs) {
+    return cachedSiteName.value;
+  }
+  return null;
+}
+
+export function setCachedSiteName(siteName: string, nowMs = Date.now()): void {
+  cachedSiteName = {
+    value: siteName,
+    expiresAt: nowMs + SITE_NAME_CACHE_TTL_MS,
+  };
+}
+
+export function invalidateSiteNameCache(): void {
+  cachedSiteName = null;
+}
+
 export async function ensureAdminConfig(
   db: D1Database,
 ): Promise<AdminConfigRow> {
@@ -20,6 +42,7 @@ export async function ensureAdminConfig(
     .prepare('SELECT * FROM admin_config WHERE id = 1')
     .first<AdminConfigRow>();
   if (existing) {
+    setCachedSiteName(existing.site_name);
     return existing;
   }
 
@@ -40,5 +63,6 @@ export async function ensureAdminConfig(
   if (!row) {
     throw new Error('Failed to initialize admin_config');
   }
+  setCachedSiteName(row.site_name);
   return row;
 }

@@ -104,8 +104,11 @@ export function patchPostInList(
   patch: Partial<PostItem>,
 ): PostItem[] {
   let changed = false;
+  const patchKeys = Object.keys(patch) as (keyof PostItem)[];
   const next = posts.map((post) => {
     if (post.id !== postId) return post;
+    const hasDiff = patchKeys.some((key) => !Object.is(post[key], patch[key]));
+    if (!hasDiff) return post;
     changed = true;
     return { ...post, ...patch };
   });

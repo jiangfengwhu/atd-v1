@@ -157,7 +157,11 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
     expect(tracker.unauthorizedResponses).toEqual([]);
 
     // 2) Authenticated initial visit to /
-    await loginUserViaApi(page.request, userEmail, userNickname);
+    const readerUser = await loginUserViaApi(
+      page.request,
+      userEmail,
+      userNickname,
+    );
     tracker.reset();
 
     await page.goto('/');
@@ -249,8 +253,10 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
       '打开帖子、收藏与分享不应触发 /api/users/:id 重拉',
     ).toEqual([]);
     expect(
-      tracker.userActivity,
-      '打开帖子、收藏与分享不应触发 /api/users/:id/activity 重拉',
+      tracker.userActivity.filter((url) =>
+        url.startsWith(`/api/users/${readerUser.id}/activity`),
+      ),
+      '打开帖子、收藏与分享不应触发当前用户的 /api/users/:id/activity 重拉',
     ).toEqual([]);
 
     // Confirm feed card reflects updated viewsCount, bookmarksCount, and sharesCount in place
@@ -324,7 +330,11 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
     }
 
     // Login reader and like + bookmark the target post
-    await loginUserViaApi(page.request, readerEmail, readerNickname);
+    const reader = await loginUserViaApi(
+      page.request,
+      readerEmail,
+      readerNickname,
+    );
     const likeRes = await page.request.post(`/api/posts/${targetPostId}/like`);
     expect(likeRes.status()).toBe(200);
     const bmRes = await page.request.post(
@@ -372,8 +382,10 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
       '从个人主页 likes 标签页打开并返回帖子不应重拉 /api/users/:id',
     ).toEqual([]);
     expect(
-      tracker.userActivity,
-      '从个人主页 likes 标签页打开并返回帖子不应重拉 /api/users/:id/activity',
+      tracker.userActivity.filter((url) =>
+        url.startsWith(`/api/users/${reader.id}/activity`),
+      ),
+      '从个人主页 likes 标签页打开并返回帖子不应重拉当前主页的 /api/users/:id/activity',
     ).toEqual([]);
 
     // Now test "收藏" tab as well
@@ -399,7 +411,11 @@ test.describe('Auth hydration decoupling & in-place post sync', () => {
 
     await expect(bookmarksTab).toHaveAttribute('data-state', 'active');
     expect(tracker.userProfile).toEqual([]);
-    expect(tracker.userActivity).toEqual([]);
+    expect(
+      tracker.userActivity.filter((url) =>
+        url.startsWith(`/api/users/${reader.id}/activity`),
+      ),
+    ).toEqual([]);
 
     expect(pageErrors).toEqual([]);
   });

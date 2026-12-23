@@ -1,0 +1,649 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
+import {
+  ensureAdminConfig,
+  invalidateSiteNameCache,
+} from '../src/lib/admin-config';
+import { adminRoutes } from '../src/routes/admin';
+import {
+  invalidatePublicPostCountCache,
+  postRoutes,
+} from '../src/routes/posts';
+import type { AppEnv } from '../src/types';
+
+const app = new Hono<AppEnv>();
+app.route('/api/posts', postRoutes);
+app.route('/api/admin', adminRoutes);
+
+interface CapturedQuery {
+  sql: string;
+  params: unknown[];
+}
+
+interface QueryTrace {
+  roundTrips: number;
+  statementsExecuted: number;
+  queries: CapturedQuery[];
+}
+
+function createTrace(): QueryTrace {
+  return {
+    roundTrips: 0,
+    statementsExecuted: 0,
+    queries: [],
+  };
+}
+
+function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) => {
+            const bound = target.bind(...values);
+            return wrapStmt(bound, sql, values);
+          };
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            trace.roundTrips += 1;
+            trace.statementsExecuted += 1;
+            trace.queries.push({ sql, params });
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          trace.roundTrips += 1;
+          trace.statementsExecuted += statements.length;
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            trace.queries.push({
+              sql: wrapped.__sql ?? '',
+              params: wrapped.__params ?? [],
+            });
+            return wrapped.__rawStmt ?? s;
+          });
+          return target.batch<T>(rawStatements);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const buf = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(input),
+  );
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+describe('Feed query consolidation, lightweight pagination, following CTE, and edge cache headers', () => {
+  let disposeProxy: () => Promise<void>;
+  let rawDb: D1Database;
+
+  const prefix = `fopt_${Date.now()}`;
+  const viewerId = `${prefix}_viewer`;
+  const authorFollowedId = `${prefix}_followed`;
+  const authorBlockedId = `${prefix}_blocked`;
+  const authorMutedId = `${prefix}_muted`;
+  const sessionToken = `${prefix}_sess_token_0123456789`;
+  const viewerCookie = `session_token=${sessionToken}`;
+  const adminToken = `${prefix}_admin_token_0123456789`;
+  const adminCookie = `admin_session=${adminToken}`;
+
+  const followedPostIds: string[] = [];
+  const repostedPostId = `${prefix}_reposted_post`;
+  const blockedPostId = `${prefix}_blocked_post`;
+  const mutedPostId = `${prefix}_muted_post`;
+
+  let originalSiteName = 'dev社区';
+
+  before(async () => {
+    const proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+    });
+    rawDb = proxy.env.DB;
+    disposeProxy = proxy.dispose;
+
+    const config = await ensureAdminConfig(rawDb);
+    originalSiteName = config.site_name;
+
+    const baseMs = Date.now();
+    const now = new Date(baseMs).toISOString();
+    const tokenHash = await sha256Hex(sessionToken);
+    const adminTokenHash = await sha256Hex(adminToken);
+
+    const seedStmts: D1PreparedStatement[] = [
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'FeedViewer', 'seedV', ?, ?)`,
+        )
+        .bind(viewerId, `${viewerId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'FollowedAuthor', 'seedF', ?, ?)`,
+        )
+        .bind(authorFollowedId, `${authorFollowedId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'BlockedAuthor', 'seedB', ?, ?)`,
+        )
+        .bind(authorBlockedId, `${authorBlockedId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'MutedAuthor', 'seedM', ?, ?)`,
+        )
+        .bind(authorMutedId, `${authorMutedId}@example.com`, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(tokenHash, viewerId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO admin_sessions (token_hash, expires_at, created_at)
+           VALUES (?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(adminTokenHash, now),
+      rawDb
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(viewerId, authorFollowedId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(viewerId, authorMutedId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(viewerId, authorBlockedId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO user_mutes (muter_id, muted_id, expires_at, mute_notifications, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', 1, ?)`,
+        )
+        .bind(viewerId, authorMutedId, now),
+    ];
+
+    // Seed 5 clean posts from followed author (no mentions, tickets, polls, quotes)
+    for (let i = 1; i <= 5; i += 1) {
+      const pid = `${prefix}_followed_post_${i}`;
+      followedPostIds.push(pid);
+      const ts = new Date(baseMs + i * 1000).toISOString();
+      seedStmts.push(
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', ?, 0, ?, ?)`,
+          )
+          .bind(pid, authorFollowedId, `Clean followed post ${i}`, i, ts, ts),
+      );
+    }
+
+    // Seed reposted post (liked, bookmarked, reposted by viewer; also reposted by followed author)
+    const repostPostTs = new Date(baseMs + 6000).toISOString();
+    const followedRepostTs = new Date(baseMs + 8000).toISOString();
+    const viewerRepostTs = new Date(baseMs + 9000).toISOString();
+    const blockedPostTs = new Date(baseMs + 10_000).toISOString();
+    const mutedPostTs = new Date(baseMs + 11_000).toISOString();
+    seedStmts.push(
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Reposted post content', '', '[]', 10, 0, ?, ?)`,
+        )
+        .bind(repostedPostId, viewerId, repostPostTs, repostPostTs),
+      rawDb
+        .prepare(
+          `INSERT INTO post_likes (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(repostedPostId, viewerId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO post_bookmarks (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(repostedPostId, viewerId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO post_reposts (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(repostedPostId, viewerId, viewerRepostTs),
+      rawDb
+        .prepare(
+          `INSERT INTO post_reposts (post_id, user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(repostedPostId, authorFollowedId, followedRepostTs),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Should be hidden by block', '', '[]', 99, 0, ?, ?)`,
+        )
+        .bind(blockedPostId, authorBlockedId, blockedPostTs, blockedPostTs),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Should be hidden by mute', '', '[]', 99, 0, ?, ?)`,
+        )
+        .bind(mutedPostId, authorMutedId, mutedPostTs, mutedPostTs),
+    );
+
+    await rawDb.batch(seedStmts);
+  });
+
+  after(async () => {
+    const allPostIds = [
+      ...followedPostIds,
+      repostedPostId,
+      blockedPostId,
+      mutedPostId,
+    ];
+    const allUserIds = [
+      viewerId,
+      authorFollowedId,
+      authorBlockedId,
+      authorMutedId,
+    ];
+    const postPlaceholders = allPostIds.map(() => '?').join(', ');
+    const userPlaceholders = allUserIds.map(() => '?').join(', ');
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `DELETE FROM post_reposts WHERE post_id IN (${postPlaceholders})`,
+        )
+        .bind(...allPostIds),
+      rawDb
+        .prepare(
+          `DELETE FROM post_likes WHERE post_id IN (${postPlaceholders})`,
+        )
+        .bind(...allPostIds),
+      rawDb
+        .prepare(
+          `DELETE FROM post_bookmarks WHERE post_id IN (${postPlaceholders})`,
+        )
+        .bind(...allPostIds),
+      rawDb
+        .prepare(`DELETE FROM posts WHERE id IN (${postPlaceholders})`)
+        .bind(...allPostIds),
+      rawDb
+        .prepare(
+          `DELETE FROM user_follows WHERE follower_id IN (${userPlaceholders})`,
+        )
+        .bind(...allUserIds),
+      rawDb
+        .prepare(
+          `DELETE FROM user_blocks WHERE blocker_id IN (${userPlaceholders})`,
+        )
+        .bind(...allUserIds),
+      rawDb
+        .prepare(
+          `DELETE FROM user_mutes WHERE muter_id IN (${userPlaceholders})`,
+        )
+        .bind(...allUserIds),
+      rawDb
+        .prepare(`DELETE FROM sessions WHERE user_id IN (${userPlaceholders})`)
+        .bind(...allUserIds),
+      rawDb
+        .prepare(`DELETE FROM users WHERE id IN (${userPlaceholders})`)
+        .bind(...allUserIds),
+      rawDb
+        .prepare('UPDATE admin_config SET site_name = ? WHERE id = 1')
+        .bind(originalSiteName),
+    ]);
+    invalidateSiteNameCache();
+    invalidatePublicPostCountCache();
+    await disposeProxy();
+  });
+
+  it('sets public Cache-Control on guest default feeds and private, no-store on filtered, cookie, and auth feeds', async () => {
+    invalidateSiteNameCache();
+    invalidatePublicPostCountCache();
+
+    // 1) Guest default latest
+    const guestLatestRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=5&offset=0'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(guestLatestRes.status, 200);
+    assert.equal(
+      guestLatestRes.headers.get('cache-control'),
+      'public, s-maxage=15, stale-while-revalidate=45',
+    );
+    assert.equal(guestLatestRes.headers.get('vary'), 'Cookie');
+
+    // 2) Guest default hot
+    const guestHotRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=hot&limit=5&offset=0'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(guestHotRes.status, 200);
+    assert.equal(
+      guestHotRes.headers.get('cache-control'),
+      'public, s-maxage=15, stale-while-revalidate=45',
+    );
+    assert.equal(guestHotRes.headers.get('vary'), 'Cookie');
+
+    // 3) Guest with search filter -> private, no-store
+    const guestFilteredRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&q=Clean&limit=5'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(guestFilteredRes.status, 200);
+    assert.equal(
+      guestFilteredRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+    assert.equal(guestFilteredRes.headers.get('vary'), 'Cookie');
+
+    // 4) Request carrying invalid session cookie -> must NOT be publicly cached
+    const invalidCookieRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=5', {
+        headers: { cookie: 'session_token=expired_or_invalid_token' },
+      }),
+      { DB: rawDb } as never,
+    );
+    assert.equal(invalidCookieRes.status, 200);
+    assert.equal(
+      invalidCookieRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+    assert.equal(invalidCookieRes.headers.get('vary'), 'Cookie');
+
+    // 5) Authenticated latest -> private, no-store + viewer state + safety filtering
+    const authRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=20&offset=0', {
+        headers: { cookie: viewerCookie },
+      }),
+      { DB: rawDb } as never,
+    );
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(authRes.headers.get('vary'), 'Cookie');
+
+    const authBody = (await authRes.json()) as {
+      posts: Array<{
+        id: string;
+        likedByMe: boolean;
+        bookmarkedByMe: boolean;
+        repostedByMe: boolean;
+      }>;
+      hasMore: boolean;
+      total: number;
+    };
+    const returnedIds = new Set(authBody.posts.map((p) => p.id));
+    assert.equal(returnedIds.has(blockedPostId), false);
+    assert.equal(returnedIds.has(mutedPostId), false);
+    const repostedItem = authBody.posts.find((p) => p.id === repostedPostId);
+    assert.ok(repostedItem, 'Expected viewer reposted post in latest feed');
+    assert.equal(repostedItem.likedByMe, true);
+    assert.equal(repostedItem.bookmarkedByMe, true);
+    assert.equal(repostedItem.repostedByMe, true);
+
+    // 6) Authenticated from:me -> private, no-store
+    const fromMeRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?q=from:me&limit=5', {
+        headers: { cookie: viewerCookie },
+      }),
+      { DB: rawDb } as never,
+    );
+    assert.equal(fromMeRes.status, 200);
+    assert.equal(fromMeRes.headers.get('cache-control'), 'private, no-store');
+  });
+
+  it('caches admin_config.site_name in Worker memory and invalidates on admin config update', async () => {
+    invalidateSiteNameCache();
+
+    const coldTrace = createTrace();
+    const coldRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=3&offset=0'),
+      { DB: createTracingD1(rawDb, coldTrace) } as never,
+    );
+    assert.equal(coldRes.status, 200);
+    assert.ok(
+      coldTrace.queries.some((q) => q.sql.includes('FROM admin_config')),
+      'Cold request should query admin_config once',
+    );
+
+    const warmTrace = createTrace();
+    const warmRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=3&offset=0'),
+      { DB: createTracingD1(rawDb, warmTrace) } as never,
+    );
+    assert.equal(warmRes.status, 200);
+    assert.equal(
+      warmTrace.queries.some((q) => q.sql.includes('FROM admin_config')),
+      false,
+      'Warm request should reuse cached site_name without querying admin_config',
+    );
+    assert.equal(
+      warmTrace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      false,
+      'Warm public first page should reuse cached public post count',
+    );
+    assert.equal(
+      warmTrace.roundTrips,
+      1,
+      'Warm guest feed with clean posts should execute in 1 D1 round-trip',
+    );
+
+    // Update site_name via admin route -> must invalidate cache
+    const updatedSiteName = `社区_${prefix.slice(-6)}`;
+    const updateRes = await app.fetch(
+      new Request('http://127.0.0.1/api/admin/settings', {
+        method: 'PUT',
+        headers: {
+          'content-type': 'application/json',
+          cookie: adminCookie,
+        },
+        body: JSON.stringify({ siteName: updatedSiteName }),
+      }),
+      { DB: rawDb } as never,
+    );
+    assert.equal(updateRes.status, 200);
+
+    const afterUpdateTrace = createTrace();
+    const afterUpdateRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=3&offset=0'),
+      { DB: createTracingD1(rawDb, afterUpdateTrace) } as never,
+    );
+    assert.equal(afterUpdateRes.status, 200);
+    const afterBody = (await afterUpdateRes.json()) as { siteName: string };
+    assert.equal(afterBody.siteName, updatedSiteName);
+    assert.ok(
+      afterUpdateTrace.queries.some((q) => q.sql.includes('FROM admin_config')),
+      'First feed request after admin config update should refresh site_name from DB',
+    );
+  });
+
+  it('executes following_events once with no COUNT(*), no repost enrichment query, and uses indexes per EXPLAIN QUERY PLAN', async () => {
+    const trace = createTrace();
+    const res = await app.fetch(
+      new Request(
+        'http://127.0.0.1/api/posts?sort=following&limit=3&offset=0',
+        {
+          headers: { cookie: viewerCookie },
+        },
+      ),
+      { DB: createTracingD1(rawDb, trace) } as never,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('cache-control'), 'private, no-store');
+
+    const body = (await res.json()) as {
+      posts: Array<{
+        id: string;
+        repostedByMe: boolean;
+        likedByMe: boolean;
+        bookmarkedByMe: boolean;
+      }>;
+      hasMore: boolean;
+      total: number;
+    };
+
+    // Viewer follows authorFollowedId (5 posts + 1 repost of repostedPostId) and authorMutedId (muted -> filtered out)
+    assert.equal(body.posts.length, 3);
+    assert.equal(body.hasMore, true);
+    assert.equal(body.total, 4);
+    assert.equal(body.posts[0].id, repostedPostId);
+    assert.equal(body.posts[0].repostedByMe, true);
+    assert.equal(body.posts[0].likedByMe, true);
+    assert.equal(body.posts[0].bookmarkedByMe, true);
+
+    // No COUNT(*) query
+    assert.equal(
+      trace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      false,
+      'sort=following must not execute COUNT(*)',
+    );
+    // No buildViewerRepostedStatementsForPostIds query
+    assert.equal(
+      trace.queries.some((q) =>
+        q.sql.includes('SELECT post_id FROM post_reposts'),
+      ),
+      false,
+      'GET /api/posts must not run separate post_reposts enrichment query',
+    );
+    // following_events executed exactly once
+    const followingQueries = trace.queries.filter((q) =>
+      q.sql.includes('WITH following_events AS'),
+    );
+    assert.equal(
+      followingQueries.length,
+      1,
+      `Expected following_events CTE once, got ${followingQueries.length}`,
+    );
+    // Clean posts -> 2 round-trips total (session + list, 0 hydration)
+    assert.equal(
+      trace.roundTrips,
+      2,
+      `Expected 2 round-trips for clean following feed, got ${trace.roundTrips}`,
+    );
+
+    // Verify EXPLAIN QUERY PLAN uses indexes for following_events
+    const planRes = await rawDb
+      .prepare(`EXPLAIN QUERY PLAN ${followingQueries[0].sql}`)
+      .bind(...followingQueries[0].params)
+      .all<{ detail: string }>();
+    const planDetails = (planRes.results ?? []).map((r) => r.detail).join('\n');
+    assert.match(planDetails, /idx_posts_author_(id|created)/);
+    assert.match(planDetails, /idx_post_reposts_user_created/);
+    assert.match(planDetails, /SEARCH pr_me USING COVERING INDEX/);
+
+    // Verify second page (offset=3, limit=3) reaches the end cleanly
+    const page2Trace = createTrace();
+    const page2Res = await app.fetch(
+      new Request(
+        'http://127.0.0.1/api/posts?sort=following&limit=3&offset=3',
+        {
+          headers: { cookie: viewerCookie },
+        },
+      ),
+      { DB: createTracingD1(rawDb, page2Trace) } as never,
+    );
+    assert.equal(page2Res.status, 200);
+    const page2Body = (await page2Res.json()) as {
+      posts: Array<{ id: string }>;
+      hasMore: boolean;
+      total: number;
+    };
+    assert.equal(page2Body.posts.length, 3);
+    assert.equal(page2Body.hasMore, false);
+    assert.equal(page2Body.total, 6);
+    assert.equal(
+      page2Body.posts.some((p) => p.id === mutedPostId),
+      false,
+      'Muted author posts must remain hidden on page 2',
+    );
+  });
+
+  it('skips full-table COUNT(*) on authenticated feed and guest offset pagination', async () => {
+    const authPageTrace = createTrace();
+    const authPageRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=5&offset=0', {
+        headers: { cookie: viewerCookie },
+      }),
+      { DB: createTracingD1(rawDb, authPageTrace) } as never,
+    );
+    assert.equal(authPageRes.status, 200);
+    assert.equal(
+      authPageTrace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      false,
+      'Authenticated feed must never execute full-table COUNT(*) with safety subqueries',
+    );
+    assert.equal(
+      authPageTrace.queries.some((q) =>
+        q.sql.includes('SELECT post_id FROM post_reposts'),
+      ),
+      false,
+    );
+
+    const guestPage2Trace = createTrace();
+    const guestPage2Res = await app.fetch(
+      new Request('http://127.0.0.1/api/posts?sort=latest&limit=5&offset=5'),
+      { DB: createTracingD1(rawDb, guestPage2Trace) } as never,
+    );
+    assert.equal(guestPage2Res.status, 200);
+    assert.equal(
+      guestPage2Trace.queries.some((q) => q.sql.includes('SELECT COUNT(*)')),
+      false,
+      'Guest paginated request (offset > 0) must not execute COUNT(*)',
+    );
+  });
+});

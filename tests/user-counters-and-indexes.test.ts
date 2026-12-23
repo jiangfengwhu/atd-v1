@@ -138,6 +138,12 @@ describe('Materialized user counters & indexed discover/mention queries', () => 
         .run();
       await db
         .prepare(
+          'DELETE FROM user_blocks WHERE blocker_id = ? OR blocked_id = ?',
+        )
+        .bind(userId, userId)
+        .run();
+      await db
+        .prepare(
           'DELETE FROM notifications WHERE recipient_id = ? OR actor_id = ?',
         )
         .bind(userId, userId)
@@ -169,7 +175,7 @@ describe('Materialized user counters & indexed discover/mention queries', () => 
     const discoverAuthPlan = await getQueryPlan(
       db,
       DISCOVER_RECOMMENDED_USERS_QUERIES.authenticated,
-      ['viewer_1', 'viewer_1', 5],
+      ['viewer_1', 'viewer_1', 'viewer_1', 'viewer_1', 5],
     );
     const discoverAuthText = discoverAuthPlan.join('\n');
     assert.match(discoverAuthText, /USING INDEX idx_users_discover_rank/);
@@ -473,12 +479,62 @@ describe('Materialized user counters & indexed discover/mention queries', () => 
     );
     assert.equal(discoverAuthRes.status, 200);
     const discoverAuthBody = (await discoverAuthRes.json()) as {
-      users: Array<{ id: string }>;
+      users: Array<Record<string, unknown> & { id: string }>;
     };
     assert.deepEqual(
       discoverAuthBody.users.map((u) => u.id),
       [prefixHigh.id, prefixLow.id, cjkInfixLow.id],
     );
+    for (const u of discoverAuthBody.users) {
+      assert.equal(
+        'topicPostsCount' in u,
+        false,
+        'GET /recommended-users should not include topicPostsCount',
+      );
+    }
+
+    // Bidirectional user_blocks exclusion: viewer blocks prefixHigh, prefixLow blocks viewer
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(viewer.id, prefixHigh.id, new Date().toISOString()),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(prefixLow.id, viewer.id, new Date().toISOString()),
+    ]);
+
+    const discoverBlockedRes = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=3',
+      { headers: { cookie: viewer.cookie } },
+      env,
+    );
+    assert.equal(discoverBlockedRes.status, 200);
+    const discoverBlockedBody = (await discoverBlockedRes.json()) as {
+      users: Array<{ id: string }>;
+    };
+    const blockedResultIds = discoverBlockedBody.users.map((u) => u.id);
+    assert.ok(
+      !blockedResultIds.includes(prefixHigh.id),
+      'should exclude users blocked by viewer',
+    );
+    assert.ok(
+      !blockedResultIds.includes(prefixLow.id),
+      'should exclude users who blocked viewer',
+    );
+    assert.equal(
+      blockedResultIds[0],
+      cjkInfixLow.id,
+      'unblocked highest-ranked user should remain first',
+    );
+
+    await db
+      .prepare('DELETE FROM user_blocks WHERE blocker_id = ? OR blocked_id = ?')
+      .bind(viewer.id, viewer.id)
+      .run();
 
     // 2. Empty mention-candidates (logged in as viewer): official accounts first, then top non-self users, viewer demoted
     const mentionEmptyRes = await app.request(

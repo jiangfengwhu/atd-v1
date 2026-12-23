@@ -30,24 +30,17 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import {
-  DiscoverSidebar,
-  MobileDiscoverDrawer,
-} from '@/components/DiscoverSidebar';
+import { DiscoverSidebar } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import {
   FeedFilterPanel,
   FeedFilterTrigger,
   type StructuredFilterValues,
 } from '@/components/FeedFilterPanel';
-import { LoadMoreFooter } from '@/components/LoadMoreFooter';
+import { FeedPostList } from '@/components/FeedPostList';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
-import {
-  MuteOptionsDialog,
-  type MuteTarget,
-} from '@/components/MuteOptionsDialog';
-import { PostCard } from '@/components/PostCard';
-import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
+import type { MuteTarget } from '@/components/MuteOptionsDialog';
+import type { ReportTarget } from '@/components/ReportDialog';
 import {
   DialogLoadingFallback,
   InlineComposerSkeleton,
@@ -72,6 +65,7 @@ import {
   type AccountSummary,
   ApiError,
   api,
+  type PollSummary,
   type PostItem,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
@@ -79,6 +73,10 @@ import {
   type UserListItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  getAdminSessionCacheKey,
+  shouldRefreshDiscoverForPostUpdate,
+} from '@/lib/postDetailOrchestration';
 import { realtimeClient } from '@/lib/realtime';
 import {
   type ActiveNav,
@@ -136,6 +134,21 @@ const MessagesView = React.lazy(() =>
 const MobileAccountDialog = React.lazy(() =>
   import('@/components/MobileAccountDialog').then((m) => ({
     default: m.MobileAccountDialog,
+  })),
+);
+const MobileDiscoverDrawer = React.lazy(() =>
+  import('@/components/MobileDiscoverDrawer').then((m) => ({
+    default: m.MobileDiscoverDrawer,
+  })),
+);
+const MuteOptionsDialog = React.lazy(() =>
+  import('@/components/MuteOptionsDialog').then((m) => ({
+    default: m.MuteOptionsDialog,
+  })),
+);
+const ReportDialog = React.lazy(() =>
+  import('@/components/ReportDialog').then((m) => ({
+    default: m.ReportDialog,
   })),
 );
 const NotificationsView = React.lazy(() =>
@@ -222,6 +235,9 @@ export function CommunityPage() {
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [authRevision, setAuthRevision] = React.useState(0);
+  const [isAdmin, setIsAdmin] = React.useState(false);
+  const adminCheckKeyRef = React.useRef<string | null>(null);
+  const lastLoadedDiscoverTopicsKeyRef = React.useRef<number | null>(null);
   const [editingPost, setEditingPost] = React.useState<PostItem | null>(null);
   const [deletingPost, setDeletingPost] = React.useState<PostItem | null>(null);
   const [deletingPostBusy, setDeletingPostBusy] = React.useState(false);
@@ -359,6 +375,8 @@ export function CommunityPage() {
   userRef.current = user;
   const activeNavRef = React.useRef<ActiveNav>(activeNav);
   activeNavRef.current = activeNav;
+  const activeTagRef = React.useRef<string>(activeTag);
+  activeTagRef.current = activeTag;
   const viewingUserIdRef = React.useRef<string | null>(viewingUserId);
   viewingUserIdRef.current = viewingUserId;
   const sortRef = React.useRef<FeedSort>(sort);
@@ -569,10 +587,43 @@ export function CommunityPage() {
     }
   }, []);
 
+  const isDiscoverVisible = activeNav === 'feed' || discoverDrawerOpen;
+
   React.useEffect(() => {
-    void discoverRefreshKey;
-    loadDiscoverTopics();
-  }, [loadDiscoverTopics, discoverRefreshKey]);
+    if (!isDiscoverVisible) return;
+    if (lastLoadedDiscoverTopicsKeyRef.current === discoverRefreshKey) return;
+    lastLoadedDiscoverTopicsKeyRef.current = discoverRefreshKey;
+    void loadDiscoverTopics();
+  }, [isDiscoverVisible, loadDiscoverTopics, discoverRefreshKey]);
+
+  const adminSessionKey = getAdminSessionCacheKey(user?.id, authRevision);
+
+  React.useEffect(() => {
+    if (!adminSessionKey) {
+      adminCheckKeyRef.current = null;
+      setIsAdmin(false);
+      return;
+    }
+    if (activeNav !== 'post') return;
+    if (adminCheckKeyRef.current === adminSessionKey) return;
+
+    let cancelled = false;
+    import('@/lib/adminApi')
+      .then(({ adminMe }) => adminMe())
+      .then((res) => {
+        if (cancelled) return;
+        adminCheckKeyRef.current = adminSessionKey;
+        setIsAdmin(Boolean(res.authenticated));
+      })
+      .catch(() => {
+        if (cancelled) return;
+        adminCheckKeyRef.current = adminSessionKey;
+        setIsAdmin(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNav, adminSessionKey]);
 
   const closeAccountMenu = React.useCallback(() => {
     setAccountMenuOpen(false);
@@ -720,6 +771,7 @@ export function CommunityPage() {
       return {
         items: res.posts,
         total: res.total,
+        hasMore: res.hasMore,
       };
     },
   });
@@ -794,6 +846,10 @@ export function CommunityPage() {
     }
   });
 
+  const postsRef = React.useRef<PostItem[]>(posts);
+  postsRef.current = posts;
+  const hasTopicPosts = total > 0;
+
   React.useEffect(() => {
     let nextTitle: string | null = null;
     if (activeNav === 'post' && detailPostId) {
@@ -804,7 +860,7 @@ export function CommunityPage() {
           nextTitle = `帖子不存在 - ${siteName}`;
         }
       } else {
-        const cachedPost = posts.find((p) => p.id === detailPostId);
+        const cachedPost = postsRef.current.find((p) => p.id === detailPostId);
         if (cachedPost) {
           const headline = extractClientPostHeadline(cachedPost.content, 50);
           nextTitle = `${headline} - ${cachedPost.author.nickname} | ${siteName}`;
@@ -860,7 +916,7 @@ export function CommunityPage() {
       }
     }
 
-    if (nextTitle) {
+    if (nextTitle && document.title !== nextTitle) {
       document.title = nextTitle;
     }
 
@@ -880,7 +936,9 @@ export function CommunityPage() {
       canonicalLink.rel = 'canonical';
       document.head.appendChild(canonicalLink);
     }
-    canonicalLink.href = canonicalHref;
+    if (canonicalLink.href !== canonicalHref) {
+      canonicalLink.href = canonicalHref;
+    }
 
     const existingTopicRssLinks = Array.from(
       document.querySelectorAll<HTMLLinkElement>(
@@ -898,7 +956,7 @@ export function CommunityPage() {
       !detailPostId &&
       Boolean(trimmedTag) &&
       !loading &&
-      total > 0;
+      hasTopicPosts;
 
     if (shouldShowTopicRss) {
       const topicRssHref = `${window.location.origin}${buildTopicRssHref(trimmedTag)}`;
@@ -926,12 +984,11 @@ export function CommunityPage() {
     activeNav,
     activeTag,
     loading,
-    total,
+    hasTopicPosts,
     sort,
     page,
     detailPostId,
     detailPostMeta,
-    posts,
     viewingProfileMeta,
     viewingUserId,
     user,
@@ -974,6 +1031,7 @@ export function CommunityPage() {
       realtimeClient.disconnect();
       setUser(null);
       setAccounts([]);
+      setAuthRevision((r) => r + 1);
       setMessagesUnread(0);
       setNotificationsUnread(0);
       showToast('登录状态已过期，请重新登录');
@@ -989,6 +1047,10 @@ export function CommunityPage() {
     setAuthMode('login');
     setAuthOpen(true);
   }, []);
+
+  const handleRequireAuth = React.useCallback(() => {
+    requireAuthThen();
+  }, [requireAuthThen]);
 
   const openPostDetail = React.useCallback(
     (
@@ -1098,6 +1160,12 @@ export function CommunityPage() {
       }),
     );
   };
+
+  const goFeedRef = React.useRef(goFeed);
+  goFeedRef.current = goFeed;
+  const handleGoFeed = React.useCallback(() => {
+    goFeedRef.current();
+  }, []);
 
   const selectUserList = React.useCallback(
     (listId: string) => {
@@ -1475,14 +1543,17 @@ export function CommunityPage() {
     untilFilter,
   ].filter(Boolean).length;
 
-  const handleSelectTagFromAnyView = (tag: string) => {
-    if (activeNav !== 'feed') {
-      selectTopicTag(tag);
-      return;
-    }
-    const nextTag = activeTag === tag ? '' : tag;
-    selectTopicTag(nextTag);
-  };
+  const handleSelectTagFromAnyView = React.useCallback(
+    (tag: string) => {
+      if (activeNavRef.current !== 'feed') {
+        selectTopicTag(tag);
+        return;
+      }
+      const nextTag = activeTagRef.current === tag ? '' : tag;
+      selectTopicTag(nextTag);
+    },
+    [selectTopicTag],
+  );
 
   const handleOpenCompose = () => {
     if (!user) {
@@ -1650,6 +1721,108 @@ export function CommunityPage() {
       setShareDmPost(post);
     },
     [requireAuthThen],
+  );
+
+  const handlePollUpdated = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      setPosts((prev) =>
+        patchPostInList(prev, postId, {
+          poll: updatedPoll,
+        }),
+      );
+    },
+    [setPosts],
+  );
+
+  const handleMuteAuthor = React.useCallback(
+    (author: PostItem['author']) => {
+      const openMute = () =>
+        setFeedMuteTarget({
+          userId: author.id,
+          nickname: author.nickname,
+        });
+      if (!userRef.current) {
+        requireAuthThen(openMute);
+        return;
+      }
+      openMute();
+    },
+    [requireAuthThen],
+  );
+
+  const handleBlockAuthor = React.useCallback(
+    (author: PostItem['author']) => {
+      const openBlock = () => {
+        setFeedBlockError(null);
+        setFeedBlockTarget({
+          userId: author.id,
+          nickname: author.nickname,
+        });
+      };
+      if (!userRef.current) {
+        requireAuthThen(openBlock);
+        return;
+      }
+      openBlock();
+    },
+    [requireAuthThen],
+  );
+
+  const handleReportPost = React.useCallback(
+    (targetPost: PostItem) => {
+      const openReport = () =>
+        setFeedReportTarget({
+          targetType: 'post',
+          targetId: targetPost.id,
+          targetAuthorId: targetPost.author.id,
+          targetAuthorNickname: targetPost.author.nickname,
+          targetAuthorIsOfficial: targetPost.author.isOfficial,
+          previewText: targetPost.content,
+        });
+      if (!userRef.current) {
+        requireAuthThen(openReport);
+        return;
+      }
+      openReport();
+    },
+    [requireAuthThen],
+  );
+
+  const handleEditPost = React.useCallback((targetPost: PostItem) => {
+    setEditingPost(targetPost);
+  }, []);
+
+  const handleDeletePost = React.useCallback((targetPost: PostItem) => {
+    setDeletePostError(null);
+    setDeletingPost(targetPost);
+  }, []);
+
+  const handleViewHistory = React.useCallback((targetPost: PostItem) => {
+    setHistoryPostId(targetPost.id);
+  }, []);
+
+  const handleBookmarksBookmarkChanged = React.useCallback(
+    (postId: string, bookmarked: boolean, bookmarksCount: number) => {
+      const patch = {
+        bookmarkedByMe: bookmarked,
+        bookmarksCount,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
+    },
+    [setPosts, emitPostSync],
+  );
+
+  const handleBookmarksLikeChanged = React.useCallback(
+    (postId: string, liked: boolean, likesCount: number) => {
+      const patch = {
+        likedByMe: liked,
+        likesCount,
+      };
+      setPosts((prev) => patchPostInList(prev, postId, patch));
+      emitPostSync(postId, patch);
+    },
+    [setPosts, emitPostSync],
   );
 
   const applyAccountTransition = (
@@ -3079,97 +3252,36 @@ export function CommunityPage() {
                         </div>
                       )
                     ) : (
-                      <div className="space-y-2.5">
-                        {posts.map((post) => (
-                          <PostCard
-                            key={post.id}
-                            post={post}
-                            currentUserId={user?.id ?? null}
-                            onOpen={openPostDetail}
-                            onToggleLike={handleToggleLike}
-                            onToggleBookmark={handleToggleBookmark}
-                            onToggleRepost={handleToggleRepost}
-                            onQuotePost={handleRequestQuotePost}
-                            onShareViaDm={handleRequestShareViaDm}
-                            onPostShared={handlePostSharedCount}
-                            onRequireAuth={() => requireAuthThen()}
-                            onPollUpdated={(postId, updatedPoll) => {
-                              setPosts((prev) =>
-                                patchPostInList(prev, postId, {
-                                  poll: updatedPoll,
-                                }),
-                              );
-                            }}
-                            onToast={showToast}
-                            onOpenAuthor={goUserProfile}
-                            onSelectTag={handleToggleTopicTag}
-                            onMuteAuthor={(author) => {
-                              const openMute = () =>
-                                setFeedMuteTarget({
-                                  userId: author.id,
-                                  nickname: author.nickname,
-                                });
-                              if (!user) {
-                                requireAuthThen(openMute);
-                                return;
-                              }
-                              openMute();
-                            }}
-                            onBlockAuthor={(author) => {
-                              const openBlock = () => {
-                                setFeedBlockError(null);
-                                setFeedBlockTarget({
-                                  userId: author.id,
-                                  nickname: author.nickname,
-                                });
-                              };
-                              if (!user) {
-                                requireAuthThen(openBlock);
-                                return;
-                              }
-                              openBlock();
-                            }}
-                            onReportPost={(targetPost) => {
-                              const openReport = () =>
-                                setFeedReportTarget({
-                                  targetType: 'post',
-                                  targetId: targetPost.id,
-                                  targetAuthorId: targetPost.author.id,
-                                  targetAuthorNickname:
-                                    targetPost.author.nickname,
-                                  targetAuthorIsOfficial:
-                                    targetPost.author.isOfficial,
-                                  previewText: targetPost.content,
-                                });
-                              if (!user) {
-                                requireAuthThen(openReport);
-                                return;
-                              }
-                              openReport();
-                            }}
-                            onEditPost={(targetPost) =>
-                              setEditingPost(targetPost)
-                            }
-                            onDeletePost={(targetPost) => {
-                              setDeletePostError(null);
-                              setDeletingPost(targetPost);
-                            }}
-                            onViewHistory={(targetPost) =>
-                              setHistoryPostId(targetPost.id)
-                            }
-                          />
-                        ))}
-                        <LoadMoreFooter
-                          loadedCount={posts.length}
-                          total={total}
-                          baseOffset={baseOffset}
-                          hasMore={hasMore}
-                          loadingMore={loadingMore}
-                          error={loadMoreError}
-                          onLoadMore={loadMorePosts}
-                          nextPageHref={nextPageHref}
-                        />
-                      </div>
+                      <FeedPostList
+                        posts={posts}
+                        currentUserId={user?.id ?? null}
+                        hidden={activeNav !== 'feed'}
+                        total={total}
+                        baseOffset={baseOffset}
+                        hasMore={hasMore}
+                        loadingMore={loadingMore}
+                        loadMoreError={loadMoreError}
+                        nextPageHref={nextPageHref}
+                        onLoadMore={loadMorePosts}
+                        onOpen={openPostDetail}
+                        onToggleLike={handleToggleLike}
+                        onToggleBookmark={handleToggleBookmark}
+                        onToggleRepost={handleToggleRepost}
+                        onQuotePost={handleRequestQuotePost}
+                        onShareViaDm={handleRequestShareViaDm}
+                        onPostShared={handlePostSharedCount}
+                        onRequireAuth={handleRequireAuth}
+                        onPollUpdated={handlePollUpdated}
+                        onToast={showToast}
+                        onOpenAuthor={goUserProfile}
+                        onSelectTag={handleToggleTopicTag}
+                        onMuteAuthor={handleMuteAuthor}
+                        onBlockAuthor={handleBlockAuthor}
+                        onReportPost={handleReportPost}
+                        onEditPost={handleEditPost}
+                        onDeletePost={handleDeletePost}
+                        onViewHistory={handleViewHistory}
+                      />
                     )}
                   </div>
                 )}
@@ -3180,16 +3292,18 @@ export function CommunityPage() {
                       postId={detailPostId}
                       targetCommentId={detailCommentId}
                       currentUser={user}
+                      authRevision={authRevision}
+                      isAdmin={isAdmin}
                       initialEditMode={detailInitialEditMode}
                       onEditModeConsumed={() => setDetailInitialEditMode(false)}
                       shareSync={shareSync}
                       postSync={postSync}
                       topics={discoverTopics}
                       onBack={closePostDetail}
-                      onGoFeed={() => goFeed()}
+                      onGoFeed={handleGoFeed}
                       onOpenPost={openPostDetail}
-                      onRequireAuth={() => requireAuthThen()}
-                      onPostUpdated={(updated) => {
+                      onRequireAuth={handleRequireAuth}
+                      onPostUpdated={(updated, meta) => {
                         setPosts((prev) =>
                           prev.map((p) => (p.id === updated.id ? updated : p)),
                         );
@@ -3213,7 +3327,9 @@ export function CommunityPage() {
                           repostedByMe: updated.repostedByMe,
                           feedbackTicket: updated.feedbackTicket,
                         });
-                        setDiscoverRefreshKey((k) => k + 1);
+                        if (shouldRefreshDiscoverForPostUpdate(meta)) {
+                          setDiscoverRefreshKey((k) => k + 1);
+                        }
                       }}
                       onPostDeleted={(deletedId) => {
                         removePost(deletedId, true);
@@ -3256,7 +3372,7 @@ export function CommunityPage() {
                           refreshKey={bookmarksRefreshKey}
                           shareSync={shareSync}
                           postSync={postSync}
-                          onRequireAuth={() => requireAuthThen()}
+                          onRequireAuth={handleRequireAuth}
                           onOpenPost={openPostDetail}
                           onOpenAuthor={goUserProfile}
                           onSelectTag={handleSelectTagFromAnyView}
@@ -3264,31 +3380,9 @@ export function CommunityPage() {
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
-                          onGoFeed={() => goFeed()}
-                          onBookmarkChanged={(
-                            postId,
-                            bookmarked,
-                            bookmarksCount,
-                          ) => {
-                            const patch = {
-                              bookmarkedByMe: bookmarked,
-                              bookmarksCount,
-                            };
-                            setPosts((prev) =>
-                              patchPostInList(prev, postId, patch),
-                            );
-                            emitPostSync(postId, patch);
-                          }}
-                          onLikeChanged={(postId, liked, likesCount) => {
-                            const patch = {
-                              likedByMe: liked,
-                              likesCount,
-                            };
-                            setPosts((prev) =>
-                              patchPostInList(prev, postId, patch),
-                            );
-                            emitPostSync(postId, patch);
-                          }}
+                          onGoFeed={handleGoFeed}
+                          onBookmarkChanged={handleBookmarksBookmarkChanged}
+                          onLikeChanged={handleBookmarksLikeChanged}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
@@ -3828,40 +3922,59 @@ export function CommunityPage() {
         </ErrorBoundary>
       )}
 
-      <MobileDiscoverDrawer
-        open={discoverDrawerOpen}
-        onOpenChange={setDiscoverDrawerOpen}
-        currentUser={user}
-        activeTag={activeTag}
-        sort={sort}
-        refreshKey={discoverRefreshKey}
-        topics={discoverTopics}
-        topicsLoading={discoverTopicsLoading}
-        topicsError={discoverTopicsError}
-        onReloadTopics={loadDiscoverTopics}
-        onSelectTag={selectTopicTag}
-        onOpenUserProfile={goUserProfile}
-        onOpenStarterPacks={openStarterPacksEntry}
-        onRequireAuth={() => requireAuthThen()}
-        onToast={showToast}
-        onFollowChanged={() => {
-          if (activeNav === 'feed' && sort === 'following') {
-            feedLoadedKeyRef.current = null;
-            void loadPosts();
-          }
-        }}
-      />
+      {discoverDrawerOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          onClose={() => setDiscoverDrawerOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <MobileDiscoverDrawer
+              open={discoverDrawerOpen}
+              onOpenChange={setDiscoverDrawerOpen}
+              currentUser={user}
+              activeTag={activeTag}
+              sort={sort}
+              refreshKey={discoverRefreshKey}
+              topics={discoverTopics}
+              topicsLoading={discoverTopicsLoading}
+              topicsError={discoverTopicsError}
+              onReloadTopics={loadDiscoverTopics}
+              onSelectTag={selectTopicTag}
+              onOpenUserProfile={goUserProfile}
+              onOpenStarterPacks={openStarterPacksEntry}
+              onRequireAuth={() => requireAuthThen()}
+              onToast={showToast}
+              onFollowChanged={() => {
+                if (activeNav === 'feed' && sort === 'following') {
+                  feedLoadedKeyRef.current = null;
+                  void loadPosts();
+                }
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
-      <MuteOptionsDialog
-        open={Boolean(feedMuteTarget)}
-        target={feedMuteTarget}
-        onOpenChange={(open) => {
-          if (!open) setFeedMuteTarget(null);
-        }}
-        onMuted={(result) => {
-          showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
-        }}
-      />
+      {feedMuteTarget && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[feedMuteTarget.userId]}
+          onClose={() => setFeedMuteTarget(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <MuteOptionsDialog
+              open={Boolean(feedMuteTarget)}
+              target={feedMuteTarget}
+              onOpenChange={(open) => {
+                if (!open) setFeedMuteTarget(null);
+              }}
+              onMuted={(result) => {
+                showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       {feedBlockTarget && (
         <ErrorBoundary
@@ -3923,20 +4036,30 @@ export function CommunityPage() {
         </ErrorBoundary>
       )}
 
-      <ReportDialog
-        open={Boolean(feedReportTarget)}
-        target={feedReportTarget}
-        onOpenChange={(open) => {
-          if (!open) setFeedReportTarget(null);
-        }}
-        onSubmitted={(msg) => showToast(msg)}
-        onQuickMuted={(_authorId, nickname) => {
-          showToast(`已屏蔽 ${nickname || '该用户'}`);
-        }}
-        onQuickBlocked={(_authorId, nickname) => {
-          showToast(`已拉黑 ${nickname || '该用户'}`);
-        }}
-      />
+      {feedReportTarget && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[feedReportTarget.targetType, feedReportTarget.targetId]}
+          onClose={() => setFeedReportTarget(null)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <ReportDialog
+              open={Boolean(feedReportTarget)}
+              target={feedReportTarget}
+              onOpenChange={(open) => {
+                if (!open) setFeedReportTarget(null);
+              }}
+              onSubmitted={(msg) => showToast(msg)}
+              onQuickMuted={(_authorId, nickname) => {
+                showToast(`已屏蔽 ${nickname || '该用户'}`);
+              }}
+              onQuickBlocked={(_authorId, nickname) => {
+                showToast(`已拉黑 ${nickname || '该用户'}`);
+              }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
 
       {editingPost && (
         <ErrorBoundary

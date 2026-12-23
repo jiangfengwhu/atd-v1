@@ -1,12 +1,22 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
-import { resolveMentionedUsers } from '../src/lib/mentions';
+import { getPlatformProxy } from 'wrangler';
+import { invalidateSiteNameCache } from '../src/lib/admin-config';
+import {
+  buildCommentMentionsStatementsForCommentIds,
+  resolveMentionedUsers,
+} from '../src/lib/mentions';
 import {
   buildPostSelectQuery,
   buildQuotedPostsStatementsForIds,
   buildUnavailableQuotedPost,
+  fetchPostEnrichments,
   hydratePosts,
   type PostRow,
   parsePostImages,
@@ -22,7 +32,7 @@ import {
   sanitizeIsSensitive,
   sanitizePostImages,
 } from '../src/lib/validation';
-import { postRoutes } from '../src/routes/posts';
+import { MAX_REPLIES_PER_COMMENT, postRoutes } from '../src/routes/posts';
 import type { AppEnv } from '../src/types';
 
 describe('posts-query helper', () => {
@@ -615,6 +625,7 @@ describe('posts-query helper', () => {
   });
 
   it('GET /api/posts skips separate countQuery for keyword search at offset=0, falls back on deep empty page, and short-circuits missing author', async () => {
+    invalidateSiteNameCache();
     const app = new Hono<AppEnv>();
     app.route('/api/posts', postRoutes);
 
@@ -739,6 +750,7 @@ describe('posts-query helper', () => {
     );
 
     // 3. Missing author short-circuits before querying posts
+    invalidateSiteNameCache();
     const missingAuthor = makeMockEnv({ listRows: [], matchedAuthor: false });
     const res3 = await app.request(
       'http://localhost/api/posts?author=nobody',
@@ -749,12 +761,457 @@ describe('posts-query helper', () => {
     const body3 = (await res3.json()) as {
       posts: unknown[];
       total: number;
+      hasMore: boolean;
       siteName: string;
     };
-    assert.deepEqual(body3, { posts: [], total: 0, siteName: 'TestSite' });
+    assert.deepEqual(body3, {
+      posts: [],
+      total: 0,
+      hasMore: false,
+      siteName: 'TestSite',
+    });
     assert.equal(
       missingAuthor.executedSql.some((s) => s.includes('FROM posts')),
       false,
     );
+    invalidateSiteNameCache();
+  });
+
+  it('buildPostSelectQuery projects reposted_by_me via LEFT JOIN post_reposts and enrichment EXISTS flags', () => {
+    const authSql = buildPostSelectQuery({
+      includeViewerState: true,
+      whereClause: 'WHERE p.id = ?',
+    });
+    assert.match(
+      authSql,
+      /CASE WHEN pr_me\.user_id IS NOT NULL THEN 1 ELSE 0 END AS reposted_by_me/,
+    );
+    assert.match(
+      authSql,
+      /LEFT JOIN post_reposts pr_me ON pr_me\.post_id = p\.id AND pr_me\.user_id = \?/,
+    );
+    assert.match(authSql, /AS has_mentions/);
+    assert.match(authSql, /AS has_feedback_ticket/);
+    assert.match(authSql, /AS has_poll/);
+
+    const anonSql = buildPostSelectQuery({
+      includeViewerState: false,
+    });
+    assert.match(anonSql, /0 AS reposted_by_me/);
+    assert.doesNotMatch(anonSql, /LEFT JOIN post_reposts pr_me/);
+  });
+
+  it('hydratePosts skips D1 completely when enrichment flags are 0 and reads row.reposted_by_me directly', async () => {
+    let dbTouched = false;
+    const mockDb = {
+      prepare() {
+        dbTouched = true;
+        throw new Error('should not be called');
+      },
+      batch() {
+        dbTouched = true;
+        throw new Error('should not be called');
+      },
+    } as unknown as D1Database;
+
+    const rows: PostRow[] = [
+      {
+        id: 'post-clean-1',
+        author_id: 'user-1',
+        content: 'Plain post',
+        image_url: '',
+        tags_json: '[]',
+        likes_count: 1,
+        comments_count: 0,
+        created_at: '2026-01-01T00:00:00.000Z',
+        author_nickname: 'Tester',
+        author_avatar_seed: 'seed-1',
+        liked_by_me: 1,
+        bookmarked_by_me: 0,
+        reposted_by_me: 1,
+        has_mentions: 0,
+        has_feedback_ticket: 0,
+        has_poll: 0,
+      },
+    ];
+
+    const result = await hydratePosts(mockDb, rows, 'viewer-1');
+    assert.equal(dbTouched, false);
+    assert.equal(result.length, 1);
+    assert.equal(result[0].repostedByMe, true);
+    assert.equal(result[0].likedByMe, true);
+    assert.equal(result[0].bookmarkedByMe, false);
+  });
+
+  it('fetchPostEnrichments never queries post_reposts even when viewerId is passed', async () => {
+    const preparedSql: string[] = [];
+    const mockDb = {
+      prepare(sql: string) {
+        preparedSql.push(sql);
+        return {
+          bind(..._args: unknown[]) {
+            return { sql };
+          },
+        };
+      },
+      async batch(stmts: unknown[]) {
+        return stmts.map(() => ({ results: [] }));
+      },
+    } as unknown as D1Database;
+
+    await fetchPostEnrichments(mockDb, ['p1', 'p2'], {
+      viewerId: 'viewer-1',
+      mentionPostIds: ['p1'],
+      ticketPostIds: [],
+      pollPostIds: [],
+      quotedPostIds: [],
+    });
+
+    assert.equal(preparedSql.length, 1);
+    assert.match(preparedSql[0], /FROM post_mentions/);
+    assert.equal(
+      preparedSql.some((s) => s.includes('post_reposts')),
+      false,
+    );
+  });
+
+  it('buildCommentMentionsStatementsForCommentIds splits into indexed comment and reply queries per chunk of 20', () => {
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    const mockDb = {
+      prepare(sql: string) {
+        return {
+          bind(...params: unknown[]) {
+            captured.push({ sql, params });
+            return { sql, params };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    const commentIds = Array.from({ length: 25 }, (_, i) => `cm_${i + 1}`);
+    const stmts = buildCommentMentionsStatementsForCommentIds(
+      mockDb,
+      'post_1',
+      commentIds,
+    );
+
+    // 25 IDs -> 2 chunks (20 + 5) * 2 statements per chunk = 4 statements
+    assert.equal(stmts.length, 4);
+    assert.equal(captured.length, 4);
+    for (const item of captured) {
+      assert.ok(
+        item.params.length <= 21,
+        `Expected <= 21 bound params, got ${item.params.length}`,
+      );
+      assert.doesNotMatch(item.sql, /\bOR\b/i);
+      assert.doesNotMatch(item.sql, /\bIN\s*\(\s*SELECT\b/i);
+    }
+    assert.match(captured[0].sql, /cm\.target_type = 'comment'/);
+    assert.match(captured[1].sql, /FROM comment_replies r/);
+    assert.match(captured[1].sql, /cm\.target_type = 'reply'/);
+  });
+});
+
+describe('Comment pagination indexes, EXPLAIN QUERY PLAN, and per-comment reply cap', () => {
+  const app = new Hono<AppEnv>();
+  app.route('/api/posts', postRoutes);
+
+  let disposeProxy: () => Promise<void>;
+  let db: D1Database;
+
+  const prefix = `pq_${Date.now()}`;
+  const authorId = `${prefix}_author`;
+  const mentionedId = `${prefix}_mentioned`;
+  const postId = `${prefix}_post`;
+  const now = '2026-07-01T00:00:00.000Z';
+
+  async function explainPlan(
+    sql: string,
+    params: unknown[],
+  ): Promise<string[]> {
+    const res = await db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .bind(...params)
+      .all<{ detail: string }>();
+    return (res.results ?? []).map((r) => String(r.detail));
+  }
+
+  before(async () => {
+    const proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+    });
+    db = proxy.env.DB;
+    disposeProxy = proxy.dispose;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'PQAuthor', 'pqauthor', 'seed_a', ?, ?),
+                  (?, ?, 'PQMentioned', 'pqmentioned', 'seed_m', ?, ?)`,
+        )
+        .bind(
+          authorId,
+          `${authorId}@example.com`,
+          now,
+          now,
+          mentionedId,
+          `${mentionedId}@example.com`,
+          now,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Index & reply cap test post', '', '[]', 0, 5, ?, ?)`,
+        )
+        .bind(postId, authorId, now, now),
+    ]);
+
+    // Seed 5 comments sharing identical created_at to verify (created_at, id) tie-breaker cursor
+    const commentIds = ['c_01', 'c_02', 'c_03', 'c_04', 'c_05'].map(
+      (suffix) => `${prefix}_${suffix}`,
+    );
+    const seedStmts: D1PreparedStatement[] = commentIds.map((cid, idx) =>
+      db
+        .prepare(
+          `INSERT INTO comments (id, post_id, author_id, content, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(cid, postId, authorId, `Tie-break comment #${idx + 1}`, now),
+    );
+
+    // Mention on comment #1
+    seedStmts.push(
+      db
+        .prepare(
+          `INSERT INTO comment_mentions (target_type, target_id, post_id, mentioned_user_id, matched_text, created_at)
+           VALUES ('comment', ?, ?, ?, 'PQMentioned', ?)`,
+        )
+        .bind(commentIds[0], postId, mentionedId, now),
+    );
+
+    // Seed MAX_REPLIES_PER_COMMENT + 5 replies on comment #1 to test per-comment cap
+    const totalReplies = MAX_REPLIES_PER_COMMENT + 5;
+    for (let i = 1; i <= totalReplies; i += 1) {
+      const rid = `${prefix}_rep_${String(i).padStart(3, '0')}`;
+      const mins = Math.floor(i / 60);
+      const secs = i % 60;
+      const rts = `2026-07-01T01:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.000Z`;
+      seedStmts.push(
+        db
+          .prepare(
+            `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?, ?)`,
+          )
+          .bind(rid, commentIds[0], postId, authorId, `Reply #${i}`, rts),
+      );
+    }
+
+    // Mention on reply #1
+    seedStmts.push(
+      db
+        .prepare(
+          `INSERT INTO comment_mentions (target_type, target_id, post_id, mentioned_user_id, matched_text, created_at)
+           VALUES ('reply', ?, ?, ?, 'PQMentioned', ?)`,
+        )
+        .bind(`${prefix}_rep_001`, postId, mentionedId, now),
+    );
+
+    await db.batch(seedStmts);
+  });
+
+  after(async () => {
+    try {
+      await db.batch([
+        db
+          .prepare('DELETE FROM comment_mentions WHERE post_id = ?')
+          .bind(postId),
+        db
+          .prepare('DELETE FROM comment_replies WHERE post_id = ?')
+          .bind(postId),
+        db.prepare('DELETE FROM comments WHERE post_id = ?').bind(postId),
+        db.prepare('DELETE FROM posts WHERE id = ?').bind(postId),
+        db
+          .prepare('DELETE FROM users WHERE id IN (?, ?)')
+          .bind(authorId, mentionedId),
+      ]);
+    } finally {
+      await disposeProxy();
+    }
+  });
+
+  it('EXPLAIN QUERY PLAN uses idx_comments_post_created_id without temp B-Tree for row-value cursor pagination', async () => {
+    const plan = await explainPlan(
+      `SELECT c.id, c.post_id, c.content, c.created_at,
+              u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+              COALESCE(up.avatar_url, '') AS author_avatar_url,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+              COALESCE(oa.badge_label, '') AS author_official_badge
+       FROM comments c
+       JOIN users u ON u.id = c.author_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE c.post_id = ?
+         AND (c.created_at, c.id) > (?, ?)
+       ORDER BY c.created_at ASC, c.id ASC
+       LIMIT ?`,
+      [postId, now, `${prefix}_c_02`, 3],
+    );
+    const planText = plan.join('\n');
+    assert.match(planText, /USING INDEX idx_comments_post_created_id/);
+    assert.doesNotMatch(planText, /USE TEMP B-TREE FOR ORDER BY/i);
+  });
+
+  it('EXPLAIN QUERY PLAN uses target indexes for split comment/reply mentions and capped replies queries', async () => {
+    const commentMentionsPlan = await explainPlan(
+      `SELECT cm.target_type, cm.target_id, cm.mentioned_user_id, cm.matched_text,
+              u.nickname,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+              COALESCE(oa.badge_label, '') AS official_badge
+       FROM comment_mentions cm
+       JOIN users u ON u.id = cm.mentioned_user_id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE cm.target_type = 'comment'
+         AND cm.target_id IN (?, ?)
+         AND cm.post_id = ?
+       ORDER BY is_official DESC, cm.created_at ASC`,
+      [`${prefix}_c_01`, `${prefix}_c_02`, postId],
+    );
+    assert.match(
+      commentMentionsPlan.join('\n'),
+      /USING INDEX idx_comment_mentions_target/,
+    );
+
+    const replyMentionsPlan = await explainPlan(
+      `SELECT cm.target_type, cm.target_id, cm.mentioned_user_id, cm.matched_text,
+              u.nickname,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+              COALESCE(oa.badge_label, '') AS official_badge
+       FROM comment_replies r
+       CROSS JOIN comment_mentions cm
+         ON cm.target_type = 'reply'
+        AND cm.target_id = r.id
+       JOIN users u ON u.id = cm.mentioned_user_id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE r.comment_id IN (?, ?)
+         AND cm.post_id = ?
+       ORDER BY is_official DESC, cm.created_at ASC`,
+      [`${prefix}_c_01`, `${prefix}_c_02`, postId],
+    );
+    const replyMentionsText = replyMentionsPlan.join('\n');
+    assert.match(
+      replyMentionsText,
+      /USING COVERING INDEX idx_comment_replies_comment_created_id/,
+    );
+    assert.match(replyMentionsText, /USING INDEX idx_comment_mentions_target/);
+
+    const cappedRepliesPlan = await explainPlan(
+      `SELECT id, comment_id, post_id, content, created_at,
+              author_id, author_nickname, author_avatar_seed, author_avatar_url,
+              author_is_official, author_official_badge,
+              reply_to_user_id, reply_to_nickname
+       FROM (
+         SELECT r.id, r.comment_id, r.post_id, r.content, r.created_at,
+                u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+                COALESCE(up.avatar_url, '') AS author_avatar_url,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                COALESCE(oa.badge_label, '') AS author_official_badge,
+                r.reply_to_user_id,
+                ru.nickname AS reply_to_nickname,
+                ROW_NUMBER() OVER (
+                  PARTITION BY r.comment_id
+                  ORDER BY r.created_at ASC, r.id ASC
+                ) AS rn
+         FROM comment_replies r
+         JOIN users u ON u.id = r.author_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         LEFT JOIN users ru ON ru.id = r.reply_to_user_id
+         WHERE r.comment_id IN (?, ?)
+       )
+       WHERE rn <= ?`,
+      [`${prefix}_c_01`, `${prefix}_c_02`, MAX_REPLIES_PER_COMMENT],
+    );
+    const cappedRepliesText = cappedRepliesPlan.join('\n');
+    assert.match(
+      cappedRepliesText,
+      /USING INDEX idx_comment_replies_comment_created_id/,
+    );
+    assert.doesNotMatch(cappedRepliesText, /USE TEMP B-TREE FOR ORDER BY/i);
+  });
+
+  it('caps replies per comment at MAX_REPLIES_PER_COMMENT, hydrates comment/reply mentions, and paginates tie-breaker cursors cleanly', async () => {
+    const detailRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${postId}?commentLimit=2`),
+      { DB: db } as never,
+    );
+    assert.equal(detailRes.status, 200);
+    const detailBody = (await detailRes.json()) as {
+      comments: Array<{
+        id: string;
+        mentions: Array<{ userId: string }>;
+        replies: Array<{ id: string; mentions: Array<{ userId: string }> }>;
+      }>;
+      commentPagination: {
+        totalTopLevel: number;
+        hasMore: boolean;
+        nextCursor: string | null;
+      };
+    };
+
+    assert.equal(detailBody.comments.length, 2);
+    assert.equal(detailBody.comments[0].id, `${prefix}_c_01`);
+    assert.equal(detailBody.comments[1].id, `${prefix}_c_02`);
+    assert.equal(detailBody.comments[0].mentions.length, 1);
+    assert.equal(detailBody.comments[0].mentions[0].userId, mentionedId);
+    assert.equal(
+      detailBody.comments[0].replies.length,
+      MAX_REPLIES_PER_COMMENT,
+    );
+    assert.equal(detailBody.comments[0].replies[0].id, `${prefix}_rep_001`);
+    assert.equal(
+      detailBody.comments[0].replies[MAX_REPLIES_PER_COMMENT - 1].id,
+      `${prefix}_rep_${String(MAX_REPLIES_PER_COMMENT).padStart(3, '0')}`,
+    );
+    assert.equal(detailBody.comments[0].replies[0].mentions.length, 1);
+    assert.equal(
+      detailBody.comments[0].replies[0].mentions[0].userId,
+      mentionedId,
+    );
+
+    // Traverse remaining comments with identical created_at via row-value cursor
+    const collected = detailBody.comments.map((cm) => cm.id);
+    let cursor = detailBody.commentPagination.nextCursor;
+    assert.ok(cursor);
+    while (cursor) {
+      const pageRes = await app.fetch(
+        new Request(
+          `http://localhost/api/posts/${postId}/comments?limit=2&cursor=${encodeURIComponent(cursor)}`,
+        ),
+        { DB: db } as never,
+      );
+      assert.equal(pageRes.status, 200);
+      const pageBody = (await pageRes.json()) as {
+        comments: Array<{ id: string }>;
+        commentPagination: { hasMore: boolean; nextCursor: string | null };
+      };
+      for (const cm of pageBody.comments) {
+        collected.push(cm.id);
+      }
+      cursor = pageBody.commentPagination.hasMore
+        ? pageBody.commentPagination.nextCursor
+        : null;
+    }
+
+    assert.deepEqual(collected, [
+      `${prefix}_c_01`,
+      `${prefix}_c_02`,
+      `${prefix}_c_03`,
+      `${prefix}_c_04`,
+      `${prefix}_c_05`,
+    ]);
   });
 });
