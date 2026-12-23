@@ -12,6 +12,137 @@ import { makeContentPreview } from './validation';
 export type NotificationType =
   'comment' | 'like' | 'follow' | 'mention' | 'repost' | 'quote';
 
+export interface NotificationPreferences {
+  like: boolean;
+  comment: boolean;
+  mention: boolean;
+  repost: boolean;
+  quote: boolean;
+  follow: boolean;
+  onlyFromFollowing: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  like: true,
+  comment: true,
+  mention: true,
+  repost: true,
+  quote: true,
+  follow: true,
+  onlyFromFollowing: false,
+};
+
+interface NotificationPreferencesRow {
+  allow_like: number;
+  allow_comment: number;
+  allow_mention: number;
+  allow_repost: number;
+  allow_quote: number;
+  allow_follow: number;
+  only_from_following: number;
+}
+
+function rowToNotificationPreferences(
+  row?: NotificationPreferencesRow | null,
+): NotificationPreferences {
+  if (!row) {
+    return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  }
+  return {
+    like: Boolean(row.allow_like),
+    comment: Boolean(row.allow_comment),
+    mention: Boolean(row.allow_mention),
+    repost: Boolean(row.allow_repost),
+    quote: Boolean(row.allow_quote),
+    follow: Boolean(row.allow_follow),
+    onlyFromFollowing: Boolean(row.only_from_following),
+  };
+}
+
+export function isNotificationAllowedByPreferences(
+  prefs: NotificationPreferences,
+  type: NotificationType,
+  recipientFollowsActor: boolean,
+): boolean {
+  if (!prefs[type]) {
+    return false;
+  }
+  if (prefs.onlyFromFollowing && !recipientFollowsActor) {
+    return false;
+  }
+  return true;
+}
+
+export async function getNotificationPreferences(
+  db: D1Database,
+  userId: string,
+): Promise<NotificationPreferences> {
+  const row = await db
+    .prepare(
+      `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following
+       FROM user_notification_preferences
+       WHERE user_id = ?
+       LIMIT 1`,
+    )
+    .bind(userId)
+    .first<NotificationPreferencesRow>();
+  return rowToNotificationPreferences(row);
+}
+
+export async function upsertNotificationPreferences(
+  db: D1Database,
+  userId: string,
+  prefs: NotificationPreferences,
+  nowIso: string = new Date().toISOString(),
+): Promise<NotificationPreferences> {
+  await db
+    .prepare(
+      `INSERT INTO user_notification_preferences (
+         user_id,
+         allow_like,
+         allow_comment,
+         allow_mention,
+         allow_repost,
+         allow_quote,
+         allow_follow,
+         only_from_following,
+         updated_at
+       )
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         allow_like = excluded.allow_like,
+         allow_comment = excluded.allow_comment,
+         allow_mention = excluded.allow_mention,
+         allow_repost = excluded.allow_repost,
+         allow_quote = excluded.allow_quote,
+         allow_follow = excluded.allow_follow,
+         only_from_following = excluded.only_from_following,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(
+      userId,
+      prefs.like ? 1 : 0,
+      prefs.comment ? 1 : 0,
+      prefs.mention ? 1 : 0,
+      prefs.repost ? 1 : 0,
+      prefs.quote ? 1 : 0,
+      prefs.follow ? 1 : 0,
+      prefs.onlyFromFollowing ? 1 : 0,
+      nowIso,
+    )
+    .run();
+
+  return {
+    like: prefs.like,
+    comment: prefs.comment,
+    mention: prefs.mention,
+    repost: prefs.repost,
+    quote: prefs.quote,
+    follow: prefs.follow,
+    onlyFromFollowing: prefs.onlyFromFollowing,
+  };
+}
+
 export interface UnreadByType {
   comment: number;
   like: number;
@@ -182,6 +313,29 @@ export async function createOrUpdateNotification(
   }
 
   if (await shouldSuppressNotification(env.DB, recipientId, actorId)) {
+    return;
+  }
+
+  const [prefRes, followRes] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following
+       FROM user_notification_preferences
+       WHERE user_id = ?
+       LIMIT 1`,
+    ).bind(recipientId),
+    env.DB.prepare(
+      'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+    ).bind(recipientId, actorId),
+  ]);
+
+  const prefRow = prefRes.results?.[0] as
+    | NotificationPreferencesRow
+    | undefined;
+  const followRow = followRes.results?.[0] as { ok: number } | undefined;
+  const prefs = rowToNotificationPreferences(prefRow);
+  const recipientFollowsActor = Boolean(followRow?.ok);
+
+  if (!isNotificationAllowedByPreferences(prefs, type, recipientFollowsActor)) {
     return;
   }
 

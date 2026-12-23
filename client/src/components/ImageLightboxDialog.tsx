@@ -2,8 +2,11 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  ImageOff,
+  Loader2,
   Maximize2,
   Minimize2,
+  RotateCw,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -14,7 +17,10 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { PostImageItem } from '@/lib/api';
+import { buildRetryImageUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
+
+type LightboxImageStatus = 'loading' | 'loaded' | 'error';
 
 export interface ImageLightboxDialogProps {
   open: boolean;
@@ -49,6 +55,11 @@ export function ImageLightboxDialog({
 
   const [currentIndex, setCurrentIndex] = React.useState(0);
   const [actualSize, setActualSize] = React.useState(false);
+  const [loadStatus, setLoadStatus] =
+    React.useState<LightboxImageStatus>('loading');
+  const [retryCounts, setRetryCounts] = React.useState<Record<number, number>>(
+    {},
+  );
 
   React.useEffect(() => {
     if (open) {
@@ -58,6 +69,7 @@ export function ImageLightboxDialog({
       );
       setCurrentIndex(clamped);
       setActualSize(false);
+      setRetryCounts({});
     } else {
       setActualSize(false);
     }
@@ -68,6 +80,15 @@ export function ImageLightboxDialog({
   const activeSrc = activeImage?.url ?? src;
   const activeCustomAlt = activeImage?.alt?.trim() ?? '';
   const activeAltAttr = activeCustomAlt || alt || fallbackAlt || '高清原图';
+  const activeRetryCount = retryCounts[currentIndex] ?? 0;
+  const effectiveSrc = buildRetryImageUrl(activeSrc, activeRetryCount);
+
+  React.useEffect(() => {
+    if (!open || !activeSrc) return;
+    void effectiveSrc;
+    void currentIndex;
+    setLoadStatus('loading');
+  }, [open, activeSrc, effectiveSrc, currentIndex]);
 
   const goPrev = React.useCallback(() => {
     if (total <= 1) return;
@@ -80,6 +101,14 @@ export function ImageLightboxDialog({
     setActualSize(false);
     setCurrentIndex((prev) => (prev + 1) % total);
   }, [total]);
+
+  const handleRetryCurrent = React.useCallback(() => {
+    setLoadStatus('loading');
+    setRetryCounts((prev) => ({
+      ...prev,
+      [currentIndex]: (prev[currentIndex] ?? 0) + 1,
+    }));
+  }, [currentIndex]);
 
   React.useEffect(() => {
     if (!open || total <= 1) return;
@@ -138,8 +167,9 @@ export function ImageLightboxDialog({
             <button
               type="button"
               data-testid="lightbox-zoom-toggle"
+              disabled={loadStatus === 'error'}
               onClick={() => setActualSize((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-white/60"
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-white/60 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {actualSize ? (
                 <>
@@ -158,6 +188,7 @@ export function ImageLightboxDialog({
               href={activeSrc}
               target="_blank"
               rel="noopener noreferrer"
+              data-testid="lightbox-open-new-tab"
               className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-white/60"
             >
               <ExternalLink className="h-3.5 w-3.5" />
@@ -203,39 +234,122 @@ export function ImageLightboxDialog({
 
           <div
             className={cn(
-              'flex min-h-[240px] w-full bg-black/95',
+              'relative flex min-h-[280px] w-full bg-black/95',
               activeCustomAlt
                 ? 'max-h-[calc(92vh-124px)]'
                 : 'max-h-[calc(92vh-54px)]',
-              actualSize
+              actualSize && loadStatus === 'loaded'
                 ? 'items-start justify-start overflow-auto p-4'
                 : 'items-center justify-center overflow-hidden p-3 sm:p-5',
             )}
           >
-            <button
-              type="button"
-              aria-label={actualSize ? '切换为适应屏幕' : '切换为原始尺寸'}
-              onClick={() => setActualSize((prev) => !prev)}
-              className={cn(
-                'rounded-lg focus:outline-none focus:ring-2 focus:ring-white/60',
-                actualSize ? 'cursor-zoom-out' : 'cursor-zoom-in',
-              )}
-            >
-              <img
-                src={activeSrc}
-                alt={activeAltAttr}
-                data-testid="lightbox-image"
-                data-zoom-mode={actualSize ? 'actual' : 'fit'}
-                className={cn(
-                  'block select-none rounded-lg transition-all',
-                  actualSize
-                    ? 'h-auto w-auto max-w-none max-h-none'
-                    : activeCustomAlt
-                      ? 'max-h-[calc(92vh-164px)] max-w-full object-contain'
-                      : 'max-h-[calc(92vh-94px)] max-w-full object-contain',
+            {loadStatus === 'loading' && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="lightbox-loading"
+                className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 text-white/85"
+              >
+                <Loader2
+                  className="h-7 w-7 animate-spin text-white/90"
+                  aria-hidden="true"
+                />
+                <span className="text-xs font-medium tracking-wide text-white/80">
+                  正在加载原图...
+                </span>
+              </div>
+            )}
+
+            {loadStatus === 'error' ? (
+              <div
+                role="alert"
+                data-testid="lightbox-error"
+                className="flex max-w-md flex-col items-center justify-center gap-3 rounded-2xl border border-white/15 bg-white/5 px-6 py-7 text-center"
+              >
+                <span className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-white/10 text-white/85">
+                  <ImageOff className="h-6 w-6" aria-hidden="true" />
+                </span>
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-white">
+                    原图加载失败
+                  </p>
+                  <p className="text-xs text-white/70">
+                    网络波动或图片地址暂时不可用，请重试或在新标签页打开。
+                  </p>
+                </div>
+                {activeAltAttr && (
+                  <p
+                    data-testid="lightbox-error-alt"
+                    className="max-h-24 w-full overflow-y-auto rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs leading-relaxed text-white/85"
+                  >
+                    {activeAltAttr}
+                  </p>
                 )}
-              />
-            </button>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="lightbox-retry-button"
+                    aria-label="重试加载当前图片"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRetryCurrent();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white px-4 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-white/90 focus:outline-none focus:ring-2 focus:ring-white/80"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>重新加载</span>
+                  </button>
+                  <a
+                    href={activeSrc}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/20 focus:outline-none focus:ring-2 focus:ring-white/60"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>新标签页打开</span>
+                  </a>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                aria-label={actualSize ? '切换为适应屏幕' : '切换为原始尺寸'}
+                onClick={() => setActualSize((prev) => !prev)}
+                className={cn(
+                  'rounded-lg focus:outline-none focus:ring-2 focus:ring-white/60',
+                  actualSize ? 'cursor-zoom-out' : 'cursor-zoom-in',
+                )}
+              >
+                <img
+                  key={`${currentIndex}-${effectiveSrc}`}
+                  ref={(el) => {
+                    if (
+                      el?.complete &&
+                      el.naturalWidth > 0 &&
+                      loadStatus === 'loading'
+                    ) {
+                      setLoadStatus('loaded');
+                    }
+                  }}
+                  src={effectiveSrc}
+                  alt={activeAltAttr}
+                  data-testid="lightbox-image"
+                  data-zoom-mode={actualSize ? 'actual' : 'fit'}
+                  onLoad={() => setLoadStatus('loaded')}
+                  onError={() => setLoadStatus('error')}
+                  className={cn(
+                    'block select-none rounded-lg transition-opacity duration-200',
+                    loadStatus === 'loaded' ? 'opacity-100' : 'opacity-0',
+                    actualSize
+                      ? 'h-auto w-auto max-w-none max-h-none'
+                      : activeCustomAlt
+                        ? 'max-h-[calc(92vh-164px)] max-w-full object-contain'
+                        : 'max-h-[calc(92vh-94px)] max-w-full object-contain',
+                  )}
+                />
+              </button>
+            )}
           </div>
         </div>
 

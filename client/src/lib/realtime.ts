@@ -64,17 +64,58 @@ export class RealtimeClient {
   private hasConnectedOnce = false;
   private pendingReconnectSync = false;
   private visibilityBound = false;
+  private networkBound = false;
+
+  private isBrowserOnline(): boolean {
+    return typeof navigator === 'undefined' || navigator.onLine !== false;
+  }
 
   private handleVisibilityChange = () => {
     if (
       document.visibilityState === 'visible' &&
       this.shouldStayConnected &&
+      this.isBrowserOnline() &&
       (!this.ws || this.ws.readyState === WebSocket.CLOSED)
     ) {
       if (this.hasConnectedOnce) {
         this.pendingReconnectSync = true;
       }
       this.clearReconnectTimer();
+      this.openSocket();
+    }
+  };
+
+  private handleOffline = () => {
+    if (!this.shouldStayConnected) return;
+    this.clearReconnectTimer();
+    this.clearHeartbeat();
+    if (this.hasConnectedOnce) {
+      this.pendingReconnectSync = true;
+    }
+    if (this.ws) {
+      const socket = this.ws;
+      this.ws = null;
+      try {
+        socket.close(1000, 'Browser offline');
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.setStatus('reconnecting');
+  };
+
+  private handleOnline = () => {
+    if (!this.shouldStayConnected) return;
+    this.reconnectAttempts = 0;
+    this.clearReconnectTimer();
+    if (this.hasConnectedOnce) {
+      this.pendingReconnectSync = true;
+    }
+    if (
+      !this.ws ||
+      this.ws.readyState === WebSocket.CLOSED ||
+      this.ws.readyState === WebSocket.CLOSING
+    ) {
       this.openSocket();
     }
   };
@@ -117,6 +158,15 @@ export class RealtimeClient {
       this.visibilityBound = true;
     }
     if (
+      !this.networkBound &&
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      window.addEventListener('online', this.handleOnline);
+      window.addEventListener('offline', this.handleOffline);
+      this.networkBound = true;
+    }
+    if (
       this.ws &&
       (this.ws.readyState === WebSocket.OPEN ||
         this.ws.readyState === WebSocket.CONNECTING)
@@ -140,6 +190,15 @@ export class RealtimeClient {
       );
       this.visibilityBound = false;
     }
+    if (
+      this.networkBound &&
+      typeof window !== 'undefined' &&
+      typeof window.removeEventListener === 'function'
+    ) {
+      window.removeEventListener('online', this.handleOnline);
+      window.removeEventListener('offline', this.handleOffline);
+      this.networkBound = false;
+    }
     if (this.ws) {
       const socket = this.ws;
       this.ws = null;
@@ -161,6 +220,13 @@ export class RealtimeClient {
 
   private openSocket() {
     if (!this.shouldStayConnected || typeof window === 'undefined') return;
+    if (!this.isBrowserOnline()) {
+      if (this.hasConnectedOnce) {
+        this.pendingReconnectSync = true;
+      }
+      this.setStatus('reconnecting');
+      return;
+    }
 
     this.setStatus(
       this.hasConnectedOnce ||
@@ -260,7 +326,13 @@ export class RealtimeClient {
   }
 
   private scheduleReconnect() {
-    if (!this.shouldStayConnected || this.reconnectTimer !== null) return;
+    if (
+      !this.shouldStayConnected ||
+      this.reconnectTimer !== null ||
+      !this.isBrowserOnline()
+    ) {
+      return;
+    }
     const delay = Math.min(
       MAX_RECONNECT_MS,
       BASE_RECONNECT_MS * 2 ** this.reconnectAttempts,
