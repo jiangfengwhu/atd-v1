@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type {
-  Response as CfResponse,
   D1Database,
   D1PreparedStatement,
   D1Result,
@@ -1685,7 +1684,7 @@ describe('edge-seo helpers', () => {
           'Content-Type': 'text/html; charset=utf-8',
           Vary: 'Accept-Encoding',
         },
-      }) as unknown as CfResponse;
+      });
       const browserRes = applySeoRewriter(browserBase, doc, 'GET', {
         injectFallbackHtml: false,
       });
@@ -1713,7 +1712,7 @@ describe('edge-seo helpers', () => {
       const crawlerBase = new Response(baseHtml, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }) as unknown as CfResponse;
+      });
       const crawlerRes = applySeoRewriter(crawlerBase, doc, 'GET', {
         injectFallbackHtml: true,
       });
@@ -1746,7 +1745,7 @@ describe('edge-seo helpers', () => {
       const notFoundBase = new Response(baseHtml, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }) as unknown as CfResponse;
+      });
       const notFoundBrowserRes = applySeoRewriter(
         notFoundBase,
         notFoundDoc,
@@ -1769,7 +1768,7 @@ describe('edge-seo helpers', () => {
       const headBase = new Response(baseHtml, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      }) as unknown as CfResponse;
+      });
       const headRes = applySeoRewriter(headBase, notFoundDoc, 'HEAD', {
         injectFallbackHtml: false,
       });
@@ -2694,7 +2693,7 @@ describe('RSS autodiscovery link tags in edge SEO documents', () => {
         return this;
       }
 
-      transform(res: CfResponse) {
+      transform(res: Response) {
         const removeHandler = this.handlers.get(
           'link[rel="alternate"][type="application/rss+xml"]',
         );
@@ -2728,7 +2727,7 @@ describe('RSS autodiscovery link tags in edge SEO documents', () => {
           status: 200,
           headers: { 'Content-Type': 'text/html; charset=utf-8' },
         },
-      ) as unknown as CfResponse;
+      );
 
       const doc: SeoDocument = {
         status: 200,

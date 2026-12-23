@@ -22,7 +22,13 @@
     "client/src/**/*.ts",
     "client/src/**/*.tsx",
     "shared/**/*.ts",
-    "tests/**/*.ts",
+    "tests/api-resilience.test.ts",
+    "tests/dm-permissions-and-scroll.test.ts",
+    "tests/draft-storage.test.ts",
+    "tests/realtime-client.test.ts",
+    "tests/safety-sync.test.ts",
+    "tests/shared-parsing.test.ts",
+    "tests/e2e/**/*.ts",
     "playwright.config.ts",
     "vite.config.ts"
   ]

@@ -9,7 +9,7 @@
     "build:client": "vite build",
     "verify:bundle": "node scripts/verify-bundle.mjs",
     "build": "vite build && npm run verify:bundle",
-    "typecheck": "tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p tsconfig.client.json",
+    "typecheck": "tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.worker-tests.json",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
