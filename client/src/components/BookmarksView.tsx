@@ -21,6 +21,7 @@ import type { ShowToastFn } from '@/components/ui/toast';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   applyOptimisticToggleInList,
+  applyPostSyncToList,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
@@ -29,13 +30,16 @@ import {
 import {
   api,
   type BookmarkCollectionItem,
+  type PollSummary,
   type PostItem,
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
+import { isMutedWordSafetyAction, useSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 interface BookmarksViewProps {
+  hidden?: boolean;
   currentUser: UserProfile;
   refreshKey?: number;
   shareSync?: ShareSyncState | null;
@@ -58,12 +62,14 @@ interface BookmarksViewProps {
     bookmarksCount: number,
   ) => void;
   onLikeChanged?: (postId: string, liked: boolean, likesCount: number) => void;
+  onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onGoFeed: () => void;
 }
 
 const SEARCH_DEBOUNCE_MS = 300;
 
 export const BookmarksView = React.memo(function BookmarksView({
+  hidden = false,
   currentUser,
   refreshKey = 0,
   shareSync,
@@ -78,6 +84,7 @@ export const BookmarksView = React.memo(function BookmarksView({
   onToast,
   onBookmarkChanged,
   onLikeChanged,
+  onPollUpdated,
   onGoFeed,
 }: BookmarksViewProps) {
   const [collections, setCollections] = React.useState<
@@ -135,6 +142,7 @@ export const BookmarksView = React.memo(function BookmarksView({
     error,
     loadMoreError,
     loadInitial: loadBookmarks,
+    refreshSilent: refreshBookmarksSilent,
     loadMore: loadMoreBookmarks,
     setItems,
     removeItem,
@@ -170,24 +178,42 @@ export const BookmarksView = React.memo(function BookmarksView({
     },
   });
 
-  React.useEffect(() => {
-    void currentUser.id;
-    void refreshKey;
-    void loadCollections();
-  }, [loadCollections, currentUser.id, refreshKey]);
+  const lastLoadedCollectionsKeyRef = React.useRef<string | null>(null);
+  const lastLoadedBookmarksKeyRef = React.useRef<string | null>(null);
 
   React.useEffect(() => {
-    void currentUser.id;
-    void refreshKey;
-    void debouncedQuery;
-    void activeCollectionId;
+    return () => {
+      lastLoadedCollectionsKeyRef.current = null;
+      lastLoadedBookmarksKeyRef.current = null;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (hidden) return;
+    const nextKey = `${currentUser.id}:${refreshKey}`;
+    if (lastLoadedCollectionsKeyRef.current === nextKey) return;
+    lastLoadedCollectionsKeyRef.current = nextKey;
+    void loadCollections();
+  }, [hidden, currentUser.id, refreshKey, loadCollections]);
+
+  React.useEffect(() => {
+    if (hidden) return;
+    const nextKey = JSON.stringify([
+      currentUser.id,
+      refreshKey,
+      debouncedQuery,
+      activeCollectionId,
+    ]);
+    if (lastLoadedBookmarksKeyRef.current === nextKey) return;
+    lastLoadedBookmarksKeyRef.current = nextKey;
     void loadBookmarks();
   }, [
-    loadBookmarks,
+    hidden,
     currentUser.id,
     refreshKey,
     debouncedQuery,
     activeCollectionId,
+    loadBookmarks,
   ]);
 
   const handleRefreshAll = React.useCallback(() => {
@@ -208,6 +234,16 @@ export const BookmarksView = React.memo(function BookmarksView({
     },
     [searchInput],
   );
+
+  useSafetySync((event) => {
+    if (isMutedWordSafetyAction(event.action)) {
+      if (hidden) {
+        lastLoadedBookmarksKeyRef.current = null;
+        return;
+      }
+      void refreshBookmarksSilent();
+    }
+  });
 
   const handleActionError = React.useCallback(
     (msg: string) => onToast?.(msg, 'error'),
@@ -279,16 +315,32 @@ export const BookmarksView = React.memo(function BookmarksView({
     onShareSynced: (postId, sharesCount) => {
       setItems((prev) => patchPostInList(prev, postId, { sharesCount }));
     },
-    onPostSynced: (postId, patch) => {
+    onPostSynced: (postId, patch, pinContext) => {
       if (patch.bookmarkedByMe === false) {
         removeItem(postId, true);
-        void loadCollections();
+        if (hidden) {
+          lastLoadedCollectionsKeyRef.current = null;
+        } else {
+          void loadCollections();
+        }
         return;
       }
-      setItems((prev) => patchPostInList(prev, postId, patch));
+      setItems((prev) => applyPostSyncToList(prev, postId, patch, pinContext));
     },
     onPostShared,
   });
+
+  const handlePollUpdated = React.useCallback(
+    (postId: string, updatedPoll: PollSummary) => {
+      setItems((prev) =>
+        patchPostInList(prev, postId, {
+          poll: updatedPoll,
+        }),
+      );
+      onPollUpdated?.(postId, updatedPoll);
+    },
+    [setItems, onPollUpdated],
+  );
 
   const handleManageBookmarkCollections = React.useCallback(
     (post: PostItem) => {
@@ -616,6 +668,7 @@ export const BookmarksView = React.memo(function BookmarksView({
                 onQuotePost={onQuotePost}
                 onShareViaDm={onShareViaDm}
                 onPostShared={handlePostShared}
+                onPollUpdated={handlePollUpdated}
                 onRequireAuth={onRequireAuth}
                 onToast={onToast}
                 onOpenAuthor={onOpenAuthor}

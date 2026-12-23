@@ -246,6 +246,141 @@ export function buildPostMutedWordsFilter(
 }
 
 /**
+ * Builds a constant-parameter SQL clause hiding comments or replies matching any active muted word rule.
+ * - Self-authored comments/replies are always preserved.
+ * - Rules with actor_scope = 'exclude_following' skip authors followed by viewerId.
+ * - Uses INSTR(LOWER(...), mw.keyword) > 0 for content/both rules and '#' || mw.keyword for tag rules.
+ */
+export function buildCommentMutedWordsFilter(
+  commentAlias: string,
+  viewerId: string,
+  nowIso: string = new Date().toISOString(),
+): { clauses: string[]; params: string[] } {
+  return {
+    clauses: [
+      `(${commentAlias}.author_id = ? OR NOT EXISTS (
+        SELECT 1
+        FROM user_muted_words mw
+        WHERE mw.user_id = ?
+          AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+          AND (
+            mw.actor_scope = 'all'
+            OR NOT EXISTS (
+              SELECT 1
+              FROM user_follows uf_mw
+              WHERE uf_mw.follower_id = ?
+                AND uf_mw.following_id = ${commentAlias}.author_id
+            )
+          )
+          AND (
+            (
+              mw.target IN ('content', 'both')
+              AND INSTR(LOWER(COALESCE(${commentAlias}.content, '')), mw.keyword) > 0
+            )
+            OR (
+              mw.target IN ('tag', 'both')
+              AND INSTR(LOWER(COALESCE(${commentAlias}.content, '')), '#' || mw.keyword) > 0
+            )
+          )
+      ))`,
+    ],
+    params: [viewerId, viewerId, nowIso, viewerId],
+  };
+}
+
+/**
+ * Returns true if a notification should be suppressed from real-time push because
+ * its preview, associated post content, or associated post tags match any active
+ * muted word rule of recipientId with mute_notifications = 1.
+ * Performs a fast index check via hasActiveMutedWords first for zero overhead when no rules exist.
+ */
+export async function shouldSuppressNotificationByMutedWords(
+  db: D1Database,
+  params: {
+    recipientId: string;
+    actorId: string;
+    recipientFollowsActor?: boolean;
+    postId?: string | null;
+    contentPreview?: string;
+    nowIso?: string;
+  },
+): Promise<boolean> {
+  const { recipientId, actorId } = params;
+  if (!recipientId || !actorId || recipientId === actorId) return false;
+
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const hasRules = await hasActiveMutedWords(db, recipientId, {
+    nowIso,
+    onlyMuteNotifications: true,
+  });
+  if (!hasRules) return false;
+
+  const postId = params.postId ?? null;
+  const contentPreview = params.contentPreview ?? '';
+
+  const actorScopeClause =
+    typeof params.recipientFollowsActor === 'boolean'
+      ? `(? = 0 OR mw.actor_scope = 'all')`
+      : `(
+          mw.actor_scope = 'all'
+          OR NOT EXISTS (
+            SELECT 1
+            FROM user_follows uf_mw
+            WHERE uf_mw.follower_id = ?
+              AND uf_mw.following_id = ?
+          )
+        )`;
+
+  const actorScopeParams: (string | number)[] =
+    typeof params.recipientFollowsActor === 'boolean'
+      ? [params.recipientFollowsActor ? 1 : 0]
+      : [recipientId, actorId];
+
+  const row = await db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM user_muted_words mw
+       LEFT JOIN posts p ON p.id = ?
+       WHERE mw.user_id = ?
+         AND mw.mute_notifications = 1
+         AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+         AND ${actorScopeClause}
+         AND (
+           (
+             mw.target IN ('content', 'both')
+             AND (
+               INSTR(LOWER(?), mw.keyword) > 0
+               OR INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0
+             )
+           )
+           OR (
+             mw.target IN ('tag', 'both')
+             AND ? IS NOT NULL
+             AND EXISTS (
+               SELECT 1
+               FROM post_tags pt_mw
+               WHERE pt_mw.post_id = ?
+                 AND LOWER(pt_mw.tag) = mw.keyword
+             )
+           )
+         )
+       LIMIT 1`,
+    )
+    .bind(
+      postId,
+      recipientId,
+      nowIso,
+      ...actorScopeParams,
+      contentPreview,
+      postId,
+      postId,
+    )
+    .first<{ ok: number }>();
+
+  return Boolean(row?.ok);
+}
+
+/**
  * Builds a constant-parameter SQL clause hiding notifications whose preview or associated post
  * matches any active muted word rule with mute_notifications = 1.
  * Expects postAlias to be LEFT JOINed on notifications.post_id.

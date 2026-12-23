@@ -112,7 +112,7 @@ test.describe
         const blockedBanner = chatPane.getByTestId('dm-blocked-by-me-banner');
         await expect(blockedBanner).toBeVisible({ timeout: 10_000 });
 
-        const composer = chatPane.locator('form input');
+        const composer = chatPane.locator('form textarea');
         await expect(composer).toBeDisabled();
 
         // Install MutationObserver to assert dm-policy-blocked-banner NEVER flashes during unblock

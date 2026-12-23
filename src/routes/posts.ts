@@ -4,6 +4,7 @@ import type {
   D1Result,
 } from '@cloudflare/workers-types';
 import { type Context, Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
   ensureAdminConfig,
@@ -11,6 +12,8 @@ import {
   setCachedSiteName,
 } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
+import { projectProtectedContent } from '../lib/content-protection';
+import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import { sha256Hex } from '../lib/crypto';
 import { checkDmPermissionsBatch } from '../lib/dm-privacy';
 import {
@@ -62,6 +65,14 @@ import {
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
 import {
+  checkPostViewAccess,
+  isValidPostVisibility,
+  normalizePostVisibility,
+  POST_QUOTE_VISIBILITY_ERROR,
+  POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR,
+  type PostVisibility,
+} from '../lib/post-visibility';
+import {
   deleteCommentCascade,
   deleteCommentReplyCascade,
   deletePostCascade,
@@ -80,6 +91,10 @@ import {
   serializePost,
   serializeQuotedPost,
 } from '../lib/posts-query';
+import {
+  invalidatePublicApiCache,
+  withPublicApiCache,
+} from '../lib/public-api-cache';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import {
   buildReplyPermissionStatements,
@@ -91,7 +106,9 @@ import {
 } from '../lib/reply-policy';
 import {
   buildAuthorVisibilityFilter,
+  buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
+  hasActiveMutedWords,
   hasBlockBetween,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
@@ -272,6 +289,10 @@ function buildCommentHydrationStatements(
   postId: string,
   commentList: CommentRow[],
   viewerUserId?: string | null,
+  options?: {
+    viewerHasActiveMutedWords?: boolean;
+    nowIso?: string;
+  },
 ): CommentHydrationPlan {
   if (commentList.length === 0) {
     return {
@@ -284,8 +305,17 @@ function buildCommentHydrationStatements(
 
   const commentIds = commentList.map((cm) => cm.id);
   const replySafety = viewerUserId
-    ? buildAuthorVisibilityFilter('r.author_id', viewerUserId)
+    ? buildAuthorVisibilityFilter('r.author_id', viewerUserId, options?.nowIso)
     : null;
+  if (replySafety && viewerUserId && options?.viewerHasActiveMutedWords) {
+    const mutedWords = buildCommentMutedWordsFilter(
+      'r',
+      viewerUserId,
+      options?.nowIso,
+    );
+    replySafety.clauses.push(...mutedWords.clauses);
+    replySafety.params.push(...mutedWords.params);
+  }
   const replyStmts = buildRepliesStatementsForCommentIds(
     db,
     commentIds,
@@ -423,6 +453,10 @@ async function hydrateCommentPage(
   postId: string,
   commentList: CommentRow[],
   viewerUserId?: string | null,
+  options?: {
+    viewerHasActiveMutedWords?: boolean;
+    nowIso?: string;
+  },
 ) {
   if (commentList.length === 0) {
     return [];
@@ -432,6 +466,7 @@ async function hydrateCommentPage(
     postId,
     commentList,
     viewerUserId,
+    options,
   );
   const batchResults = await db.batch(plan.statements);
   return assembleHydratedComments(commentList, plan, batchResults);
@@ -455,6 +490,8 @@ interface TopLevelCommentQueryOptions {
   db: D1Database;
   postId: string;
   viewerId?: string | null;
+  viewerHasActiveMutedWords?: boolean;
+  nowIso?: string;
   limit: number;
   cursor?: DecodedCommentCursor | null;
   offset?: number;
@@ -464,6 +501,8 @@ function buildTopLevelCommentStatements({
   db,
   postId,
   viewerId,
+  viewerHasActiveMutedWords = false,
+  nowIso,
   limit,
   cursor,
   offset,
@@ -472,8 +511,13 @@ function buildTopLevelCommentStatements({
   totalCommentsStmt: D1PreparedStatement;
 } {
   const commentSafety = viewerId
-    ? buildAuthorVisibilityFilter('c.author_id', viewerId)
+    ? buildAuthorVisibilityFilter('c.author_id', viewerId, nowIso)
     : null;
+  if (commentSafety && viewerId && viewerHasActiveMutedWords) {
+    const mutedWords = buildCommentMutedWordsFilter('c', viewerId, nowIso);
+    commentSafety.clauses.push(...mutedWords.clauses);
+    commentSafety.params.push(...mutedWords.params);
+  }
   const commentSafetySql = commentSafety
     ? ` AND ${commentSafety.clauses.join(' AND ')}`
     : '';
@@ -552,6 +596,8 @@ async function finalizePostCommentPage({
   totalRow,
   limit,
   viewerId,
+  viewerHasActiveMutedWords = false,
+  nowIso,
 }: {
   db: D1Database;
   postId: string;
@@ -559,13 +605,24 @@ async function finalizePostCommentPage({
   totalRow?: { total?: number } | null;
   limit: number;
   viewerId?: string | null;
+  viewerHasActiveMutedWords?: boolean;
+  nowIso?: string;
 }) {
   const { pageComments, commentPagination } = sliceCommentPage(
     commentRows,
     totalRow,
     limit,
   );
-  const comments = await hydrateCommentPage(db, postId, pageComments, viewerId);
+  const comments = await hydrateCommentPage(
+    db,
+    postId,
+    pageComments,
+    viewerId,
+    {
+      viewerHasActiveMutedWords,
+      nowIso,
+    },
+  );
 
   return {
     comments,
@@ -574,6 +631,9 @@ async function finalizePostCommentPage({
 }
 
 const PUBLIC_POST_COUNT_CACHE_TTL_MS = 15_000;
+const PUBLIC_FEED_CACHE_TTL_SECONDS = 15;
+const PUBLIC_FEED_CACHE_SWR_SECONDS = 45;
+const PUBLIC_FEED_CACHE_MAX_OFFSET = 40;
 const PUBLIC_FEED_CACHE_CONTROL =
   'public, s-maxage=15, stale-while-revalidate=45';
 const PRIVATE_FEED_CACHE_CONTROL = 'private, no-store';
@@ -596,12 +656,23 @@ function setCachedPublicPostCount(count: number, nowMs = Date.now()): void {
 
 export function invalidatePublicPostCountCache(): void {
   cachedPublicPostCount = null;
+  invalidatePublicApiCache('posts:');
 }
 
 function buildDedupedEventsCteSuffix(
   sourceCteName: 'list_events' | 'following_events',
+  includeBranchCounts = false,
 ): string {
-  return `ranked_events AS (
+  const branchCountsCte = includeBranchCounts
+    ? `branch_counts AS (
+      SELECT
+        COALESCE(SUM(CASE WHEN is_repost = 0 THEN 1 ELSE 0 END), 0) AS posts_branch_count,
+        COALESCE(SUM(CASE WHEN is_repost = 1 THEN 1 ELSE 0 END), 0) AS reposts_branch_count
+      FROM ${sourceCteName}
+    ),
+    `
+    : '';
+  return `${branchCountsCte}ranked_events AS (
       SELECT post_id, event_at, repost_user_id,
              ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
       FROM ${sourceCteName}
@@ -618,8 +689,15 @@ function buildDedupedRepostFeedQuery(options: {
   fromClause: string;
   whereClause: string;
   useWindowCount: boolean;
+  includeBranchCounts?: boolean;
 }): string {
-  const { cteSql, fromClause, whereClause, useWindowCount } = options;
+  const {
+    cteSql,
+    fromClause,
+    whereClause,
+    useWindowCount,
+    includeBranchCounts = false,
+  } = options;
   return `${cteSql}\n${buildPostSelectQuery({
     fromClause,
     includeViewerState: true,
@@ -628,12 +706,19 @@ function buildDedupedRepostFeedQuery(options: {
       'ru.nickname AS reposted_by_nickname,',
       'ru.avatar_seed AS reposted_by_avatar_seed,',
       "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-      `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
+      `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount || includeBranchCounts ? ',' : ''}`,
+      ...(includeBranchCounts
+        ? [
+            'bc.posts_branch_count AS posts_branch_count,',
+            `bc.reposts_branch_count AS reposts_branch_count${useWindowCount ? ',' : ''}`,
+          ]
+        : []),
       ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
     ].join('\n       '),
     extraJoinSql: [
       'LEFT JOIN users ru ON ru.id = de.repost_user_id',
       'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+      ...(includeBranchCounts ? ['CROSS JOIN branch_counts bc'] : []),
     ].join('\n'),
     whereClause,
     orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
@@ -802,337 +887,528 @@ postRoutes.get('/', async (c) => {
     return c.json({ error: parsedSearch.error }, 400);
   }
 
-  const nowIso = new Date().toISOString();
-  const {
-    user,
-    hasSessionCookie,
-    hasActiveMutedWords: viewerHasActiveMutedWords,
-  } = await getSessionUserForFeed(c, nowIso);
-  if (listId && !user) {
-    return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
-  }
-  if (!listId && sort === 'following' && !user) {
-    return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
-  }
-  if (parsedSearch.requireCurrentUser && !user) {
-    return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
-  }
-  if (parsedSearch.inBookmarks && !user) {
-    return c.json(
-      { error: '请先登录后再使用 in:bookmarks 筛选个人收藏动态' },
-      401,
-    );
-  }
+  const hasAnySessionCookie = Boolean(
+    getCookie(c, USER_SESSION_COOKIE) ||
+      getCookie(c, USER_SESSION_VAULT_COOKIE),
+  );
+  const canUsePublicFeedCache =
+    !hasAnySessionCookie &&
+    !listId &&
+    (sort === 'latest' || sort === 'hot') &&
+    !parsedSearch.explicitTag &&
+    !parsedSearch.hasFilters &&
+    !parsedSearch.requireCurrentUser &&
+    !parsedSearch.inBookmarks &&
+    offset <= PUBLIC_FEED_CACHE_MAX_OFFSET;
 
-  if (listId && user) {
-    const listRow = await c.env.DB.prepare(
-      'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
-    )
-      .bind(listId)
-      .first<{ id: string; owner_id: string }>();
-    if (!listRow) {
-      return c.json({ error: '列表不存在' }, 404);
+  const loadFeedResponse = async (): Promise<Response> => {
+    const nowIso = new Date().toISOString();
+    const {
+      user,
+      hasSessionCookie,
+      hasActiveMutedWords: viewerHasActiveMutedWords,
+      listRow,
+    } = hasAnySessionCookie
+      ? await getSessionUserForFeed(c, nowIso, listId ? { listId } : undefined)
+      : {
+          user: null,
+          hasSessionCookie: false,
+          hasActiveMutedWords: false,
+          listRow: null,
+        };
+    if (listId && !user) {
+      return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
     }
-    if (listRow.owner_id !== user.id) {
-      return c.json({ error: '无权访问该私密列表' }, 403);
+    if (!listId && sort === 'following' && !user) {
+      return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
     }
-  }
-
-  let prefetchedSiteName: string | null = getCachedSiteName();
-  let resolvedAuthorIds: string[] | null = null;
-
-  if (parsedSearch.authors.length > 0) {
-    const uniqueRawAuthors = Array.from(new Set(parsedSearch.authors));
-    const uniqueLowerAuthors = Array.from(
-      new Set(parsedSearch.authors.map((a) => a.toLowerCase())),
-    );
-
-    const idStatements: D1PreparedStatement[] = [];
-    for (
-      let i = 0;
-      i < uniqueRawAuthors.length;
-      i += AUTHOR_LOOKUP_CHUNK_SIZE
-    ) {
-      const chunk = uniqueRawAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
-      idStatements.push(
-        c.env.DB.prepare(buildAuthorLookupByIdSql(chunk.length)).bind(...chunk),
+    if (parsedSearch.requireCurrentUser && !user) {
+      return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
+    }
+    if (parsedSearch.inBookmarks && !user) {
+      return c.json(
+        { error: '请先登录后再使用 in:bookmarks 筛选个人收藏动态' },
+        401,
       );
     }
 
-    const nickStatements: D1PreparedStatement[] = [];
-    for (
-      let i = 0;
-      i < uniqueLowerAuthors.length;
-      i += AUTHOR_LOOKUP_CHUNK_SIZE
-    ) {
-      const chunk = uniqueLowerAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
-      nickStatements.push(
-        c.env.DB.prepare(
-          buildAuthorLookupByNicknameLowerSql(chunk.length),
-        ).bind(...chunk),
+    if (listId && user) {
+      if (!listRow) {
+        return c.json({ error: '列表不存在' }, 404);
+      }
+      if (listRow.owner_id !== user.id) {
+        return c.json({ error: '无权访问该私密列表' }, 403);
+      }
+    }
+
+    let prefetchedSiteName: string | null = getCachedSiteName();
+    let resolvedAuthorIds: string[] | null = null;
+
+    if (parsedSearch.authors.length > 0) {
+      const uniqueRawAuthors = Array.from(new Set(parsedSearch.authors));
+      const uniqueLowerAuthors = Array.from(
+        new Set(parsedSearch.authors.map((a) => a.toLowerCase())),
       );
-    }
 
-    const authorBatchStmts: D1PreparedStatement[] = [];
-    let authorAdminConfigIdx = -1;
-    if (prefetchedSiteName === null) {
-      authorAdminConfigIdx = authorBatchStmts.length;
-      authorBatchStmts.push(
-        c.env.DB.prepare(
-          'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
-        ),
-      );
-    }
-    const idStartIdx = authorBatchStmts.length;
-    authorBatchStmts.push(...idStatements);
-    const nickStartIdx = authorBatchStmts.length;
-    authorBatchStmts.push(...nickStatements);
-
-    const authorBatch = await c.env.DB.batch(authorBatchStmts);
-
-    if (authorAdminConfigIdx >= 0) {
-      const adminConfigRow =
-        (authorBatch[authorAdminConfigIdx]?.results?.[0] as
-          | { site_name: string }
-          | undefined) ?? null;
-      if (adminConfigRow) {
-        prefetchedSiteName = adminConfigRow.site_name;
-        setCachedSiteName(prefetchedSiteName);
+      const idStatements: D1PreparedStatement[] = [];
+      for (
+        let i = 0;
+        i < uniqueRawAuthors.length;
+        i += AUTHOR_LOOKUP_CHUNK_SIZE
+      ) {
+        const chunk = uniqueRawAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
+        idStatements.push(
+          c.env.DB.prepare(buildAuthorLookupByIdSql(chunk.length)).bind(
+            ...chunk,
+          ),
+        );
       }
-    }
 
-    const matchedById = new Set<string>();
-    for (let i = idStartIdx; i < nickStartIdx; i += 1) {
-      const rows = (authorBatch[i]?.results ?? []) as Array<{ id: string }>;
-      for (const row of rows) {
-        matchedById.add(row.id);
+      const nickStatements: D1PreparedStatement[] = [];
+      for (
+        let i = 0;
+        i < uniqueLowerAuthors.length;
+        i += AUTHOR_LOOKUP_CHUNK_SIZE
+      ) {
+        const chunk = uniqueLowerAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
+        nickStatements.push(
+          c.env.DB.prepare(
+            buildAuthorLookupByNicknameLowerSql(chunk.length),
+          ).bind(...chunk),
+        );
       }
-    }
 
-    const matchedByNicknameLower = new Map<string, Set<string>>();
-    for (let i = nickStartIdx; i < authorBatch.length; i += 1) {
-      const rows = (authorBatch[i]?.results ?? []) as Array<{
-        id: string;
-        nickname_lower: string;
-      }>;
-      for (const row of rows) {
-        const set = matchedByNicknameLower.get(row.nickname_lower) ?? new Set();
-        set.add(row.id);
-        matchedByNicknameLower.set(row.nickname_lower, set);
+      const authorBatchStmts: D1PreparedStatement[] = [];
+      let authorAdminConfigIdx = -1;
+      if (prefetchedSiteName === null) {
+        authorAdminConfigIdx = authorBatchStmts.length;
+        authorBatchStmts.push(
+          c.env.DB.prepare(
+            'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+          ),
+        );
       }
-    }
+      const idStartIdx = authorBatchStmts.length;
+      authorBatchStmts.push(...idStatements);
+      const nickStartIdx = authorBatchStmts.length;
+      authorBatchStmts.push(...nickStatements);
 
-    let intersected: Set<string> | null =
-      parsedSearch.requireCurrentUser && user ? new Set([user.id]) : null;
+      const authorBatch = await c.env.DB.batch(authorBatchStmts);
 
-    for (const authorVal of parsedSearch.authors) {
-      const matchesForVal = new Set<string>();
-      if (matchedById.has(authorVal)) {
-        matchesForVal.add(authorVal);
-      }
-      const nickSet = matchedByNicknameLower.get(authorVal.toLowerCase());
-      if (nickSet) {
-        for (const id of nickSet) {
-          matchesForVal.add(id);
+      if (authorAdminConfigIdx >= 0) {
+        const adminConfigRow =
+          (authorBatch[authorAdminConfigIdx]?.results?.[0] as
+            | { site_name: string }
+            | undefined) ?? null;
+        if (adminConfigRow) {
+          prefetchedSiteName = adminConfigRow.site_name;
+          setCachedSiteName(prefetchedSiteName);
         }
       }
 
-      if (matchesForVal.size === 0) {
-        intersected = new Set();
-        break;
+      const matchedById = new Set<string>();
+      for (let i = idStartIdx; i < nickStartIdx; i += 1) {
+        const rows = (authorBatch[i]?.results ?? []) as Array<{ id: string }>;
+        for (const row of rows) {
+          matchedById.add(row.id);
+        }
       }
 
-      if (intersected === null) {
-        intersected = matchesForVal;
-      } else {
-        for (const existingId of Array.from(intersected)) {
-          if (!matchesForVal.has(existingId)) {
-            intersected.delete(existingId);
+      const matchedByNicknameLower = new Map<string, Set<string>>();
+      for (let i = nickStartIdx; i < authorBatch.length; i += 1) {
+        const rows = (authorBatch[i]?.results ?? []) as Array<{
+          id: string;
+          nickname_lower: string;
+        }>;
+        for (const row of rows) {
+          const set =
+            matchedByNicknameLower.get(row.nickname_lower) ?? new Set();
+          set.add(row.id);
+          matchedByNicknameLower.set(row.nickname_lower, set);
+        }
+      }
+
+      let intersected: Set<string> | null =
+        parsedSearch.requireCurrentUser && user ? new Set([user.id]) : null;
+
+      for (const authorVal of parsedSearch.authors) {
+        const matchesForVal = new Set<string>();
+        if (matchedById.has(authorVal)) {
+          matchesForVal.add(authorVal);
+        }
+        const nickSet = matchedByNicknameLower.get(authorVal.toLowerCase());
+        if (nickSet) {
+          for (const id of nickSet) {
+            matchesForVal.add(id);
           }
         }
-        if (intersected.size === 0) {
+
+        if (matchesForVal.size === 0) {
+          intersected = new Set();
           break;
         }
+
+        if (intersected === null) {
+          intersected = matchesForVal;
+        } else {
+          for (const existingId of Array.from(intersected)) {
+            if (!matchesForVal.has(existingId)) {
+              intersected.delete(existingId);
+            }
+          }
+          if (intersected.size === 0) {
+            break;
+          }
+        }
+      }
+
+      if (!intersected || intersected.size === 0) {
+        const siteName =
+          prefetchedSiteName ?? (await ensureAdminConfig(c.env.DB)).site_name;
+        c.header('Vary', 'Cookie');
+        c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
+        return c.json({
+          posts: [],
+          total: 0,
+          hasMore: false,
+          siteName,
+        });
+      }
+
+      resolvedAuthorIds = Array.from(intersected);
+    }
+
+    const tag = parsedSearch.explicitTag;
+    const conditions: string[] = ['p.parent_post_id IS NULL'];
+    const filterParams: (string | number)[] = [];
+
+    if (resolvedAuthorIds !== null) {
+      if (resolvedAuthorIds.length === 1) {
+        conditions.push('p.author_id = ?');
+        filterParams.push(resolvedAuthorIds[0]);
+      } else if (resolvedAuthorIds.length <= AUTHOR_LOOKUP_CHUNK_SIZE) {
+        conditions.push(
+          `p.author_id IN (${resolvedAuthorIds.map(() => '?').join(', ')})`,
+        );
+        filterParams.push(...resolvedAuthorIds);
+      } else {
+        conditions.push('p.author_id IN (SELECT value FROM json_each(?))');
+        filterParams.push(JSON.stringify(resolvedAuthorIds));
+      }
+    } else if (parsedSearch.requireCurrentUser && user) {
+      conditions.push('p.author_id = ?');
+      filterParams.push(user.id);
+    }
+
+    if (parsedSearch.sinceIso) {
+      conditions.push('p.created_at >= ?');
+      filterParams.push(parsedSearch.sinceIso);
+    }
+
+    if (parsedSearch.untilIso) {
+      conditions.push('p.created_at <= ?');
+      filterParams.push(parsedSearch.untilIso);
+    }
+
+    for (const keyword of parsedSearch.keywords) {
+      const pattern = `%${escapeSqlLike(keyword)}%`;
+      conditions.push(
+        "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
+      );
+      filterParams.push(pattern, pattern);
+    }
+
+    if (tag) {
+      conditions.push('pt.tag = ?');
+      filterParams.push(tag);
+    }
+
+    for (const inlineTag of parsedSearch.inlineTags) {
+      conditions.push(
+        'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
+      );
+      filterParams.push(inlineTag);
+    }
+
+    if (parsedSearch.inBookmarks && user) {
+      conditions.push(
+        'EXISTS (SELECT 1 FROM post_bookmarks pb_scope WHERE pb_scope.post_id = p.id AND pb_scope.user_id = ?)',
+      );
+      filterParams.push(user.id);
+    }
+
+    const viewerSafety = user
+      ? buildAuthorVisibilityFilter('p.author_id', user.id, nowIso)
+      : null;
+    const viewerMutedWords =
+      user && viewerHasActiveMutedWords
+        ? buildPostMutedWordsFilter('p', user.id, nowIso)
+        : null;
+    if (viewerSafety) {
+      conditions.push(...viewerSafety.clauses);
+      filterParams.push(...viewerSafety.params);
+
+      if (viewerMutedWords) {
+        conditions.push(...viewerMutedWords.clauses);
+        filterParams.push(...viewerMutedWords.params);
       }
     }
 
-    if (!intersected || intersected.size === 0) {
-      const siteName =
-        prefetchedSiteName ?? (await ensureAdminConfig(c.env.DB)).site_name;
-      c.header('Vary', 'Cookie');
-      c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
-      return c.json({
-        posts: [],
-        total: 0,
-        hasMore: false,
-        siteName,
-      });
-    }
+    const whereSql =
+      conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const useWindowCount =
+      parsedSearch.keywords.length > 0 || parsedSearch.inBookmarks;
+    const fetchLimit = limit + 1;
 
-    resolvedAuthorIds = Array.from(intersected);
-  }
+    let countQuery: string | null = null;
+    let countBindings: (string | number)[] = [];
+    let fallbackCountQuery: string | null = null;
+    let fallbackCountBindings: (string | number)[] = [];
+    let boundedFallback: {
+      query: string;
+      bindings: (string | number)[];
+      postsBranchLimit: number;
+      repostsBranchLimit: number;
+    } | null = null;
+    let cachePublicCountResult = false;
+    let cachedCountValue: number | null = null;
+    let listQuery: string;
+    let listBindings: (string | number)[];
 
-  const tag = parsedSearch.explicitTag;
-  const conditions: string[] = ['p.parent_post_id IS NULL'];
-  const filterParams: (string | number)[] = [];
-
-  if (resolvedAuthorIds !== null) {
-    if (resolvedAuthorIds.length === 1) {
-      conditions.push('p.author_id = ?');
-      filterParams.push(resolvedAuthorIds[0]);
-    } else if (resolvedAuthorIds.length <= AUTHOR_LOOKUP_CHUNK_SIZE) {
-      conditions.push(
-        `p.author_id IN (${resolvedAuthorIds.map(() => '?').join(', ')})`,
+    if (listId && user) {
+      const reposterSafety = buildAuthorVisibilityFilter(
+        'pr.user_id',
+        user.id,
+        nowIso,
       );
-      filterParams.push(...resolvedAuthorIds);
-    } else {
-      conditions.push('p.author_id IN (SELECT value FROM json_each(?))');
-      filterParams.push(JSON.stringify(resolvedAuthorIds));
-    }
-  } else if (parsedSearch.requireCurrentUser && user) {
-    conditions.push('p.author_id = ?');
-    filterParams.push(user.id);
-  }
+      const canBoundListBranches =
+        !tag &&
+        !parsedSearch.hasFilters &&
+        !parsedSearch.requireCurrentUser &&
+        viewerSafety !== null;
 
-  if (parsedSearch.sinceIso) {
-    conditions.push('p.created_at >= ?');
-    filterParams.push(parsedSearch.sinceIso);
-  }
+      const listFromSql = tag
+        ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+        : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
 
-  if (parsedSearch.untilIso) {
-    conditions.push('p.created_at <= ?');
-    filterParams.push(parsedSearch.untilIso);
-  }
-
-  for (const keyword of parsedSearch.keywords) {
-    const pattern = `%${escapeSqlLike(keyword)}%`;
-    conditions.push(
-      "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
-    );
-    filterParams.push(pattern, pattern);
-  }
-
-  if (tag) {
-    conditions.push('pt.tag = ?');
-    filterParams.push(tag);
-  }
-
-  for (const inlineTag of parsedSearch.inlineTags) {
-    conditions.push(
-      'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
-    );
-    filterParams.push(inlineTag);
-  }
-
-  if (parsedSearch.inBookmarks && user) {
-    conditions.push(
-      'EXISTS (SELECT 1 FROM post_bookmarks pb_scope WHERE pb_scope.post_id = p.id AND pb_scope.user_id = ?)',
-    );
-    filterParams.push(user.id);
-  }
-
-  const viewerSafety = user
-    ? buildAuthorVisibilityFilter('p.author_id', user.id, nowIso)
-    : null;
-  if (viewerSafety) {
-    conditions.push(...viewerSafety.clauses);
-    filterParams.push(...viewerSafety.params);
-
-    if (viewerHasActiveMutedWords) {
-      const mutedWords = buildPostMutedWordsFilter('p', user!.id, nowIso);
-      conditions.push(...mutedWords.clauses);
-      filterParams.push(...mutedWords.params);
-    }
-  }
-
-  const whereSql =
-    conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const useWindowCount =
-    parsedSearch.keywords.length > 0 || parsedSearch.inBookmarks;
-  const fetchLimit = limit + 1;
-
-  let countQuery: string | null = null;
-  let countBindings: (string | number)[] = [];
-  let fallbackCountQuery: string | null = null;
-  let fallbackCountBindings: (string | number)[] = [];
-  let cachePublicCountResult = false;
-  let cachedCountValue: number | null = null;
-  let listQuery: string;
-  let listBindings: (string | number)[];
-
-  if (listId && user) {
-    const reposterSafety = buildAuthorVisibilityFilter(
-      'pr.user_id',
-      user.id,
-      nowIso,
-    );
-    const listCte = `WITH list_events AS (
+      const unboundedListCte = `WITH list_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
       FROM posts p
       JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
+      WHERE (
+        p.visibility IN ('public', 'unlisted')
+        OR (
+          p.visibility = 'followers'
+          AND (
+            p.author_id = ?
+            OR EXISTS (
+              SELECT 1 FROM user_follows uf_vis
+              WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+            )
+          )
+        )
+      )
       UNION ALL
       SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
       FROM post_reposts pr
       JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
       JOIN posts p ON p.id = pr.post_id
-      WHERE ${reposterSafety.clauses.join(' AND ')}
+      WHERE p.visibility IN ('public', 'unlisted') AND ${reposterSafety.clauses.join(' AND ')}
     ),
     ${buildDedupedEventsCteSuffix('list_events')}`;
 
-    const listFromSql = tag
-      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
-      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-    if (useWindowCount) {
-      fallbackCountQuery = `${listCte}\nSELECT COUNT(*) AS total ${listFromSql} ${whereSql}`;
-      fallbackCountBindings = [
+      const unboundedListQuery = buildDedupedRepostFeedQuery({
+        cteSql: unboundedListCte,
+        fromClause: listFromSql,
+        whereClause: whereSql,
+        useWindowCount,
+      });
+      const unboundedListBindings: (string | number)[] = [
         listId,
+        user.id,
+        user.id,
         listId,
         ...reposterSafety.params,
+        user.id,
+        user.id,
+        user.id,
         ...filterParams,
+        fetchLimit,
+        offset,
       ];
-    }
 
-    listQuery = buildDedupedRepostFeedQuery({
-      cteSql: listCte,
-      fromClause: listFromSql,
-      whereClause: whereSql,
-      useWindowCount,
-    });
-    listBindings = [
-      listId,
-      listId,
-      ...reposterSafety.params,
-      user.id,
-      user.id,
-      user.id,
-      ...filterParams,
-      fetchLimit,
-      offset,
-    ];
-  } else if (sort === 'following' && user) {
-    const canBoundFollowingBranches =
-      !tag &&
-      !parsedSearch.hasFilters &&
-      !parsedSearch.requireCurrentUser &&
-      !viewerHasActiveMutedWords &&
-      viewerSafety !== null;
+      if (canBoundListBranches) {
+        const commonPostBranchClauses = [
+          'p.parent_post_id IS NULL',
+          ...viewerSafety.clauses,
+          ...(viewerMutedWords ? viewerMutedWords.clauses : []),
+        ];
+        const commonPostBranchParams = [
+          ...viewerSafety.params,
+          ...(viewerMutedWords ? viewerMutedWords.params : []),
+        ];
+        const listPostVisibilityClause = `(
+          p.visibility IN ('public', 'unlisted')
+          OR (
+            p.visibility = 'followers'
+            AND (
+              p.author_id = ?
+              OR EXISTS (
+                SELECT 1 FROM user_follows uf_vis
+                WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+              )
+            )
+          )
+        )`;
+        const postBranchClauses = [
+          listPostVisibilityClause,
+          ...commonPostBranchClauses,
+        ];
+        const postBranchParams = [user.id, user.id, ...commonPostBranchParams];
+        const repostBranchClauses = [
+          "p.visibility IN ('public', 'unlisted')",
+          ...reposterSafety.clauses,
+          ...commonPostBranchClauses,
+        ];
+        const repostBranchParams = [
+          ...reposterSafety.params,
+          ...commonPostBranchParams,
+        ];
+        const postsBranchLimit = viewerHasActiveMutedWords
+          ? Math.max((offset + fetchLimit) * 2, 100)
+          : offset + fetchLimit;
+        const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
 
-    let followingCte: string;
-    let followingCteBindings: (string | number)[];
-    let followingWhereSql: string;
-    let followingOuterFilterParams: (string | number)[];
+        const boundedListCte = `WITH list_events AS (
+      SELECT post_id, event_at, repost_user_id, is_repost
+      FROM (
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+        FROM user_list_members ulm
+        CROSS JOIN posts p ON p.author_id = ulm.member_user_id
+        WHERE ulm.list_id = ? AND ${postBranchClauses.join(' AND ')}
+        ORDER BY p.created_at DESC, p.id DESC
+        LIMIT ?
+      )
+      UNION ALL
+      SELECT post_id, event_at, repost_user_id, is_repost
+      FROM (
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+        FROM user_list_members ulm
+        JOIN post_reposts pr ON pr.user_id = ulm.member_user_id
+        JOIN posts p ON p.id = pr.post_id
+        WHERE ulm.list_id = ? AND ${repostBranchClauses.join(' AND ')}
+        ORDER BY pr.created_at DESC, pr.post_id DESC
+        LIMIT ?
+      )
+    ),
+    ${buildDedupedEventsCteSuffix('list_events', true)}`;
 
-    if (canBoundFollowingBranches) {
-      const safetyClauseSql = viewerSafety.clauses.join(' AND ');
-      const postsBranchLimit = offset + fetchLimit;
-      const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
-      followingCte = `WITH following_events AS (
+        listQuery = buildDedupedRepostFeedQuery({
+          cteSql: boundedListCte,
+          fromClause: listFromSql,
+          whereClause: '',
+          useWindowCount,
+          includeBranchCounts: true,
+        });
+        listBindings = [
+          listId,
+          ...postBranchParams,
+          postsBranchLimit,
+          listId,
+          ...repostBranchParams,
+          repostsBranchLimit,
+          user.id,
+          user.id,
+          user.id,
+          fetchLimit,
+          offset,
+        ];
+        boundedFallback = {
+          query: unboundedListQuery,
+          bindings: unboundedListBindings,
+          postsBranchLimit,
+          repostsBranchLimit,
+        };
+      } else {
+        if (useWindowCount) {
+          fallbackCountQuery = `${unboundedListCte}\nSELECT COUNT(*) AS total ${listFromSql} ${whereSql}`;
+          fallbackCountBindings = [
+            listId,
+            user.id,
+            user.id,
+            listId,
+            ...reposterSafety.params,
+            ...filterParams,
+          ];
+        }
+        listQuery = unboundedListQuery;
+        listBindings = unboundedListBindings;
+      }
+    } else if (sort === 'following' && user) {
+      const canBoundFollowingBranches =
+        !tag &&
+        !parsedSearch.hasFilters &&
+        !parsedSearch.requireCurrentUser &&
+        viewerSafety !== null;
+
+      const followingFromSql = tag
+        ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+        : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+
+      const unboundedFollowingCte = `WITH following_events AS (
+      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+      FROM user_follows uf
+      JOIN posts p ON p.author_id = uf.following_id
+      WHERE uf.follower_id = ?
+      UNION ALL
+      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+      FROM user_follows uf
+      JOIN post_reposts pr ON pr.user_id = uf.following_id
+      JOIN posts p ON p.id = pr.post_id
+      WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted')
+    ),
+    ${buildDedupedEventsCteSuffix('following_events')}`;
+
+      const unboundedFollowingQuery = buildDedupedRepostFeedQuery({
+        cteSql: unboundedFollowingCte,
+        fromClause: followingFromSql,
+        whereClause: whereSql,
+        useWindowCount,
+      });
+      const unboundedFollowingBindings: (string | number)[] = [
+        user.id,
+        user.id,
+        user.id,
+        user.id,
+        user.id,
+        ...filterParams,
+        fetchLimit,
+        offset,
+      ];
+
+      if (canBoundFollowingBranches) {
+        const branchClauses = [
+          'p.parent_post_id IS NULL',
+          ...viewerSafety.clauses,
+          ...(viewerMutedWords ? viewerMutedWords.clauses : []),
+        ];
+        const branchParams = [
+          ...viewerSafety.params,
+          ...(viewerMutedWords ? viewerMutedWords.params : []),
+        ];
+        const branchClauseSql = branchClauses.join(' AND ');
+        const postsBranchLimit = viewerHasActiveMutedWords
+          ? Math.max((offset + fetchLimit) * 2, 100)
+          : offset + fetchLimit;
+        const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
+
+        const boundedFollowingCte = `WITH following_events AS (
       SELECT post_id, event_at, repost_user_id, is_repost
       FROM (
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
         FROM user_follows uf
-        JOIN posts p ON p.author_id = uf.following_id
-        WHERE uf.follower_id = ? AND p.parent_post_id IS NULL AND ${safetyClauseSql}
+        CROSS JOIN posts p ON p.author_id = uf.following_id
+        WHERE uf.follower_id = ? AND ${branchClauseSql}
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT ?
       )
@@ -1143,226 +1419,265 @@ postRoutes.get('/', async (c) => {
         FROM user_follows uf
         JOIN post_reposts pr ON pr.user_id = uf.following_id
         JOIN posts p ON p.id = pr.post_id
-        WHERE uf.follower_id = ? AND ${safetyClauseSql}
+        WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted') AND ${branchClauseSql}
         ORDER BY pr.created_at DESC, pr.post_id DESC
         LIMIT ?
       )
     ),
-    ${buildDedupedEventsCteSuffix('following_events')}`;
-      followingCteBindings = [
-        user.id,
-        ...viewerSafety.params,
-        postsBranchLimit,
-        user.id,
-        ...viewerSafety.params,
-        repostsBranchLimit,
-      ];
-      followingWhereSql = '';
-      followingOuterFilterParams = [];
+    ${buildDedupedEventsCteSuffix('following_events', true)}`;
+
+        listQuery = buildDedupedRepostFeedQuery({
+          cteSql: boundedFollowingCte,
+          fromClause: followingFromSql,
+          whereClause: '',
+          useWindowCount,
+          includeBranchCounts: true,
+        });
+        listBindings = [
+          user.id,
+          ...branchParams,
+          postsBranchLimit,
+          user.id,
+          ...branchParams,
+          repostsBranchLimit,
+          user.id,
+          user.id,
+          user.id,
+          fetchLimit,
+          offset,
+        ];
+        boundedFallback = {
+          query: unboundedFollowingQuery,
+          bindings: unboundedFollowingBindings,
+          postsBranchLimit,
+          repostsBranchLimit,
+        };
+      } else {
+        if (useWindowCount) {
+          fallbackCountQuery = `${unboundedFollowingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${whereSql}`;
+          fallbackCountBindings = [user.id, user.id, ...filterParams];
+        }
+        listQuery = unboundedFollowingQuery;
+        listBindings = unboundedFollowingBindings;
+      }
     } else {
-      followingCte = `WITH following_events AS (
-      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
-      FROM user_follows uf
-      JOIN posts p ON p.author_id = uf.following_id
-      WHERE uf.follower_id = ?
-      UNION ALL
-      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
-      FROM user_follows uf
-      JOIN post_reposts pr ON pr.user_id = uf.following_id
-      JOIN posts p ON p.id = pr.post_id
-      WHERE uf.follower_id = ?
-    ),
-    ${buildDedupedEventsCteSuffix('following_events')}`;
-      followingCteBindings = [user.id, user.id];
-      followingWhereSql = whereSql;
-      followingOuterFilterParams = filterParams;
+      const publicConditions = ["p.visibility = 'public'", ...conditions];
+      const publicWhereSql = `WHERE ${publicConditions.join(' AND ')}`;
+      const fromPostsSql = tag
+        ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
+        : 'FROM posts p';
+      const orderSql =
+        sort === 'hot'
+          ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
+          : tag
+            ? 'ORDER BY pt.post_created_at DESC'
+            : 'ORDER BY p.created_at DESC';
+
+      const isPublicUnfilteredFirstPage =
+        !hasSessionCookie &&
+        !user &&
+        !tag &&
+        !parsedSearch.hasFilters &&
+        !parsedSearch.requireCurrentUser &&
+        offset === 0;
+      const isTagOnlyFirstPage =
+        !user &&
+        Boolean(tag) &&
+        !parsedSearch.hasFilters &&
+        !parsedSearch.requireCurrentUser &&
+        offset === 0;
+
+      if (isPublicUnfilteredFirstPage) {
+        cachedCountValue = getCachedPublicPostCount();
+        if (cachedCountValue === null) {
+          countQuery =
+            "SELECT COUNT(*) AS total FROM posts WHERE visibility = 'public' AND parent_post_id IS NULL";
+          countBindings = [];
+          cachePublicCountResult = true;
+        }
+      } else if (isTagOnlyFirstPage && tag) {
+        if (viewerHasActiveMutedWords) {
+          countQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
+          countBindings = [...filterParams];
+        } else {
+          countQuery =
+            "SELECT COUNT(*) AS total FROM post_tags pt JOIN posts p ON p.id = pt.post_id WHERE pt.tag = ? AND p.visibility = 'public' AND p.parent_post_id IS NULL";
+          countBindings = [tag];
+        }
+      }
+
+      if (useWindowCount) {
+        fallbackCountQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
+        fallbackCountBindings = [...filterParams];
+      }
+
+      listQuery = buildPostSelectQuery({
+        fromClause: fromPostsSql,
+        includeViewerState: Boolean(user),
+        ...(useWindowCount
+          ? { extraSelectSql: 'COUNT(*) OVER() AS total_count' }
+          : {}),
+        whereClause: publicWhereSql,
+        orderByClause: orderSql,
+        limitClause: 'LIMIT ? OFFSET ?',
+      });
+      listBindings = user
+        ? [user.id, user.id, user.id, ...filterParams, fetchLimit, offset]
+        : [...filterParams, fetchLimit, offset];
     }
 
-    const followingFromSql = tag
-      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
-      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+    type PostRowWithTotal = PostRow & {
+      total_count?: number;
+      posts_branch_count?: number;
+      reposts_branch_count?: number;
+    };
+
+    const cachedSiteName = prefetchedSiteName;
+    const batchStmts: D1PreparedStatement[] = [];
+    let adminConfigIdx = -1;
+    let countIdx = -1;
+
+    if (cachedSiteName === null) {
+      adminConfigIdx = batchStmts.length;
+      batchStmts.push(
+        c.env.DB.prepare(
+          'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+        ),
+      );
+    }
+    if (countQuery !== null) {
+      countIdx = batchStmts.length;
+      batchStmts.push(c.env.DB.prepare(countQuery).bind(...countBindings));
+    }
+    const listIdx = batchStmts.length;
+    batchStmts.push(c.env.DB.prepare(listQuery).bind(...listBindings));
+
+    const batchResults = await c.env.DB.batch(batchStmts);
+
+    let siteName: string;
+    if (cachedSiteName !== null) {
+      siteName = cachedSiteName;
+    } else {
+      const adminConfigRow =
+        (batchResults[adminConfigIdx]?.results?.[0] as
+          | { site_name: string }
+          | undefined) ?? null;
+      if (adminConfigRow) {
+        siteName = adminConfigRow.site_name;
+        setCachedSiteName(siteName);
+      } else {
+        siteName = (await ensureAdminConfig(c.env.DB)).site_name;
+      }
+    }
+
+    let rawPostResults = (batchResults[listIdx]?.results ??
+      []) as PostRowWithTotal[];
+    if (boundedFallback && rawPostResults.length < fetchLimit) {
+      const firstRow = rawPostResults[0];
+      const postsBranchHitCap =
+        firstRow !== undefined &&
+        Number(firstRow.posts_branch_count ?? 0) >=
+          boundedFallback.postsBranchLimit;
+      const repostsBranchHitCap =
+        firstRow !== undefined &&
+        Number(firstRow.reposts_branch_count ?? 0) >=
+          boundedFallback.repostsBranchLimit;
+      if (
+        postsBranchHitCap ||
+        repostsBranchHitCap ||
+        (rawPostResults.length === 0 && offset > 0)
+      ) {
+        const fallbackRes = await c.env.DB.prepare(boundedFallback.query)
+          .bind(...boundedFallback.bindings)
+          .all<PostRowWithTotal>();
+        rawPostResults = fallbackRes.results ?? [];
+      }
+    }
+    const hasMore = rawPostResults.length > limit;
+    const postResults = hasMore
+      ? rawPostResults.slice(0, limit)
+      : rawPostResults;
+
+    let total: number;
     if (useWindowCount) {
-      fallbackCountQuery = `${followingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${followingWhereSql}`;
-      fallbackCountBindings = [
-        ...followingCteBindings,
-        ...followingOuterFilterParams,
-      ];
+      if (postResults.length > 0) {
+        total = Number(postResults[0]?.total_count ?? 0);
+      } else if (offset > 0 && fallbackCountQuery !== null) {
+        const countRow = await c.env.DB.prepare(fallbackCountQuery)
+          .bind(...fallbackCountBindings)
+          .first<{ total: number }>();
+        total = Number(countRow?.total ?? 0);
+      } else {
+        total = 0;
+      }
+    } else if (countIdx >= 0) {
+      const countRow =
+        (batchResults[countIdx]?.results?.[0] as
+          | { total: number }
+          | undefined) ?? null;
+      const counted = Number(countRow?.total ?? 0);
+      if (cachePublicCountResult) {
+        setCachedPublicPostCount(counted);
+      }
+      total = Math.max(
+        counted,
+        offset + postResults.length + (hasMore ? 1 : 0),
+      );
+    } else if (cachedCountValue !== null) {
+      total = Math.max(
+        cachedCountValue,
+        offset + postResults.length + (hasMore ? 1 : 0),
+      );
+    } else {
+      total = offset + postResults.length + (hasMore ? 1 : 0);
     }
 
-    listQuery = buildDedupedRepostFeedQuery({
-      cteSql: followingCte,
-      fromClause: followingFromSql,
-      whereClause: followingWhereSql,
-      useWindowCount,
-    });
-    listBindings = [
-      ...followingCteBindings,
-      user.id,
-      user.id,
-      user.id,
-      ...followingOuterFilterParams,
-      fetchLimit,
-      offset,
-    ];
-  } else {
-    const fromPostsSql = tag
-      ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
-      : 'FROM posts p';
-    const orderSql =
-      sort === 'hot'
-        ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
-        : tag
-          ? 'ORDER BY pt.post_created_at DESC'
-          : 'ORDER BY p.created_at DESC';
+    const posts = await hydratePosts(c.env.DB, postResults, user?.id);
 
-    const isPublicUnfilteredFirstPage =
+    const isPublicCacheableFeed =
+      !hasAnySessionCookie &&
       !hasSessionCookie &&
       !user &&
+      !listId &&
+      (sort === 'latest' || sort === 'hot') &&
       !tag &&
       !parsedSearch.hasFilters &&
       !parsedSearch.requireCurrentUser &&
-      offset === 0;
-    const isTagOnlyFirstPage =
-      Boolean(tag) &&
-      !parsedSearch.hasFilters &&
-      !parsedSearch.requireCurrentUser &&
-      offset === 0;
+      !parsedSearch.inBookmarks;
 
-    if (isPublicUnfilteredFirstPage) {
-      cachedCountValue = getCachedPublicPostCount();
-      if (cachedCountValue === null) {
-        countQuery =
-          'SELECT COUNT(*) AS total FROM posts WHERE parent_post_id IS NULL';
-        countBindings = [];
-        cachePublicCountResult = true;
-      }
-    } else if (isTagOnlyFirstPage && tag) {
-      countQuery =
-        'SELECT COUNT(*) AS total FROM post_tags pt JOIN posts p ON p.id = pt.post_id WHERE pt.tag = ? AND p.parent_post_id IS NULL';
-      countBindings = [tag];
-    }
+    c.header('Vary', 'Cookie');
+    c.header(
+      'Cache-Control',
+      isPublicCacheableFeed
+        ? PUBLIC_FEED_CACHE_CONTROL
+        : PRIVATE_FEED_CACHE_CONTROL,
+    );
 
-    if (useWindowCount) {
-      fallbackCountQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
-      fallbackCountBindings = [...filterParams];
-    }
-
-    listQuery = buildPostSelectQuery({
-      fromClause: fromPostsSql,
-      includeViewerState: Boolean(user),
-      ...(useWindowCount
-        ? { extraSelectSql: 'COUNT(*) OVER() AS total_count' }
-        : {}),
-      whereClause: whereSql,
-      orderByClause: orderSql,
-      limitClause: 'LIMIT ? OFFSET ?',
+    return c.json({
+      posts,
+      total,
+      hasMore,
+      siteName,
     });
-    listBindings = user
-      ? [user.id, user.id, user.id, ...filterParams, fetchLimit, offset]
-      : [...filterParams, fetchLimit, offset];
-  }
+  };
 
-  type PostRowWithTotal = PostRow & { total_count?: number };
-
-  const cachedSiteName = prefetchedSiteName;
-  const batchStmts: D1PreparedStatement[] = [];
-  let adminConfigIdx = -1;
-  let countIdx = -1;
-
-  if (cachedSiteName === null) {
-    adminConfigIdx = batchStmts.length;
-    batchStmts.push(
-      c.env.DB.prepare(
-        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
-      ),
+  if (canUsePublicFeedCache) {
+    return withPublicApiCache(
+      c,
+      {
+        prefix: 'posts',
+        routePath: '/api/posts',
+        queryParams: { sort, limit, offset },
+        ttlSeconds: PUBLIC_FEED_CACHE_TTL_SECONDS,
+        swrSeconds: PUBLIC_FEED_CACHE_SWR_SECONDS,
+        cacheControl: PUBLIC_FEED_CACHE_CONTROL,
+        vary: 'Cookie',
+      },
+      loadFeedResponse,
     );
   }
-  if (countQuery !== null) {
-    countIdx = batchStmts.length;
-    batchStmts.push(c.env.DB.prepare(countQuery).bind(...countBindings));
-  }
-  const listIdx = batchStmts.length;
-  batchStmts.push(c.env.DB.prepare(listQuery).bind(...listBindings));
 
-  const batchResults = await c.env.DB.batch(batchStmts);
-
-  let siteName: string;
-  if (cachedSiteName !== null) {
-    siteName = cachedSiteName;
-  } else {
-    const adminConfigRow =
-      (batchResults[adminConfigIdx]?.results?.[0] as
-        | { site_name: string }
-        | undefined) ?? null;
-    if (adminConfigRow) {
-      siteName = adminConfigRow.site_name;
-      setCachedSiteName(siteName);
-    } else {
-      siteName = (await ensureAdminConfig(c.env.DB)).site_name;
-    }
-  }
-
-  const rawPostResults = (batchResults[listIdx]?.results ??
-    []) as PostRowWithTotal[];
-  const hasMore = rawPostResults.length > limit;
-  const postResults = hasMore ? rawPostResults.slice(0, limit) : rawPostResults;
-
-  let total: number;
-  if (useWindowCount) {
-    if (postResults.length > 0) {
-      total = Number(postResults[0]?.total_count ?? 0);
-    } else if (offset > 0 && fallbackCountQuery !== null) {
-      const countRow = await c.env.DB.prepare(fallbackCountQuery)
-        .bind(...fallbackCountBindings)
-        .first<{ total: number }>();
-      total = Number(countRow?.total ?? 0);
-    } else {
-      total = 0;
-    }
-  } else if (countIdx >= 0) {
-    const countRow =
-      (batchResults[countIdx]?.results?.[0] as { total: number } | undefined) ??
-      null;
-    const counted = Number(countRow?.total ?? 0);
-    if (cachePublicCountResult) {
-      setCachedPublicPostCount(counted);
-    }
-    total = Math.max(counted, offset + postResults.length + (hasMore ? 1 : 0));
-  } else if (cachedCountValue !== null) {
-    total = Math.max(
-      cachedCountValue,
-      offset + postResults.length + (hasMore ? 1 : 0),
-    );
-  } else {
-    total = offset + postResults.length + (hasMore ? 1 : 0);
-  }
-
-  const posts = await hydratePosts(c.env.DB, postResults, user?.id);
-
-  const isPublicCacheableFeed =
-    !hasSessionCookie &&
-    !user &&
-    !listId &&
-    (sort === 'latest' || sort === 'hot') &&
-    !tag &&
-    !parsedSearch.hasFilters &&
-    !parsedSearch.requireCurrentUser &&
-    !parsedSearch.inBookmarks;
-
-  c.header('Vary', 'Cookie');
-  c.header(
-    'Cache-Control',
-    isPublicCacheableFeed
-      ? PUBLIC_FEED_CACHE_CONTROL
-      : PRIVATE_FEED_CACHE_CONTROL,
-  );
-
-  return c.json({
-    posts,
-    total,
-    hasMore,
-    siteName,
-  });
+  return loadFeedResponse();
 });
 
 postRoutes.post('/', async (c) => {
@@ -1381,6 +1696,7 @@ postRoutes.post('/', async (c) => {
       isSensitive?: unknown;
       quotedPostId?: unknown;
       replyPolicy?: unknown;
+      visibility?: unknown;
       poll?: unknown;
     }>()
     .catch(() => null);
@@ -1398,6 +1714,18 @@ postRoutes.post('/', async (c) => {
       return c.json({ error: '评论权限参数无效' }, 400);
     }
     replyPolicy = body.replyPolicy;
+  }
+
+  let visibility: PostVisibility = 'public';
+  if (
+    body.visibility !== undefined &&
+    body.visibility !== null &&
+    body.visibility !== ''
+  ) {
+    if (!isValidPostVisibility(body.visibility)) {
+      return c.json({ error: '可见范围参数无效' }, 400);
+    }
+    visibility = body.visibility;
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -1451,7 +1779,7 @@ postRoutes.post('/', async (c) => {
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (quotedPostId) {
     quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.created_at, p.edited_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -1467,6 +1795,21 @@ postRoutes.post('/', async (c) => {
       .first<QuotedPostRow>();
     if (!quotedPostRow) {
       return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
+    }
+    const quotedVisibility = normalizePostVisibility(quotedPostRow.visibility);
+    if (quotedVisibility === 'followers') {
+      const canViewQuoted = await checkPostViewAccess(c.env.DB, {
+        postId: quotedPostRow.id,
+        postAuthorId: quotedPostRow.author_id,
+        visibility: quotedVisibility,
+        viewerId: user.id,
+      });
+      if (!canViewQuoted) {
+        return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
+      }
+      if (visibility !== 'followers') {
+        return c.json({ error: POST_QUOTE_VISIBILITY_ERROR }, 403);
+      }
     }
     quotedPostSummary = serializeQuotedPost(quotedPostRow);
   }
@@ -1492,8 +1835,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, visibility, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -1505,6 +1848,7 @@ postRoutes.post('/', async (c) => {
       isSensitive ? 1 : 0,
       quotedPostId,
       replyPolicy,
+      visibility,
       nowIso,
       nowIso,
     ),
@@ -1630,7 +1974,11 @@ postRoutes.post('/', async (c) => {
       : null;
 
   if (postMentionRecipients.length > 0 || quotedAuthorId) {
-    const contentPreview = makeContentPreview(content, 160);
+    const contentPreview = projectProtectedContent({
+      content,
+      contentWarning,
+      maxLength: 160,
+    }).summaryText;
     runInBackground(
       c,
       async () => {
@@ -1704,6 +2052,7 @@ postRoutes.post('/', async (c) => {
         repostedByMe: false,
         quotedPost: quotedPostSummary,
         replyPolicy,
+        visibility,
         canReply: true,
         replyDisabledReason: null,
         threadRootId: null,
@@ -1739,6 +2088,7 @@ postRoutes.post('/threads', async (c) => {
     .json<{
       posts?: unknown;
       replyPolicy?: unknown;
+      visibility?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -1755,6 +2105,18 @@ postRoutes.post('/threads', async (c) => {
       return c.json({ error: '评论权限参数无效' }, 400);
     }
     replyPolicy = body.replyPolicy;
+  }
+
+  let visibility: PostVisibility = 'public';
+  if (
+    body.visibility !== undefined &&
+    body.visibility !== null &&
+    body.visibility !== ''
+  ) {
+    if (!isValidPostVisibility(body.visibility)) {
+      return c.json({ error: '可见范围参数无效' }, 400);
+    }
+    visibility = body.visibility;
   }
 
   if (
@@ -1886,7 +2248,7 @@ postRoutes.post('/threads', async (c) => {
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (rootQuotedPostId) {
     quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.created_at, p.edited_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -1902,6 +2264,24 @@ postRoutes.post('/threads', async (c) => {
       .first<QuotedPostRow>();
     if (!quotedPostRow) {
       return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
+    }
+    const quotedVisibility = normalizePostVisibility(quotedPostRow.visibility);
+    if (quotedVisibility === 'followers') {
+      const canViewQuoted = await checkPostViewAccess(c.env.DB, {
+        postId: quotedPostRow.id,
+        postAuthorId: quotedPostRow.author_id,
+        visibility: quotedVisibility,
+        viewerId: user.id,
+      });
+      if (!canViewQuoted) {
+        return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
+      }
+      if (visibility !== 'followers') {
+        return c.json(
+          { error: '引用仅关注者动态时，只能以“仅关注者”范围发布' },
+          403,
+        );
+      }
     }
     quotedPostSummary = serializeQuotedPost(quotedPostRow);
   }
@@ -1935,6 +2315,7 @@ postRoutes.post('/threads', async (c) => {
   const notificationTasksData: Array<{
     postId: string;
     content: string;
+    contentWarning: string;
     mentionRecipients: ResolvedMention[];
     quotedAuthorId: string | null;
   }> = [];
@@ -1956,8 +2337,8 @@ postRoutes.post('/threads', async (c) => {
 
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, visibility, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
       ).bind(
         postId,
         user.id,
@@ -1969,6 +2350,7 @@ postRoutes.post('/threads', async (c) => {
         item.isSensitive ? 1 : 0,
         item.quotedPostId,
         replyPolicy,
+        visibility,
         rootId,
         parentPostId,
         i,
@@ -2101,6 +2483,7 @@ postRoutes.post('/threads', async (c) => {
       notificationTasksData.push({
         postId,
         content: item.content,
+        contentWarning: item.contentWarning,
         mentionRecipients: postMentionRecipients,
         quotedAuthorId: itemQuotedAuthorId,
       });
@@ -2130,6 +2513,7 @@ postRoutes.post('/threads', async (c) => {
       isPinned: false,
       quotedPost: i === 0 ? quotedPostSummary : null,
       replyPolicy,
+      visibility,
       canReply: true,
       replyDisabledReason: null,
       threadRootId: rootId,
@@ -2164,7 +2548,11 @@ postRoutes.post('/threads', async (c) => {
       async () => {
         const tasks: Array<Promise<void>> = [];
         for (const item of notificationTasksData) {
-          const contentPreview = makeContentPreview(item.content, 160);
+          const contentPreview = projectProtectedContent({
+            content: item.content,
+            contentWarning: item.contentWarning,
+            maxLength: 160,
+          }).summaryText;
           for (const m of item.mentionRecipients) {
             tasks.push(
               createOrUpdateNotification(c.env, {
@@ -2248,13 +2636,19 @@ postRoutes.get('/:id/comments', async (c) => {
   }
 
   const user = await getSessionUser(c);
+  const nowIso = new Date().toISOString();
+  const viewerHasActiveMutedWords = user
+    ? await hasActiveMutedWords(c.env.DB, user.id, { nowIso })
+    : false;
   const postExistsStmt = c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
   const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
     db: c.env.DB,
     postId,
     viewerId: user?.id,
+    viewerHasActiveMutedWords,
+    nowIso,
     limit,
     cursor: decodedCursor,
   });
@@ -2265,8 +2659,30 @@ postRoutes.get('/:id/comments', async (c) => {
     totalCommentsStmt,
   ]);
 
-  if (!postExistsRes.results?.[0]) {
+  const postExistsRow = postExistsRes.results?.[0] as
+    | { id: string; author_id: string; visibility?: string | null }
+    | undefined;
+  if (!postExistsRow) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const postVisibility = normalizePostVisibility(postExistsRow.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: postExistsRow.author_id,
+      visibility: postVisibility,
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
   }
 
   const commentPage = await finalizePostCommentPage({
@@ -2276,6 +2692,8 @@ postRoutes.get('/:id/comments', async (c) => {
     totalRow: totalRes.results?.[0] as { total?: number } | undefined,
     limit,
     viewerId: user?.id,
+    viewerHasActiveMutedWords,
+    nowIso,
   });
 
   return c.json(commentPage);
@@ -2305,6 +2723,10 @@ postRoutes.get('/:id', async (c) => {
   }
 
   const user = await getSessionUser(c);
+  const nowIso = new Date().toISOString();
+  const viewerHasActiveMutedWords = user
+    ? await hasActiveMutedWords(c.env.DB, user.id, { nowIso })
+    : false;
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
@@ -2322,6 +2744,8 @@ postRoutes.get('/:id', async (c) => {
     db: c.env.DB,
     postId,
     viewerId: user?.id,
+    viewerHasActiveMutedWords,
+    nowIso,
     limit: commentLimit,
     offset: commentOffset,
   });
@@ -2372,6 +2796,34 @@ postRoutes.get('/:id', async (c) => {
   if (!row) {
     return c.json({ error: '帖子不存在' }, 404);
   }
+
+  const mentionsMap = mapMentionRows(
+    (mentionRows.results ?? []) as PostMentionRow[],
+  );
+  const postMentions = mentionsMap.get(postId) ?? [];
+
+  const postVisibility = normalizePostVisibility(row.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: row.author_id,
+      visibility: postVisibility,
+      viewerId: user?.id ?? null,
+      knownViewerIsMentioned: user
+        ? postMentions.some((m) => m.userId === user.id)
+        : false,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+  }
+
   const repostedByMe = Boolean(row.reposted_by_me);
 
   const { pageComments, commentPagination } = sliceCommentPage(
@@ -2380,10 +2832,6 @@ postRoutes.get('/:id', async (c) => {
     commentLimit,
   );
 
-  const mentionsMap = mapMentionRows(
-    (mentionRows.results ?? []) as PostMentionRow[],
-  );
-  const postMentions = mentionsMap.get(postId) ?? [];
   const ticketsMap = mapFeedbackTicketRows(
     (ticketRows.results ?? []) as FeedbackTicketRow[],
   );
@@ -2405,6 +2853,10 @@ postRoutes.get('/:id', async (c) => {
     postId,
     pageComments,
     user?.id,
+    {
+      viewerHasActiveMutedWords,
+      nowIso,
+    },
   );
   const hydrationStart = followUpStmts.length;
   followUpStmts.push(...commentHydrationPlan.statements);
@@ -2452,9 +2904,24 @@ postRoutes.get('/:id', async (c) => {
   if (row.quoted_post_id) {
     const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
     const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
-    quotedPost = quotedRow
-      ? serializeQuotedPost(quotedRow)
-      : buildUnavailableQuotedPost(row.quoted_post_id);
+    if (quotedRow) {
+      const quotedVisibility = normalizePostVisibility(quotedRow.visibility);
+      if (quotedVisibility === 'followers') {
+        const canViewQuoted = await checkPostViewAccess(c.env.DB, {
+          postId: quotedRow.id,
+          postAuthorId: quotedRow.author_id,
+          visibility: quotedVisibility,
+          viewerId: user?.id ?? null,
+        });
+        quotedPost = canViewQuoted
+          ? serializeQuotedPost(quotedRow)
+          : buildUnavailableQuotedPost(row.quoted_post_id);
+      } else {
+        quotedPost = serializeQuotedPost(quotedRow);
+      }
+    } else {
+      quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
+    }
   }
 
   const hydratedComments = assembleHydratedComments(
@@ -2516,14 +2983,44 @@ postRoutes.get('/:id/history', async (c) => {
     return c.json({ error: '历史记录数量参数无效' }, 400);
   }
 
+  const user = await getSessionUser(c);
   const post = await c.env.DB.prepare(
-    'SELECT id, edited_at FROM posts WHERE id = ? LIMIT 1',
+    `SELECT id, author_id, visibility, edited_at, COALESCE(content_warning, '') AS content_warning, COALESCE(is_sensitive, 0) AS is_sensitive
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
   )
     .bind(postId)
-    .first<{ id: string; edited_at: string | null }>();
+    .first<{
+      id: string;
+      author_id: string;
+      visibility?: string | null;
+      edited_at: string | null;
+      content_warning: string;
+      is_sensitive: number;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  const postVisibility = normalizePostVisibility(post.visibility);
+  if (postVisibility === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: postVisibility,
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      c.header('Vary', 'Cookie');
+      c.header('Cache-Control', 'private, no-store');
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+  if (postVisibility !== 'public') {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
   }
 
   const rows = await c.env.DB.prepare(
@@ -2587,6 +3084,8 @@ postRoutes.get('/:id/history', async (c) => {
   return c.json({
     postId: post.id,
     editedAt: post.edited_at ?? null,
+    contentWarning: (post.content_warning ?? '').trim(),
+    isSensitive: Boolean(post.is_sensitive),
     history,
   });
 });
@@ -2599,7 +3098,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -2614,6 +3113,7 @@ postRoutes.patch('/:id', async (c) => {
       tags_json: string;
       content_warning?: string | null;
       is_sensitive?: number | null;
+      reply_policy?: string | null;
       created_at: string;
       updated_at: string;
       edited_at: string | null;
@@ -2634,6 +3134,7 @@ postRoutes.patch('/:id', async (c) => {
       tags?: unknown;
       contentWarning?: unknown;
       isSensitive?: unknown;
+      replyPolicy?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2714,6 +3215,19 @@ postRoutes.patch('/:id', async (c) => {
     isSensitive = sensitiveResult.value;
   }
 
+  const existingReplyPolicy = normalizeReplyPolicy(existing.reply_policy);
+  let replyPolicy: ReplyPolicy = existingReplyPolicy;
+  if (
+    body.replyPolicy !== undefined &&
+    body.replyPolicy !== null &&
+    body.replyPolicy !== ''
+  ) {
+    if (!isValidReplyPolicy(body.replyPolicy)) {
+      return c.json({ error: '评论权限参数无效' }, 400);
+    }
+    replyPolicy = body.replyPolicy;
+  }
+
   const nextTags = mergePostTags(content, extraTags);
   let previousTags: string[] = [];
   try {
@@ -2728,15 +3242,16 @@ postRoutes.patch('/:id', async (c) => {
   const existingImagesJson = JSON.stringify(existingImages);
   const nextImagesJson = JSON.stringify(nextImages);
 
-  const hasChanged =
+  const hasContentChanged =
     content !== existing.content ||
     imageUrl !== existing.image_url ||
     nextImagesJson !== existingImagesJson ||
     contentWarning !== (existing.content_warning ?? '') ||
     isSensitive !== Boolean(existing.is_sensitive) ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
+  const hasReplyPolicyChanged = replyPolicy !== existingReplyPolicy;
 
-  if (hasChanged) {
+  if (hasContentChanged) {
     const mentionTokens = extractMentionTokens(content);
     const [mentions, existingTagRows, existingMentionRows] = await Promise.all([
       resolveMentionedUsers(c.env.DB, mentionTokens),
@@ -2782,7 +3297,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, reply_policy = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -2791,6 +3306,7 @@ postRoutes.patch('/:id', async (c) => {
         JSON.stringify(nextTags),
         contentWarning,
         isSensitive ? 1 : 0,
+        replyPolicy,
         updatedAtIso,
         updatedAtIso,
         postId,
@@ -2822,7 +3338,11 @@ postRoutes.patch('/:id', async (c) => {
         !m.isFeedbackAccount,
     );
     if (newMentionRecipients.length > 0) {
-      const mentionPreview = makeContentPreview(content, 160);
+      const mentionPreview = projectProtectedContent({
+        content,
+        contentWarning,
+        maxLength: 160,
+      }).summaryText;
       runInBackground(
         c,
         async () => {
@@ -2842,7 +3362,23 @@ postRoutes.patch('/:id', async (c) => {
         'post-edit-mention-notifications',
       );
     }
+  } else if (hasReplyPolicyChanged) {
+    const createdAtMs = Date.parse(existing.created_at);
+    const nowMs = Date.now();
+    const updatedAtIso = Number.isFinite(createdAtMs)
+      ? new Date(Math.max(nowMs, createdAtMs + 1)).toISOString()
+      : new Date(nowMs).toISOString();
+
+    await c.env.DB.prepare(
+      `UPDATE posts
+       SET reply_policy = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+      .bind(replyPolicy, updatedAtIso, postId)
+      .run();
   }
+
+  invalidatePublicApiCache('posts:');
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: true,
@@ -3076,23 +3612,43 @@ postRoutes.post('/:id/like', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const [postRes, delRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      'SELECT id, author_id, content, likes_count FROM posts WHERE id = ? LIMIT 1',
-    ).bind(postId),
-    c.env.DB.prepare(
-      'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
-    ).bind(postId, user.id),
-  ]);
-
-  const post =
-    (postRes.results?.[0] as
-      | { id: string; author_id: string; content: string; likes_count: number }
-      | undefined) ?? null;
+  const post = await c.env.DB.prepare(
+    `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning, likes_count, visibility
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(postId)
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      content_warning: string;
+      likes_count: number;
+      visibility?: string | null;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
   }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user.id,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+
+  const delRes = await c.env.DB.prepare(
+    'DELETE FROM post_likes WHERE post_id = ? AND user_id = ?',
+  )
+    .bind(postId, user.id)
+    .run();
 
   let liked = false;
   let likesCount = Number(post.likes_count ?? 0);
@@ -3150,7 +3706,11 @@ postRoutes.post('/:id/like', async (c) => {
         | undefined;
       likesCount = Number(updatedRow?.likes_count ?? likesCount + 1);
       if (post.author_id !== user.id) {
-        const preview = makeContentPreview(post.content, 80);
+        const preview = projectProtectedContent({
+          content: post.content,
+          contentWarning: post.content_warning,
+          maxLength: 80,
+        }).summaryText;
         runInBackground(
           c,
           () =>
@@ -3177,11 +3737,33 @@ postRoutes.post('/:id/like', async (c) => {
 
 postRoutes.post('/:id/view', async (c) => {
   const postId = c.req.param('id');
+  const post = await c.env.DB.prepare(
+    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
+  )
+    .bind(postId)
+    .first<{ id: string; author_id: string; visibility?: string | null }>();
+
+  if (!post) {
+    return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const user = await getSessionUser(c);
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
+  }
+
   const viewsCount = await incrementPostMetricCounter(c.env.DB, postId, 'view');
   if (viewsCount === null) {
     return c.json({ error: '帖子不存在' }, 404);
   }
-
   return c.json({
     ok: true,
     viewsCount,
@@ -3196,13 +3778,25 @@ postRoutes.post('/:id/bookmark', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string }>();
+    .first<{ id: string; author_id: string; visibility?: string | null }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user.id,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
   }
 
   const existing = await c.env.DB.prepare(
@@ -3287,13 +3881,26 @@ postRoutes.post('/:id/repost', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
+    `SELECT id, author_id, content, COALESCE(content_warning, '') AS content_warning, visibility
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
   )
     .bind(postId)
-    .first<{ id: string; author_id: string; content: string }>();
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      content_warning: string;
+      visibility?: string | null;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    return c.json({ error: POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR }, 403);
   }
 
   const nowIso = new Date().toISOString();
@@ -3321,7 +3928,11 @@ postRoutes.post('/:id/repost', async (c) => {
     ]);
 
     if (post.author_id !== user.id) {
-      const preview = makeContentPreview(post.content, 80);
+      const preview = projectProtectedContent({
+        content: post.content,
+        contentWarning: post.content_warning,
+        maxLength: 80,
+      }).summaryText;
       runInBackground(
         c,
         () =>
@@ -3765,7 +4376,7 @@ postRoutes.post('/:id/comments', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content, reply_policy FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, content, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
     .first<{
@@ -3773,10 +4384,26 @@ postRoutes.post('/:id/comments', async (c) => {
       author_id: string;
       content: string;
       reply_policy?: string | null;
+      visibility?: string | null;
     }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
+  }
+
+  if (
+    normalizePostVisibility(post.visibility) === 'followers' &&
+    !(hasTicketStatusUpdate && isAdmin)
+  ) {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user?.id ?? null,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子不存在' }, 404);
+    }
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -3965,13 +4592,14 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
   // Verify the comment exists and belongs to the specified post
   const [post, parentComment] = await Promise.all([
     c.env.DB.prepare(
-      'SELECT id, author_id, reply_policy FROM posts WHERE id = ? LIMIT 1',
+      'SELECT id, author_id, reply_policy, visibility FROM posts WHERE id = ? LIMIT 1',
     )
       .bind(postId)
       .first<{
         id: string;
         author_id: string;
         reply_policy?: string | null;
+        visibility?: string | null;
       }>(),
     c.env.DB.prepare(
       'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
@@ -3982,6 +4610,18 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
 
   if (!post || !parentComment) {
     return c.json({ error: '帖子或评论不存在' }, 404);
+  }
+
+  if (normalizePostVisibility(post.visibility) === 'followers') {
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      visibility: 'followers',
+      viewerId: user.id,
+    });
+    if (!canView) {
+      return c.json({ error: '帖子或评论不存在' }, 404);
+    }
   }
 
   const [replyPermission, blockedParentAuthor] = await Promise.all([

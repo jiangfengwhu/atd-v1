@@ -2,6 +2,7 @@ import {
   AtSign,
   Bookmark,
   Eye,
+  EyeOff,
   FolderPlus,
   Hash,
   Heart,
@@ -16,6 +17,7 @@ import {
   Repeat2,
   Trash2,
   UserCheck,
+  Users,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -43,6 +45,7 @@ import type {
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
+import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   buildPostHref,
@@ -77,6 +80,7 @@ interface PostCardProps {
   onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
+  onAddAuthorToList?: (author: PostItem['author']) => void;
   onMuteAuthor?: (author: PostItem['author']) => void;
   onBlockAuthor?: (author: PostItem['author']) => void;
   onReportPost?: (post: PostItem) => void;
@@ -103,6 +107,7 @@ export const PostCard = React.memo(function PostCard({
   onToast,
   onOpenAuthor,
   onSelectTag,
+  onAddAuthorToList,
   onMuteAuthor,
   onBlockAuthor,
   onReportPost,
@@ -137,16 +142,15 @@ export const PostCard = React.memo(function PostCard({
   }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
-    null,
-  );
+  const [cwExpandedKey, setCwExpandedKey] = React.useState<string | null>(null);
   const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
-  const cwExpanded = cwExpandedPostId === post.id;
+  const cwKey = `${post.id}:${contentWarning}`;
+  const cwExpanded = cwExpandedKey === cwKey;
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
@@ -454,9 +458,7 @@ export const PostCard = React.memo(function PostCard({
               warning={contentWarning}
               expanded={cwExpanded}
               onToggle={() =>
-                setCwExpandedPostId((prev) =>
-                  prev === post.id ? null : post.id,
-                )
+                setCwExpandedKey((prev) => (prev === cwKey ? null : cwKey))
               }
             />
           )}
@@ -522,12 +524,15 @@ export const PostCard = React.memo(function PostCard({
                   className="relative z-[1]"
                 />
               ) : null}
-            </>
-          )}
 
-          {/* Embedded Quoted Post (Single-level) */}
-          {post.quotedPost && (
-            <QuotedPostCard quotedPost={post.quotedPost} onOpenPost={onOpen} />
+              {/* Embedded Quoted Post (Single-level) */}
+              {post.quotedPost && (
+                <QuotedPostCard
+                  quotedPost={post.quotedPost}
+                  onOpenPost={onOpen}
+                />
+              )}
+            </>
           )}
 
           {hasThread && (
@@ -562,6 +567,27 @@ export const PostCard = React.memo(function PostCard({
                 <MessageCircle className="h-4 w-4" />
                 <span className="tabular-nums">{post.commentsCount}</span>
               </button>
+              {post.visibility && post.visibility !== 'public' && (
+                <span
+                  data-testid="post-visibility-badge"
+                  title={getPostVisibilityOption(post.visibility).description}
+                  className={cn(
+                    'relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                    post.visibility === 'followers'
+                      ? 'bg-accent-soft text-accent-text'
+                      : 'bg-surface-muted text-ink-secondary',
+                  )}
+                >
+                  {post.visibility === 'followers' ? (
+                    <Users className="h-3 w-3 shrink-0" />
+                  ) : (
+                    <EyeOff className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>
+                    {getPostVisibilityOption(post.visibility).badgeLabel}
+                  </span>
+                </span>
+              )}
               {post.replyPolicy && post.replyPolicy !== 'everyone' && (
                 <span
                   data-testid="post-reply-policy-badge"
@@ -684,12 +710,20 @@ export const PostCard = React.memo(function PostCard({
                 onToast={onToast}
               />
               {currentUserId !== post.author.id &&
-                (onMuteAuthor || onBlockAuthor || onReportPost) && (
+                ((Boolean(currentUserId) && Boolean(onAddAuthorToList)) ||
+                  onMuteAuthor ||
+                  onBlockAuthor ||
+                  onReportPost) && (
                   <SafetyActionMenu
                     ariaLabel="更多动态操作"
                     triggerTestId={`post-more-menu-${post.id}`}
                     hideBlock={Boolean(post.author.isOfficial)}
                     reportLabel="举报动态"
+                    onAddToList={
+                      currentUserId && onAddAuthorToList
+                        ? () => onAddAuthorToList(post.author)
+                        : undefined
+                    }
                     onMute={
                       onMuteAuthor ? () => onMuteAuthor(post.author) : undefined
                     }

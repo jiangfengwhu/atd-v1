@@ -105,22 +105,46 @@ export function AddToListDialog({
     if (!trimmed || creating || togglingId) return;
     setCreating(true);
     setError(null);
+    let createdList: UserListItem;
     try {
       const created = await api.createUserList({ name: trimmed });
-      const added = await api.addUserListMember(created.list.id, targetUser.id);
-      const nextItem: UserListItem & { isMember: boolean } = {
-        ...created.list,
-        membersCount: added.membersCount,
-        isMember: true,
-      };
-      setLists((prev) => [nextItem, ...prev]);
-      setNewListName('');
+      createdList = created.list;
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '新建列表失败');
+      setCreating(false);
+      return;
+    }
+
+    const initialItem: UserListItem & { isMember: boolean } = {
+      ...createdList,
+      isMember: false,
+    };
+    setLists((prev) => [initialItem, ...prev]);
+    setNewListName('');
+    onListsChanged?.();
+
+    try {
+      const added = await api.addUserListMember(createdList.id, targetUser.id);
+      setLists((prev) =>
+        prev.map((item) =>
+          item.id === createdList.id
+            ? {
+                ...item,
+                membersCount: added.membersCount,
+                isMember: true,
+              }
+            : item,
+        ),
+      );
       onToast?.(
-        `已创建列表「${created.list.name}」并加入 ${targetUser.nickname}`,
+        `已创建列表「${createdList.name}」并加入 ${targetUser.nickname}`,
       );
       onListsChanged?.();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '新建列表失败');
+      const detail = err instanceof ApiError ? err.message : '添加成员失败';
+      setError(
+        `已创建列表「${createdList.name}」，但加入 ${targetUser.nickname} 失败（${detail}），可直接点击下方列表重试`,
+      );
     } finally {
       setCreating(false);
     }

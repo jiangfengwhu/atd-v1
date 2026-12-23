@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { hashPasswordPBKDF2 } from './crypto';
+import { invalidatePublicApiCache } from './public-api-cache';
 
 export interface AdminConfigRow {
   id: number;
@@ -33,6 +34,7 @@ export function setCachedSiteName(siteName: string, nowMs = Date.now()): void {
 
 export function invalidateSiteNameCache(): void {
   cachedSiteName = null;
+  invalidatePublicApiCache('posts:');
 }
 
 export async function ensureAdminConfig(
