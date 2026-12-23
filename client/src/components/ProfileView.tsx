@@ -1361,16 +1361,23 @@ export function ProfileView({
                 <div>
                   <ul className="space-y-3">
                     {(activity.items as CommentActivityItem[]).map((item) => (
+                      // biome-ignore lint/a11y/useSemanticElements: Interactive comment item card in profile activity list
                       <li
                         key={item.id}
+                        tabIndex={0}
+                        // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: List item supports keyboard activation
+                        role="button"
                         onClick={() => onOpenPost(item.postId)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
+                          if (
+                            e.target === e.currentTarget &&
+                            (e.key === 'Enter' || e.key === ' ')
+                          ) {
                             e.preventDefault();
                             onOpenPost(item.postId);
                           }
                         }}
-                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card"
+                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
                           <span className="font-medium text-ink-secondary truncate">
@@ -1407,16 +1414,23 @@ export function ProfileView({
                 <div>
                   <ul className="space-y-2.5">
                     {(activity.items as ReplyActivityItem[]).map((item) => (
+                      // biome-ignore lint/a11y/useSemanticElements: Interactive reply item card in profile activity list
                       <li
                         key={item.id}
+                        tabIndex={0}
+                        // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: List item supports keyboard activation
+                        role="button"
                         onClick={() => onOpenPost(item.postId)}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
+                          if (
+                            e.target === e.currentTarget &&
+                            (e.key === 'Enter' || e.key === ' ')
+                          ) {
                             e.preventDefault();
                             onOpenPost(item.postId);
                           }
                         }}
-                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card"
+                        className="cursor-pointer rounded-2xl border border-line-subtle bg-surface p-4 shadow-sm transition hover:border-info-border hover:shadow-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
@@ -1531,22 +1545,29 @@ export function ProfileView({
                   const isSelfItem = currentUser?.id === u.id;
                   const pending = followPendingIds.has(u.id);
                   return (
+                    // biome-ignore lint/a11y/useSemanticElements: Interactive user row contains a nested follow button
                     <li
                       key={u.id}
+                      tabIndex={0}
+                      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: User row supports keyboard activation alongside nested follow button
+                      role="button"
                       onClick={() => {
                         setFollowsModalType(null);
                         follows.reset();
                         onOpenUserProfile(u.id);
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
+                        if (
+                          e.target === e.currentTarget &&
+                          (e.key === 'Enter' || e.key === ' ')
+                        ) {
                           e.preventDefault();
                           setFollowsModalType(null);
                           follows.reset();
                           onOpenUserProfile(u.id);
                         }
                       }}
-                      className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted"
+                      className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle p-3 transition hover:bg-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <AvatarBadge

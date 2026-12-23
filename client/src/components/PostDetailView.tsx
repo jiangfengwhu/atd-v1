@@ -20,13 +20,11 @@ import {
   Sparkles,
   Trash2,
   X,
-  ZoomIn,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { HashtagText } from '@/components/HashtagText';
-import { ImageLightboxDialog } from '@/components/ImageLightboxDialog';
 import { LinkPreview } from '@/components/LinkPreview';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import {
@@ -35,6 +33,10 @@ import {
 } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostEditHistoryDialog } from '@/components/PostEditHistoryDialog';
+import {
+  normalizePostImages,
+  PostImagesGrid,
+} from '@/components/PostImagesGrid';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { RepostMenu } from '@/components/RepostMenu';
@@ -120,6 +122,7 @@ export function getPostSummaryTitle(post: PostItem): string {
 
 interface PostDetailViewProps {
   postId: string;
+  targetCommentId?: string | null;
   currentUser: UserProfile | null;
   initialEditMode?: boolean;
   onEditModeConsumed?: () => void;
@@ -151,6 +154,7 @@ interface PostDetailViewProps {
 
 export function PostDetailView({
   postId,
+  targetCommentId,
   currentUser,
   initialEditMode = false,
   onEditModeConsumed,
@@ -189,7 +193,6 @@ export function PostDetailView({
   } | null>(null);
   const [replyText, setReplyText] = React.useState('');
   const [submittingReply, setSubmittingReply] = React.useState(false);
-  const [lightboxOpen, setLightboxOpen] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
@@ -245,16 +248,23 @@ export function PostDetailView({
   const [relatedTopics, setRelatedTopics] = React.useState<TrendingTopicItem[]>(
     [],
   );
+  const [highlightedCommentId, setHighlightedCommentId] = React.useState<
+    string | null
+  >(null);
 
   const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
-  const imageTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const activePostIdRef = React.useRef(postId);
   activePostIdRef.current = postId;
   const onPostUpdatedRef = React.useRef(onPostUpdated);
   onPostUpdatedRef.current = onPostUpdated;
   const onPostLoadedRef = React.useRef(onPostLoaded);
   onPostLoadedRef.current = onPostLoaded;
+  const onToastRef = React.useRef(onToast);
+  onToastRef.current = onToast;
   const viewedPostIdRef = React.useRef<string | null>(null);
+  const handledTargetCommentKeyRef = React.useRef<string | null>(null);
+  const targetCommentAutoLoadCountRef = React.useRef(0);
+  const highlightTimerRef = React.useRef<number | null>(null);
 
   const currentUserId = currentUser?.id ?? null;
 
@@ -269,7 +279,6 @@ export function PostDetailView({
     setLoadMoreCommentsError(null);
     setLoadingMoreComments(false);
     setCommentPagination(INITIAL_COMMENT_PAGINATION);
-    setLightboxOpen(false);
     setConfirmDeleteOpen(false);
     setDeleteError(null);
     setIsEditingPost(false);
@@ -353,6 +362,124 @@ export function PostDetailView({
       cancelled = true;
     };
   }, [postId, currentUserId, reloadKey]);
+
+  React.useEffect(() => {
+    void postId;
+    void targetCommentId;
+    handledTargetCommentKeyRef.current = null;
+    targetCommentAutoLoadCountRef.current = 0;
+    setHighlightedCommentId(null);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = null;
+    }
+  }, [postId, targetCommentId]);
+
+  React.useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!targetCommentId || loading || !post || post.id !== postId) {
+      return;
+    }
+
+    const targetKey = `${postId}:${targetCommentId}`;
+    if (handledTargetCommentKeyRef.current === targetKey) {
+      return;
+    }
+
+    const existsInComments = comments.some(
+      (cm) =>
+        cm.id === targetCommentId ||
+        (cm.replies ?? []).some((rp) => rp.id === targetCommentId),
+    );
+
+    if (existsInComments) {
+      handledTargetCommentKeyRef.current = targetKey;
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      window.requestAnimationFrame(() => {
+        const el = document.getElementById(`comment-${targetCommentId}`);
+        if (el) {
+          el.scrollIntoView({
+            behavior: prefersReducedMotion ? 'auto' : 'smooth',
+            block: 'center',
+          });
+        }
+      });
+
+      setHighlightedCommentId(targetCommentId);
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedCommentId((curr) =>
+          curr === targetCommentId ? null : curr,
+        );
+        highlightTimerRef.current = null;
+      }, 3600);
+      return;
+    }
+
+    if (
+      commentPagination.hasMore &&
+      commentPagination.nextCursor &&
+      !loadingMoreComments &&
+      targetCommentAutoLoadCountRef.current < 5
+    ) {
+      targetCommentAutoLoadCountRef.current += 1;
+      const requestPostId = post.id;
+      const nextCursor = commentPagination.nextCursor;
+      setLoadingMoreComments(true);
+      setLoadMoreCommentsError(null);
+      api
+        .getPostComments(requestPostId, {
+          cursor: nextCursor,
+          limit: COMMENT_PAGE_SIZE,
+        })
+        .then((res) => {
+          if (activePostIdRef.current !== requestPostId) return;
+          setComments((prev) =>
+            mergeCommentsChronologically(prev, res.comments),
+          );
+          setCommentPagination(res.commentPagination);
+        })
+        .catch(() => {
+          if (activePostIdRef.current !== requestPostId) return;
+          handledTargetCommentKeyRef.current = targetKey;
+          onToastRef.current?.('目标评论可能已被删除');
+        })
+        .finally(() => {
+          if (activePostIdRef.current === requestPostId) {
+            setLoadingMoreComments(false);
+          }
+        });
+      return;
+    }
+
+    if (!loadingMoreComments) {
+      handledTargetCommentKeyRef.current = targetKey;
+      onToastRef.current?.('目标评论可能已被删除');
+    }
+  }, [
+    targetCommentId,
+    loading,
+    post,
+    postId,
+    comments,
+    commentPagination.hasMore,
+    commentPagination.nextCursor,
+    loadingMoreComments,
+  ]);
 
   const loadedPostId = post?.id ?? null;
   const loadedAuthorId = post?.author.id ?? null;
@@ -552,10 +679,15 @@ export function PostDetailView({
     return post.tags.filter((t) => !inlineSet.has(t));
   }, [post]);
 
+  const postImages = React.useMemo(
+    () => (post ? normalizePostImages(post) : []),
+    [post],
+  );
+
   const primaryPreviewUrl = React.useMemo(() => {
-    if (!post || post.imageUrl) return null;
+    if (!post || postImages.length > 0) return null;
     return getPrimaryPreviewUrl(post.content);
-  }, [post]);
+  }, [post, postImages.length]);
 
   const headingTitle = React.useMemo(
     () => (post ? getPostSummaryTitle(post) : ''),
@@ -1358,25 +1490,13 @@ export function PostDetailView({
                     </p>
                   )}
 
-                  {post.imageUrl ? (
-                    <button
-                      ref={imageTriggerRef}
-                      type="button"
-                      data-testid="post-image-lightbox-trigger"
-                      aria-label="放大查看配图"
-                      onClick={() => setLightboxOpen(true)}
-                      className="group relative block w-full cursor-zoom-in overflow-hidden rounded-2xl border border-line-subtle bg-black/95 text-left focus:outline-none focus:ring-2 focus:ring-accent focus:ring-offset-2"
-                    >
-                      <img
-                        src={post.imageUrl}
-                        alt={headingTitle || '动态配图'}
-                        className="mx-auto max-h-[560px] w-full object-contain transition-transform duration-200 group-hover:scale-[1.01]"
-                      />
-                      <span className="pointer-events-none absolute bottom-3 right-3 inline-flex items-center gap-1.5 rounded-full bg-black/75 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-sm transition-colors group-hover:bg-black/90">
-                        <ZoomIn className="h-3.5 w-3.5" />
-                        <span>点击放大查看</span>
-                      </span>
-                    </button>
+                  {postImages.length > 0 ? (
+                    <PostImagesGrid
+                      key={post.id}
+                      images={postImages}
+                      fallbackAlt={headingTitle || '动态配图'}
+                      variant="detail"
+                    />
                   ) : primaryPreviewUrl ? (
                     <LinkPreview url={primaryPreviewUrl} />
                   ) : null}
@@ -1415,7 +1535,8 @@ export function PostDetailView({
                   size="sm"
                   variant="outline"
                   onClick={() => handleToggleLike(post.id)}
-                  aria-label="点赞"
+                  aria-pressed={post.likedByMe}
+                  aria-label={post.likedByMe ? '取消点赞' : '点赞'}
                   className={cn(
                     'h-8 rounded-full gap-1.5 px-3 text-xs',
                     post.likedByMe &&
@@ -1508,7 +1629,7 @@ export function PostDetailView({
                       e.target.value as '' | FeedbackTicketStatus,
                     )
                   }
-                  className="rounded-lg border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none"
+                  className="rounded-lg border border-line-subtle bg-surface px-2.5 py-1 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <option value="">仅回复（不变更状态）</option>
                   {(
@@ -1600,7 +1721,15 @@ export function PostDetailView({
                   return (
                     <li
                       key={cm.id}
-                      className="rounded-2xl bg-surface-subtle p-3.5 text-sm space-y-2"
+                      id={`comment-${cm.id}`}
+                      data-highlighted={
+                        highlightedCommentId === cm.id ? 'true' : undefined
+                      }
+                      className={cn(
+                        'rounded-2xl bg-surface-subtle p-3.5 text-sm space-y-2 motion-safe:transition-colors duration-300',
+                        highlightedCommentId === cm.id &&
+                          'ring-2 ring-accent bg-accent-soft/50',
+                      )}
                     >
                       <div className="flex gap-2.5">
                         <a
@@ -1729,7 +1858,20 @@ export function PostDetailView({
                       {replies.length > 0 && (
                         <ul className="ml-6 sm:ml-8 space-y-2 border-l-2 border-line-subtle pl-3">
                           {replies.map((rp) => (
-                            <li key={rp.id} className="flex gap-2 text-xs">
+                            <li
+                              key={rp.id}
+                              id={`comment-${rp.id}`}
+                              data-highlighted={
+                                highlightedCommentId === rp.id
+                                  ? 'true'
+                                  : undefined
+                              }
+                              className={cn(
+                                'flex gap-2 rounded-xl px-2 py-1.5 -mx-2 text-xs motion-safe:transition-colors duration-300',
+                                highlightedCommentId === rp.id &&
+                                  'ring-2 ring-accent bg-accent-soft/50',
+                              )}
+                            >
                               <a
                                 href={buildUserHref(rp.author.id)}
                                 onClick={(e) =>
@@ -2071,16 +2213,6 @@ export function PostDetailView({
             </a>
           </div>
         </div>
-      )}
-
-      {post?.imageUrl && (
-        <ImageLightboxDialog
-          open={lightboxOpen}
-          onOpenChange={setLightboxOpen}
-          src={post.imageUrl}
-          alt={headingTitle || '动态配图'}
-          returnFocusRef={imageTriggerRef}
-        />
       )}
 
       <ConfirmDialog

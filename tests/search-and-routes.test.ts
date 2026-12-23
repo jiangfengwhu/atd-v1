@@ -1,0 +1,398 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type { D1Database } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
+import {
+  buildFeedHref,
+  buildTopicHref,
+  parseRouteLocation,
+} from '../client/src/lib/routes';
+import { USER_SESSION_COOKIE } from '../src/lib/cookies';
+import { sha256Hex } from '../src/lib/crypto';
+import {
+  parsePostSearchQuery,
+  parseSearchDateBound,
+} from '../src/lib/search-query';
+import { postRoutes } from '../src/routes/posts';
+import type { AppEnv } from '../src/types';
+
+describe('frontend route search & filter encoding/decoding', () => {
+  it('preserves existing URL shapes when no search or filter params are set', () => {
+    assert.equal(buildFeedHref(), '/');
+    assert.equal(buildFeedHref({ sort: 'latest', page: 1 }), '/');
+    assert.equal(buildFeedHref({ sort: 'hot' }), '/?sort=hot');
+    assert.equal(buildFeedHref({ tag: 'Rust' }), '/topics/Rust');
+    assert.equal(
+      buildTopicHref('Rust', { sort: 'hot', page: 2 }),
+      '/topics/Rust?sort=hot&page=2',
+    );
+  });
+
+  it('encodes and decodes q, author, since, until, tag, sort, and page', () => {
+    const href = buildFeedHref({
+      tag: '架构',
+      sort: 'hot',
+      q: 'from:Alice "edge cache"',
+      author: 'Alice',
+      since: '2026-05-01',
+      until: '2026-05-31',
+      page: 3,
+    });
+    const url = new URL(href, 'https://example.com');
+    assert.equal(url.pathname, `/topics/${encodeURIComponent('架构')}`);
+
+    const parsed = parseRouteLocation(url.pathname, url.search);
+    assert.deepEqual(parsed, {
+      view: 'feed',
+      profileUserId: null,
+      detailPostId: null,
+      detailCommentId: null,
+      activeTag: '架构',
+      query: 'from:Alice "edge cache"',
+      author: 'Alice',
+      since: '2026-05-01',
+      until: '2026-05-31',
+      sort: 'hot',
+      page: 3,
+    });
+  });
+
+  it('supports legacy tag query param together with search filters and trims whitespace', () => {
+    const parsed = parseRouteLocation(
+      '/',
+      '?tag=%20AI%20&q=%20agents%20&author=%20Bob%20&since=%202026-01-01%20&until=%202026-01-31%20&page=2',
+    );
+    assert.equal(parsed.view, 'feed');
+    assert.equal(parsed.activeTag, 'AI');
+    assert.equal(parsed.query, 'agents');
+    assert.equal(parsed.author, 'Bob');
+    assert.equal(parsed.since, '2026-01-01');
+    assert.equal(parsed.until, '2026-01-31');
+    assert.equal(parsed.page, 2);
+  });
+
+  it('defaults search and filter fields to empty strings on non-feed routes', () => {
+    for (const [pathname, search] of [
+      ['/bookmarks', '?q=test&author=Alice'],
+      ['/notifications', '?since=2026-01-01'],
+      ['/messages', '?until=2026-01-31'],
+      ['/profile', '?q=me'],
+      ['/users/u1', '?q=hello'],
+      ['/posts/p1', '?q=hello&author=Alice'],
+      ['/topics/', '?q=hello'],
+    ] as const) {
+      const parsed = parseRouteLocation(pathname, search);
+      assert.equal(parsed.query, '', `expected empty query for ${pathname}`);
+      assert.equal(parsed.author, '', `expected empty author for ${pathname}`);
+      assert.equal(parsed.since, '', `expected empty since for ${pathname}`);
+      assert.equal(parsed.until, '', `expected empty until for ${pathname}`);
+    }
+  });
+});
+
+describe('backend search-query pure parser', () => {
+  it('validates and normalizes date-only and ISO-8601 UTC bounds', () => {
+    assert.equal(
+      parseSearchDateBound('2026-05-10', 'since'),
+      '2026-05-10T00:00:00.000Z',
+    );
+    assert.equal(
+      parseSearchDateBound('2026-05-10', 'until'),
+      '2026-05-10T23:59:59.999Z',
+    );
+    assert.equal(
+      parseSearchDateBound('2026-05-10T08:30:00Z', 'since'),
+      '2026-05-10T08:30:00.000Z',
+    );
+    assert.equal(
+      parseSearchDateBound('2026-05-10T08:30:00.45Z', 'until'),
+      '2026-05-10T08:30:00.450Z',
+    );
+
+    // Invalid dates
+    assert.equal(parseSearchDateBound('2026-02-30', 'since'), null);
+    assert.equal(parseSearchDateBound('2026-13-01', 'until'), null);
+    assert.equal(parseSearchDateBound('2026/05/10', 'since'), null);
+    assert.equal(parseSearchDateBound('not-a-date', 'since'), null);
+    assert.equal(parseSearchDateBound('2026-05-10T25:00:00Z', 'until'), null);
+  });
+
+  it('extracts inline operators, quoted phrases, and merges with explicit params without duplicates', () => {
+    const res = parsePostSearchQuery({
+      q: 'from:Alice from:alice #Rust #Cloudflare since:2026-05-01 until:2026-05-20 "exact phrase" worker',
+      author: 'ALICE',
+      tag: 'Rust',
+      since: '2026-05-05',
+      until: '2026-05-30',
+    });
+
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+
+    assert.deepEqual(res.authors, ['ALICE']);
+    assert.equal(res.requireCurrentUser, false);
+    assert.equal(res.explicitTag, 'Rust');
+    assert.deepEqual(res.inlineTags, ['Cloudflare']);
+    assert.equal(res.sinceIso, '2026-05-05T00:00:00.000Z');
+    assert.equal(res.untilIso, '2026-05-20T23:59:59.999Z');
+    assert.deepEqual(res.keywords, ['exact phrase', 'worker']);
+    assert.equal(res.hasFilters, true);
+  });
+
+  it('handles operator-only query without producing empty keywords', () => {
+    const res = parsePostSearchQuery({
+      q: 'from:me since:2026-05-01',
+    });
+    assert.equal(res.ok, true);
+    if (!res.ok) return;
+    assert.equal(res.requireCurrentUser, true);
+    assert.deepEqual(res.authors, []);
+    assert.deepEqual(res.keywords, []);
+    assert.equal(res.sinceIso, '2026-05-01T00:00:00.000Z');
+    assert.equal(res.hasFilters, true);
+  });
+
+  it('returns error for invalid since or until date', () => {
+    const badSince = parsePostSearchQuery({ since: '2026-02-29' });
+    assert.equal(badSince.ok, false);
+
+    const badInlineUntil = parsePostSearchQuery({ q: 'hello until:invalid' });
+    assert.equal(badInlineUntil.ok, false);
+  });
+});
+
+describe('GET /api/posts structured filters and inline search operators (D1 integration)', () => {
+  const app = new Hono<AppEnv>();
+  app.route('/api/posts', postRoutes);
+
+  let disposeProxy: () => Promise<void>;
+  let db: D1Database;
+
+  const prefix = `search_test_${Date.now()}`;
+  const aliceId = `${prefix}_alice`;
+  const bobId = `${prefix}_bob`;
+  const aliceNickname = `AliceSearch_${prefix}`;
+  const bobNickname = `BobSearch_${prefix}`;
+  const aliceSessionId = `${prefix}_sess_alice`;
+  const aliceToken = `tok_${prefix}_alice`;
+  const shortSuffix = String(Date.now()).slice(-6);
+  const tagRust = `Rust_${shortSuffix}`;
+  const tagWasm = `Wasm_${shortSuffix}`;
+
+  const post1Id = `${prefix}_post_1`;
+  const post2Id = `${prefix}_post_2`;
+  const post3Id = `${prefix}_post_3`;
+
+  before(async () => {
+    const proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+    });
+    db = proxy.env.DB;
+    disposeProxy = proxy.dispose;
+
+    const aliceTokenHash = await sha256Hex(aliceToken);
+    const futureIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const nowIso = new Date().toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, 'seedA', ?, ?)`,
+        )
+        .bind(aliceId, `${aliceId}@example.com`, aliceNickname, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, 'seedB', ?, ?)`,
+        )
+        .bind(bobId, `${bobId}@example.com`, bobNickname, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(aliceSessionId, aliceId, aliceTokenHash, futureIso, nowIso),
+      // Post 1: Alice, 2026-05-10T18:30:00.000Z, tags: [tagRust, tagWasm]
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', ?, 5, 0, ?, ?)`,
+        )
+        .bind(
+          post1Id,
+          aliceId,
+          `Exploring "edge runtime" with ${prefix} #${tagRust} #${tagWasm}`,
+          JSON.stringify([tagRust, tagWasm]),
+          '2026-05-10T18:30:00.000Z',
+          '2026-05-10T18:30:00.000Z',
+        ),
+      // Post 2: Alice, 2026-05-12T09:00:00.000Z, tags: [tagRust]
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', ?, 2, 0, ?, ?)`,
+        )
+        .bind(
+          post2Id,
+          aliceId,
+          `Later update ${prefix} #${tagRust}`,
+          JSON.stringify([tagRust]),
+          '2026-05-12T09:00:00.000Z',
+          '2026-05-12T09:00:00.000Z',
+        ),
+      // Post 3: Bob, 2026-05-10T10:00:00.000Z, tags: [tagWasm]
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', ?, 1, 0, ?, ?)`,
+        )
+        .bind(
+          post3Id,
+          bobId,
+          `Bob edge runtime note ${prefix} #${tagWasm}`,
+          JSON.stringify([tagWasm]),
+          '2026-05-10T10:00:00.000Z',
+          '2026-05-10T10:00:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+        )
+        .bind(post1Id, tagRust, '2026-05-10T18:30:00.000Z'),
+      db
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+        )
+        .bind(post1Id, tagWasm, '2026-05-10T18:30:00.000Z'),
+      db
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+        )
+        .bind(post2Id, tagRust, '2026-05-12T09:00:00.000Z'),
+      db
+        .prepare(
+          `INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)`,
+        )
+        .bind(post3Id, tagWasm, '2026-05-10T10:00:00.000Z'),
+    ]);
+  });
+
+  after(async () => {
+    await db.batch([
+      db
+        .prepare('DELETE FROM post_tags WHERE post_id IN (?, ?, ?)')
+        .bind(post1Id, post2Id, post3Id),
+      db
+        .prepare('DELETE FROM posts WHERE id IN (?, ?, ?)')
+        .bind(post1Id, post2Id, post3Id),
+      db.prepare('DELETE FROM sessions WHERE id = ?').bind(aliceSessionId),
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').bind(aliceId, bobId),
+    ]);
+    await disposeProxy();
+  });
+
+  it('filters by explicit author (nickname case-insensitive & user ID) and date-only until inclusive end-of-day', async () => {
+    const resByNick = await app.fetch(
+      new Request(
+        `https://example.com/api/posts?author=${encodeURIComponent(aliceNickname.toLowerCase())}&since=2026-05-10&until=2026-05-10`,
+      ),
+      { DB: db } as never,
+    );
+    assert.equal(resByNick.status, 200);
+    const dataByNick = (await resByNick.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(dataByNick.total, 1);
+    assert.deepEqual(
+      dataByNick.posts.map((p) => p.id),
+      [post1Id],
+    );
+
+    const resById = await app.fetch(
+      new Request(
+        `https://example.com/api/posts?author=${encodeURIComponent(aliceId)}`,
+      ),
+      { DB: db } as never,
+    );
+    assert.equal(resById.status, 200);
+    const dataById = (await resById.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(dataById.total, 2);
+    assert.deepEqual(
+      dataById.posts.map((p) => p.id),
+      [post2Id, post1Id],
+    );
+  });
+
+  it('supports combined inline operators (from:, since:, until:, multi #tag, quoted phrase) without duplicate totals', async () => {
+    const q = `from:${aliceNickname} #${tagRust} #${tagWasm} since:2026-05-01 until:2026-05-10 "edge runtime"`;
+    const res = await app.fetch(
+      new Request(`https://example.com/api/posts?q=${encodeURIComponent(q)}`),
+      { DB: db } as never,
+    );
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(data.total, 1);
+    assert.deepEqual(
+      data.posts.map((p) => p.id),
+      [post1Id],
+    );
+  });
+
+  it('returns 400 for malformed since or until dates', async () => {
+    const res1 = await app.fetch(
+      new Request('https://example.com/api/posts?since=2026-02-30'),
+      { DB: db } as never,
+    );
+    assert.equal(res1.status, 400);
+
+    const res2 = await app.fetch(
+      new Request(
+        `https://example.com/api/posts?q=${encodeURIComponent('until:not-a-date')}`,
+      ),
+      { DB: db } as never,
+    );
+    assert.equal(res2.status, 400);
+  });
+
+  it('enforces auth for from:me (401 unauthenticated, filtered when authenticated)', async () => {
+    const unauthRes = await app.fetch(
+      new Request(
+        `https://example.com/api/posts?q=${encodeURIComponent(`from:me ${prefix}`)}`,
+      ),
+      { DB: db } as never,
+    );
+    assert.equal(unauthRes.status, 401);
+
+    const authRes = await app.fetch(
+      new Request(
+        `https://example.com/api/posts?q=${encodeURIComponent(`from:me ${prefix}`)}`,
+        {
+          headers: {
+            Cookie: `${USER_SESSION_COOKIE}=${aliceToken}`,
+          },
+        },
+      ),
+      { DB: db } as never,
+    );
+    assert.equal(authRes.status, 200);
+    const data = (await authRes.json()) as {
+      posts: Array<{ id: string }>;
+      total: number;
+    };
+    assert.equal(data.total, 2);
+    assert.deepEqual(
+      data.posts.map((p) => p.id),
+      [post2Id, post1Id],
+    );
+  });
+});

@@ -119,7 +119,7 @@ export const HashtagText = React.memo(function HashtagText({
                 if (!onSelectTag) return;
                 handleClientNavigation(e, () => onSelectTag(node.value, e));
               }}
-              className="relative z-[1] inline font-medium text-accent-text hover:underline focus:outline-none"
+              className="relative z-[1] inline rounded-sm font-medium text-accent-text hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               {node.raw}
             </a>
@@ -162,8 +162,8 @@ export const HashtagText = React.memo(function HashtagText({
                 }}
                 className={
                   node.mention.isOfficial
-                    ? 'relative z-[1] inline-flex items-center justify-center gap-1 align-middle font-semibold text-mention-fg transition-colors hover:underline focus:outline-none'
-                    : 'relative z-[1] inline-flex items-center justify-center align-middle font-semibold text-accent-text transition-colors hover:underline focus:outline-none'
+                    ? 'relative z-[1] inline-flex items-center justify-center gap-1 rounded-sm align-middle font-semibold text-mention-fg transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent'
+                    : 'relative z-[1] inline-flex items-center justify-center rounded-sm align-middle font-semibold text-accent-text transition-colors hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-accent'
                 }
               >
                 <span>{node.raw}</span>

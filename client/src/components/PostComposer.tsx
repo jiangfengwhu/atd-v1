@@ -1,6 +1,9 @@
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
   AtSign,
+  Check,
   Crop,
   FileText,
   Globe,
@@ -65,6 +68,19 @@ const ImageCropDialog = React.lazy(() =>
   })),
 );
 
+const MAX_POST_IMAGES = 4;
+const MAX_IMAGE_ALT_LENGTH = 1000;
+
+interface ComposerImageItem {
+  id: string;
+  file: File;
+  previewUrl: string;
+  alt: string;
+  uploadedUrl?: string;
+  autoCompressedSize: string | null;
+  oversizedGif: boolean;
+}
+
 const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
   id: 'official_feedback',
   nickname: '官方反馈',
@@ -122,6 +138,16 @@ function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
     return out;
   }
   return [];
+}
+
+function makeImageItemId(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  return `img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
 export interface ComposerUnsavedMediaState {
@@ -198,13 +224,11 @@ export function PostComposer({
   });
 
   const [content, setContent] = React.useState(initialDraftBootstrap.content);
-  const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [images, setImages] = React.useState<ComposerImageItem[]>([]);
+  const [autoImageAlt, setAutoImageAlt] = React.useState('');
+  const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
   const [compressingImage, setCompressingImage] = React.useState(false);
-  const [autoCompressedSize, setAutoCompressedSize] = React.useState<
-    string | null
-  >(null);
-  const [oversizedGif, setOversizedGif] = React.useState(false);
+  const [imageNotice, setImageNotice] = React.useState<string | null>(null);
   const [dismissedImageUrls, setDismissedImageUrls] = React.useState<string[]>(
     initialDraftBootstrap.dismissedImageUrls,
   );
@@ -212,7 +236,7 @@ export function PostComposer({
     initialDraftBootstrap.restored,
   );
   const [failedImageUrls, setFailedImageUrls] = React.useState<string[]>([]);
-  const [cropOpen, setCropOpen] = React.useState(false);
+  const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -226,6 +250,8 @@ export function PostComposer({
   const dragDepthRef = React.useRef(0);
   const isHandlingPasteRef = React.useRef(false);
   const compressionSeqRef = React.useRef(0);
+  const imagesRef = React.useRef<ComposerImageItem[]>([]);
+  const createdObjectUrlsRef = React.useRef<Set<string>>(new Set());
   const checkedMentionTokensRef = React.useRef<Set<string>>(
     new Set(OFFICIAL_MENTION_ALIASES),
   );
@@ -291,6 +317,31 @@ export function PostComposer({
       instanceId,
     );
   }, [instanceId]);
+
+  imagesRef.current = images;
+
+  const createTrackedObjectUrl = React.useCallback((file: File): string => {
+    const url = URL.createObjectURL(file);
+    createdObjectUrlsRef.current.add(url);
+    return url;
+  }, []);
+
+  const revokeTrackedObjectUrl = React.useCallback((url: string) => {
+    if (createdObjectUrlsRef.current.has(url)) {
+      URL.revokeObjectURL(url);
+      createdObjectUrlsRef.current.delete(url);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const urls = createdObjectUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
 
   React.useLayoutEffect(() => {
     void content;
@@ -456,7 +507,9 @@ export function PostComposer({
   }, [draftKey, instanceId, cancelPendingDraftSave]);
 
   // Warn before unloading tab when an unsaved local image is attached or compressing
-  const hasUnsavedLocalMedia = Boolean(selectedFile || compressingImage);
+  const hasLocalImage = images.length > 0;
+  const cropOpen = Boolean(cropTargetId);
+  const hasUnsavedLocalMedia = Boolean(hasLocalImage || compressingImage);
   React.useEffect(() => {
     if (!hasUnsavedLocalMedia) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -472,11 +525,11 @@ export function PostComposer({
   // Notify parent dialog about unsaved local media state for close-interception guard
   React.useEffect(() => {
     onUnsavedMediaChange?.({
-      hasLocalImage: Boolean(selectedFile),
+      hasLocalImage,
       compressingImage,
       cropOpen,
     });
-  }, [onUnsavedMediaChange, selectedFile, compressingImage, cropOpen]);
+  }, [onUnsavedMediaChange, hasLocalImage, compressingImage, cropOpen]);
 
   React.useEffect(() => {
     return () => {
@@ -529,12 +582,6 @@ export function PostComposer({
     onMentionInserted: handleMentionInserted,
     onSubmitShortcut: handleSubmitShortcut,
   });
-
-  React.useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
 
   const syncBackdropScroll = React.useCallback(() => {
     if (backdropRef.current && textareaRef.current) {
@@ -643,7 +690,7 @@ export function PostComposer({
   );
 
   const autoImageUrl = React.useMemo(() => {
-    if (selectedFile) return '';
+    if (images.length > 0) return '';
     const candidate = detectedUrls.find(
       (url) =>
         isLikelyImageUrl(url) &&
@@ -651,7 +698,33 @@ export function PostComposer({
         !failedImageUrls.includes(url),
     );
     return candidate ?? '';
-  }, [selectedFile, detectedUrls, dismissedImageUrls, failedImageUrls]);
+  }, [images.length, detectedUrls, dismissedImageUrls, failedImageUrls]);
+
+  const oversizedGifItem = React.useMemo(
+    () => images.find((img) => img.oversizedGif) ?? null,
+    [images],
+  );
+
+  const cropTarget = React.useMemo(
+    () => images.find((img) => img.id === cropTargetId) ?? null,
+    [images, cropTargetId],
+  );
+
+  const editingAltItem = React.useMemo(
+    () =>
+      editingAltId && editingAltId !== '__auto__'
+        ? (images.find((img) => img.id === editingAltId) ?? null)
+        : null,
+    [images, editingAltId],
+  );
+
+  const editingAltIndex = React.useMemo(
+    () =>
+      editingAltItem
+        ? images.findIndex((img) => img.id === editingAltItem.id)
+        : -1,
+    [images, editingAltItem],
+  );
 
   const resetForm = () => {
     cancelPendingDraftSave();
@@ -660,15 +733,17 @@ export function PostComposer({
     compressionSeqRef.current += 1;
     setContent('');
     setRestoredDraft(false);
-    setSelectedFile(null);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(null);
+    for (const item of imagesRef.current) {
+      revokeTrackedObjectUrl(item.previewUrl);
+    }
+    setImages([]);
+    setAutoImageAlt('');
+    setEditingAltId(null);
     setCompressingImage(false);
-    setAutoCompressedSize(null);
-    setOversizedGif(false);
+    setImageNotice(null);
     setDismissedImageUrls([]);
     setFailedImageUrls([]);
-    setCropOpen(false);
+    setCropTargetId(null);
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
@@ -715,66 +790,147 @@ export function PostComposer({
       !contentContainsTag(content, normalizedInitialTag),
   );
 
-  const acceptImageFile = async (file: File) => {
-    const seq = ++compressionSeqRef.current;
-    setError(null);
-    setOversizedGif(false);
+  const acceptImageFiles = async (
+    incomingFiles: File[],
+    source: 'select' | 'drop' | 'paste',
+  ) => {
+    if (incomingFiles.length === 0) return;
 
-    if (!isSupportedImageFile(file)) {
-      setError('仅支持 PNG、JPEG、WEBP 或 GIF 格式图片');
-      return;
-    }
-    if (file.size > 10 * 1024 * 1024) {
-      setError('原始图片过大，请选择 10MB 以内的图片');
-      return;
-    }
-
-    // Preserve GIF animation: skip lossy canvas re-encoding and surface immediate guidance
-    if (isGifImageFile(file) && file.size > MAX_IMAGE_EXPORT_BYTES) {
-      setCompressingImage(false);
-      setAutoCompressedSize(null);
-      setOversizedGif(true);
-      setSelectedFile(file);
-      setPreviewUrl(URL.createObjectURL(file));
+    const supportedFiles = incomingFiles.filter((file) =>
+      isSupportedImageFile(file),
+    );
+    if (supportedFiles.length === 0) {
       setError(
-        `GIF 动图超过 2MB 限制（当前 ${formatImageSize(file.size)}），为保留动图效果不会自动压缩。请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`,
+        source === 'drop'
+          ? '仅支持拖入 PNG、JPEG、WEBP 或 GIF 格式图片'
+          : source === 'paste'
+            ? '仅支持粘贴 PNG、JPEG、WEBP 或 GIF 格式图片'
+            : '仅支持 PNG、JPEG、WEBP 或 GIF 格式图片',
       );
       return;
     }
 
-    if (file.size <= MAX_IMAGE_EXPORT_BYTES) {
-      setCompressingImage(false);
-      setAutoCompressedSize(null);
-      setSelectedFile(file);
-      setPreviewUrl(URL.createObjectURL(file));
+    const currentCount = imagesRef.current.length;
+    const remainingSlots = MAX_POST_IMAGES - currentCount;
+    if (remainingSlots <= 0) {
+      setImageNotice(`单条动态最多支持 ${MAX_POST_IMAGES} 张图片，已达到上限`);
       return;
     }
 
-    setCompressingImage(true);
+    setError(null);
+    if (supportedFiles.length > remainingSlots) {
+      setImageNotice(
+        `单条动态最多支持 ${MAX_POST_IMAGES} 张图片，已自动保留前 ${MAX_POST_IMAGES} 张`,
+      );
+    } else if (supportedFiles.length < incomingFiles.length) {
+      setImageNotice('已忽略非图片文件，仅支持 PNG、JPEG、WEBP 或 GIF 格式');
+    } else {
+      setImageNotice(null);
+    }
+
+    const filesToProcess = supportedFiles.slice(0, remainingSlots);
+    const needsCompression = filesToProcess.some(
+      (file) =>
+        file.size > MAX_IMAGE_EXPORT_BYTES &&
+        file.size <= 10 * 1024 * 1024 &&
+        !isGifImageFile(file),
+    );
+
+    const seq = ++compressionSeqRef.current;
+    if (needsCompression) {
+      setCompressingImage(true);
+    }
+
+    const addedItems: ComposerImageItem[] = [];
+    let lastError: string | null = null;
+
     try {
-      const { file: compressedFile, compressed } = await compressImageFile(
-        file,
-        MAX_IMAGE_EXPORT_BYTES,
-      );
-      if (seq !== compressionSeqRef.current) return;
-      if (compressedFile.size > MAX_IMAGE_EXPORT_BYTES) {
-        setError(
-          '图片体积过大，自动压缩后仍超过 2MB，请选择更小的图片或尝试裁剪',
-        );
+      for (const file of filesToProcess) {
+        if (seq !== compressionSeqRef.current) return;
+
+        if (file.size > 10 * 1024 * 1024) {
+          lastError = '原始图片过大，请选择 10MB 以内的图片';
+          continue;
+        }
+
+        // Preserve GIF animation: skip lossy canvas re-encoding and surface immediate guidance
+        if (isGifImageFile(file) && file.size > MAX_IMAGE_EXPORT_BYTES) {
+          addedItems.push({
+            id: makeImageItemId(),
+            file,
+            previewUrl: createTrackedObjectUrl(file),
+            alt: '',
+            autoCompressedSize: null,
+            oversizedGif: true,
+          });
+          lastError = `GIF 动图超过 2MB 限制（当前 ${formatImageSize(file.size)}），为保留动图效果不会自动压缩。请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`;
+          continue;
+        }
+
+        if (file.size <= MAX_IMAGE_EXPORT_BYTES) {
+          addedItems.push({
+            id: makeImageItemId(),
+            file,
+            previewUrl: createTrackedObjectUrl(file),
+            alt: '',
+            autoCompressedSize: null,
+            oversizedGif: false,
+          });
+          continue;
+        }
+
+        try {
+          const { file: compressedFile, compressed } = await compressImageFile(
+            file,
+            MAX_IMAGE_EXPORT_BYTES,
+          );
+          if (seq !== compressionSeqRef.current) return;
+          if (compressedFile.size > MAX_IMAGE_EXPORT_BYTES) {
+            lastError =
+              '图片体积过大，自动压缩后仍超过 2MB，请选择更小的图片或尝试裁剪';
+            continue;
+          }
+          addedItems.push({
+            id: makeImageItemId(),
+            file: compressedFile,
+            previewUrl: createTrackedObjectUrl(compressedFile),
+            alt: '',
+            autoCompressedSize: compressed
+              ? formatImageSize(compressedFile.size)
+              : null,
+            oversizedGif: false,
+          });
+        } catch (err) {
+          if (seq !== compressionSeqRef.current) return;
+          lastError =
+            err instanceof Error
+              ? err.message
+              : '图片自动压缩失败，请选择 2MB 以内的图片后重试';
+        }
+      }
+
+      if (seq !== compressionSeqRef.current) {
+        for (const item of addedItems) {
+          revokeTrackedObjectUrl(item.previewUrl);
+        }
         return;
       }
-      setSelectedFile(compressedFile);
-      setPreviewUrl(URL.createObjectURL(compressedFile));
-      setAutoCompressedSize(
-        compressed ? formatImageSize(compressedFile.size) : null,
-      );
-    } catch (err) {
-      if (seq !== compressionSeqRef.current) return;
-      setError(
-        err instanceof Error
-          ? err.message
-          : '图片自动压缩失败，请选择 2MB 以内的图片后重试',
-      );
+
+      if (addedItems.length > 0) {
+        setImages((prev) => {
+          const slots = Math.max(0, MAX_POST_IMAGES - prev.length);
+          const accepted = addedItems.slice(0, slots);
+          const dropped = addedItems.slice(slots);
+          for (const d of dropped) {
+            revokeTrackedObjectUrl(d.previewUrl);
+          }
+          return [...prev, ...accepted];
+        });
+      }
+
+      if (lastError) {
+        setError(lastError);
+      }
     } finally {
       if (seq === compressionSeqRef.current) {
         setCompressingImage(false);
@@ -783,10 +939,10 @@ export function PostComposer({
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (!file) return;
-    void acceptImageFile(file);
+    if (files.length === 0) return;
+    void acceptImageFiles(files, 'select');
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -798,12 +954,11 @@ export function PostComposer({
     try {
       const files = extractFilesFromTransfer(dt);
       if (files.length > 0) {
-        const imageFile =
-          files.find((file) => isSupportedImageFile(file)) ?? null;
-        if (imageFile) {
+        const imageFiles = files.filter((file) => isSupportedImageFile(file));
+        if (imageFiles.length > 0) {
           e.preventDefault();
           e.stopPropagation();
-          acceptImageFile(imageFile);
+          void acceptImageFiles(imageFiles, 'paste');
           return;
         }
         // Reject non-image pasted files if no plain text is present
@@ -908,30 +1063,56 @@ export function PostComposer({
     const files = extractFilesFromTransfer(e.dataTransfer);
     if (files.length === 0) return;
 
-    const imageFile = files.find((f) => isSupportedImageFile(f));
-    if (!imageFile) {
-      setError('仅支持拖入 PNG、JPEG、WEBP 或 GIF 格式图片');
-      return;
-    }
-    acceptImageFile(imageFile);
+    void acceptImageFiles(files, 'drop');
   };
 
-  const clearImage = () => {
-    compressionSeqRef.current += 1;
-    setCompressingImage(false);
-    setAutoCompressedSize(null);
-    if (oversizedGif) {
-      setOversizedGif(false);
+  const removeImageById = (id: string) => {
+    const target = imagesRef.current.find((img) => img.id === id);
+    if (!target) return;
+    revokeTrackedObjectUrl(target.previewUrl);
+
+    const next = imagesRef.current.filter((img) => img.id !== id);
+    setImages(next);
+    setImageNotice(null);
+    if (editingAltId === id) {
+      setEditingAltId(null);
+    }
+    if (cropTargetId === id) {
+      setCropTargetId(null);
+    }
+    if (target.oversizedGif && !next.some((img) => img.oversizedGif)) {
       setError(null);
     }
-    if (selectedFile || previewUrl) {
-      setSelectedFile(null);
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(null);
-    } else if (autoImageUrl) {
-      setDismissedImageUrls((prev) =>
-        prev.includes(autoImageUrl) ? prev : [...prev, autoImageUrl],
-      );
+  };
+
+  const moveImage = (id: string, direction: -1 | 1) => {
+    setImages((prev) => {
+      const idx = prev.findIndex((img) => img.id === id);
+      if (idx < 0) return prev;
+      const targetIdx = idx + direction;
+      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(targetIdx, 0, moved);
+      return copy;
+    });
+  };
+
+  const updateImageAlt = (id: string, nextAlt: string) => {
+    const clamped = nextAlt.slice(0, MAX_IMAGE_ALT_LENGTH);
+    setImages((prev) =>
+      prev.map((img) => (img.id === id ? { ...img, alt: clamped } : img)),
+    );
+  };
+
+  const clearAutoImage = () => {
+    if (!autoImageUrl) return;
+    setDismissedImageUrls((prev) =>
+      prev.includes(autoImageUrl) ? prev : [...prev, autoImageUrl],
+    );
+    setAutoImageAlt('');
+    if (editingAltId === '__auto__') {
+      setEditingAltId(null);
     }
   };
 
@@ -947,10 +1128,14 @@ export function PostComposer({
       setError('正文内容不能超过 5000 个字符');
       return;
     }
-    if (selectedFile && selectedFile.size > MAX_IMAGE_EXPORT_BYTES) {
+
+    const oversizedItem = images.find(
+      (img) => img.file.size > MAX_IMAGE_EXPORT_BYTES,
+    );
+    if (oversizedItem) {
       setError(
-        oversizedGif
-          ? `GIF 动图超过 2MB 限制（当前 ${formatImageSize(selectedFile.size)}），请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`
+        oversizedItem.oversizedGif
+          ? `GIF 动图超过 2MB 限制（当前 ${formatImageSize(oversizedItem.file.size)}），请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`
           : '图片大小不能超过 2MB，请先点击「裁剪编辑」进行压缩裁剪',
       );
       return;
@@ -958,15 +1143,41 @@ export function PostComposer({
 
     setSubmitting(true);
     try {
-      let finalImageUrl = autoImageUrl;
-      if (selectedFile) {
-        const uploaded = await api.uploadImage(selectedFile);
-        finalImageUrl = uploaded.url;
+      const payloadImages: Array<{ url: string; alt: string }> = [];
+
+      if (images.length > 0) {
+        const snapshot = [...images];
+        for (const item of snapshot) {
+          let url = item.uploadedUrl;
+          if (!url) {
+            const uploaded = await api.uploadImage(item.file);
+            url = uploaded.url;
+            setImages((prev) =>
+              prev.map((curr) =>
+                curr.id === item.id ? { ...curr, uploadedUrl: url } : curr,
+              ),
+            );
+          }
+          payloadImages.push({
+            url,
+            alt: item.alt.trim(),
+          });
+        }
+      } else if (autoImageUrl) {
+        payloadImages.push({
+          url: autoImageUrl,
+          alt: autoImageAlt.trim(),
+        });
       }
 
       const res = await api.createPost({
         content: trimmedContent,
-        imageUrl: finalImageUrl || undefined,
+        ...(payloadImages.length > 0
+          ? {
+              images: payloadImages,
+              imageUrl: payloadImages[0].url,
+            }
+          : {}),
         ...(quotedPost ? { quotedPostId: quotedPost.id } : {}),
       });
 
@@ -988,7 +1199,7 @@ export function PostComposer({
     void submitPost();
   };
 
-  const activePreview = previewUrl || autoImageUrl;
+  const isAtImageLimit = images.length >= MAX_POST_IMAGES;
 
   return (
     <>
@@ -1011,7 +1222,7 @@ export function PostComposer({
         {isDragging && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/90 backdrop-blur-[1px]">
             <span className="rounded-full bg-accent px-3.5 py-1.5 text-xs font-semibold text-accent-foreground shadow-sm">
-              松开即可添加配图
+              松开即可添加配图（最多 {MAX_POST_IMAGES} 张）
             </span>
           </div>
         )}
@@ -1344,55 +1555,299 @@ export function PostComposer({
               </div>
             )}
 
-            {activePreview && (
-              <div className="relative overflow-hidden rounded-2xl border border-line-subtle bg-surface-subtle">
-                <img
-                  src={activePreview}
-                  alt="配图预览"
-                  onError={() => {
-                    if (!previewUrl && autoImageUrl) {
+            {imageNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="composer-image-limit-notice"
+                className="flex items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs font-medium text-warning-fg"
+              >
+                <span>{imageNotice}</span>
+                <button
+                  type="button"
+                  aria-label="关闭提示"
+                  onClick={() => setImageNotice(null)}
+                  className="rounded-full p-0.5 transition hover:bg-black/10"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Multi-Image Attachment Queue Preview */}
+            {images.length > 0 && (
+              <div className="space-y-2">
+                <div
+                  data-testid="composer-images-grid"
+                  className={cn(
+                    'grid gap-2',
+                    images.length === 1 ? 'grid-cols-1' : 'grid-cols-2',
+                  )}
+                >
+                  {images.map((item, idx) => {
+                    const hasAlt = item.alt.trim().length > 0;
+                    const isEditingThisAlt = editingAltId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        data-testid={`composer-image-item-${idx}`}
+                        className={cn(
+                          'relative overflow-hidden rounded-2xl border bg-surface-subtle transition',
+                          isEditingThisAlt
+                            ? 'border-accent ring-2 ring-accent/25'
+                            : 'border-line-subtle',
+                        )}
+                      >
+                        <img
+                          src={item.previewUrl}
+                          alt={item.alt.trim() || '配图预览'}
+                          className={cn(
+                            'w-full object-cover',
+                            images.length === 1 ? 'max-h-56' : 'h-36 sm:h-40',
+                          )}
+                        />
+
+                        {item.autoCompressedSize && (
+                          <span
+                            data-testid="image-compression-badge"
+                            className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
+                          >
+                            已自动压缩至 {item.autoCompressedSize}
+                          </span>
+                        )}
+
+                        {/* Top-Right Controls: Crop & Remove */}
+                        <div className="absolute right-2 top-2 flex items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid={`composer-image-crop-btn-${idx}`}
+                            onClick={() => setCropTargetId(item.id)}
+                            className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
+                          >
+                            <Crop className="h-3 w-3" />
+                            <span>裁剪编辑</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`composer-image-remove-btn-${idx}`}
+                            onClick={() => removeImageById(item.id)}
+                            aria-label="移除配图"
+                            className="rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        {/* Bottom Controls: ALT Button + Reorder Arrows */}
+                        <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`composer-image-alt-btn-${idx}`}
+                            aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
+                            aria-expanded={isEditingThisAlt}
+                            onClick={() =>
+                              setEditingAltId((prev) =>
+                                prev === item.id ? null : item.id,
+                              )
+                            }
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
+                              hasAlt
+                                ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
+                                : 'bg-black/80 text-white hover:bg-black',
+                            )}
+                          >
+                            <span>ALT</span>
+                            {hasAlt && <Check className="h-3 w-3" />}
+                          </button>
+
+                          {images.length > 1 && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                data-testid={`composer-image-move-left-${idx}`}
+                                aria-label={`将第 ${idx + 1} 张图片前移`}
+                                disabled={idx === 0}
+                                onClick={() => moveImage(item.id, -1)}
+                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
+                              >
+                                <ArrowLeft className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`composer-image-move-right-${idx}`}
+                                aria-label={`将第 ${idx + 1} 张图片后移`}
+                                disabled={idx === images.length - 1}
+                                onClick={() => moveImage(item.id, 1)}
+                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
+                              >
+                                <ArrowRight className="h-3 w-3" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Inline Per-Image Alt Text Editor */}
+                {editingAltItem && (
+                  <div
+                    data-testid="composer-alt-editor"
+                    className="rounded-xl border border-line-strong bg-surface-subtle p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={`composer-alt-input-${editingAltItem.id}`}
+                        className="text-xs font-semibold text-ink-primary"
+                      >
+                        图 {editingAltIndex + 1} / {images.length} 的 Alt 描述
+                      </label>
+                      <span
+                        data-testid="composer-alt-char-count"
+                        className="text-[11px] text-ink-muted tabular-nums"
+                      >
+                        {editingAltItem.alt.length}/{MAX_IMAGE_ALT_LENGTH}
+                      </span>
+                    </div>
+                    <Textarea
+                      id={`composer-alt-input-${editingAltItem.id}`}
+                      data-testid="composer-alt-textarea"
+                      value={editingAltItem.alt}
+                      onChange={(e) =>
+                        updateImageAlt(editingAltItem.id, e.target.value)
+                      }
+                      maxLength={MAX_IMAGE_ALT_LENGTH}
+                      rows={2}
+                      placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
+                      className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      {editingAltItem.alt.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="composer-alt-clear-btn"
+                          onClick={() => updateImageAlt(editingAltItem.id, '')}
+                          className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+                        >
+                          清空
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="composer-alt-done-btn"
+                        onClick={() => setEditingAltId(null)}
+                        className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
+                      >
+                        完成
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Auto-Detected External Image URL Preview (when no uploaded files) */}
+            {images.length === 0 && autoImageUrl && (
+              <div className="space-y-2">
+                <div className="relative overflow-hidden rounded-2xl border border-line-subtle bg-surface-subtle">
+                  <img
+                    src={autoImageUrl}
+                    alt={autoImageAlt.trim() || '配图预览'}
+                    onError={() => {
                       setFailedImageUrls((prev) =>
                         prev.includes(autoImageUrl)
                           ? prev
                           : [...prev, autoImageUrl],
                       );
-                    }
-                  }}
-                  className="max-h-56 w-full object-cover"
-                />
-                {previewUrl && autoCompressedSize && (
-                  <span
-                    data-testid="image-compression-badge"
-                    className="absolute left-2.5 top-2.5 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur"
-                  >
-                    已自动压缩至 {autoCompressedSize}
-                  </span>
-                )}
-                {!previewUrl && autoImageUrl && (
+                    }}
+                    className="max-h-56 w-full object-cover"
+                  />
                   <span className="absolute left-2.5 top-2.5 rounded-full bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur">
                     已识别图片外链
                   </span>
-                )}
-                <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
-                  {previewUrl && (
+                  <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setCropOpen(true)}
-                      className="inline-flex items-center gap-1 rounded-full bg-black/80 px-3 py-1.5 text-xs font-semibold text-white backdrop-blur transition hover:bg-black"
+                      onClick={clearAutoImage}
+                      aria-label="移除配图"
+                      className="rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black"
                     >
-                      <Crop className="h-3.5 w-3.5" />
-                      裁剪编辑
+                      <X className="h-4 w-4" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={clearImage}
-                    aria-label="移除配图"
-                    className="rounded-full bg-black/75 p-1.5 text-white backdrop-blur transition hover:bg-black"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
+                  </div>
+                  <div className="absolute bottom-2.5 left-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setEditingAltId((prev) =>
+                          prev === '__auto__' ? null : '__auto__',
+                        )
+                      }
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
+                        autoImageAlt.trim()
+                          ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
+                          : 'bg-black/80 text-white hover:bg-black',
+                      )}
+                    >
+                      <span>ALT</span>
+                      {autoImageAlt.trim() && <Check className="h-3 w-3" />}
+                    </button>
+                  </div>
                 </div>
+
+                {editingAltId === '__auto__' && (
+                  <div
+                    data-testid="composer-alt-editor"
+                    className="rounded-xl border border-line-strong bg-surface-subtle p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="composer-alt-input-auto"
+                        className="text-xs font-semibold text-ink-primary"
+                      >
+                        配图 Alt 描述
+                      </label>
+                      <span className="text-[11px] text-ink-muted tabular-nums">
+                        {autoImageAlt.length}/{MAX_IMAGE_ALT_LENGTH}
+                      </span>
+                    </div>
+                    <Textarea
+                      id="composer-alt-input-auto"
+                      data-testid="composer-alt-textarea"
+                      value={autoImageAlt}
+                      onChange={(e) =>
+                        setAutoImageAlt(
+                          e.target.value.slice(0, MAX_IMAGE_ALT_LENGTH),
+                        )
+                      }
+                      maxLength={MAX_IMAGE_ALT_LENGTH}
+                      rows={2}
+                      placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
+                      className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
+                    />
+                    <div className="flex items-center justify-end gap-2">
+                      {autoImageAlt.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setAutoImageAlt('')}
+                          className="rounded-full px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+                        >
+                          清空
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setEditingAltId(null)}
+                        className="rounded-full bg-accent px-3 py-1 text-[11px] font-semibold text-accent-foreground transition hover:opacity-95"
+                      >
+                        完成
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1409,7 +1864,7 @@ export function PostComposer({
                 className="rounded-xl border border-danger-border bg-danger-bg px-3 py-2 text-xs font-medium text-danger-fg"
               >
                 <p>{error}</p>
-                {oversizedGif && previewUrl && (
+                {oversizedGifItem && (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -1420,7 +1875,7 @@ export function PostComposer({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCropOpen(true)}
+                      onClick={() => setCropTargetId(oversizedGifItem.id)}
                       className="rounded-full bg-danger px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90"
                     >
                       裁剪为静态图
@@ -1432,7 +1887,8 @@ export function PostComposer({
 
             <div className="space-y-2 pt-0.5">
               <p className="text-[11px] leading-relaxed text-ink-muted">
-                支持 @提及 · 选择 / 拖拽 / 粘贴图片 · 粘贴外链自动识别 · #话题
+                支持 @提及 · 选择 / 拖拽 / 粘贴最多 {MAX_POST_IMAGES} 张图片与
+                Alt 描述 · 粘贴外链自动识别 · #话题
               </p>
 
               <div className="flex items-center justify-between gap-2">
@@ -1440,16 +1896,17 @@ export function PostComposer({
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     onChange={handleFileSelect}
-                    disabled={submitting || compressingImage}
+                    disabled={submitting || compressingImage || isAtImageLimit}
                     aria-label="选择图片"
                     className="sr-only"
                   />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={submitting || compressingImage}
+                    disabled={submitting || compressingImage || isAtImageLimit}
                     data-testid="composer-image-picker-button"
                     aria-label="添加图片"
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
@@ -1459,7 +1916,12 @@ export function PostComposer({
                     ) : (
                       <ImagePlus className="h-3.5 w-3.5 text-ink-secondary" />
                     )}
-                    <span>添加图片</span>
+                    <span>
+                      添加图片
+                      {images.length > 0
+                        ? ` (${images.length}/${MAX_POST_IMAGES})`
+                        : ''}
+                    </span>
                   </button>
                 </div>
 
@@ -1503,23 +1965,35 @@ export function PostComposer({
         </div>
       </form>
 
-      {cropOpen && (
+      {cropTarget && (
         <React.Suspense fallback={null}>
           <ImageCropDialog
-            open={cropOpen}
-            imageSrc={previewUrl}
+            open={Boolean(cropTarget)}
+            imageSrc={cropTarget.previewUrl}
             mode="post"
-            fileName={selectedFile?.name || 'post-image.png'}
-            onClose={() => setCropOpen(false)}
+            fileName={cropTarget.file.name || 'post-image.png'}
+            onClose={() => setCropTargetId(null)}
             onConfirm={(croppedFile) => {
-              compressionSeqRef.current += 1;
-              setCompressingImage(false);
-              setAutoCompressedSize(null);
-              setOversizedGif(false);
+              const targetId = cropTarget.id;
+              const oldUrl = cropTarget.previewUrl;
+              const nextUrl = createTrackedObjectUrl(croppedFile);
+              revokeTrackedObjectUrl(oldUrl);
+              setImages((prev) =>
+                prev.map((img) =>
+                  img.id === targetId
+                    ? {
+                        ...img,
+                        file: croppedFile,
+                        previewUrl: nextUrl,
+                        uploadedUrl: undefined,
+                        autoCompressedSize: null,
+                        oversizedGif: false,
+                      }
+                    : img,
+                ),
+              );
               setError(null);
-              if (previewUrl) URL.revokeObjectURL(previewUrl);
-              setSelectedFile(croppedFile);
-              setPreviewUrl(URL.createObjectURL(croppedFile));
+              setCropTargetId(null);
             }}
           />
         </React.Suspense>

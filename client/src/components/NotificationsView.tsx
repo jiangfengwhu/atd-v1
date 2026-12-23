@@ -31,8 +31,9 @@ type FilterType = 'all' | NotificationType;
 
 interface NotificationsViewProps {
   onUnreadUpdated: (unreadCount: number) => void;
-  onOpenPost: (postId: string) => void;
+  onOpenPost: (postId: string, options?: { commentId?: string | null }) => void;
   onOpenUserProfile: (userId: string) => void;
+  onToast?: (message: string) => void;
 }
 
 const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
@@ -106,6 +107,7 @@ export function NotificationsView({
   onUnreadUpdated,
   onOpenPost,
   onOpenUserProfile,
+  onToast,
 }: NotificationsViewProps) {
   const [filter, setFilter] = React.useState<FilterType>('all');
   const [unreadCount, setUnreadCount] = React.useState(0);
@@ -327,8 +329,9 @@ export function NotificationsView({
     }
   };
 
-  const handleOpenNotification = async (item: NotificationItem) => {
-    if (!item.isRead) {
+  const markSingleNotificationRead = React.useCallback(
+    (item: NotificationItem) => {
+      if (item.isRead) return;
       setNotifications((prev) =>
         prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)),
       );
@@ -340,12 +343,31 @@ export function NotificationsView({
           onUnreadUpdated(res.unreadCount);
         })
         .catch(() => {});
+    },
+    [onUnreadUpdated, setNotifications],
+  );
+
+  const handleOpenNotification = async (item: NotificationItem) => {
+    const isDeletedPost = item.type !== 'follow' && !item.post;
+    if (isDeletedPost) {
+      if (!item.isRead) {
+        markSingleNotificationRead(item);
+        onToast?.('原动态已被删除，已标为已读');
+      } else {
+        onToast?.('原动态已被删除，无法跳转查看');
+      }
+      return;
     }
+
+    markSingleNotificationRead(item);
 
     if (item.type === 'follow') {
       onOpenUserProfile(item.actor.id);
     } else if (item.post?.id) {
-      onOpenPost(item.post.id);
+      onOpenPost(
+        item.post.id,
+        item.commentId ? { commentId: item.commentId } : undefined,
+      );
     }
   };
 
@@ -487,49 +509,51 @@ export function NotificationsView({
             {notifications.map((item) => {
               const meta = getTypeMeta(item.type, item.commentId);
               const Icon = meta.icon;
+              const isDeletedPost = item.type !== 'follow' && !item.post;
               return (
                 <li key={item.id}>
                   <article
+                    tabIndex={isDeletedPost ? undefined : 0}
+                    role={isDeletedPost ? undefined : 'button'}
+                    data-deleted-post={isDeletedPost ? 'true' : undefined}
                     onClick={() => handleOpenNotification(item)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleOpenNotification(item);
-                      }
-                    }}
+                    onKeyDown={
+                      isDeletedPost
+                        ? undefined
+                        : (e) => {
+                            if (
+                              e.target === e.currentTarget &&
+                              (e.key === 'Enter' || e.key === ' ')
+                            ) {
+                              e.preventDefault();
+                              handleOpenNotification(item);
+                            }
+                          }
+                    }
                     className={cn(
-                      'flex cursor-pointer items-start justify-between gap-4 rounded-2xl border p-4 transition',
-                      item.isRead
-                        ? 'border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-subtle'
-                        : 'border-accent/30 bg-surface-elevated shadow-sm hover:border-accent/50',
+                      'flex items-start justify-between gap-4 rounded-2xl border p-4 transition',
+                      isDeletedPost
+                        ? item.isRead
+                          ? 'border-line-subtle bg-surface opacity-70'
+                          : 'border-accent/30 bg-surface-elevated opacity-75 shadow-sm'
+                        : cn(
+                            'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
+                            item.isRead
+                              ? 'border-line-subtle bg-surface hover:border-line-strong hover:bg-surface-subtle'
+                              : 'border-accent/30 bg-surface-elevated shadow-sm hover:border-accent/50',
+                          ),
                     )}
                   >
                     <div className="flex min-w-0 flex-1 items-start gap-3.5">
                       <button
                         type="button"
+                        aria-label={`查看 ${item.actor.nickname} 的主页`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (!item.isRead) {
-                            api
-                              .markNotificationsRead({ ids: [item.id] })
-                              .then((res) => {
-                                setNotifications((prev) =>
-                                  prev.map((n) =>
-                                    n.id === item.id
-                                      ? { ...n, isRead: true }
-                                      : n,
-                                  ),
-                                );
-                                setUnreadCount(res.unreadCount);
-                                if (res.unreadByType)
-                                  setUnreadByType(res.unreadByType);
-                                onUnreadUpdated(res.unreadCount);
-                              })
-                              .catch(() => {});
-                          }
+                          markSingleNotificationRead(item);
                           onOpenUserProfile(item.actor.id);
                         }}
-                        className="relative shrink-0 mt-0.5"
+                        className="relative shrink-0 mt-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
                       >
                         <AvatarBadge
                           nickname={item.actor.nickname}
@@ -606,10 +630,25 @@ export function NotificationsView({
                           </p>
                         )}
 
-                        {item.type !== 'follow' && !item.post && (
-                          <p className="text-[11px] text-ink-muted">
-                            原动态已被删除
-                          </p>
+                        {isDeletedPost && (
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            <p className="text-[11px] text-ink-muted">
+                              原动态已被删除
+                            </p>
+                            {!item.isRead && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markSingleNotificationRead(item);
+                                  onToast?.('原动态已被删除，已标为已读');
+                                }}
+                                className="rounded-full border border-line-strong bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                              >
+                                标为已读
+                              </button>
+                            )}
+                          </div>
                         )}
                       </div>
                     </div>
