@@ -901,6 +901,7 @@ export const api = {
     const qs = sp.toString();
     return requestJson<{ posts: PostItem[]; total: number; siteName?: string }>(
       `/api/posts${qs ? `?${qs}` : ''}`,
+      { skipUnauthorizedEvent: true },
     );
   },
 

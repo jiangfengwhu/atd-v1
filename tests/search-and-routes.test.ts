@@ -154,12 +154,20 @@ describe('backend search-query pure parser', () => {
     assert.equal(res.hasFilters, true);
   });
 
-  it('returns error for invalid since or until date', () => {
+  it('returns natural Chinese error without ISO-8601 jargon for invalid since or until date', () => {
     const badSince = parsePostSearchQuery({ since: '2026-02-29' });
     assert.equal(badSince.ok, false);
+    if (!badSince.ok) {
+      assert.doesNotMatch(badSince.error, /ISO-8601/i);
+      assert.match(badSince.error, /起始日期/);
+    }
 
     const badInlineUntil = parsePostSearchQuery({ q: 'hello until:invalid' });
     assert.equal(badInlineUntil.ok, false);
+    if (!badInlineUntil.ok) {
+      assert.doesNotMatch(badInlineUntil.error, /ISO-8601/i);
+      assert.match(badInlineUntil.error, /截止日期/);
+    }
   });
 });
 
