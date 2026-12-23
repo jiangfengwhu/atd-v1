@@ -232,4 +232,75 @@ describe('GET /api/link-preview timeout, deduplication, and caching', () => {
       (await blockedRedirectRes.json()) as LinkPreviewResponse;
     assert.equal(blockedRedirectData.resolved, false);
   });
+
+  it('blocks CGNAT, TEST-NET, single-label, numeric IP, and all IPv6 hosts without invoking fetch', async () => {
+    let fetchCalled = false;
+    globalThis.fetch = (async () => {
+      fetchCalled = true;
+      return new Response('<html><title>Should Not Fetch</title></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }) as typeof fetch;
+
+    const blockedUrls = [
+      'http://100.64.0.1/cgnat',
+      'https://192.0.2.1/test-net-1',
+      'https://198.51.100.1/test-net-2',
+      'https://203.0.113.1/test-net-3',
+      'http://intranet/internal-doc',
+      'http://box.localdomain/status',
+      'http://2130706433/numeric',
+      'https://[2606:4700:4700::1111]/public-ipv6',
+      'https://[::1]/loopback-ipv6',
+    ];
+
+    for (const url of blockedUrls) {
+      const res = await app.fetch(createPreviewRequest(url));
+      assert.equal(res.status, 200, `Expected 200 fallback for ${url}`);
+      assert.equal(
+        res.headers.get('cache-control'),
+        null,
+        `Expected no Cache-Control for blocked URL ${url}`,
+      );
+      const data = (await res.json()) as LinkPreviewResponse;
+      assert.equal(
+        data.resolved,
+        false,
+        `Expected blocked URL to stay unresolved: ${url}`,
+      );
+    }
+
+    assert.equal(
+      fetchCalled,
+      false,
+      'Blocked SSRF URLs must not invoke upstream fetch',
+    );
+  });
+
+  it('safely decodes out-of-range entities, mixed-case named entities, and varied meta tags', async () => {
+    const targetUrl = `https://entities-${Date.now()}.example.com/article`;
+
+    globalThis.fetch = (async () => {
+      return new Response(
+        `<!doctype html><html><head>
+          <meta content='Title &AMP; &#99999999;&#x110000; &amp;lt;v2&amp;gt;   Space' property='og:title' />
+          <meta name=description content="Desc&Nbsp;&Quot;quoted&Quot;&#39;s">
+          <meta content="https://cdn.example.com/cover.png?a=1&amp;b=2" property="og:image">
+        </head><body></body></html>`,
+        {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        },
+      );
+    }) as typeof fetch;
+
+    const res = await app.fetch(createPreviewRequest(targetUrl));
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as LinkPreviewResponse;
+    assert.equal(data.resolved, true);
+    assert.equal(data.title, 'Title & &lt;v2&gt; Space');
+    assert.equal(data.description, 'Desc "quoted"\'s');
+    assert.equal(data.imageUrl, 'https://cdn.example.com/cover.png?a=1&b=2');
+  });
 });

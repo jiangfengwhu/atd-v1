@@ -1,0 +1,754 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
+import { authRoutes } from '../src/routes/auth';
+import {
+  DISCOVER_STARTER_PACK_QUERIES,
+  DISCOVER_TOPICS_QUERIES,
+  discoverRoutes,
+  STARTER_PACK_TOPIC_POST_WINDOW,
+} from '../src/routes/discover';
+import type { AppEnv } from '../src/types';
+
+const app = new Hono<AppEnv>();
+app.route('/api/auth', authRoutes);
+app.route('/api/discover', discoverRoutes);
+
+const RUN_PREFIX = `dp_${Math.random().toString(36).slice(2, 8)}`;
+
+interface QueryStats {
+  roundTrips: number;
+  batchCalls: number;
+  singleCalls: number;
+  statementsExecuted: number;
+}
+
+function createStats(): QueryStats {
+  return {
+    roundTrips: 0,
+    batchCalls: 0,
+    singleCalls: 0,
+    statementsExecuted: 0,
+  };
+}
+
+function createInstrumentedD1(
+  rawDb: D1Database,
+  stats: QueryStats,
+  options?: { failOnTrendTopics?: boolean },
+): D1Database {
+  function wrapStatement(
+    stmt: D1PreparedStatement,
+    sql: string,
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStatement(target.bind(...values), sql);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            stats.roundTrips += 1;
+            stats.singleCalls += 1;
+            stats.statementsExecuted += 1;
+            if (options?.failOnTrendTopics && sql.includes('trend_topics')) {
+              return Promise.reject(new Error('no such table: trend_topics'));
+            }
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (query: string) => wrapStatement(target.prepare(query), query);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          stats.roundTrips += 1;
+          stats.batchCalls += 1;
+          stats.statementsExecuted += statements.length;
+          if (
+            options?.failOnTrendTopics &&
+            statements.some((s) =>
+              String((s as unknown as { __sql?: string }).__sql ?? '').includes(
+                'trend_topics',
+              ),
+            )
+          ) {
+            return Promise.reject(new Error('no such table: trend_topics'));
+          }
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+            };
+            return wrapped.__rawStmt ?? s;
+          });
+          return target.batch<T>(rawStatements);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
+
+function createEnv(db: D1Database): AppEnv['Bindings'] {
+  return {
+    DB: db,
+    ASSETS: {
+      fetch: async () => new Response('Not Found', { status: 404 }),
+    },
+  } as unknown as AppEnv['Bindings'];
+}
+
+async function getQueryPlan(
+  db: D1Database,
+  sql: string,
+  params: (string | number)[] = [],
+): Promise<string[]> {
+  const res = await db
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .bind(...params)
+    .all<{ detail: string }>();
+  return (res.results ?? []).map((r) => String(r.detail));
+}
+
+function extractCookieHeader(res: Response): string {
+  const raw = res.headers.get('set-cookie') || '';
+  const parts = raw
+    .split(/,(?=[^;]+?=)/)
+    .map((c) => c.split(';')[0].trim())
+    .filter(Boolean);
+  return parts.join('; ');
+}
+
+async function registerUser(
+  env: AppEnv['Bindings'],
+  email: string,
+  nickname: string,
+): Promise<{ id: string; cookie: string }> {
+  const sendRes = await app.request(
+    'http://localhost/api/auth/send-code',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email }),
+    },
+    env,
+  );
+  assert.equal(sendRes.status, 200);
+  const sendData = (await sendRes.json()) as { devCode: string };
+
+  const verifyRes = await app.request(
+    'http://localhost/api/auth/verify-code',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, code: sendData.devCode, nickname }),
+    },
+    env,
+  );
+  assert.equal(verifyRes.status, 200);
+  const verifyData = (await verifyRes.json()) as { user: { id: string } };
+  return {
+    id: verifyData.user.id,
+    cookie: extractCookieHeader(verifyRes),
+  };
+}
+
+describe('Discover partial index, single-batch topics, bounded starter-packs & edge caching', () => {
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy>>;
+  let db: D1Database;
+  let env: AppEnv['Bindings'];
+
+  const createdUserIds: string[] = [];
+  const createdPostIds: string[] = [];
+  const createdTags: string[] = [];
+  const createdEmails: string[] = [];
+  const createdTrendIds: string[] = [];
+
+  before(async () => {
+    proxy = await getPlatformProxy({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+      persist: {
+        path: path.resolve(process.cwd(), '.wrangler/state/v3'),
+      },
+    });
+    db = (proxy.env as { DB: D1Database }).DB;
+    env = createEnv(db);
+  });
+
+  after(async () => {
+    for (let i = 0; i < createdPostIds.length; i += 40) {
+      const chunk = createdPostIds.slice(i, i + 40);
+      const placeholders = chunk.map(() => '?').join(', ');
+      await db.batch([
+        db
+          .prepare(`DELETE FROM post_tags WHERE post_id IN (${placeholders})`)
+          .bind(...chunk),
+        db
+          .prepare(`DELETE FROM posts WHERE id IN (${placeholders})`)
+          .bind(...chunk),
+      ]);
+    }
+    for (const tag of createdTags) {
+      await db.prepare('DELETE FROM topic_stats WHERE tag = ?').bind(tag).run();
+    }
+    for (const trendId of createdTrendIds) {
+      await db
+        .prepare('DELETE FROM trend_topics WHERE id = ?')
+        .bind(trendId)
+        .run();
+    }
+    for (const userId of createdUserIds) {
+      await db.batch([
+        db
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? OR following_id = ?',
+          )
+          .bind(userId, userId),
+        db
+          .prepare(
+            'DELETE FROM user_blocks WHERE blocker_id = ? OR blocked_id = ?',
+          )
+          .bind(userId, userId),
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(userId),
+        db.prepare('DELETE FROM user_profiles WHERE user_id = ?').bind(userId),
+        db.prepare('DELETE FROM users WHERE id = ?').bind(userId),
+      ]);
+    }
+    for (const email of createdEmails) {
+      await db
+        .prepare('DELETE FROM email_otps WHERE email = ?')
+        .bind(email)
+        .run();
+    }
+    await proxy.dispose();
+  });
+
+  it('EXPLAIN QUERY PLAN verifies partial index on trend_topics, bounded post_tags CTE, and indexed user_blocks lookups', async () => {
+    // 1. trend_topics fallback hits partial index without temp B-tree sort
+    const trendPlan = await getQueryPlan(
+      db,
+      DISCOVER_TOPICS_QUERIES.trendFallback,
+      [16],
+    );
+    const trendPlanText = trendPlan.join('\n');
+    assert.match(
+      trendPlanText,
+      /USING INDEX idx_trend_topics_active_seen/,
+      `Expected idx_trend_topics_active_seen in plan:\n${trendPlanText}`,
+    );
+    assert.doesNotMatch(
+      trendPlanText,
+      /USE TEMP B-TREE FOR ORDER BY/i,
+      `Unexpected temp B-tree sort in trend_topics plan:\n${trendPlanText}`,
+    );
+
+    // 2. starter-packs guest topic query uses covering index idx_post_tags_tag_created
+    const topicGuestPlan = await getQueryPlan(
+      db,
+      DISCOVER_STARTER_PACK_QUERIES.topicUsersGuest,
+      ['TypeScript', STARTER_PACK_TOPIC_POST_WINDOW, 6],
+    );
+    const topicGuestText = topicGuestPlan.join('\n');
+    assert.match(
+      topicGuestText,
+      /SEARCH post_tags USING COVERING INDEX idx_post_tags_tag_created/,
+      `Expected covering index idx_post_tags_tag_created in guest topic plan:\n${topicGuestText}`,
+    );
+
+    // 3. starter-packs auth topic query uses idx_post_tags_tag_created AND two index point lookups for user_blocks
+    const topicAuthPlan = await getQueryPlan(
+      db,
+      DISCOVER_STARTER_PACK_QUERIES.topicUsersAuth,
+      [
+        'TypeScript',
+        STARTER_PACK_TOPIC_POST_WINDOW,
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        'viewer_1',
+        6,
+      ],
+    );
+    const topicAuthText = topicAuthPlan.join('\n');
+    assert.match(
+      topicAuthText,
+      /SEARCH post_tags USING COVERING INDEX idx_post_tags_tag_created/,
+      `Expected covering index idx_post_tags_tag_created in auth topic plan:\n${topicAuthText}`,
+    );
+    const topicBlockSearches = topicAuthPlan.filter((line) =>
+      /SEARCH ub(?:_out|_in)? USING COVERING INDEX/.test(line),
+    );
+    assert.equal(
+      topicBlockSearches.length,
+      2,
+      `Expected 2 covering-index point lookups on user_blocks in topicUsersAuth:\n${topicAuthText}`,
+    );
+    assert.doesNotMatch(
+      topicAuthText,
+      /SCAN ub(?:_out|_in)?\b/i,
+      `Unexpected table scan on user_blocks:\n${topicAuthText}`,
+    );
+
+    // 4. starter-packs auth fallback query uses idx_users_discover_rank AND two index point lookups for user_blocks
+    const fallbackAuthPlan = await getQueryPlan(
+      db,
+      DISCOVER_STARTER_PACK_QUERIES.fallbackUsersAuth,
+      ['viewer_1', 'viewer_1', 'viewer_1', 'viewer_1', 16],
+    );
+    const fallbackAuthText = fallbackAuthPlan.join('\n');
+    assert.match(
+      fallbackAuthText,
+      /USING INDEX idx_users_discover_rank/,
+      `Expected idx_users_discover_rank in fallbackUsersAuth:\n${fallbackAuthText}`,
+    );
+    const fallbackBlockSearches = fallbackAuthPlan.filter((line) =>
+      /SEARCH ub(?:_out|_in)? USING COVERING INDEX/.test(line),
+    );
+    assert.equal(
+      fallbackBlockSearches.length,
+      2,
+      `Expected 2 covering-index point lookups on user_blocks in fallbackUsersAuth:\n${fallbackAuthText}`,
+    );
+    assert.doesNotMatch(
+      fallbackAuthText,
+      /SCAN ub(?:_out|_in)?\b/i,
+      `Unexpected table scan on user_blocks:\n${fallbackAuthText}`,
+    );
+  });
+
+  it('GET /api/discover/topics runs in a single DB.batch round-trip, sets public Cache-Control, and degrades gracefully if trend_topics is missing', async () => {
+    const activeTrendId = `${RUN_PREFIX}_trend_active`;
+    const removedTrendId = `${RUN_PREFIX}_trend_removed`;
+    const activeTrendTag = `趋势标签_${RUN_PREFIX}`;
+    const removedTrendTag = `已移除标签_${RUN_PREFIX}`;
+    createdTrendIds.push(activeTrendId, removedTrendId);
+
+    const futureIso = '2099-01-01T00:00:00.000Z';
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO trend_topics
+           (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+           VALUES (?, ?, 'US', ?, ?, ?, '100K+', 100000, 90, '[]', 'test', 'published', NULL, ?, ?, ?)`,
+        )
+        .bind(
+          activeTrendId,
+          `${RUN_PREFIX}_k1`,
+          `${RUN_PREFIX}-active`,
+          activeTrendTag,
+          activeTrendTag,
+          futureIso,
+          futureIso,
+          futureIso,
+        ),
+      db
+        .prepare(
+          `INSERT INTO trend_topics
+           (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+           VALUES (?, ?, 'US', ?, ?, ?, '500K+', 500000, 95, '[]', 'test', 'removed', NULL, ?, ?, ?)`,
+        )
+        .bind(
+          removedTrendId,
+          `${RUN_PREFIX}_k2`,
+          `${RUN_PREFIX}-removed`,
+          removedTrendTag,
+          removedTrendTag,
+          futureIso,
+          futureIso,
+          futureIso,
+        ),
+    ]);
+
+    // Normal request -> exactly 1 DB round-trip via DB.batch + public Cache-Control
+    const stats = createStats();
+    const res = await app.request(
+      'http://localhost/api/discover/topics?limit=12',
+      {},
+      createEnv(createInstrumentedD1(db, stats)),
+    );
+    assert.equal(res.status, 200);
+    assert.equal(
+      res.headers.get('cache-control'),
+      'public, s-maxage=60, stale-while-revalidate=120',
+    );
+    assert.equal(
+      stats.roundTrips,
+      1,
+      `Expected 1 D1 round-trip for /topics, got ${stats.roundTrips}`,
+    );
+    assert.equal(stats.batchCalls, 1);
+
+    const data = (await res.json()) as {
+      topics: Array<{ tag: string; postsCount: number; heatScore: number }>;
+    };
+    assert.equal(data.topics.length, 12);
+    // Removed trend topic must never appear
+    assert.ok(!data.topics.some((t) => t.tag === removedTrendTag));
+    // Tags must be unique
+    assert.equal(
+      new Set(data.topics.map((t) => t.tag)).size,
+      data.topics.length,
+    );
+
+    // Simulated missing trend_topics table -> still returns 200 with topic_stats + static fallbacks
+    const fallbackStats = createStats();
+    const degradedRes = await app.request(
+      'http://localhost/api/discover/topics?limit=8',
+      {},
+      createEnv(
+        createInstrumentedD1(db, fallbackStats, { failOnTrendTopics: true }),
+      ),
+    );
+    assert.equal(degradedRes.status, 200);
+    assert.equal(
+      degradedRes.headers.get('cache-control'),
+      'public, s-maxage=60, stale-while-revalidate=120',
+    );
+    const degradedData = (await degradedRes.json()) as {
+      topics: Array<{ tag: string }>;
+    };
+    assert.equal(degradedData.topics.length, 8);
+    assert.ok(!degradedData.topics.some((t) => t.tag === activeTrendTag));
+  });
+
+  it('enforces guest vs auth Cache-Control isolation and bidirectional user_blocks filtering on /starter-packs and /recommended-users', async () => {
+    const viewerEmail = `${RUN_PREFIX}_v@example.com`;
+    const authorOkEmail = `${RUN_PREFIX}_ok@example.com`;
+    const authorFollowedEmail = `${RUN_PREFIX}_flw@example.com`;
+    const authorBlockedByMeEmail = `${RUN_PREFIX}_bbm@example.com`;
+    const authorBlockedMeEmail = `${RUN_PREFIX}_bm@example.com`;
+    createdEmails.push(
+      viewerEmail,
+      authorOkEmail,
+      authorFollowedEmail,
+      authorBlockedByMeEmail,
+      authorBlockedMeEmail,
+    );
+
+    const viewer = await registerUser(env, viewerEmail, `${RUN_PREFIX}_V`);
+    const authorOk = await registerUser(env, authorOkEmail, `${RUN_PREFIX}_Ok`);
+    const authorFollowed = await registerUser(
+      env,
+      authorFollowedEmail,
+      `${RUN_PREFIX}_Flw`,
+    );
+    const authorBlockedByMe = await registerUser(
+      env,
+      authorBlockedByMeEmail,
+      `${RUN_PREFIX}_BBM`,
+    );
+    const authorBlockedMe = await registerUser(
+      env,
+      authorBlockedMeEmail,
+      `${RUN_PREFIX}_BM`,
+    );
+    createdUserIds.push(
+      viewer.id,
+      authorOk.id,
+      authorFollowed.id,
+      authorBlockedByMe.id,
+      authorBlockedMe.id,
+    );
+
+    const tag = `缓存屏蔽话题_${RUN_PREFIX}`;
+    createdTags.push(tag);
+    const now = new Date().toISOString();
+
+    // Seed high-follower topic posts for all 4 candidate authors + viewer
+    const authors = [
+      viewer,
+      authorOk,
+      authorFollowed,
+      authorBlockedByMe,
+      authorBlockedMe,
+    ];
+    const seedStmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 5, 9999999, ?)`,
+        )
+        .bind(tag, now),
+    ];
+
+    for (let i = 0; i < authors.length; i += 1) {
+      const a = authors[i];
+      const postId = `${RUN_PREFIX}_p_${i}`;
+      createdPostIds.push(postId);
+      seedStmts.push(
+        db
+          .prepare(
+            'UPDATE users SET followers_count = ?, posts_count = 1 WHERE id = ?',
+          )
+          .bind(50000 - i * 100, a.id),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, ?, '', ?, 0, 0, ?, ?)`,
+          )
+          .bind(
+            postId,
+            a.id,
+            `Post by ${a.id} #${tag}`,
+            JSON.stringify([tag]),
+            now,
+            now,
+          ),
+        db
+          .prepare(
+            'INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(postId, tag, now),
+      );
+    }
+
+    // Viewer follows authorFollowed, blocks authorBlockedByMe, and is blocked by authorBlockedMe
+    seedStmts.push(
+      db
+        .prepare(
+          'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(viewer.id, authorFollowed.id, now),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(viewer.id, authorBlockedByMe.id, now),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(authorBlockedMe.id, viewer.id, now),
+    );
+    await db.batch(seedStmts);
+
+    // 1. Guest (no session cookie) -> public Cache-Control + Vary: Cookie
+    const guestPacksRes = await app.request(
+      'http://localhost/api/discover/starter-packs?limit=4&usersPerPack=6',
+      {},
+      env,
+    );
+    assert.equal(guestPacksRes.status, 200);
+    assert.match(
+      guestPacksRes.headers.get('cache-control') ?? '',
+      /^public,\s*s-maxage=\d+,\s*stale-while-revalidate=\d+$/,
+    );
+    assert.equal(guestPacksRes.headers.get('vary'), 'Cookie');
+
+    const guestRecRes = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=5',
+      {},
+      env,
+    );
+    assert.equal(guestRecRes.status, 200);
+    assert.match(
+      guestRecRes.headers.get('cache-control') ?? '',
+      /^public,\s*s-maxage=\d+,\s*stale-while-revalidate=\d+$/,
+    );
+    assert.equal(guestRecRes.headers.get('vary'), 'Cookie');
+
+    // 2. Request with invalid/expired session cookie -> MUST return private, no-store
+    const staleCookiePacksRes = await app.request(
+      'http://localhost/api/discover/starter-packs?limit=4&usersPerPack=6',
+      { headers: { cookie: 'session_token=expired_or_invalid_token' } },
+      env,
+    );
+    assert.equal(staleCookiePacksRes.status, 200);
+    assert.equal(
+      staleCookiePacksRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+
+    const staleCookieRecRes = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=5',
+      { headers: { cookie: 'session_token=expired_or_invalid_token' } },
+      env,
+    );
+    assert.equal(staleCookieRecRes.status, 200);
+    assert.equal(
+      staleCookieRecRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+
+    // 3. Authenticated user -> private, no-store AND excludes self, followed, and both block directions
+    const authPacksRes = await app.request(
+      'http://localhost/api/discover/starter-packs?limit=4&usersPerPack=6',
+      { headers: { cookie: viewer.cookie } },
+      env,
+    );
+    assert.equal(authPacksRes.status, 200);
+    assert.equal(
+      authPacksRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+    assert.equal(authPacksRes.headers.get('vary'), 'Cookie');
+
+    const authPacksData = (await authPacksRes.json()) as {
+      packs: Array<{ tag: string; users: Array<{ id: string }> }>;
+    };
+    const targetPack = authPacksData.packs.find((p) => p.tag === tag);
+    assert.ok(targetPack, `Expected pack for tag ${tag}`);
+    const packIds = targetPack.users.map((u) => u.id);
+    assert.ok(packIds.includes(authorOk.id), 'Should include unblocked author');
+    assert.ok(!packIds.includes(viewer.id), 'Should exclude self');
+    assert.ok(
+      !packIds.includes(authorFollowed.id),
+      'Should exclude followed user',
+    );
+    assert.ok(
+      !packIds.includes(authorBlockedByMe.id),
+      'Should exclude user blocked by viewer',
+    );
+    assert.ok(
+      !packIds.includes(authorBlockedMe.id),
+      'Should exclude user who blocked viewer',
+    );
+
+    const authRecRes = await app.request(
+      'http://localhost/api/discover/recommended-users?limit=5',
+      { headers: { cookie: viewer.cookie } },
+      env,
+    );
+    assert.equal(authRecRes.status, 200);
+    assert.equal(authRecRes.headers.get('cache-control'), 'private, no-store');
+  });
+
+  it('bounds post_tags scan rows on a large multi-topic dataset compared to unbounded aggregation', async () => {
+    const benchTag = `压测话题_${RUN_PREFIX}`;
+    createdTags.push(benchTag);
+
+    const authorIds: string[] = [];
+    const nowBase = Date.UTC(2026, 5, 1, 0, 0, 0);
+    const userStmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < 15; i += 1) {
+      const uid = `${RUN_PREFIX}_bench_u_${i}`;
+      authorIds.push(uid);
+      createdUserIds.push(uid);
+      const ts = new Date(nowBase + i * 1000).toISOString();
+      userStmts.push(
+        db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, followers_count, posts_count, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 40, ?, ?)`,
+          )
+          .bind(uid, `${uid}@example.com`, `BenchU${i}`, uid, 1000 + i, ts, ts),
+      );
+    }
+    await db.batch(userStmts);
+
+    // Seed 600 posts under benchTag (3x the 200-post recent window)
+    const totalBenchPosts = 600;
+    for (let offset = 0; offset < totalBenchPosts; offset += 50) {
+      const batch: D1PreparedStatement[] = [];
+      for (let j = offset; j < offset + 50; j += 1) {
+        const pid = `${RUN_PREFIX}_bp_${String(j).padStart(4, '0')}`;
+        createdPostIds.push(pid);
+        const authorId = authorIds[j % authorIds.length];
+        const ts = new Date(nowBase + j * 1000).toISOString();
+        batch.push(
+          db
+            .prepare(
+              `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+               VALUES (?, ?, 'bench post', '', ?, 0, 0, ?, ?)`,
+            )
+            .bind(pid, authorId, JSON.stringify([benchTag]), ts, ts),
+          db
+            .prepare(
+              'INSERT INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+            )
+            .bind(pid, benchTag, ts),
+        );
+      }
+      await db.batch(batch);
+    }
+
+    const viewerId = authorIds[0];
+    const legacyUnboundedSql = `SELECT
+        u.id,
+        u.nickname,
+        u.avatar_seed,
+        COALESCE(up.avatar_url, '') AS avatar_url,
+        COALESCE(up.bio, '') AS bio,
+        CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+        COALESCE(oa.badge_label, '') AS official_badge,
+        u.followers_count,
+        u.posts_count,
+        COUNT(DISTINCT pt.post_id) AS topic_posts_count
+      FROM post_tags pt
+      JOIN posts p ON p.id = pt.post_id
+      JOIN users u ON u.id = p.author_id
+      LEFT JOIN user_profiles up ON up.user_id = u.id
+      LEFT JOIN official_accounts oa ON oa.user_id = u.id
+      LEFT JOIN user_follows uf
+        ON uf.follower_id = ? AND uf.following_id = u.id
+      WHERE pt.tag = ?
+        AND u.id != ?
+        AND uf.following_id IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks ub
+          WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+             OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+        )
+      GROUP BY u.id
+      ORDER BY u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC
+      LIMIT ?`;
+
+    const legacyRes = await db
+      .prepare(legacyUnboundedSql)
+      .bind(viewerId, benchTag, viewerId, viewerId, viewerId, 6)
+      .all();
+
+    const optimizedRes = await db
+      .prepare(DISCOVER_STARTER_PACK_QUERIES.topicUsersAuth)
+      .bind(
+        benchTag,
+        STARTER_PACK_TOPIC_POST_WINDOW,
+        viewerId,
+        viewerId,
+        viewerId,
+        viewerId,
+        6,
+      )
+      .all();
+
+    assert.equal(optimizedRes.results?.length, 6);
+    assert.equal(legacyRes.results?.length, 6);
+
+    const legacyRowsRead = Number(legacyRes.meta?.rows_read ?? 0);
+    const optimizedRowsRead = Number(optimizedRes.meta?.rows_read ?? 0);
+    assert.ok(
+      legacyRowsRead > 0 && optimizedRowsRead > 0,
+      `Expected D1 rows_read metrics (legacy=${legacyRowsRead}, optimized=${optimizedRowsRead})`,
+    );
+    assert.ok(
+      optimizedRowsRead < legacyRowsRead * 0.5,
+      `Expected bounded CTE rows_read (${optimizedRowsRead}) to be < 50% of unbounded (${legacyRowsRead})`,
+    );
+  });
+});

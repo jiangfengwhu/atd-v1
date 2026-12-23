@@ -1,5 +1,10 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import {
+  decodeHtmlEntities,
+  isBlockedSsrfHost,
+  iterateMetaTags,
+} from './external-fetch';
+import {
   OFFICIAL_TRENDS_AVATAR_URL,
   OFFICIAL_TRENDS_BADGE,
   OFFICIAL_TRENDS_EMAIL,
@@ -9,6 +14,8 @@ import {
 } from './official';
 import { buildInsertPostTagsStatements } from './post-tags';
 import { mergePostTags } from './validation';
+
+export { isBlockedSsrfHost };
 
 export const SUPPORTED_TREND_GEOS = [
   'US',
@@ -460,22 +467,8 @@ async function ensureOfficialTrendsAccount(db: D1Database): Promise<void> {
 }
 
 function decodeXmlEntities(input: string): string {
-  return input
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&#(\d+);/g, (_m, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'")
+  const withoutCdata = input.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+  return decodeHtmlEntities(withoutCdata)
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -521,101 +514,6 @@ const MAX_TREND_POST_CONTENT_LENGTH = 4900;
  */
 export function isLowResTrendThumbnailUrl(url: string): boolean {
   return url.trim().toLowerCase().includes('encrypted-tbn');
-}
-
-function isPrivateOrReservedIpv4(
-  octets: [number, number, number, number],
-): boolean {
-  const [a, b, c] = octets;
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10.0.0.0/8
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
-  if (a === 127) return true; // 127.0.0.0/8 (loopback)
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local / cloud metadata)
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24, TEST-NET-1
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
-  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
-  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
-  if (a >= 224) return true; // multicast & reserved (224.0.0.0/4, 240.0.0.0/4)
-  return false;
-}
-
-function parseIpv4Literal(
-  host: string,
-): [number, number, number, number] | null {
-  const parts = host.split('.');
-  if (parts.length !== 4) return null;
-  const nums: number[] = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const n = Number(part);
-    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
-    nums.push(n);
-  }
-  return [nums[0], nums[1], nums[2], nums[3]];
-}
-
-/**
- * Anti-SSRF hostname check: blocks loopback, private, link-local, metadata,
- * single-label/local hostnames, and non-public IPv4/IPv6 literals.
- */
-export function isBlockedSsrfHost(rawHostname: string): boolean {
-  const host = rawHostname
-    .trim()
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
-
-  if (!host) return true;
-
-  // Block IPv6 literals that are loopback, unique-local, link-local, multicast,
-  // IPv4-mapped (::ffff:*), or documentation/unspecified addresses.
-  if (host.includes(':')) {
-    if (
-      host === '::' ||
-      host === '::1' ||
-      host.startsWith('::ffff:') ||
-      host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      /^fe[89ab]/i.test(host) ||
-      host.startsWith('ff') ||
-      host.startsWith('64:ff9b:') ||
-      host.startsWith('100::') ||
-      host.startsWith('2001:db8:') ||
-      /^0+:/.test(host)
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  // Block explicit local/internal hostnames and single-label hosts without a public dot
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal') ||
-    host.endsWith('.localdomain') ||
-    host.endsWith('.home.arpa') ||
-    !host.includes('.')
-  ) {
-    return true;
-  }
-
-  // Block private/reserved IPv4 literals
-  const ipv4 = parseIpv4Literal(host);
-  if (ipv4) {
-    return isPrivateOrReservedIpv4(ipv4);
-  }
-
-  // Reject purely numeric hosts (e.g., decimal/hex integer IP forms if not normalized)
-  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
-    return true;
-  }
-
-  return false;
 }
 
 /**
@@ -676,38 +574,6 @@ export function sanitizePublicHttpsUrl(
   }
 }
 
-function decodeHtmlAttributeEntities(input: string): string {
-  return input
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&#(\d+);/g, (_m, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
-    })
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .trim();
-}
-
-function parseMetaTagAttributes(tag: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  const attrPattern =
-    /\b([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/g;
-  for (const match of tag.matchAll(attrPattern)) {
-    const name = match[1]?.toLowerCase();
-    const value = match[2] ?? match[3] ?? match[4] ?? '';
-    if (name && !(name in attrs)) {
-      attrs[name] = value;
-    }
-  }
-  return attrs;
-}
-
 /**
  * Extract a validated public HTTPS HD cover image URL from HTML metadata.
  * Prefers og:image:secure_url / og:image over twitter:image / twitter:image:src,
@@ -725,9 +591,7 @@ export function extractCoverImageFromHtml(
   const ogCandidates: string[] = [];
   const twitterCandidates: string[] = [];
 
-  const metaPattern = /<meta\b[^>]*>/gi;
-  for (const match of html.matchAll(metaPattern)) {
-    const attrs = parseMetaTagAttributes(match[0]);
+  for (const attrs of iterateMetaTags(html)) {
     const key = (attrs.property || attrs.name || '').trim().toLowerCase();
     const rawContent = attrs.content;
     if (!key || !rawContent) continue;
@@ -740,7 +604,7 @@ export function extractCoverImageFromHtml(
   }
 
   for (const raw of [...ogCandidates, ...twitterCandidates]) {
-    const decoded = decodeHtmlAttributeEntities(raw);
+    const decoded = decodeHtmlEntities(raw);
     const resolved = sanitizePublicHttpsUrl(
       decoded,
       MAX_TREND_IMAGE_URL_LENGTH,
@@ -821,8 +685,7 @@ export async function fetchArticleCoverImage(
   );
   if (!currentUrl) return '';
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const signal = AbortSignal.timeout(timeoutMs);
 
   try {
     for (let hop = 0; hop <= TREND_COVER_MAX_REDIRECTS; hop += 1) {
@@ -833,7 +696,7 @@ export async function fetchArticleCoverImage(
           'User-Agent': TREND_USER_AGENT,
           Accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
         },
-        signal: controller.signal,
+        signal,
       });
 
       if (
@@ -883,8 +746,6 @@ export async function fetchArticleCoverImage(
     return '';
   } catch {
     return '';
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -1252,9 +1113,6 @@ export async function fetchGoogleTrendsRss(
   fetchImpl: typeof fetch = fetch,
 ): Promise<string> {
   const url = `https://trends.google.com/trending/rss?geo=${encodeURIComponent(geo)}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TREND_FETCH_TIMEOUT_MS);
-
   try {
     const res = await fetchImpl(url, {
       method: 'GET',
@@ -1263,21 +1121,22 @@ export async function fetchGoogleTrendsRss(
         Accept:
           'application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
       },
-      signal: controller.signal,
+      signal: AbortSignal.timeout(TREND_FETCH_TIMEOUT_MS),
     });
     if (!res.ok) {
       throw new Error(`Google Trends RSS 返回异常状态码 HTTP ${res.status}`);
     }
     return await res.text();
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (
+      err instanceof Error &&
+      (err.name === 'TimeoutError' || err.name === 'AbortError')
+    ) {
       throw new Error(
         `请求 Google Trends RSS 超时（超过 ${TREND_FETCH_TIMEOUT_MS / 1000} 秒）`,
       );
     }
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
