@@ -936,32 +936,42 @@ postRoutes.post('/', async (c) => {
   const postMentionRecipients = mentions.filter(
     (m) => m.userId !== user.id && !m.isOfficial && !m.isFeedbackAccount,
   );
-  if (postMentionRecipients.length > 0) {
-    const mentionPreview = makeContentPreview(content, 160);
-    await Promise.all(
-      postMentionRecipients.map((m) =>
-        createOrUpdateNotification(c.env, {
-          recipientId: m.userId,
-          actorId: user.id,
-          type: 'mention',
-          postId,
-          commentId: null,
-          contentPreview: mentionPreview,
-        }),
-      ),
-    );
-  }
+  const quotedAuthorId =
+    quotedPostRow && quotedPostRow.author_id !== user.id
+      ? quotedPostRow.author_id
+      : null;
 
-  if (quotedPostRow && quotedPostRow.author_id !== user.id) {
-    const quotePreview = makeContentPreview(content, 160);
-    await createOrUpdateNotification(c.env, {
-      recipientId: quotedPostRow.author_id,
-      actorId: user.id,
-      type: 'quote',
-      postId,
-      commentId: null,
-      contentPreview: quotePreview,
-    });
+  if (postMentionRecipients.length > 0 || quotedAuthorId) {
+    const contentPreview = makeContentPreview(content, 160);
+    runInBackground(
+      c,
+      async () => {
+        const tasks: Array<Promise<void>> = postMentionRecipients.map((m) =>
+          createOrUpdateNotification(c.env, {
+            recipientId: m.userId,
+            actorId: user.id,
+            type: 'mention',
+            postId,
+            commentId: null,
+            contentPreview,
+          }),
+        );
+        if (quotedAuthorId) {
+          tasks.push(
+            createOrUpdateNotification(c.env, {
+              recipientId: quotedAuthorId,
+              actorId: user.id,
+              type: 'quote',
+              postId,
+              commentId: null,
+              contentPreview,
+            }),
+          );
+        }
+        await Promise.all(tasks);
+      },
+      'post-create-notifications',
+    );
   }
 
   if (feedbackQueuePush) {
@@ -2729,6 +2739,7 @@ postRoutes.post('/:id/comments', async (c) => {
       toStatus: rawTicketStatus,
       actorType: 'admin',
       author: commentAuthor,
+      skipNotification: true,
       extraStatements: ({ commentId, nowIso }) =>
         buildInsertCommentMentionsStatements(
           c.env.DB,
@@ -2740,18 +2751,39 @@ postRoutes.post('/:id/comments', async (c) => {
         ),
     });
 
-    if (commentMentionRecipients.length > 0) {
-      await Promise.all(
-        commentMentionRecipients.map((m) =>
-          createOrUpdateNotification(c.env, {
-            recipientId: m.userId,
-            actorId: commentAuthor.id,
-            type: 'mention',
-            postId,
-            commentId: transition.commentId,
-            contentPreview: transition.notificationPreview,
-          }),
-        ),
+    const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
+    if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
+      runInBackground(
+        c,
+        async () => {
+          const tasks: Array<Promise<void>> = [];
+          if (shouldNotifyAuthor) {
+            tasks.push(
+              createOrUpdateNotification(c.env, {
+                recipientId: post.author_id,
+                actorId: commentAuthor.id,
+                type: 'comment',
+                postId,
+                commentId: transition.commentId,
+                contentPreview: transition.notificationPreview,
+              }),
+            );
+          }
+          for (const m of commentMentionRecipients) {
+            tasks.push(
+              createOrUpdateNotification(c.env, {
+                recipientId: m.userId,
+                actorId: commentAuthor.id,
+                type: 'mention',
+                postId,
+                commentId: transition.commentId,
+                contentPreview: transition.notificationPreview,
+              }),
+            );
+          }
+          await Promise.all(tasks);
+        },
+        'feedback-ticket-comment-notifications',
       );
     }
 
