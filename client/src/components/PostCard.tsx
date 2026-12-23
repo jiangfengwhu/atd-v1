@@ -137,16 +137,15 @@ export const PostCard = React.memo(function PostCard({
   }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
-    null,
-  );
+  const [cwExpandedKey, setCwExpandedKey] = React.useState<string | null>(null);
   const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const menuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
-  const cwExpanded = cwExpandedPostId === post.id;
+  const cwKey = `${post.id}:${contentWarning}`;
+  const cwExpanded = cwExpandedKey === cwKey;
 
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
@@ -454,9 +453,7 @@ export const PostCard = React.memo(function PostCard({
               warning={contentWarning}
               expanded={cwExpanded}
               onToggle={() =>
-                setCwExpandedPostId((prev) =>
-                  prev === post.id ? null : post.id,
-                )
+                setCwExpandedKey((prev) => (prev === cwKey ? null : cwKey))
               }
             />
           )}
