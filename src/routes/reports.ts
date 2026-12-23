@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { parsePostImages } from '../lib/posts-query';
 import {
   isValidReportReasonCategory,
   isValidReportTargetType,
@@ -102,7 +103,7 @@ reportRoutes.post('/', async (c) => {
 
   if (targetType === 'post') {
     const post = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.created_at, u.nickname AS author_nickname
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.created_at, u.nickname AS author_nickname
        FROM posts p
        JOIN users u ON u.id = p.author_id
        WHERE p.id = ?
@@ -114,6 +115,7 @@ reportRoutes.post('/', async (c) => {
         author_id: string;
         content: string;
         image_url: string;
+        images_json: string | null;
         created_at: string;
         author_nickname: string;
       }>();
@@ -125,12 +127,15 @@ reportRoutes.post('/', async (c) => {
       return c.json({ error: '不能举报自己发布的内容' }, 400);
     }
     targetAuthorId = post.author_id;
+    const images = parsePostImages(post.images_json, post.image_url);
+    const imageUrl = post.image_url || images[0]?.url || '';
     contentSnapshot = JSON.stringify({
       type: 'post',
       postId: post.id,
       authorNickname: post.author_nickname,
       content: makeContentPreview(post.content, 500),
-      imageUrl: post.image_url || '',
+      imageUrl,
+      images,
       createdAt: post.created_at,
     });
   } else if (targetType === 'comment') {

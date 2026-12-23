@@ -22,6 +22,7 @@ import {
   Rss,
   Search,
   Settings,
+  Shield,
   Sun,
   Terminal,
   User as UserIcon,
@@ -36,6 +37,11 @@ import {
   MobileDiscoverDrawer,
 } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import {
+  FeedFilterPanel,
+  FeedFilterTrigger,
+  type StructuredFilterValues,
+} from '@/components/FeedFilterPanel';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { MobileTopicsBar } from '@/components/MobileTopicsBar';
 import {
@@ -86,6 +92,11 @@ import {
   handleClientNavigation,
   parseRouteLocation,
 } from '@/lib/routes';
+import {
+  emitSafetySync,
+  filterPostsExcludingSafetyUser,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 const AuthDialog = React.lazy(() =>
@@ -159,6 +170,11 @@ const ProfileDialog = React.lazy(() =>
 const ProfileView = React.lazy(() =>
   import('@/components/ProfileView').then((m) => ({ default: m.ProfileView })),
 );
+const SafetyListsDialog = React.lazy(() =>
+  import('@/components/SafetyListsDialog').then((m) => ({
+    default: m.SafetyListsDialog,
+  })),
+);
 const ShareViaDmDialog = React.lazy(() =>
   import('@/components/ShareViaDmDialog').then((m) => ({
     default: m.ShareViaDmDialog,
@@ -227,6 +243,7 @@ export function CommunityPage() {
   const [authorFilter, setAuthorFilter] = React.useState(initialRoute.author);
   const [sinceFilter, setSinceFilter] = React.useState(initialRoute.since);
   const [untilFilter, setUntilFilter] = React.useState(initialRoute.until);
+  const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
   const [activeListId, setActiveListId] = React.useState(initialRoute.listId);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
@@ -299,6 +316,7 @@ export function CommunityPage() {
   } | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
+  const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
@@ -666,6 +684,7 @@ export function CommunityPage() {
     loading,
     loadingMore,
     error,
+    errorStatus,
     loadMoreError,
     loadInitial: loadInitialPosts,
     loadMore: loadMorePosts,
@@ -752,6 +771,23 @@ export function CommunityPage() {
     if (feedLoadedKeyRef.current === currentFeedKey) return;
     void loadPosts();
   }, [activeNav, currentFeedKey, loadPosts]);
+
+  useSafetySync((event) => {
+    if (event.action === 'block' || event.action === 'mute') {
+      setPosts((prev) => filterPostsExcludingSafetyUser(prev, event.userId));
+      setBookmarksRefreshKey((k) => k + 1);
+      setDiscoverRefreshKey((k) => k + 1);
+      return;
+    }
+
+    feedLoadedKeyRef.current = null;
+    setBookmarksRefreshKey((k) => k + 1);
+    setDiscoverRefreshKey((k) => k + 1);
+    setProfileRefreshKey((k) => k + 1);
+    if (activeNavRef.current === 'feed') {
+      void loadPosts();
+    }
+  });
 
   React.useEffect(() => {
     let nextTitle: string | null = null;
@@ -984,13 +1020,6 @@ export function CommunityPage() {
       }
     },
     [syncUrl],
-  );
-
-  const openPostForEdit = React.useCallback(
-    (postId: string) => {
-      openPostDetail(postId, { editMode: true });
-    },
-    [openPostDetail],
   );
 
   const closePostDetail = () => {
@@ -1371,6 +1400,44 @@ export function CommunityPage() {
       }),
     );
   };
+
+  const applyStructuredFilters = ({
+    author,
+    since,
+    until,
+  }: StructuredFilterValues) => {
+    const nextAuthor = author.trim();
+    const nextSince = since.trim();
+    const nextUntil = until.trim();
+    setAuthorFilter(nextAuthor);
+    setSinceFilter(nextSince);
+    setUntilFilter(nextUntil);
+    setPage(1);
+    setDetailPostId(null);
+    setActiveNav('feed');
+    setViewingUserId(null);
+    setAccountMenuOpen(false);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort,
+        query: activeQuery,
+        author: nextAuthor,
+        since: nextSince,
+        until: nextUntil,
+      }),
+    );
+  };
+
+  const hasActiveFilters = Boolean(
+    activeTag || activeQuery || authorFilter || sinceFilter || untilFilter,
+  );
+  const activeStructuredFilterCount = [
+    authorFilter,
+    sinceFilter,
+    untilFilter,
+  ].filter(Boolean).length;
 
   const handleSelectTagFromAnyView = (tag: string) => {
     if (activeNav !== 'feed') {
@@ -1940,6 +2007,19 @@ export function CommunityPage() {
                       <Settings className="h-3.5 w-3.5 text-ink-secondary" />
                       编辑资料
                     </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="desktop-account-safety-lists-btn"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setSafetyListsOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                    >
+                      <Shield className="h-3.5 w-3.5 text-ink-secondary" />
+                      隐私与安全
+                    </button>
                     <div className="my-1 border-t border-line-subtle" />
                     {accounts.length > 1 ? (
                       <>
@@ -2151,6 +2231,10 @@ export function CommunityPage() {
                             href={buildFeedHref({
                               tag: activeTag,
                               sort: 'latest',
+                              q: activeQuery,
+                              author: authorFilter,
+                              since: sinceFilter,
+                              until: untilFilter,
                             })}
                             aria-current={
                               !activeListId && sort === 'latest'
@@ -2176,6 +2260,10 @@ export function CommunityPage() {
                             href={buildFeedHref({
                               tag: activeTag,
                               sort: 'hot',
+                              q: activeQuery,
+                              author: authorFilter,
+                              since: sinceFilter,
+                              until: untilFilter,
                             })}
                             aria-current={
                               !activeListId && sort === 'hot'
@@ -2401,31 +2489,52 @@ export function CommunityPage() {
                       </div>
                     )}
 
-                    {/* Mobile / Tablet Search Fallback (desktop search lives at top of right sidebar) */}
-                    <form
-                      onSubmit={handleSearchSubmit}
-                      className="relative mb-3 lg:hidden"
-                    >
-                      <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-                      <Input
-                        value={searchInput}
-                        onChange={(e) =>
-                          handleSearchInputChange(e.target.value)
-                        }
-                        placeholder="搜索关键词、#话题或动态..."
-                        className="h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card"
-                      />
-                      {(searchInput || activeQuery) && (
-                        <button
-                          type="button"
-                          onClick={handleClearSearch}
-                          aria-label="清除搜索"
-                          className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                    {/* Mobile / Tablet Search & Collapsible Structured Filter */}
+                    <div className="mb-3 space-y-2.5 lg:hidden">
+                      <div className="flex items-center gap-2">
+                        <form
+                          onSubmit={handleSearchSubmit}
+                          className="relative min-w-0 flex-1"
                         >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                    </form>
+                          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
+                          <Input
+                            value={searchInput}
+                            onChange={(e) =>
+                              handleSearchInputChange(e.target.value)
+                            }
+                            placeholder="搜索关键词、#话题、from:作者..."
+                            aria-label="搜索动态"
+                            className="h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card"
+                          />
+                          {(searchInput || activeQuery) && (
+                            <button
+                              type="button"
+                              onClick={handleClearSearch}
+                              aria-label="清除搜索"
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </form>
+                        <FeedFilterTrigger
+                          variant="mobile"
+                          open={mobileFilterOpen}
+                          activeCount={activeStructuredFilterCount}
+                          onToggle={() => setMobileFilterOpen((prev) => !prev)}
+                        />
+                      </div>
+                      <FeedFilterPanel
+                        variant="mobile"
+                        open={mobileFilterOpen}
+                        isAuthenticated={Boolean(user)}
+                        authorFilter={authorFilter}
+                        sinceFilter={sinceFilter}
+                        untilFilter={untilFilter}
+                        onApply={applyStructuredFilters}
+                        onClose={() => setMobileFilterOpen(false)}
+                      />
+                    </div>
 
                     {/* Mobile / Tablet Horizontal Scrollable Trending Topics Bar */}
                     <MobileTopicsBar
@@ -2452,12 +2561,11 @@ export function CommunityPage() {
                     )}
 
                     {/* Active Filter Indicator */}
-                    {(activeTag ||
-                      activeQuery ||
-                      authorFilter ||
-                      sinceFilter ||
-                      untilFilter) && (
-                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs">
+                    {hasActiveFilters && (
+                      <div
+                        data-testid="active-filter-bar"
+                        className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs"
+                      >
                         <div className="flex flex-wrap items-center gap-2 text-ink-primary">
                           <span className="font-semibold">当前筛选：</span>
                           {activeTag && (
@@ -2489,7 +2597,10 @@ export function CommunityPage() {
                               className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
                             >
                               <UserIcon className="h-3 w-3" />
-                              作者:{authorFilter}
+                              作者:
+                              {authorFilter.toLowerCase() === 'me'
+                                ? '我自己'
+                                : authorFilter}
                               <X className="h-3 w-3" />
                             </button>
                           )}
@@ -2515,9 +2626,11 @@ export function CommunityPage() {
                               <X className="h-3 w-3" />
                             </button>
                           )}
-                          <span className="text-ink-secondary">
-                            共 {total} 条动态
-                          </span>
+                          {!loading && !error && (
+                            <span className="text-ink-secondary">
+                              共 {total} 条动态
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-3">
                           {activeTag && !loading && total > 0 && (
@@ -2606,27 +2719,77 @@ export function CommunityPage() {
                         ))}
                       </div>
                     ) : error ? (
-                      <div className="flex flex-col items-center justify-center rounded-2xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card">
+                      <div
+                        data-testid="feed-error-state"
+                        className="flex flex-col items-center justify-center rounded-2xl border border-danger-border bg-surface py-16 px-6 text-center shadow-card"
+                      >
                         <p className="text-sm font-medium text-danger-fg">
                           {error}
                         </p>
-                        <div className="mt-4 flex items-center gap-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={loadPosts}
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                            重新加载
-                          </Button>
-                          {activeListId && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={clearActiveList}
-                            >
-                              返回全部动态
-                            </Button>
+                        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                          {errorStatus === 401 ? (
+                            <>
+                              <Button
+                                variant="gradient"
+                                size="sm"
+                                onClick={() =>
+                                  requireAuthThen(() => {
+                                    feedLoadedKeyRef.current = null;
+                                    void loadPosts();
+                                  })
+                                }
+                              >
+                                <LogIn className="h-3.5 w-3.5" />
+                                立即登录
+                              </Button>
+                              {hasActiveFilters && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={resetAllFilters}
+                                >
+                                  清除筛选
+                                </Button>
+                              )}
+                              {activeListId && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={clearActiveList}
+                                >
+                                  返回全部动态
+                                </Button>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              {hasActiveFilters && (
+                                <Button
+                                  variant="gradient"
+                                  size="sm"
+                                  onClick={resetAllFilters}
+                                >
+                                  清除筛选
+                                </Button>
+                              )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={loadPosts}
+                              >
+                                <RefreshCw className="h-3.5 w-3.5" />
+                                重新加载
+                              </Button>
+                              {activeListId && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={clearActiveList}
+                                >
+                                  返回全部动态
+                                </Button>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
@@ -2674,112 +2837,135 @@ export function CommunityPage() {
                           </div>
                         </div>
                       ) : sort === 'following' ? (
-                        <div
-                          data-testid="empty-following-starter-packs"
-                          className="rounded-2xl border border-dashed border-line-strong bg-surface/90 p-5 sm:p-6 shadow-card"
-                        >
-                          <div className="mb-4 flex flex-col items-center text-center">
-                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-                              <Users className="h-5 w-5" />
-                            </div>
-                            <h2 className="mt-3 text-base font-bold text-ink-primary">
-                              关注的作者暂未发布动态
-                            </h2>
-                            <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
-                              直接挑选感兴趣的话题入门包，一键批量关注活跃创作者，马上填充你的关注时间线。
-                            </p>
-                          </div>
-
-                          <React.Suspense
-                            fallback={
-                              <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
-                            }
+                        hasActiveFilters ? (
+                          <div
+                            data-testid="empty-following-filtered"
+                            className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center"
                           >
-                            <StarterPackSelector
-                              mode="inline"
-                              refreshKey={discoverRefreshKey}
-                              onOpenUserProfile={goUserProfile}
-                              onToast={showToast}
-                              onFollowed={(res) => {
-                                setDiscoverRefreshKey((k) => k + 1);
-                                setProfileRefreshKey((k) => k + 1);
-                                feedLoadedKeyRef.current = null;
-                                void loadPosts();
-                                if (res.followedCount > 0) {
-                                  showToast(
-                                    `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
-                                  );
-                                }
-                              }}
-                            />
-                          </React.Suspense>
-
-                          <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 border-t border-line-subtle pt-4">
-                            {(activeQuery ||
-                              activeTag ||
-                              authorFilter ||
-                              sinceFilter ||
-                              untilFilter) && (
+                            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
+                              <Search className="h-5 w-5" />
+                            </div>
+                            <h2 className="mt-4 text-base font-bold text-ink-primary">
+                              当前关注流中没有符合筛选条件的动态
+                            </h2>
+                            <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
+                              可以清除筛选条件查看全部关注动态，或在全部社区动态中继续搜索。
+                            </p>
+                            <div className="mt-5 flex flex-wrap justify-center gap-2.5">
                               <Button
-                                variant="outline"
-                                size="sm"
+                                variant="gradient"
                                 onClick={resetAllFilters}
                               >
                                 清除筛选
                               </Button>
-                            )}
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => changeFeedSort('latest')}
-                            >
-                              浏览最新动态
-                            </Button>
+                              <Button
+                                variant="outline"
+                                onClick={() => changeFeedSort('latest')}
+                              >
+                                在全部动态中搜索
+                              </Button>
+                            </div>
                           </div>
-                        </div>
+                        ) : (
+                          <div
+                            data-testid="empty-following-starter-packs"
+                            className="rounded-2xl border border-dashed border-line-strong bg-surface/90 p-5 sm:p-6 shadow-card"
+                          >
+                            <div className="mb-4 flex flex-col items-center text-center">
+                              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+                                <Users className="h-5 w-5" />
+                              </div>
+                              <h2 className="mt-3 text-base font-bold text-ink-primary">
+                                关注的作者暂未发布动态
+                              </h2>
+                              <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
+                                直接挑选感兴趣的话题入门包，一键批量关注活跃创作者，马上填充你的关注时间线。
+                              </p>
+                            </div>
+
+                            <React.Suspense
+                              fallback={
+                                <div className="h-44 animate-pulse rounded-xl bg-surface-muted/60" />
+                              }
+                            >
+                              <StarterPackSelector
+                                mode="inline"
+                                refreshKey={discoverRefreshKey}
+                                onOpenUserProfile={goUserProfile}
+                                onToast={showToast}
+                                onFollowed={(res) => {
+                                  setDiscoverRefreshKey((k) => k + 1);
+                                  setProfileRefreshKey((k) => k + 1);
+                                  feedLoadedKeyRef.current = null;
+                                  void loadPosts();
+                                  if (res.followedCount > 0) {
+                                    showToast(
+                                      `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
+                                    );
+                                  }
+                                }}
+                              />
+                            </React.Suspense>
+
+                            <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5 border-t border-line-subtle pt-4">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => changeFeedSort('latest')}
+                              >
+                                浏览最新动态
+                              </Button>
+                            </div>
+                          </div>
+                        )
                       ) : (
-                        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <div
+                          data-testid={
+                            hasActiveFilters
+                              ? 'empty-feed-filtered'
+                              : 'empty-feed-default'
+                          }
+                          className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center"
+                        >
                           <div className="animate-float-slow flex h-14 w-14 items-center justify-center rounded-2xl bg-surface-muted text-ink-secondary">
                             <ImageIcon className="h-6 w-6" />
                           </div>
                           <h2 className="mt-4 text-base font-bold text-ink-primary">
-                            {activeQuery ||
-                            activeTag ||
-                            authorFilter ||
-                            sinceFilter ||
-                            untilFilter
+                            {hasActiveFilters
                               ? '没有找到匹配的动态'
                               : '这里还是一片空白'}
                           </h2>
                           <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
-                            {activeQuery ||
-                            activeTag ||
-                            authorFilter ||
-                            sinceFilter ||
-                            untilFilter
+                            {hasActiveFilters
                               ? '换个关键词或筛选条件试试看，或者发布一条相关动态。'
                               : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
                           </p>
                           <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                            {(activeQuery ||
-                              activeTag ||
-                              authorFilter ||
-                              sinceFilter ||
-                              untilFilter) && (
+                            {hasActiveFilters ? (
+                              <>
+                                <Button
+                                  variant="gradient"
+                                  onClick={resetAllFilters}
+                                >
+                                  清除筛选
+                                </Button>
+                                <Button
+                                  variant="outline"
+                                  onClick={handleOpenCompose}
+                                >
+                                  <Plus className="h-4 w-4" />
+                                  发布相关动态
+                                </Button>
+                              </>
+                            ) : (
                               <Button
-                                variant="outline"
-                                onClick={resetAllFilters}
+                                variant="gradient"
+                                onClick={handleOpenCompose}
                               >
-                                清除筛选
+                                <Plus className="h-4 w-4" />
+                                发布第一条动态
                               </Button>
                             )}
-                            <Button
-                              variant="gradient"
-                              onClick={handleOpenCompose}
-                            >
-                              <Plus className="h-4 w-4" />
-                              发布第一条动态
-                            </Button>
                           </div>
                         </div>
                       )
@@ -2791,13 +2977,20 @@ export function CommunityPage() {
                             post={post}
                             currentUserId={user?.id ?? null}
                             onOpen={openPostDetail}
-                            onEdit={openPostForEdit}
                             onToggleLike={handleToggleLike}
                             onToggleBookmark={handleToggleBookmark}
                             onToggleRepost={handleToggleRepost}
                             onQuotePost={handleRequestQuotePost}
                             onShareViaDm={handleRequestShareViaDm}
                             onPostShared={handlePostSharedCount}
+                            onRequireAuth={() => requireAuthThen()}
+                            onPollUpdated={(postId, updatedPoll) => {
+                              setPosts((prev) =>
+                                patchPostInList(prev, postId, {
+                                  poll: updatedPoll,
+                                }),
+                              );
+                            }}
                             onToast={showToast}
                             onOpenAuthor={goUserProfile}
                             onSelectTag={handleToggleTopicTag}
@@ -2894,6 +3087,7 @@ export function CommunityPage() {
                         emitPostSync(updated.id, {
                           content: updated.content,
                           imageUrl: updated.imageUrl,
+                          images: updated.images,
                           tags: updated.tags,
                           mentions: updated.mentions,
                           updatedAt: updated.updatedAt,
@@ -3096,6 +3290,7 @@ export function CommunityPage() {
                           postSync={postSync}
                           onRequireAuth={() => requireAuthThen()}
                           onOpenEditProfile={() => setProfileOpen(true)}
+                          onOpenSafetyLists={() => setSafetyListsOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onStartMessage={(peerId) => goMessages(peerId)}
@@ -3189,9 +3384,13 @@ export function CommunityPage() {
                   onReloadTopics={loadDiscoverTopics}
                   searchInput={searchInput}
                   activeQuery={activeQuery}
+                  authorFilter={authorFilter}
+                  sinceFilter={sinceFilter}
+                  untilFilter={untilFilter}
                   onSearchInputChange={handleSearchInputChange}
                   onSearchSubmit={handleSearchSubmit}
                   onClearSearch={handleClearSearch}
+                  onApplyStructuredFilters={applyStructuredFilters}
                   onSelectTag={selectTopicTag}
                   onOpenUserProfile={goUserProfile}
                   onRequireAuth={() => requireAuthThen()}
@@ -3445,7 +3644,25 @@ export function CommunityPage() {
               }}
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
+              onOpenSafetyLists={() => setSafetyListsOpen(true)}
               onLogout={handleLogout}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && safetyListsOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[safetyListsOpen, user.id]}
+          onClose={() => setSafetyListsOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <SafetyListsDialog
+              open={safetyListsOpen}
+              onOpenChange={setSafetyListsOpen}
+              onOpenUser={goUserProfile}
+              onChanged={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3481,9 +3698,6 @@ export function CommunityPage() {
           if (!open) setFeedMuteTarget(null);
         }}
         onMuted={(result) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== result.userId));
-          setBookmarksRefreshKey((k) => k + 1);
-          setDiscoverRefreshKey((k) => k + 1);
           showToast(`已屏蔽 ${result.nickname}，其动态已从信息流隐藏`);
         }}
       />
@@ -3525,11 +3739,11 @@ export function CommunityPage() {
                   await api.blockUser(feedBlockTarget.userId);
                   const blockedId = feedBlockTarget.userId;
                   const blockedName = feedBlockTarget.nickname;
-                  setPosts((prev) =>
-                    prev.filter((p) => p.author.id !== blockedId),
-                  );
-                  setBookmarksRefreshKey((k) => k + 1);
-                  setDiscoverRefreshKey((k) => k + 1);
+                  emitSafetySync({
+                    userId: blockedId,
+                    action: 'block',
+                    nickname: blockedName,
+                  });
                   setFeedBlockTarget(null);
                   showToast(`已拉黑 ${blockedName}`);
                 } catch (err) {
@@ -3555,14 +3769,10 @@ export function CommunityPage() {
           if (!open) setFeedReportTarget(null);
         }}
         onSubmitted={(msg) => showToast(msg)}
-        onQuickMuted={(authorId, nickname) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
-          setDiscoverRefreshKey((k) => k + 1);
+        onQuickMuted={(_authorId, nickname) => {
           showToast(`已屏蔽 ${nickname || '该用户'}`);
         }}
-        onQuickBlocked={(authorId, nickname) => {
-          setPosts((prev) => prev.filter((p) => p.author.id !== authorId));
-          setDiscoverRefreshKey((k) => k + 1);
+        onQuickBlocked={(_authorId, nickname) => {
           showToast(`已拉黑 ${nickname || '该用户'}`);
         }}
       />
@@ -3587,6 +3797,7 @@ export function CommunityPage() {
                 emitPostSync(updated.id, {
                   content: updated.content,
                   imageUrl: updated.imageUrl,
+                  images: updated.images,
                   tags: updated.tags,
                   mentions: updated.mentions,
                   updatedAt: updated.updatedAt,

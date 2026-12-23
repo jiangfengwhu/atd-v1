@@ -18,6 +18,7 @@ import {
   type BlockedUserItem,
   type MutedUserItem,
 } from '@/lib/api';
+import { emitSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 interface SafetyListsDialogProps {
@@ -70,6 +71,11 @@ export function SafetyListsDialog({
     try {
       await api.unblockUser(user.id);
       setBlocks((prev) => prev.filter((item) => item.id !== user.id));
+      emitSafetySync({
+        userId: user.id,
+        action: 'unblock',
+        nickname: user.nickname,
+      });
       onChanged?.(`已解除对 ${user.nickname} 的拉黑`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '解除拉黑失败');
@@ -85,6 +91,11 @@ export function SafetyListsDialog({
     try {
       await api.unmuteUser(user.id);
       setMutes((prev) => prev.filter((item) => item.id !== user.id));
+      emitSafetySync({
+        userId: user.id,
+        action: 'unmute',
+        nickname: user.nickname,
+      });
       onChanged?.(`已取消屏蔽 ${user.nickname}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '取消屏蔽失败');
