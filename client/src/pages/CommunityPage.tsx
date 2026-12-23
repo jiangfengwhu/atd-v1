@@ -1675,6 +1675,7 @@ export function CommunityPage() {
                       <React.Suspense fallback={null}>
                         <PostComposer
                           currentUser={user}
+                          initialTag={activeTag || undefined}
                           compact
                           onCreated={handlePostCreated}
                         />
@@ -2343,6 +2344,7 @@ export function CommunityPage() {
             open={composeOpen}
             currentUser={user}
             quotedPost={quotingPost}
+            initialTag={quotingPost ? undefined : activeTag || undefined}
             onOpenChange={(open) => {
               setComposeOpen(open);
               if (!open) setQuotingPost(null);
