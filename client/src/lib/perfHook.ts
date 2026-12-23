@@ -1,6 +1,11 @@
 export interface AtdPerfHook {
   onPostCardRender?: (postId: string) => void;
+  onPostDetailRender?: (postId: string) => void;
+  onHashtagTextRender?: (content: string) => void;
   onHashtagTextParse?: (content: string) => void;
+  onPostPollCardRender?: (postId: string) => void;
+  onPostImagesGridRender?: () => void;
+  onRelatedPostsListRender?: () => void;
 }
 
 declare global {

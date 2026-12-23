@@ -32,6 +32,7 @@ export const HashtagText = React.memo(function HashtagText({
   onSelectTag,
   onSelectMention,
 }: HashtagTextProps) {
+  getPerfHook()?.onHashtagTextRender?.(content);
   const parsedNodes = React.useMemo<ParsedTextNode[]>(() => {
     getPerfHook()?.onHashtagTextParse?.(content);
     const mentionLookup = buildMentionLookup(mentions);

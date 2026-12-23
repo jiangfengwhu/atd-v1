@@ -4,7 +4,11 @@ import { FEED_PAGE_SIZE } from '../../shared/feed';
 import type { AppEnv } from '../types';
 import { runInBackground } from './background';
 import { parsePostImages } from './posts-query';
-import { isValidImageUrl, makeContentPreview } from './validation';
+import {
+  isValidImageUrl,
+  makeContentPreview,
+  parseProfileLinksJson,
+} from './validation';
 
 const DEFAULT_SITE_NAME = 'dev社区';
 const PUBLIC_CACHE_CONTROL =
@@ -13,7 +17,29 @@ const PRIVATE_CACHE_CONTROL = 'private, no-store';
 const NOT_FOUND_CACHE_CONTROL = 'no-store';
 const NOINDEX_ROBOTS = 'noindex, nofollow';
 const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
+export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
+export const MIN_INDEXABLE_TOPIC_POSTS = 2;
+
+export function resolveMinIndexableTopicPosts(
+  value?: string | number | null,
+): number {
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value >= 1
+      ? value
+      : MIN_INDEXABLE_TOPIC_POSTS;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed >= 1) {
+        return parsed;
+      }
+    }
+  }
+  return MIN_INDEXABLE_TOPIC_POSTS;
+}
 
 export type HomeSeoSort = 'latest' | 'hot';
 
@@ -23,6 +49,7 @@ export type SeoCacheStatus = 'HIT' | 'MISS' | 'BYPASS';
 
 export interface BuildSeoDocumentOptions {
   visitorMode?: SeoVisitorMode;
+  minIndexableTopicPosts?: string | number | null;
 }
 
 export interface HomeSeoQuery {
@@ -129,6 +156,8 @@ interface SeoUserProfileRow {
   nickname: string;
   bio: string;
   avatar_url: string;
+  banner_url?: string;
+  links_json?: string;
   created_at: string;
   is_official: number;
   official_badge: string;
@@ -611,7 +640,7 @@ export async function buildHomeSeoDocument(
 
   const [siteResult, countResult, postsResult] = await db.batch([
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
+    db.prepare("SELECT COUNT(*) AS cnt FROM posts WHERE visibility = 'public'"),
     db
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
@@ -619,6 +648,7 @@ export async function buildHomeSeoDocument(
                 u.nickname AS author_nickname
          FROM posts p
          JOIN users u ON u.id = p.author_id
+         WHERE p.visibility = 'public'
          ${orderByClause}
          LIMIT ? OFFSET ?`,
       )
@@ -786,9 +816,9 @@ export async function buildPostSeoDocument(
          JOIN users u ON u.id = p.author_id
          LEFT JOIN user_profiles up ON up.user_id = u.id
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+         LEFT JOIN posts qp ON qp.id = p.quoted_post_id AND qp.visibility != 'followers'
          LEFT JOIN users qu ON qu.id = qp.author_id
-         WHERE p.id = ?
+         WHERE p.id = ? AND p.visibility != 'followers'
          LIMIT 1`,
       )
       .bind(postId),
@@ -1002,8 +1032,8 @@ export async function buildPostSeoDocument(
 
     const imageHtml = postImages
       .map(
-        (img) =>
-          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" /></figure>`,
+        (img, index) =>
+          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" referrerpolicy="no-referrer"${index === 0 ? ' fetchpriority="high"' : ''} /></figure>`,
       )
       .join('');
 
@@ -1108,6 +1138,8 @@ export async function buildUserSeoDocument(
           `SELECT u.id, u.nickname, u.created_at,
                   COALESCE(up.avatar_url, '') AS avatar_url,
                   COALESCE(up.bio, '') AS bio,
+                  COALESCE(up.banner_url, '') AS banner_url,
+                  COALESCE(up.links_json, '[]') AS links_json,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
                   COALESCE(oa.badge_label, '') AS official_badge
            FROM users u
@@ -1118,7 +1150,9 @@ export async function buildUserSeoDocument(
         )
         .bind(userId),
       db
-        .prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?')
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility IN ('public', 'unlisted')",
+        )
         .bind(userId),
       db
         .prepare(
@@ -1134,7 +1168,7 @@ export async function buildUserSeoDocument(
         .prepare(
           `SELECT id, content, tags_json, likes_count, comments_count, created_at
            FROM posts
-           WHERE author_id = ?
+           WHERE author_id = ? AND visibility IN ('public', 'unlisted')
            ORDER BY created_at DESC
            LIMIT 12`,
         )
@@ -1148,7 +1182,9 @@ export async function buildUserSeoDocument(
           .prepare(
             `SELECT u.id, u.nickname, u.created_at,
                     COALESCE(up.avatar_url, '') AS avatar_url,
-                    COALESCE(up.bio, '') AS bio
+                    COALESCE(up.bio, '') AS bio,
+                    COALESCE(up.banner_url, '') AS banner_url,
+                    COALESCE(up.links_json, '[]') AS links_json
              FROM users u
              LEFT JOIN user_profiles up ON up.user_id = u.id
              WHERE u.id = ?
@@ -1156,7 +1192,9 @@ export async function buildUserSeoDocument(
           )
           .bind(userId),
         db
-          .prepare('SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ?')
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility IN ('public', 'unlisted')",
+          )
           .bind(userId),
         db
           .prepare(
@@ -1197,6 +1235,12 @@ export async function buildUserSeoDocument(
     : `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`;
   const canonicalUrl = `${origin}/users/${encodeURIComponent(profile.id)}`;
   const avatarUrl = resolvePublicImageUrl(profile.avatar_url, origin);
+  const bannerUrl = resolvePublicImageUrl(profile.banner_url ?? '', origin);
+  const profileLinks = parseProfileLinksJson(profile.links_json);
+  const ogImage = bannerUrl ?? avatarUrl;
+  const twitterCard: 'summary' | 'summary_large_image' = bannerUrl
+    ? 'summary_large_image'
+    : 'summary';
 
   const mainEntity: Record<string, unknown> = {
     '@type': 'Person',
@@ -1218,6 +1262,9 @@ export async function buildUserSeoDocument(
   };
   if (avatarUrl) {
     mainEntity.image = avatarUrl;
+  }
+  if (profileLinks.length > 0) {
+    mainEntity.sameAs = profileLinks.map((link) => link.url);
   }
 
   const jsonLd: Record<string, unknown> = {
@@ -1254,11 +1301,22 @@ export async function buildUserSeoDocument(
         ? ` <span>[${escapeHtml(profile.official_badge || '官方')}]</span>`
         : '';
 
+    const linksHtml =
+      profileLinks.length > 0
+        ? `<ul aria-label="外部链接">${profileLinks
+            .map(
+              (link) =>
+                `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(link.label)}</a></li>`,
+            )
+            .join('')}</ul>`
+        : '';
+
     fallbackHtml = [
       '<main data-edge-seo="user">',
       '<header>',
       `<h1>${escapeHtml(profile.nickname)}${badgeHtml}</h1>`,
       `<p>${escapeHtml(description)}</p>`,
+      linksHtml,
       `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount}</p>`,
       '</header>',
       '<section aria-label="近期动态">',
@@ -1278,8 +1336,8 @@ export async function buildUserSeoDocument(
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
     ogType: 'profile',
     ogSiteName: siteName,
-    ogImage: avatarUrl,
-    twitterCard: 'summary',
+    ogImage,
+    twitterCard,
     jsonLd,
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,
@@ -1451,6 +1509,11 @@ export async function buildTopicSeoDocument(
     ].join('');
   }
 
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    options?.minIndexableTopicPosts,
+  );
+  const isThinTopic = totalPosts < minIndexableTopicPosts;
+
   return {
     status: 200,
     title,
@@ -1462,7 +1525,10 @@ export async function buildTopicSeoDocument(
       buildSiteRssFeedLink(origin, siteName),
       buildTopicRssFeedLink(origin, siteName, normalizedTag),
     ],
-    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots:
+      isOutOfRange || hasFilterQuery || isThinTopic
+        ? NOINDEX_FOLLOW_ROBOTS
+        : undefined,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage,
@@ -1495,6 +1561,16 @@ function buildPrivateSeoDocument(
   };
 }
 
+function resolveEffectiveRobots(
+  doc: Pick<SeoDocument, 'robots' | 'status'>,
+): string | undefined {
+  const explicit = doc.robots?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  return doc.status === 200 ? DEFAULT_INDEX_ROBOTS : undefined;
+}
+
 export function buildHeadTagsHtml(doc: SeoDocument): string {
   const tags: string[] = [];
 
@@ -1502,8 +1578,9 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
     `<meta name="description" content="${escapeHtml(doc.description)}" />`,
   );
 
-  if (doc.robots) {
-    tags.push(`<meta name="robots" content="${escapeHtml(doc.robots)}" />`);
+  const robots = resolveEffectiveRobots(doc);
+  if (robots) {
+    tags.push(`<meta name="robots" content="${escapeHtml(robots)}" />`);
   }
 
   if (doc.canonicalUrl) {
@@ -1663,8 +1740,9 @@ export function applySeoRewriter(
   }
   headers.delete('Content-Length');
   headers.delete('ETag');
-  if (doc.robots) {
-    headers.set('X-Robots-Tag', doc.robots);
+  const robots = resolveEffectiveRobots(doc);
+  if (robots) {
+    headers.set('X-Robots-Tag', robots);
   }
 
   if (method === 'HEAD') {
@@ -1790,8 +1868,12 @@ async function buildPublicSeoDocument(
   routeMatch: PublicSeoRouteMatch,
   searchParams: URLSearchParams,
   visitorMode: SeoVisitorMode,
+  minIndexableTopicPosts?: string | number | null,
 ): Promise<SeoDocument> {
-  const options: BuildSeoDocumentOptions = { visitorMode };
+  const options: BuildSeoDocumentOptions = {
+    visitorMode,
+    minIndexableTopicPosts,
+  };
   if (routeMatch.kind === 'home') {
     return await buildHomeSeoDocument(db, origin, searchParams, options);
   }
@@ -1902,6 +1984,7 @@ export async function handleEdgeSeoRequest(
     routeMatch,
     reqUrl.searchParams,
     visitorMode,
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
   ).then(
     (doc) => ({ ok: true as const, doc }),
     (err: unknown) => ({ ok: false as const, err }),

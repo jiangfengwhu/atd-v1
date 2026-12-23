@@ -334,6 +334,7 @@ export function ImageLightboxDialog({
                   }}
                   src={effectiveSrc}
                   alt={activeAltAttr}
+                  referrerPolicy="no-referrer"
                   data-testid="lightbox-image"
                   data-zoom-mode={actualSize ? 'actual' : 'fit'}
                   onLoad={() => setLoadStatus('loaded')}
