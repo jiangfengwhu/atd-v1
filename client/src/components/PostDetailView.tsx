@@ -27,6 +27,7 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { HashtagText } from '@/components/HashtagText';
 import { LinkPreview } from '@/components/LinkPreview';
 import { MentionTextarea } from '@/components/MentionTextarea';
@@ -204,6 +205,9 @@ export function PostDetailView({
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [isEditingPost, setIsEditingPost] = React.useState(false);
+  const [cwExpandedPostId, setCwExpandedPostId] = React.useState<string | null>(
+    null,
+  );
   const [editingBusy, setEditingBusy] = React.useState(false);
   const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
   const [deleteCommentTarget, setDeleteCommentTarget] = React.useState<{
@@ -1549,70 +1553,94 @@ export function PostDetailView({
                 </>
               ) : (
                 <>
-                  <h1 className="sr-only">{headingTitle}</h1>
+                  <h1 className="sr-only">
+                    {(post.contentWarning ?? '').trim().length > 0 &&
+                    cwExpandedPostId !== post.id
+                      ? `内容警告：${(post.contentWarning ?? '').trim()}`
+                      : headingTitle}
+                  </h1>
 
-                  {post.content.trim().length > 0 && (
-                    <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
-                      <HashtagText
-                        content={post.content}
-                        mentions={post.mentions}
-                        onSelectTag={(tag) => handleTagLinkClick(tag)}
-                        onSelectMention={(mention) =>
-                          handleAuthorLinkClick(mention.userId)
-                        }
-                      />
-                    </p>
-                  )}
-
-                  {post.poll ? (
-                    <PostPollCard
-                      postId={post.id}
-                      poll={post.poll}
-                      isAuthenticated={Boolean(currentUser)}
-                      onRequireAuth={onRequireAuth}
-                      onPollUpdated={(_postId, updatedPoll) => {
-                        setPost((prev) => {
-                          if (!prev) return prev;
-                          const nextPost = { ...prev, poll: updatedPoll };
-                          onPostUpdated(nextPost);
-                          return nextPost;
-                        });
-                      }}
-                      onToast={onToast}
-                    />
-                  ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
-                    <PostImagesGrid
-                      key={imagesKey || post.id}
-                      images={postImages}
-                      fallbackAlt={headingTitle || '动态配图'}
-                      variant="detail"
-                      onAllImagesError={() => setFailedImagesKey(imagesKey)}
-                    />
-                  ) : primaryPreviewUrl ? (
-                    <LinkPreview url={primaryPreviewUrl} />
-                  ) : null}
-
-                  {post.quotedPost && (
-                    <QuotedPostCard
-                      quotedPost={post.quotedPost}
-                      onOpenPost={onOpenPost}
+                  {(post.contentWarning ?? '').trim().length > 0 && (
+                    <ContentWarningBanner
+                      warning={(post.contentWarning ?? '').trim()}
+                      expanded={cwExpandedPostId === post.id}
+                      onToggle={() =>
+                        setCwExpandedPostId((prev) =>
+                          prev === post.id ? null : post.id,
+                        )
+                      }
                     />
                   )}
 
-                  {(post.tags.length > 0 || fallbackTags.length > 0) && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {post.tags.map((tag) => (
-                        <a
-                          key={tag}
-                          href={buildTopicHref(tag)}
-                          onClick={(e) => handleTagLinkClick(tag, e)}
-                          className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
-                        >
-                          <Hash className="h-3 w-3" />
-                          {tag}
-                        </a>
-                      ))}
-                    </div>
+                  {((post.contentWarning ?? '').trim().length === 0 ||
+                    cwExpandedPostId === post.id) && (
+                    <>
+                      {post.content.trim().length > 0 && (
+                        <p className="whitespace-pre-wrap text-[15px] sm:text-base leading-relaxed text-ink-primary break-words">
+                          <HashtagText
+                            content={post.content}
+                            mentions={post.mentions}
+                            onSelectTag={(tag) => handleTagLinkClick(tag)}
+                            onSelectMention={(mention) =>
+                              handleAuthorLinkClick(mention.userId)
+                            }
+                          />
+                        </p>
+                      )}
+
+                      {post.poll ? (
+                        <PostPollCard
+                          postId={post.id}
+                          poll={post.poll}
+                          isAuthenticated={Boolean(currentUser)}
+                          onRequireAuth={onRequireAuth}
+                          onPollUpdated={(_postId, updatedPoll) => {
+                            setPost((prev) => {
+                              if (!prev) return prev;
+                              const nextPost = { ...prev, poll: updatedPoll };
+                              onPostUpdated(nextPost);
+                              return nextPost;
+                            });
+                          }}
+                          onToast={onToast}
+                        />
+                      ) : postImages.length > 0 &&
+                        !shouldFallbackToLinkPreview ? (
+                        <PostImagesGrid
+                          key={imagesKey || post.id}
+                          images={postImages}
+                          fallbackAlt={headingTitle || '动态配图'}
+                          variant="detail"
+                          isSensitive={Boolean(post.isSensitive)}
+                          onAllImagesError={() => setFailedImagesKey(imagesKey)}
+                        />
+                      ) : primaryPreviewUrl ? (
+                        <LinkPreview url={primaryPreviewUrl} />
+                      ) : null}
+
+                      {post.quotedPost && (
+                        <QuotedPostCard
+                          quotedPost={post.quotedPost}
+                          onOpenPost={onOpenPost}
+                        />
+                      )}
+
+                      {(post.tags.length > 0 || fallbackTags.length > 0) && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {post.tags.map((tag) => (
+                            <a
+                              key={tag}
+                              href={buildTopicHref(tag)}
+                              onClick={(e) => handleTagLinkClick(tag, e)}
+                              className="inline-flex items-center gap-0.5 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-accent-soft"
+                            >
+                              <Hash className="h-3 w-3" />
+                              {tag}
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </>
                   )}
                 </>
               )}

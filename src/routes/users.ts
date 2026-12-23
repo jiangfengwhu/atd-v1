@@ -12,7 +12,18 @@ import {
   hydratePosts,
   type PostRow,
 } from '../lib/posts-query';
-import { hasBlockBetween } from '../lib/safety';
+import {
+  getActiveMutedWords,
+  hasBlockBetween,
+  isValidMutedWordActorScope,
+  isValidMutedWordTarget,
+  MAX_MUTED_WORD_LENGTH,
+  MAX_MUTED_WORDS_PER_USER,
+  type MutedWordActorScope,
+  type MutedWordTarget,
+  normalizeMutedWordKeyword,
+  serializeMutedWordRow,
+} from '../lib/safety';
 import { escapeSqlLike, makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -578,6 +589,198 @@ userRoutes.get('/me/mutes', async (c) => {
   });
 });
 
+userRoutes.get('/me/muted-words', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const rules = await getActiveMutedWords(c.env.DB, sessionUser.id);
+  return c.json({
+    rules,
+    maxRules: MAX_MUTED_WORDS_PER_USER,
+  });
+});
+
+userRoutes.post('/me/muted-words', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再管理屏蔽词' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      keyword?: unknown;
+      target?: unknown;
+      actorScope?: unknown;
+      muteNotifications?: unknown;
+      durationHours?: unknown;
+    }>()
+    .catch(() => null);
+
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  if (typeof body.keyword !== 'string') {
+    return c.json({ error: '请输入要屏蔽的关键词或话题' }, 400);
+  }
+
+  const keyword = normalizeMutedWordKeyword(body.keyword);
+  if (!keyword) {
+    return c.json({ error: '请输入要屏蔽的关键词或话题' }, 400);
+  }
+  if (keyword.length > MAX_MUTED_WORD_LENGTH) {
+    return c.json(
+      { error: `屏蔽词长度不能超过 ${MAX_MUTED_WORD_LENGTH} 个字符` },
+      400,
+    );
+  }
+
+  let target: MutedWordTarget = 'both';
+  if (body.target !== undefined) {
+    if (
+      typeof body.target !== 'string' ||
+      !isValidMutedWordTarget(body.target)
+    ) {
+      return c.json({ error: '屏蔽生效范围参数无效' }, 400);
+    }
+    target = body.target;
+  }
+
+  let actorScope: MutedWordActorScope = 'all';
+  if (body.actorScope !== undefined) {
+    if (
+      typeof body.actorScope !== 'string' ||
+      !isValidMutedWordActorScope(body.actorScope)
+    ) {
+      return c.json({ error: '用户范围参数无效' }, 400);
+    }
+    actorScope = body.actorScope;
+  }
+
+  let muteNotifications = false;
+  if (body.muteNotifications !== undefined) {
+    if (typeof body.muteNotifications !== 'boolean') {
+      return c.json({ error: '通知静音参数无效' }, 400);
+    }
+    muteNotifications = body.muteNotifications;
+  }
+
+  let expiresAt: string | null = null;
+  if (body.durationHours !== undefined && body.durationHours !== null) {
+    const hours = Number(body.durationHours);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 8760) {
+      return c.json({ error: '屏蔽有效期需为 1 到 8760 小时之间的数值' }, 400);
+    }
+    expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000).toISOString();
+  }
+
+  const nowIso = new Date().toISOString();
+
+  const [existingActiveRow, activeCountRow] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT id FROM user_muted_words
+       WHERE user_id = ? AND keyword = ?
+         AND (expires_at IS NULL OR expires_at > ?)
+       LIMIT 1`,
+    )
+      .bind(sessionUser.id, keyword, nowIso)
+      .first<{ id: string }>(),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt FROM user_muted_words
+       WHERE user_id = ?
+         AND (expires_at IS NULL OR expires_at > ?)`,
+    )
+      .bind(sessionUser.id, nowIso)
+      .first<{ cnt: number }>(),
+  ]);
+
+  const isUpdatingActive = Boolean(existingActiveRow?.id);
+  const activeCount = Number(activeCountRow?.cnt ?? 0);
+  if (!isUpdatingActive && activeCount >= MAX_MUTED_WORDS_PER_USER) {
+    return c.json(
+      {
+        error: `最多只能同时生效 ${MAX_MUTED_WORDS_PER_USER} 条屏蔽词规则，请先删除部分规则`,
+      },
+      400,
+    );
+  }
+
+  const newId = crypto.randomUUID();
+  await c.env.DB.prepare(
+    `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, keyword) DO UPDATE SET
+       target = excluded.target,
+       actor_scope = excluded.actor_scope,
+       mute_notifications = excluded.mute_notifications,
+       expires_at = excluded.expires_at,
+       created_at = excluded.created_at`,
+  )
+    .bind(
+      newId,
+      sessionUser.id,
+      keyword,
+      target,
+      actorScope,
+      muteNotifications ? 1 : 0,
+      expiresAt,
+      nowIso,
+    )
+    .run();
+
+  const savedRow = await c.env.DB.prepare(
+    `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+     FROM user_muted_words
+     WHERE user_id = ? AND keyword = ?
+     LIMIT 1`,
+  )
+    .bind(sessionUser.id, keyword)
+    .first<{
+      id: string;
+      keyword: string;
+      target: MutedWordTarget;
+      actor_scope: MutedWordActorScope;
+      mute_notifications: number;
+      expires_at: string | null;
+      created_at: string;
+    }>();
+
+  if (!savedRow) {
+    return c.json({ error: '保存屏蔽词失败，请稍后重试' }, 500);
+  }
+
+  return c.json({
+    ok: true,
+    updated: isUpdatingActive,
+    rule: serializeMutedWordRow(savedRow),
+  });
+});
+
+userRoutes.delete('/me/muted-words/:id', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const ruleId = c.req.param('id')?.trim();
+  if (!ruleId) {
+    return c.json({ error: '无效的规则 ID' }, 400);
+  }
+
+  const res = await c.env.DB.prepare(
+    'DELETE FROM user_muted_words WHERE id = ? AND user_id = ?',
+  )
+    .bind(ruleId, sessionUser.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    deleted: Boolean(res.meta.changes && res.meta.changes > 0),
+  });
+});
+
 const MAX_BATCH_FOLLOW_IDS = 30;
 
 userRoutes.post('/follow-batch', async (c) => {
@@ -602,11 +805,16 @@ userRoutes.post('/follow-batch', async (c) => {
 
   const seen = new Set<string>();
   const candidateIds: string[] = [];
+  const skippedIds: string[] = [];
   for (const rawId of body.userIds) {
     if (typeof rawId !== 'string') continue;
     const trimmed = rawId.trim();
-    if (!trimmed || trimmed === sessionUser.id || seen.has(trimmed)) continue;
+    if (!trimmed || seen.has(trimmed)) continue;
     seen.add(trimmed);
+    if (trimmed === sessionUser.id) {
+      skippedIds.push(trimmed);
+      continue;
+    }
     candidateIds.push(trimmed);
   }
 
@@ -621,6 +829,8 @@ userRoutes.post('/follow-batch', async (c) => {
       ok: true,
       followedCount: 0,
       followedUserIds: [] as string[],
+      alreadyFollowingUserIds: [] as string[],
+      skippedUserIds: skippedIds,
       followingCount: Number(myFollowingRow?.cnt ?? 0),
     });
   }
@@ -640,9 +850,17 @@ userRoutes.post('/follow-batch', async (c) => {
     .all<{ id: string }>();
 
   const validIdSet = new Set((validUsersRes.results ?? []).map((r) => r.id));
-  const validOrderedIds = candidateIds.filter((id) => validIdSet.has(id));
+  const validOrderedIds: string[] = [];
+  for (const id of candidateIds) {
+    if (validIdSet.has(id)) {
+      validOrderedIds.push(id);
+    } else {
+      skippedIds.push(id);
+    }
+  }
 
   const newlyFollowedIds: string[] = [];
+  const alreadyFollowingIds: string[] = [];
   if (validOrderedIds.length > 0) {
     const nowIso = new Date().toISOString();
     const insertResults = await c.env.DB.batch(
@@ -657,6 +875,8 @@ userRoutes.post('/follow-batch', async (c) => {
       const changes = insertResults[i]?.meta?.changes ?? 0;
       if (changes > 0) {
         newlyFollowedIds.push(validOrderedIds[i]);
+      } else {
+        alreadyFollowingIds.push(validOrderedIds[i]);
       }
     }
 
@@ -702,6 +922,8 @@ userRoutes.post('/follow-batch', async (c) => {
     ok: true,
     followedCount: newlyFollowedIds.length,
     followedUserIds: newlyFollowedIds,
+    alreadyFollowingUserIds: alreadyFollowingIds,
+    skippedUserIds: skippedIds,
     followingCount: Number(myFollowingRow?.cnt ?? 0),
   });
 });

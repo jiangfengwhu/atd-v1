@@ -1,4 +1,4 @@
-import { AlertCircle, ImageOff } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ImageOff } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -20,6 +20,8 @@ export function toQuotedPostSummary(post: PostItem): QuotedPostSummary {
     imageUrl: post.imageUrl || images[0]?.url || '',
     images,
     tags: post.tags,
+    contentWarning: post.contentWarning ?? '',
+    isSensitive: Boolean(post.isSensitive),
     author: post.author,
     createdAt: post.createdAt,
     editedAt: post.editedAt ?? null,
@@ -72,6 +74,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
 
   const href = buildPostHref(quotedPost.id);
   const author = quotedPost.author;
+  const quotedWarning = (quotedPost.contentWarning ?? '').trim();
   const thumbnailAlt =
     firstImage?.alt.trim() || quotedPost.content.slice(0, 30) || '引用配图';
 
@@ -98,51 +101,72 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
         )}
       </div>
 
-      <div className="flex items-start gap-2.5">
-        <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
-          {quotedPost.content}
-        </p>
-        {firstImageUrl && (
-          <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
-            {!imgError ? (
-              <img
-                src={firstImageUrl}
-                alt={thumbnailAlt}
-                loading="lazy"
-                onError={() => setImgError(true)}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div
-                data-testid="quoted-post-image-fallback"
-                role="img"
-                aria-label={
-                  mediaImages.length > 1
-                    ? `图片加载失败（共 ${mediaImages.length} 张图片）`
-                    : '图片加载失败'
-                }
-                className={cn(
-                  'flex h-full w-full flex-col items-center justify-center gap-0.5 bg-surface-muted px-1 text-ink-muted',
-                  extraImagesCount > 0 && 'pb-3',
-                )}
-              >
-                <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="text-[10px] leading-none">图片失效</span>
-              </div>
-            )}
-            {extraImagesCount > 0 && (
-              <span
-                data-testid="quoted-post-image-count"
-                title={`共 ${mediaImages.length} 张图片`}
-                className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
-              >
-                <span aria-hidden="true">+{extraImagesCount}</span>
-                <span className="sr-only">共 {mediaImages.length} 张图片</span>
-              </span>
-            )}
-          </div>
-        )}
-      </div>
+      {quotedWarning ? (
+        <div
+          data-testid="quoted-post-cw"
+          className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+        >
+          <AlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
+          />
+          <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+            <span className="font-semibold text-warning-fg">内容警告：</span>
+            {quotedWarning}
+          </p>
+        </div>
+      ) : (
+        <div className="flex items-start gap-2.5">
+          <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
+            {quotedPost.content}
+          </p>
+          {firstImageUrl && (
+            <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
+              {!imgError ? (
+                <img
+                  src={firstImageUrl}
+                  alt={thumbnailAlt}
+                  loading="lazy"
+                  onError={() => setImgError(true)}
+                  className={cn(
+                    'h-full w-full object-cover',
+                    quotedPost.isSensitive && 'scale-110 blur-md',
+                  )}
+                />
+              ) : (
+                <div
+                  data-testid="quoted-post-image-fallback"
+                  role="img"
+                  aria-label={
+                    mediaImages.length > 1
+                      ? `图片加载失败（共 ${mediaImages.length} 张图片）`
+                      : '图片加载失败'
+                  }
+                  className={cn(
+                    'flex h-full w-full flex-col items-center justify-center gap-0.5 bg-surface-muted px-1 text-ink-muted',
+                    extraImagesCount > 0 && 'pb-3',
+                  )}
+                >
+                  <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="text-[10px] leading-none">图片失效</span>
+                </div>
+              )}
+              {extraImagesCount > 0 && (
+                <span
+                  data-testid="quoted-post-image-count"
+                  title={`共 ${mediaImages.length} 张图片`}
+                  className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+                >
+                  <span aria-hidden="true">+{extraImagesCount}</span>
+                  <span className="sr-only">
+                    共 {mediaImages.length} 张图片
+                  </span>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 

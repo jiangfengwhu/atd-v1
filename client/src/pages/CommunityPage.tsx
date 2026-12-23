@@ -319,6 +319,12 @@ export function CommunityPage() {
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
+  const [onboardingInitialStep, setOnboardingInitialStep] = React.useState<
+    1 | 2
+  >(1);
+  const [onboardingEntrySource, setOnboardingEntrySource] = React.useState<
+    'signup' | 'discover'
+  >('signup');
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
   >(null);
@@ -1186,11 +1192,42 @@ export function CommunityPage() {
     [resetScrollPositionAndSnapshot, syncUrl],
   );
 
-  const changeFeedSort = (nextSort: FeedSort) => {
+  const openStarterPacksEntry = React.useCallback(() => {
+    const openModal = () => {
+      setOnboardingInitialStep(2);
+      setOnboardingEntrySource('discover');
+      setOnboardingOpen(true);
+    };
+    if (!user) {
+      requireAuthThen(openModal);
+      return;
+    }
+    openModal();
+  }, [requireAuthThen, user]);
+
+  const changeFeedSort = (
+    nextSort: FeedSort,
+    options?: { resetFilters?: boolean },
+  ) => {
     setActiveListId('');
     setListMenuOpen(false);
+    setActiveNav('feed');
+    setDetailPostId(null);
+    setViewingUserId(null);
+    setAccountMenuOpen(false);
     setSort(nextSort);
     setPage(1);
+    if (options?.resetFilters) {
+      setSearchInput('');
+      setActiveQuery('');
+      setAuthorFilter('');
+      setSinceFilter('');
+      setUntilFilter('');
+      setActiveTag('');
+      resetScrollPositionAndSnapshot();
+      syncUrl(buildFeedBrowserUrl({ sort: nextSort }));
+      return;
+    }
     resetScrollPositionAndSnapshot();
     syncUrl(
       buildFeedBrowserUrl({
@@ -1484,7 +1521,7 @@ export function CommunityPage() {
     handlePostShared: handlePostSharedCount,
   } = usePostActions({
     currentUser: user,
-    onRequireAuth: () => requireAuthThen(),
+    onRequireAuth: requireAuthThen,
     onActionError: showToast,
     onLikeOptimistic: (postId) => {
       const target = posts.find((post) => post.id === postId);
@@ -2896,11 +2933,15 @@ export function CommunityPage() {
                                 onFollowed={(res) => {
                                   setDiscoverRefreshKey((k) => k + 1);
                                   setProfileRefreshKey((k) => k + 1);
-                                  feedLoadedKeyRef.current = null;
-                                  void loadPosts();
                                   if (res.followedCount > 0) {
+                                    feedLoadedKeyRef.current = null;
+                                    void loadPosts();
+                                    const skippedCount =
+                                      res.skippedUserIds?.length ?? 0;
                                     showToast(
-                                      `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
+                                      skippedCount > 0
+                                        ? `已关注 ${res.followedCount} 位创作者（${skippedCount} 位因拉黑或不可用被跳过），正在刷新关注动态`
+                                        : `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
                                     );
                                   }
                                 }}
@@ -3393,8 +3434,15 @@ export function CommunityPage() {
                   onApplyStructuredFilters={applyStructuredFilters}
                   onSelectTag={selectTopicTag}
                   onOpenUserProfile={goUserProfile}
+                  onOpenStarterPacks={openStarterPacksEntry}
                   onRequireAuth={() => requireAuthThen()}
                   onToast={showToast}
+                  onFollowChanged={() => {
+                    if (activeNav === 'feed' && sort === 'following') {
+                      feedLoadedKeyRef.current = null;
+                      void loadPosts();
+                    }
+                  }}
                 />
               </ErrorBoundary>
             )}
@@ -3508,6 +3556,8 @@ export function CommunityPage() {
                   setPendingAction(null);
                   act();
                 } else if (meta?.isNewUser && authMode === 'login') {
+                  setOnboardingInitialStep(meta.hasCustomNickname ? 2 : 1);
+                  setOnboardingEntrySource('signup');
                   setOnboardingOpen(true);
                 }
               }}
@@ -3526,6 +3576,8 @@ export function CommunityPage() {
             <OnboardingWizardDialog
               open={onboardingOpen}
               user={user}
+              initialStep={onboardingInitialStep}
+              entrySource={onboardingEntrySource}
               onOpenChange={setOnboardingOpen}
               onProfileUpdated={(updated) => {
                 setUser(updated);
@@ -3533,19 +3585,50 @@ export function CommunityPage() {
                 setProfileRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
               }}
-              onCompleted={({ followedCount, switchToFollowing }) => {
+              onCompleted={({
+                followedCount,
+                alreadyFollowingCount = 0,
+                skippedCount = 0,
+                switchToFollowing,
+              }) => {
                 setDiscoverRefreshKey((k) => k + 1);
                 setProfileRefreshKey((k) => k + 1);
                 if (switchToFollowing) {
                   feedLoadedKeyRef.current = null;
-                  if (activeNav !== 'feed' || sort !== 'following') {
-                    changeFeedSort('following');
+                  const needsNavOrFilterReset =
+                    activeNav !== 'feed' ||
+                    sort !== 'following' ||
+                    Boolean(
+                      activeTag ||
+                        activeQuery ||
+                        authorFilter ||
+                        sinceFilter ||
+                        untilFilter,
+                    );
+                  if (needsNavOrFilterReset) {
+                    changeFeedSort('following', { resetFilters: true });
                   } else {
                     void loadPosts();
                   }
                 }
                 if (followedCount > 0) {
-                  showToast(`已关注 ${followedCount} 位创作者，欢迎来到社区！`);
+                  if (skippedCount > 0) {
+                    showToast(
+                      `已关注 ${followedCount} 位创作者，另有 ${skippedCount} 位因拉黑或不可用被跳过`,
+                    );
+                  } else if (alreadyFollowingCount > 0) {
+                    showToast(
+                      `已新增关注 ${followedCount} 位创作者（${alreadyFollowingCount} 位此前已关注）`,
+                    );
+                  } else {
+                    showToast(
+                      onboardingEntrySource === 'discover'
+                        ? `已关注 ${followedCount} 位创作者`
+                        : `已关注 ${followedCount} 位创作者，欢迎来到社区！`,
+                    );
+                  }
+                } else {
+                  showToast('未新增关注，请调整勾选后重试');
                 }
               }}
               onToast={showToast}
@@ -3662,7 +3745,16 @@ export function CommunityPage() {
               open={safetyListsOpen}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
-              onChanged={showToast}
+              onChanged={(msg) => {
+                showToast(msg);
+                feedLoadedKeyRef.current = null;
+                if (activeNavRef.current === 'feed') {
+                  void loadPosts();
+                }
+                void loadUnreadSummary(user);
+                setBookmarksRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+              }}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3681,6 +3773,7 @@ export function CommunityPage() {
         onReloadTopics={loadDiscoverTopics}
         onSelectTag={selectTopicTag}
         onOpenUserProfile={goUserProfile}
+        onOpenStarterPacks={openStarterPacksEntry}
         onRequireAuth={() => requireAuthThen()}
         onToast={showToast}
         onFollowChanged={() => {

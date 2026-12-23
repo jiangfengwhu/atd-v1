@@ -266,11 +266,19 @@ describe('Onboarding isNewUser, batch follow & starter packs API', () => {
       ok: boolean;
       followedCount: number;
       followedUserIds: string[];
+      alreadyFollowingUserIds: string[];
+      skippedUserIds: string[];
       followingCount: number;
     };
     assert.equal(batchData.ok, true);
     assert.equal(batchData.followedCount, 2);
     assert.deepEqual(batchData.followedUserIds, [userB.id, userC.id]);
+    assert.deepEqual(batchData.alreadyFollowingUserIds, []);
+    assert.deepEqual(batchData.skippedUserIds, [
+      userA.id,
+      'non-existent-user-id',
+      userBlocked.id,
+    ]);
     assert.equal(batchData.followingCount, 2);
 
     const bCountRow = await db
@@ -279,7 +287,7 @@ describe('Onboarding isNewUser, batch follow & starter packs API', () => {
       .first<{ followers_count: number }>();
     assert.equal(Number(bCountRow?.followers_count ?? 0), 1);
 
-    // Repeat identical batch call -> idempotent, no follower_count inflation
+    // Repeat identical batch call -> idempotent, reports alreadyFollowingUserIds & skippedUserIds without follower_count inflation
     const repeatRes = await app.request(
       'http://localhost/api/users/follow-batch',
       {
@@ -288,7 +296,9 @@ describe('Onboarding isNewUser, batch follow & starter packs API', () => {
           'content-type': 'application/json',
           cookie: userA.cookie,
         },
-        body: JSON.stringify({ userIds: [userB.id, userC.id] }),
+        body: JSON.stringify({
+          userIds: [userB.id, userC.id, userBlocked.id],
+        }),
       },
       env,
     );
@@ -297,10 +307,14 @@ describe('Onboarding isNewUser, batch follow & starter packs API', () => {
       ok: boolean;
       followedCount: number;
       followedUserIds: string[];
+      alreadyFollowingUserIds: string[];
+      skippedUserIds: string[];
       followingCount: number;
     };
     assert.equal(repeatData.followedCount, 0);
     assert.deepEqual(repeatData.followedUserIds, []);
+    assert.deepEqual(repeatData.alreadyFollowingUserIds, [userB.id, userC.id]);
+    assert.deepEqual(repeatData.skippedUserIds, [userBlocked.id]);
     assert.equal(repeatData.followingCount, 2);
 
     const bCountAfterRow = await db

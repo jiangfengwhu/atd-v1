@@ -2,7 +2,9 @@ import type { D1Database } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
 import { pushUserEvent } from './realtime';
 import {
+  buildNotificationMutedWordsFilter,
   buildNotificationVisibilityFilter,
+  hasActiveMutedWords,
   shouldSuppressNotification,
 } from './safety';
 import { makeContentPreview } from './validation';
@@ -198,16 +200,40 @@ export async function getNotificationsUnreadByType(
   db: D1Database,
   userId: string,
 ): Promise<UnreadByType> {
-  const safety = buildNotificationVisibilityFilter('n.actor_id', userId);
+  const nowIso = new Date().toISOString();
+  const safety = buildNotificationVisibilityFilter(
+    'n.actor_id',
+    userId,
+    nowIso,
+  );
+  const hasMutedWordRules = await hasActiveMutedWords(db, userId, {
+    nowIso,
+    onlyMuteNotifications: true,
+  });
+  const clauses = [...safety.clauses];
+  const params = [...safety.params];
+  if (hasMutedWordRules) {
+    const mutedWords = buildNotificationMutedWordsFilter(
+      'n',
+      'p',
+      userId,
+      nowIso,
+    );
+    clauses.push(...mutedWords.clauses);
+    params.push(...mutedWords.params);
+  }
+  const fromSql = hasMutedWordRules
+    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
+    : 'FROM notifications n';
   const rows = await db
     .prepare(
       `SELECT n.type, COUNT(*) AS cnt
-       FROM notifications n
+       ${fromSql}
        WHERE n.recipient_id = ? AND n.is_read = 0
-         AND ${safety.clauses.join(' AND ')}
+         AND ${clauses.join(' AND ')}
        GROUP BY n.type`,
     )
-    .bind(userId, ...safety.params)
+    .bind(userId, ...params)
     .all<{ type: NotificationType; cnt: number }>();
 
   const summary: UnreadByType = {

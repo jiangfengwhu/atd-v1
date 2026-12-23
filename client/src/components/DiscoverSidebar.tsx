@@ -1,10 +1,12 @@
 import {
+  ArrowRight,
   Flame,
   Hash,
   Loader2,
   RefreshCw,
   Rss,
   Search,
+  Sparkles,
   UserCheck,
   UserPlus,
   Users,
@@ -54,6 +56,7 @@ export interface DiscoverCardsProps {
   onReloadTopics?: () => void;
   onSelectTag: (tag: string) => void;
   onOpenUserProfile: (userId: string) => void;
+  onOpenStarterPacks?: () => void;
   onRequireAuth: () => void;
   onFollowChanged?: (targetId: string, following: boolean) => void;
   onToast?: (message: string) => void;
@@ -70,6 +73,7 @@ export function DiscoverCards({
   onReloadTopics,
   onSelectTag,
   onOpenUserProfile,
+  onOpenStarterPacks,
   onRequireAuth,
   onFollowChanged,
   onToast,
@@ -236,10 +240,21 @@ export function DiscoverCards({
     try {
       const res = await api.followUsersBatch(targetIds);
       const followedSet = new Set(res.followedUserIds);
-      const targetSet = new Set(targetIds);
+      const alreadyFollowingSet = new Set(res.alreadyFollowingUserIds ?? []);
+      const confirmedFollowingSet = new Set([
+        ...followedSet,
+        ...alreadyFollowingSet,
+      ]);
+      const skippedCount =
+        res.skippedUserIds?.length ??
+        Math.max(
+          0,
+          targetIds.length - followedSet.size - alreadyFollowingSet.size,
+        );
+
       setUsers((prev) =>
         prev.map((u) =>
-          targetSet.has(u.id)
+          confirmedFollowingSet.has(u.id)
             ? {
                 ...u,
                 isFollowing: true,
@@ -249,9 +264,28 @@ export function DiscoverCards({
             : u,
         ),
       );
-      if (res.followedUserIds.length > 0) {
+
+      if (res.followedCount > 0) {
         onFollowChanged?.(res.followedUserIds[0], true);
-        onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`);
+        if (skippedCount > 0) {
+          onToast?.(
+            `已关注 ${res.followedCount} 位推荐作者，${skippedCount} 位因拉黑或账号不可用被跳过`,
+          );
+        } else if (alreadyFollowingSet.size > 0) {
+          onToast?.(
+            `已新增关注 ${res.followedCount} 位推荐作者（${alreadyFollowingSet.size} 位此前已关注）`,
+          );
+        } else {
+          onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`);
+        }
+      } else if (skippedCount > 0 && alreadyFollowingSet.size > 0) {
+        onToast?.(
+          `未新增关注：${alreadyFollowingSet.size} 位已关注，${skippedCount} 位因拉黑或账号不可用被跳过`,
+        );
+      } else if (skippedCount > 0) {
+        onToast?.(
+          `未新增关注：${skippedCount} 位推荐作者因拉黑或账号不可用无法关注`,
+        );
       } else {
         onToast?.('推荐作者已全部关注');
       }
@@ -395,6 +429,25 @@ export function DiscoverCards({
             </Button>
           )}
         </div>
+
+        {onOpenStarterPacks && (
+          <div className="mb-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="discover-starter-packs-btn"
+              onClick={onOpenStarterPacks}
+              className="w-full justify-between rounded-xl border-accent/30 bg-accent-soft/40 px-3 py-2 text-xs font-semibold text-accent-text hover:bg-accent-soft/70"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>浏览话题入门包</span>
+              </span>
+              <ArrowRight className="h-3.5 w-3.5 opacity-80" />
+            </Button>
+          </div>
+        )}
 
         {usersLoading ? (
           <div className="space-y-3">
@@ -609,6 +662,7 @@ export function MobileDiscoverDrawer({
   onOpenChange,
   onSelectTag,
   onOpenUserProfile,
+  onOpenStarterPacks,
   onRequireAuth,
   ...cardProps
 }: MobileDiscoverDrawerProps) {
@@ -641,6 +695,14 @@ export function MobileDiscoverDrawer({
               onOpenUserProfile(userId);
               onOpenChange(false);
             }}
+            onOpenStarterPacks={
+              onOpenStarterPacks
+                ? () => {
+                    onOpenChange(false);
+                    onOpenStarterPacks();
+                  }
+                : undefined
+            }
             onRequireAuth={() => {
               onOpenChange(false);
               onRequireAuth();
