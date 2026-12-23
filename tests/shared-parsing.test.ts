@@ -14,6 +14,11 @@ import {
   OFFICIAL_FEEDBACK_ALIASES as sharedOfficialAliases,
   URL_MASK_PATTERN,
 } from '@shared/mentions';
+import {
+  EXTERNAL_LINK_REL,
+  normalizeExternalUrl as sharedNormalizeExternalUrl,
+  splitTextByUrls as sharedSplitTextByUrls,
+} from '@shared/urls';
 import { reportClientError } from '@/lib/errorReporter';
 import {
   extractHashtagsFromContent as clientExtractHashtags,
@@ -25,6 +30,10 @@ import {
   splitContentByMentions,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
+import {
+  normalizeExternalUrl as clientNormalizeExternalUrl,
+  splitTextByUrls as clientSplitTextByUrls,
+} from '@/lib/urlParser';
 import {
   extractMentionTokens as backendExtractMentionTokens,
   MAX_MENTIONS_PER_POST as backendMaxMentions,
@@ -203,4 +212,29 @@ test('errorReporter: drops Script error. before calling fetch and reports real e
       (globalThis as Record<string, unknown>).window = originalWindow;
     }
   }
+});
+
+test('urls: shared/urls and client urlParser expose identical safe URL parsing and ugc nofollow rel', () => {
+  assert.equal(clientNormalizeExternalUrl, sharedNormalizeExternalUrl);
+  assert.equal(clientSplitTextByUrls, sharedSplitTextByUrls);
+  assert.equal(EXTERNAL_LINK_REL, 'ugc nofollow noopener noreferrer');
+
+  assert.equal(
+    sharedNormalizeExternalUrl('https://example.com/path_(1)).'),
+    'https://example.com/path_(1)',
+  );
+  assert.equal(sharedNormalizeExternalUrl('javascript:alert(1)'), null);
+  assert.equal(
+    sharedNormalizeExternalUrl('data:text/html,<script>alert(1)</script>'),
+    null,
+  );
+
+  const parts = sharedSplitTextByUrls(
+    '看这里 https://example.com/docs，以及 javascript:alert(1)',
+  );
+  assert.deepEqual(parts, [
+    { type: 'text', value: '看这里 ' },
+    { type: 'url', value: 'https://example.com/docs' },
+    { type: 'text', value: '，以及 javascript:alert(1)' },
+  ]);
 });

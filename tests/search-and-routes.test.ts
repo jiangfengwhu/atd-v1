@@ -9,6 +9,7 @@ import {
   buildFeedHref,
   buildTopicHref,
   parseRouteLocation,
+  resolveCanonicalPath,
 } from '../client/src/lib/routes';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
@@ -104,6 +105,143 @@ describe('frontend route search & filter encoding/decoding', () => {
       assert.equal(parsed.since, '', `expected empty since for ${pathname}`);
       assert.equal(parsed.until, '', `expected empty until for ${pathname}`);
     }
+  });
+
+  it('omits canonical path on private views and converges non-indexable feed filters to root or topic path', () => {
+    // Private views return null so CommunityPage removes link[rel="canonical"]
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'bookmarks',
+        detailPostId: null,
+        viewingUserId: null,
+        currentUserId: 'u1',
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'notifications',
+        detailPostId: null,
+        viewingUserId: null,
+        currentUserId: 'u1',
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'messages',
+        detailPostId: null,
+        viewingUserId: null,
+        currentUserId: 'u1',
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'me',
+        currentUserId: 'u1',
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'u1',
+        currentUserId: 'u1',
+      }),
+      null,
+    );
+
+    // Public user profile and post detail keep their canonical paths
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'u2',
+        currentUserId: 'u1',
+      }),
+      '/users/u2',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'post',
+        detailPostId: 'p1',
+        viewingUserId: null,
+      }),
+      '/posts/p1',
+    );
+
+    // Non-indexable feed filters converge to / or /topics/:tag
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        listId: 'l1',
+        sort: 'hot',
+        page: 2,
+      }),
+      '/',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        query: 'cloudflare',
+        sort: 'hot',
+        page: 2,
+      }),
+      '/',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        activeTag: 'Rust',
+        author: 'Alice',
+        sort: 'hot',
+        page: 3,
+      }),
+      '/topics/Rust',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        sort: 'following',
+        page: 2,
+      }),
+      '/',
+    );
+
+    // Indexable feed views preserve sort=hot and page
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        sort: 'hot',
+        page: 2,
+      }),
+      '/?sort=hot&page=2',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        activeTag: 'Rust',
+        sort: 'hot',
+        page: 2,
+      }),
+      '/topics/Rust?sort=hot&page=2',
+    );
   });
 });
 

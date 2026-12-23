@@ -325,6 +325,69 @@ export function buildUserHref(userId: string): string {
   return `/users/${encodeURIComponent(userId)}`;
 }
 
+export interface CanonicalPathOptions {
+  activeNav: ActiveNav;
+  detailPostId: string | null;
+  viewingUserId: string | null;
+  currentUserId?: string;
+  activeTag?: string;
+  listId?: string;
+  query?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+  sort?: FeedSort;
+  page?: number;
+}
+
+export function resolveCanonicalPath(
+  options: CanonicalPathOptions,
+): string | null {
+  if (options.detailPostId) {
+    return buildPostHref(options.detailPostId);
+  }
+
+  if (
+    options.activeNav === 'bookmarks' ||
+    options.activeNav === 'notifications' ||
+    options.activeNav === 'messages'
+  ) {
+    return null;
+  }
+
+  if (options.activeNav === 'profile') {
+    const profileId = options.viewingUserId;
+    if (
+      !profileId ||
+      profileId === 'me' ||
+      (options.currentUserId && profileId === options.currentUserId)
+    ) {
+      return null;
+    }
+    return buildUserHref(profileId);
+  }
+
+  const trimmedTag = options.activeTag?.trim() ?? '';
+  const hasNonIndexableFilter = Boolean(
+    options.listId?.trim() ||
+      options.query?.trim() ||
+      options.author?.trim() ||
+      options.since?.trim() ||
+      options.until?.trim() ||
+      options.sort === 'following',
+  );
+
+  if (hasNonIndexableFilter) {
+    return trimmedTag ? `/topics/${encodeURIComponent(trimmedTag)}` : '/';
+  }
+
+  return buildFeedHref({
+    tag: trimmedTag,
+    sort: options.sort === 'hot' ? 'hot' : 'latest',
+    page: options.page,
+  });
+}
+
 export function isModifiedClick(e: React.MouseEvent): boolean {
   return (
     e.defaultPrevented ||

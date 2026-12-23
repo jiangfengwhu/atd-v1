@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
+import { EXTERNAL_LINK_REL, splitTextByUrls } from '../../shared/urls';
 import type { AppEnv } from '../types';
 import { parsePostImages } from './posts-query';
 import { isValidImageUrl, makeContentPreview } from './validation';
@@ -35,6 +36,7 @@ export type SeoRouteMatch =
   | { kind: 'user'; id: string }
   | { kind: 'topic'; tag: string }
   | { kind: 'private'; label: string }
+  | { kind: 'not_found' }
   | { kind: 'passthrough' };
 
 export interface RssFeedLink {
@@ -256,7 +258,27 @@ function safeDecodeParam(raw: string): string | null {
   }
 }
 
+const STATIC_ASSET_EXACT_PATHS = new Set(['/googled7a1630d9561df79.html']);
+
+const STATIC_ASSET_EXT_PATTERN =
+  /\.(?:js|mjs|cjs|css|map|ico|png|jpe?g|gif|webp|svg|avif|woff2?|ttf|eot|otf|json|xml|txt|webmanifest|pdf|mp4|webm|wasm)$/i;
+
+export function isStaticAssetPath(pathname: string): boolean {
+  if (
+    pathname.startsWith('/assets/') ||
+    pathname.startsWith('/avatars/') ||
+    STATIC_ASSET_EXACT_PATHS.has(pathname)
+  ) {
+    return true;
+  }
+  return STATIC_ASSET_EXT_PATTERN.test(pathname);
+}
+
 export function classifySeoRoute(pathname: string): SeoRouteMatch {
+  if (isStaticAssetPath(pathname)) {
+    return { kind: 'passthrough' };
+  }
+
   const normalized =
     pathname.length > 1 && pathname.endsWith('/')
       ? pathname.slice(0, -1)
@@ -283,24 +305,33 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
   }
 
   if (normalized.startsWith('/posts/')) {
-    const rawId = normalized.slice('/posts/'.length).split('/')[0] ?? '';
-    const id = safeDecodeParam(rawId);
+    const rest = normalized.slice('/posts/'.length);
+    if (!rest || rest.includes('/')) {
+      return { kind: 'not_found' };
+    }
+    const id = safeDecodeParam(rest);
     return { kind: 'post', id: id ?? '' };
   }
 
   if (normalized.startsWith('/users/')) {
-    const rawId = normalized.slice('/users/'.length).split('/')[0] ?? '';
-    const id = safeDecodeParam(rawId);
+    const rest = normalized.slice('/users/'.length);
+    if (!rest || rest.includes('/')) {
+      return { kind: 'not_found' };
+    }
+    const id = safeDecodeParam(rest);
     return { kind: 'user', id: id ?? '' };
   }
 
   if (normalized.startsWith('/topics/')) {
-    const rawTag = normalized.slice('/topics/'.length).split('/')[0] ?? '';
-    const tag = safeDecodeParam(rawTag);
+    const rest = normalized.slice('/topics/'.length);
+    if (!rest || rest.includes('/')) {
+      return { kind: 'not_found' };
+    }
+    const tag = safeDecodeParam(rest);
     return { kind: 'topic', tag: tag ?? '' };
   }
 
-  return { kind: 'passthrough' };
+  return { kind: 'not_found' };
 }
 
 function normalizeSiteName(row: SiteNameRow | undefined): string {
@@ -320,7 +351,7 @@ export function renderTagsHtml(tags: string[]): string {
   return `<ul aria-label="话题标签">${items}</ul>`;
 }
 
-function renderParagraphsHtml(content: string): string {
+export function renderParagraphsHtml(content: string): string {
   const paragraphs = content
     .replace(/\r\n/g, '\n')
     .split(/\n{2,}/)
@@ -328,7 +359,18 @@ function renderParagraphsHtml(content: string): string {
     .filter(Boolean);
   if (paragraphs.length === 0) return '';
   return paragraphs
-    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br />')}</p>`)
+    .map((p) => {
+      const rendered = splitTextByUrls(p)
+        .map((part) => {
+          if (part.type === 'url') {
+            const safeHref = escapeHtml(part.value);
+            return `<a href="${safeHref}" target="_blank" rel="${EXTERNAL_LINK_REL}">${safeHref}</a>`;
+          }
+          return escapeHtml(part.value).replace(/\n/g, '<br />');
+        })
+        .join('');
+      return `<p>${rendered}</p>`;
+    })
     .join('');
 }
 
@@ -355,6 +397,7 @@ const NON_INDEXABLE_FEED_FILTER_PARAMS = [
   'author',
   'since',
   'until',
+  'listId',
 ] as const;
 
 export function hasNonIndexableFeedQuery(
@@ -368,6 +411,18 @@ export function hasNonIndexableFeedQuery(
   return searchParams
     .getAll('sort')
     .some((value) => value.trim() === 'following');
+}
+
+export function resolveLegacyHomeTagRedirectUrl(reqUrl: URL): string | null {
+  const legacyTag = reqUrl.searchParams.get('tag')?.trim() ?? '';
+  if (!legacyTag) {
+    return null;
+  }
+  if (hasNonIndexableFeedQuery(reqUrl.searchParams)) {
+    return null;
+  }
+  const { sort, page } = parseHomeSeoQuery(reqUrl.searchParams);
+  return buildTopicSeoUrl(reqUrl.origin, legacyTag, sort, page);
 }
 
 function buildHomeSeoPath(sort: HomeSeoSort, page: number): string {
@@ -653,7 +708,7 @@ export async function buildHomeSeoDocument(
       '@context': 'https://schema.org',
       '@type': 'WebSite',
       name: siteName,
-      url: canonicalUrl,
+      url: `${normalizedOrigin}/`,
       description,
       potentialAction: {
         '@type': 'SearchAction',
@@ -668,7 +723,7 @@ export async function buildHomeSeoDocument(
 
 function buildNotFoundSeoDocument(
   siteName: string,
-  entityLabel: '帖子' | '用户' | '话题',
+  entityLabel: '页面' | '帖子' | '用户' | '话题',
   origin?: string,
   includeFallbackHtml = true,
 ): SeoDocument {
@@ -1193,6 +1248,7 @@ export async function buildUserSeoDocument(
     mainEntity.image = avatarUrl;
   }
 
+  const normalizedOrigin = origin.replace(/\/+$/, '');
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'ProfilePage',
@@ -1201,6 +1257,25 @@ export async function buildUserSeoDocument(
     description,
     dateCreated: profile.created_at,
     mainEntity,
+  };
+
+  const breadcrumbJsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: `${normalizedOrigin}/`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: profile.nickname,
+        item: canonicalUrl,
+      },
+    ],
   };
 
   let fallbackHtml = '';
@@ -1254,6 +1329,7 @@ export async function buildUserSeoDocument(
     ogImage: avatarUrl,
     twitterCard: 'summary',
     jsonLd,
+    extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,
   };
@@ -1420,6 +1496,14 @@ export async function buildTopicSeoDocument(
     ? `浏览 ${siteName} #${normalizedTag} 话题下的 ${totalPosts} 条公开动态，${sort === 'hot' ? '热门内容' : '最新内容'}：${firstExcerpt}`
     : `浏览 ${siteName} #${normalizedTag} 话题下的 ${totalPosts} 条公开技术讨论与实践分享。`;
 
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const topicBaseUrl = buildTopicSeoUrl(
+    normalizedOrigin,
+    normalizedTag,
+    'latest',
+    1,
+  );
+
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'CollectionPage',
@@ -1432,10 +1516,29 @@ export async function buildTopicSeoDocument(
       itemListElement: posts.map((post, index) => ({
         '@type': 'ListItem',
         position: offset + index + 1,
-        url: `${origin}/posts/${encodeURIComponent(post.id)}`,
+        url: `${normalizedOrigin}/posts/${encodeURIComponent(post.id)}`,
         name: extractPostHeadline(post.content, 60),
       })),
     },
+  };
+
+  const breadcrumbJsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: `${normalizedOrigin}/`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: `#${normalizedTag}`,
+        item: topicBaseUrl,
+      },
+    ],
   };
 
   let fallbackHtml = '';
@@ -1531,6 +1634,7 @@ export async function buildTopicSeoDocument(
     ogImage,
     twitterCard: ogImage ? 'summary_large_image' : 'summary',
     jsonLd,
+    extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
     cacheControl: PUBLIC_CACHE_CONTROL,
   };
@@ -1803,7 +1907,15 @@ export function buildEdgeSeoCacheKey(
   routeMatch: SeoRouteMatch,
   visitorMode: SeoVisitorMode,
 ): Request | null {
-  if (routeMatch.kind === 'private' || routeMatch.kind === 'passthrough') {
+  if (
+    routeMatch.kind === 'private' ||
+    routeMatch.kind === 'passthrough' ||
+    routeMatch.kind === 'not_found'
+  ) {
+    return null;
+  }
+
+  if (routeMatch.kind === 'home' && resolveLegacyHomeTagRedirectUrl(reqUrl)) {
     return null;
   }
 
@@ -1893,8 +2005,20 @@ async function fetchBaseIndexHtml(
   reqUrl: string,
 ): Promise<Response> {
   const shellUrl = new URL('/', reqUrl);
-  return await assets.fetch(
+  const res = await assets.fetch(
     new Request(shellUrl.toString(), {
+      method: 'GET',
+      headers: {
+        Accept: 'text/html',
+      },
+    }),
+  );
+  if (res.ok) {
+    return res;
+  }
+  const indexUrl = new URL('/index.html', reqUrl);
+  return await assets.fetch(
+    new Request(indexUrl.toString(), {
       method: 'GET',
       headers: {
         Accept: 'text/html',
@@ -1923,10 +2047,51 @@ export async function handleEdgeSeoRequest(
     return await assets.fetch(c.req.raw);
   }
 
+  if (routeMatch.kind === 'home') {
+    const redirectUrl = resolveLegacyHomeTagRedirectUrl(reqUrl);
+    if (redirectUrl) {
+      return new Response(null, {
+        status: 301,
+        headers: {
+          Location: redirectUrl,
+          'Cache-Control': NOT_FOUND_CACHE_CONTROL,
+          'X-Edge-Seo-Cache': 'BYPASS',
+        },
+      });
+    }
+  }
+
   const injectFallbackHtml = isCrawlerUserAgent(c.req.header('user-agent'));
   const visitorMode: SeoVisitorMode = injectFallbackHtml
     ? 'crawler'
     : 'browser';
+
+  if (routeMatch.kind === 'not_found') {
+    const baseResponse = await fetchBaseIndexHtml(assets, c.req.url);
+    const contentType = baseResponse.headers.get('content-type') || '';
+    if (!baseResponse.ok || !contentType.toLowerCase().includes('text/html')) {
+      return baseResponse as unknown as Response;
+    }
+    let siteName = DEFAULT_SITE_NAME;
+    try {
+      const siteRow = await c.env.DB.prepare(
+        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+      ).first<SiteNameRow>();
+      siteName = normalizeSiteName(siteRow ?? undefined);
+    } catch {
+      siteName = DEFAULT_SITE_NAME;
+    }
+    const notFoundDoc = buildNotFoundSeoDocument(
+      siteName,
+      '页面',
+      reqUrl.origin,
+      injectFallbackHtml,
+    );
+    return applySeoRewriter(baseResponse, notFoundDoc, method, {
+      injectFallbackHtml,
+      cacheStatus: 'BYPASS',
+    });
+  }
 
   if (routeMatch.kind === 'private') {
     const baseResponse = await fetchBaseIndexHtml(assets, c.req.url);

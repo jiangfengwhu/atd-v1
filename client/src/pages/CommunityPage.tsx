@@ -86,10 +86,10 @@ import {
   buildTopicRssHref,
   buildUserHref,
   type FeedBrowserUrlOptions,
-  type FeedHrefOptions,
   type FeedSort,
   handleClientNavigation,
   parseRouteLocation,
+  resolveCanonicalPath,
 } from '@/lib/routes';
 import {
   emitSafetySync,
@@ -409,36 +409,6 @@ export function CommunityPage() {
       window.history.pushState(null, '', url);
     }
   }, []);
-
-  const getBasePathForView = React.useCallback(
-    (
-      nav: ActiveNav,
-      profileId: string | null,
-      currentUserId?: string,
-      feedOpts?: FeedHrefOptions,
-    ) => {
-      if (nav === 'bookmarks') return '/bookmarks';
-      if (nav === 'notifications') return '/notifications';
-      if (nav === 'messages') return '/messages';
-      if (nav === 'profile') {
-        if (!profileId || profileId === 'me' || profileId === currentUserId) {
-          return '/profile';
-        }
-        return buildUserHref(profileId);
-      }
-      return buildFeedHref({
-        tag: feedOpts?.tag,
-        listId: feedOpts?.listId,
-        sort: feedOpts?.sort,
-        page: feedOpts?.page,
-        q: feedOpts?.q,
-        author: feedOpts?.author,
-        since: feedOpts?.since,
-        until: feedOpts?.until,
-      });
-    },
-    [],
-  );
 
   const getBrowserUrlForView = React.useCallback(
     (
@@ -920,24 +890,35 @@ export function CommunityPage() {
       document.title = nextTitle;
     }
 
-    const canonicalPath = detailPostId
-      ? buildPostHref(detailPostId)
-      : getBasePathForView(activeNav, viewingUserId, user?.id, {
-          tag: activeTag,
-          sort,
-          page,
-        });
-    const canonicalHref = `${window.location.origin}${canonicalPath}`;
+    const canonicalPath = resolveCanonicalPath({
+      activeNav,
+      detailPostId,
+      viewingUserId,
+      currentUserId: user?.id,
+      activeTag,
+      listId: activeListId,
+      query: activeQuery,
+      author: authorFilter,
+      since: sinceFilter,
+      until: untilFilter,
+      sort,
+      page,
+    });
     let canonicalLink = document.querySelector<HTMLLinkElement>(
       'link[rel="canonical"]',
     );
-    if (!canonicalLink) {
-      canonicalLink = document.createElement('link');
-      canonicalLink.rel = 'canonical';
-      document.head.appendChild(canonicalLink);
-    }
-    if (canonicalLink.href !== canonicalHref) {
-      canonicalLink.href = canonicalHref;
+    if (canonicalPath === null) {
+      canonicalLink?.remove();
+    } else {
+      const canonicalHref = `${window.location.origin}${canonicalPath}`;
+      if (!canonicalLink) {
+        canonicalLink = document.createElement('link');
+        canonicalLink.rel = 'canonical';
+        document.head.appendChild(canonicalLink);
+      }
+      if (canonicalLink.href !== canonicalHref) {
+        canonicalLink.href = canonicalHref;
+      }
     }
 
     const existingTopicRssLinks = Array.from(
@@ -983,6 +964,11 @@ export function CommunityPage() {
     siteName,
     activeNav,
     activeTag,
+    activeListId,
+    activeQuery,
+    authorFilter,
+    sinceFilter,
+    untilFilter,
     loading,
     hasTopicPosts,
     sort,
@@ -992,7 +978,6 @@ export function CommunityPage() {
     viewingProfileMeta,
     viewingUserId,
     user,
-    getBasePathForView,
   ]);
 
   React.useEffect(() => {

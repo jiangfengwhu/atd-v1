@@ -100,7 +100,7 @@ export const HashtagText = React.memo(function HashtagText({
               key={node.key}
               href={node.value}
               target="_blank"
-              rel="noopener noreferrer"
+              rel="ugc nofollow noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
               className="relative z-[1] inline break-all font-medium text-accent-text underline decoration-accent/40 underline-offset-2 hover:underline hover:decoration-accent"
             >
