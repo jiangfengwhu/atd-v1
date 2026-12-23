@@ -1524,6 +1524,14 @@ describe('edge-seo helpers', () => {
     const crawlerUAs = [
       'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
       'googlebot/2.1',
+      'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GoogleOther) Chrome/131.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (compatible; Google-Extended/1.0)',
+      'FeedFetcher-Google; (+http://www.google.com/feedfetcher.html)',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Google-Read-Aloud',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Storebot-Google/1.0',
+      'APIs-Google (+https://developers.google.com/webmasters/APIs-Google.html)',
+      'Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Mobile Safari/537.36 Chrome-Lighthouse',
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/131.0.0.0 Safari/537.36',
       'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
       'Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)',
       'BAIDUSPIDER',
@@ -1539,6 +1547,12 @@ describe('edge-seo helpers', () => {
       'Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)',
       'TelegramBot (like TwitterBot)',
       'WhatsApp/2.23.20.0',
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x18003237) NetType/WIFI Language/zh_CN',
+      'WeChat/8.0.50.32 CFNetwork/1498.700.2 Darwin/23.6.0',
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36 V1_AND_SQ_9.0.15_5600_YYB_D QQ/9.0.15.15820',
+      'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Mobile Safari/537.36 AliApp(DingTalk/7.5.10)',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Feishu/7.20.0 Chrome/120.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (compatible; Lark/7.20.0; +https://www.larksuite.com)',
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1.1 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)',
     ];
 
@@ -1556,7 +1570,6 @@ describe('edge-seo helpers', () => {
       'Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0',
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0',
       'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x18003237) NetType/WIFI Language/zh_CN',
       '',
       null,
       undefined,
@@ -1591,7 +1604,7 @@ describe('edge-seo helpers', () => {
     assert.equal(wildcardHeaders.get('Vary'), '*');
   });
 
-  it('applySeoRewriter injects #root fallbackHtml only for crawlers while preserving head SEO, status, and omitting Vary: User-Agent', async () => {
+  it('applySeoRewriter injects #root fallbackHtml only for crawlers while preserving head SEO, status, and appending Vary: User-Agent', async () => {
     type Handler = {
       element(el: {
         setInnerContent(content: string, opts?: { html?: boolean }): void;
@@ -1686,7 +1699,7 @@ describe('edge-seo helpers', () => {
         cacheControl: 'public, max-age=60',
       };
 
-      // 1. Normal browser request: full <head> SEO & JSON-LD, empty #root, preserves existing Vary without User-Agent
+      // 1. Normal browser request: full <head> SEO & JSON-LD, empty #root, merges Vary: Accept-Encoding, User-Agent
       const browserBase = new Response(baseHtml, {
         status: 200,
         headers: {
@@ -1698,11 +1711,9 @@ describe('edge-seo helpers', () => {
         injectFallbackHtml: false,
       });
       assert.equal(browserRes.status, 200);
-      assert.equal(browserRes.headers.get('Vary'), 'Accept-Encoding');
       assert.equal(
-        browserRes.headers.get('Vary')?.toLowerCase().includes('user-agent') ??
-          false,
-        false,
+        browserRes.headers.get('Vary'),
+        'Accept-Encoding, User-Agent',
       );
       const browserHtml = await browserRes.text();
       assert.equal(
@@ -1719,7 +1730,35 @@ describe('edge-seo helpers', () => {
       assert.equal(browserHtml.includes('<div id="root"></div>'), true);
       assert.equal(browserHtml.includes('data-edge-seo="post"'), false);
 
-      // 2. Crawler request: full <head> SEO & JSON-LD AND #root fallbackHtml injected, no Vary: User-Agent
+      // 1b. Duplicate Vary: User-Agent is not repeated, and wildcard Vary: * is respected
+      const dupVaryBase = new Response(baseHtml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          Vary: 'Accept-Encoding, user-agent',
+        },
+      });
+      const dupVaryRes = applySeoRewriter(dupVaryBase, doc, 'GET', {
+        injectFallbackHtml: false,
+      });
+      assert.equal(
+        dupVaryRes.headers.get('Vary'),
+        'Accept-Encoding, user-agent',
+      );
+
+      const wildcardVaryBase = new Response(baseHtml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          Vary: '*',
+        },
+      });
+      const wildcardVaryRes = applySeoRewriter(wildcardVaryBase, doc, 'GET', {
+        injectFallbackHtml: false,
+      });
+      assert.equal(wildcardVaryRes.headers.get('Vary'), '*');
+
+      // 2. Crawler request: full <head> SEO & JSON-LD AND #root fallbackHtml injected, with Vary: User-Agent
       const crawlerBase = new Response(baseHtml, {
         status: 200,
         headers: { 'Content-Type': 'text/html; charset=utf-8' },
@@ -1728,7 +1767,7 @@ describe('edge-seo helpers', () => {
         injectFallbackHtml: true,
       });
       assert.equal(crawlerRes.status, 200);
-      assert.equal(crawlerRes.headers.get('Vary'), null);
+      assert.equal(crawlerRes.headers.get('Vary'), 'User-Agent');
       const crawlerHtml = await crawlerRes.text();
       assert.equal(
         crawlerHtml.includes('<title>测试帖子 - 作者 | dev社区</title>'),
@@ -1742,7 +1781,7 @@ describe('edge-seo helpers', () => {
         true,
       );
 
-      // 3. 404 status and HEAD request keep X-Robots-Tag without Vary: User-Agent
+      // 3. 404 status and HEAD request keep X-Robots-Tag and append Vary: User-Agent
       const notFoundDoc: SeoDocument = {
         status: 404,
         title: '帖子不存在 - dev社区',
@@ -1768,7 +1807,7 @@ describe('edge-seo helpers', () => {
         notFoundBrowserRes.headers.get('X-Robots-Tag'),
         'noindex, nofollow',
       );
-      assert.equal(notFoundBrowserRes.headers.get('Vary'), null);
+      assert.equal(notFoundBrowserRes.headers.get('Vary'), 'User-Agent');
       const notFoundBrowserHtml = await notFoundBrowserRes.text();
       assert.equal(notFoundBrowserHtml.includes('<div id="root"></div>'), true);
       assert.equal(
@@ -1784,7 +1823,7 @@ describe('edge-seo helpers', () => {
         injectFallbackHtml: false,
       });
       assert.equal(headRes.status, 404);
-      assert.equal(headRes.headers.get('Vary'), null);
+      assert.equal(headRes.headers.get('Vary'), 'User-Agent');
       assert.equal(headRes.headers.get('X-Robots-Tag'), 'noindex, nofollow');
       assert.equal(await headRes.text(), '');
     } finally {
@@ -2865,27 +2904,61 @@ function createUserMockD1(options: {
   };
 }
 
-describe('visitor-mode query trimming for browser vs crawler', () => {
-  it('trims home page D1 queries in browser mode and skips 24-post query and fallbackHtml', async () => {
-    const page1Mock = createMockHomeDb({
+describe('visitor-mode metadata parity for browser vs crawler', () => {
+  it('produces identical home page head metadata and JSON-LD in browser and crawler modes while omitting fallbackHtml for browsers', async () => {
+    const homeSnapshot = {
       siteName: '极客社区',
-      totalPosts: 60,
-      posts: [],
-    });
-    const page1Doc = await buildHomeSeoDocument(
-      page1Mock.db,
+      totalPosts: HOME_SEO_PAGE_SIZE + 10,
+      posts: [
+        {
+          id: 'p-cover',
+          author_id: 'u-1',
+          content: '首页精选动态。包含封面图与完整摘要。',
+          image_url: '/api/uploads/home-cover-1',
+          images_json: null,
+          tags_json: JSON.stringify(['Cloudflare']),
+          likes_count: 18,
+          comments_count: 4,
+          created_at: '2026-04-10T08:00:00.000Z',
+          author_nickname: '架构师A',
+        },
+      ],
+    };
+
+    const browserMock = createMockHomeDb(homeSnapshot);
+    const crawlerMock = createMockHomeDb(homeSnapshot);
+
+    const browserDoc = await buildHomeSeoDocument(
+      browserMock.db,
       'https://dev.example.com',
       new URLSearchParams(),
       { visitorMode: 'browser' },
     );
-    assert.equal(page1Mock.getBatchCalls(), 1);
-    assert.equal(page1Mock.statements.length, 1);
-    assert.ok(page1Mock.statements[0].sql.includes('FROM admin_config'));
-    assert.equal(page1Doc.status, 200);
-    assert.equal(page1Doc.title, '极客社区');
-    assert.equal(page1Doc.canonicalUrl, 'https://dev.example.com/');
-    assert.equal(page1Doc.fallbackHtml, '');
-    assert.equal(page1Doc.jsonLd?.['@type'], 'WebSite');
+    const crawlerDoc = await buildHomeSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(browserMock.getBatchCalls(), 1);
+    assert.equal(browserDoc.status, crawlerDoc.status);
+    assert.equal(browserDoc.title, crawlerDoc.title);
+    assert.equal(browserDoc.description, crawlerDoc.description);
+    assert.equal(browserDoc.canonicalUrl, crawlerDoc.canonicalUrl);
+    assert.equal(browserDoc.prevUrl, crawlerDoc.prevUrl);
+    assert.equal(browserDoc.nextUrl, 'https://dev.example.com/?page=2');
+    assert.equal(browserDoc.nextUrl, crawlerDoc.nextUrl);
+    assert.equal(
+      browserDoc.ogImage,
+      'https://dev.example.com/api/uploads/home-cover-1',
+    );
+    assert.equal(browserDoc.ogImage, crawlerDoc.ogImage);
+    assert.equal(browserDoc.twitterCard, 'summary_large_image');
+    assert.equal(browserDoc.twitterCard, crawlerDoc.twitterCard);
+    assert.deepEqual(browserDoc.jsonLd, crawlerDoc.jsonLd);
+    assert.equal(browserDoc.fallbackHtml, '');
+    assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="home"'));
 
     const page999Mock = createMockHomeDb({
       siteName: '极客社区',
@@ -2898,57 +2971,70 @@ describe('visitor-mode query trimming for browser vs crawler', () => {
       new URLSearchParams('page=999'),
       { visitorMode: 'browser' },
     );
-    assert.equal(page999Mock.statements.length, 2);
-    assert.equal(
-      page999Mock.statements.some((s) => s.sql.includes('LIMIT ? OFFSET ?')),
-      false,
-    );
     assert.equal(page999Doc.robots, 'noindex, follow');
+    assert.equal(page999Doc.nextUrl, undefined);
+    assert.equal(page999Doc.ogImage, null);
     assert.equal(page999Doc.fallbackHtml, '');
   });
 
-  it('trims post detail D1 queries in browser mode and skips 15-comment query and quoted/official JOINs', async () => {
-    const mock = createPostMockD1({
+  it('produces identical post detail head metadata and JSON-LD (including sharedContent and comments) in browser and crawler modes while omitting fallbackHtml for browsers', async () => {
+    const postSnapshot = {
       siteName: '极客社区',
       post: makeBasePostRow({
-        id: 'post-trim-1',
-        content: '轻量帖子标题。正文详情内容',
+        id: 'post-parity-1',
+        content: '双模式一致帖子标题。正文详情内容',
         image_url: '/api/uploads/cover-1',
         tags_json: JSON.stringify(['Cloudflare']),
+        quoted_post_id: 'post-quoted-1',
+        quoted_id: 'post-quoted-1',
+        quoted_content: '被引用的原帖标题。原帖详细内容',
+        quoted_created_at: '2026-04-09T08:00:00.000Z',
+        quoted_author_id: 'u-quoted',
+        quoted_author_nickname: '原作者',
       }),
       comments: [
         {
           id: 'c-1',
-          content: '不该被浏览器查询的评论',
+          content: '结构化数据中应保留的评论内容',
           created_at: '2026-04-10T09:00:00.000Z',
           author_id: 'u-2',
           author_nickname: '评论者',
         },
       ],
-    });
+    };
 
-    const doc = await buildPostSeoDocument(
-      mock.db,
+    const browserMock = createPostMockD1(postSnapshot);
+    const crawlerMock = createPostMockD1(postSnapshot);
+
+    const browserDoc = await buildPostSeoDocument(
+      browserMock.db,
       'https://dev.example.com',
-      'post-trim-1',
+      'post-parity-1',
       { visitorMode: 'browser' },
     );
-
-    assert.equal(mock.batchCalls(), 1);
-    assert.equal(mock.queries.length, 2);
-    assert.equal(
-      mock.queries.some((q) => q.includes('FROM comments')),
-      false,
+    const crawlerDoc = await buildPostSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'post-parity-1',
+      { visitorMode: 'crawler' },
     );
-    const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
-    assert.ok(postQuery);
-    assert.equal(postQuery.includes('LEFT JOIN posts qp'), false);
-    assert.equal(postQuery.includes('LEFT JOIN official_accounts'), false);
-    assert.equal(doc.status, 200);
-    assert.equal(doc.title, '轻量帖子标题 - 架构师A | 极客社区');
-    assert.equal(doc.ogImage, 'https://dev.example.com/api/uploads/cover-1');
-    assert.equal(doc.twitterCard, 'summary_large_image');
-    assert.equal(doc.fallbackHtml, '');
+
+    assert.equal(browserMock.batchCalls(), 1);
+    assert.equal(browserDoc.status, crawlerDoc.status);
+    assert.equal(browserDoc.title, crawlerDoc.title);
+    assert.equal(browserDoc.description, crawlerDoc.description);
+    assert.equal(browserDoc.canonicalUrl, crawlerDoc.canonicalUrl);
+    assert.equal(browserDoc.ogImage, crawlerDoc.ogImage);
+    assert.equal(browserDoc.ogImageAlt, crawlerDoc.ogImageAlt);
+    assert.equal(browserDoc.twitterCard, crawlerDoc.twitterCard);
+    assert.deepEqual(browserDoc.jsonLd, crawlerDoc.jsonLd);
+    assert.deepEqual(browserDoc.extraJsonLd, crawlerDoc.extraJsonLd);
+    assert.ok(browserDoc.jsonLd?.sharedContent);
+    const browserComments = browserDoc.jsonLd?.comment;
+    assert.ok(Array.isArray(browserComments));
+    assert.equal(browserComments.length, 1);
+    assert.equal(browserDoc.fallbackHtml, '');
+    assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="post"'));
 
     const missingMock = createPostMockD1({ siteName: '极客社区', post: null });
     const missingDoc = await buildPostSeoDocument(
@@ -2961,48 +3047,8 @@ describe('visitor-mode query trimming for browser vs crawler', () => {
     assert.equal(missingDoc.fallbackHtml, '');
   });
 
-  it('trims user profile D1 queries in browser mode and skips 3 COUNT(*) and 12-post queries', async () => {
-    const browserMock = createUserMockD1({
-      siteName: '极客社区',
-      user: {
-        id: 'user-42',
-        nickname: '测试工程师',
-        bio: '',
-        avatar_url: '/api/uploads/avatar-42',
-        created_at: '2026-03-01T00:00:00.000Z',
-      },
-      postsCount: 25,
-      followersCount: 100,
-      followingCount: 12,
-    });
-
-    const browserDoc = await buildUserSeoDocument(
-      browserMock.db,
-      'https://dev.example.com',
-      'user-42',
-      { visitorMode: 'browser' },
-    );
-
-    assert.equal(browserMock.batchCalls(), 1);
-    assert.equal(browserMock.queries.length, 2);
-    assert.equal(
-      browserMock.queries.some((q) => q.includes('COUNT(*)')),
-      false,
-    );
-    assert.equal(
-      browserMock.queries.some((q) => q.includes('LIMIT 12')),
-      false,
-    );
-    assert.equal(browserDoc.status, 200);
-    assert.equal(browserDoc.title, '测试工程师的主页 - 极客社区');
-    assert.equal(browserDoc.description, '测试工程师在极客社区的个人主页。');
-    assert.equal(
-      browserDoc.ogImage,
-      'https://dev.example.com/api/uploads/avatar-42',
-    );
-    assert.equal(browserDoc.fallbackHtml, '');
-
-    const crawlerMock = createUserMockD1({
+  it('produces identical user profile head metadata and JSON-LD in browser and crawler modes while skipping recent-posts query and fallbackHtml for browsers', async () => {
+    const userSnapshot = {
       siteName: '极客社区',
       user: {
         id: 'user-42',
@@ -3026,14 +3072,43 @@ describe('visitor-mode query trimming for browser vs crawler', () => {
           created_at: '2026-04-01T00:00:00.000Z',
         },
       ],
-    });
+    };
+
+    const browserMock = createUserMockD1(userSnapshot);
+    const crawlerMock = createUserMockD1(userSnapshot);
+
+    const browserDoc = await buildUserSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'user-42',
+      { visitorMode: 'browser' },
+    );
     const crawlerDoc = await buildUserSeoDocument(
       crawlerMock.db,
       'https://dev.example.com',
       'user-42',
       { visitorMode: 'crawler' },
     );
+
+    assert.equal(browserMock.batchCalls(), 1);
+    assert.equal(browserMock.queries.length, 4);
+    assert.equal(
+      browserMock.queries.some((q) => q.includes('LIMIT 12')),
+      false,
+    );
     assert.equal(crawlerMock.queries.length, 6);
+    assert.equal(browserDoc.status, crawlerDoc.status);
+    assert.equal(browserDoc.title, crawlerDoc.title);
+    assert.equal(
+      browserDoc.description,
+      '测试工程师在极客社区的个人主页，共发布 25 条动态，拥有 100 位关注者。',
+    );
+    assert.equal(browserDoc.description, crawlerDoc.description);
+    assert.equal(browserDoc.canonicalUrl, crawlerDoc.canonicalUrl);
+    assert.equal(browserDoc.ogImage, crawlerDoc.ogImage);
+    assert.equal(browserDoc.twitterCard, crawlerDoc.twitterCard);
+    assert.deepEqual(browserDoc.jsonLd, crawlerDoc.jsonLd);
+    assert.equal(browserDoc.fallbackHtml, '');
     assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="user"'));
     assert.ok(crawlerDoc.fallbackHtml.includes('动态 25 · 关注 12 · 粉丝 100'));
     assert.equal(crawlerDoc.twitterCard, 'summary');
@@ -3134,36 +3209,64 @@ describe('visitor-mode query trimming for browser vs crawler', () => {
     ]);
   });
 
-  it('trims topic D1 queries in browser mode and skips 24-post list and fallback image query', async () => {
-    const mock = createTopicMockD1({
+  it('produces identical topic head metadata, og:image fallback, and CollectionPage JSON-LD in browser and crawler modes while omitting fallbackHtml for browsers', async () => {
+    const topicSnapshot = {
       siteName: '极客社区',
       totalPosts: FEED_PAGE_SIZE + 5,
-      posts: [],
+      posts: [
+        {
+          id: 'tp-1',
+          author_id: 'u-1',
+          content: '网络安全实战复盘。记录一次完整的边缘防护演练。',
+          image_url: '',
+          images_json: null,
+          tags_json: JSON.stringify(['网络安全']),
+          likes_count: 15,
+          comments_count: 3,
+          created_at: '2026-04-10T08:00:00.000Z',
+          author_nickname: '安全研究员',
+        },
+      ],
       fallbackImages: [{ image_url: 'https://cdn.example.com/cover.png' }],
-    });
+    };
 
-    const doc = await buildTopicSeoDocument(
-      mock.db,
+    const browserMock = createTopicMockD1(topicSnapshot);
+    const crawlerMock = createTopicMockD1(topicSnapshot);
+
+    const browserDoc = await buildTopicSeoDocument(
+      browserMock.db,
       'https://dev.example.com',
       '网络安全',
       new URLSearchParams('sort=hot&page=2'),
       { visitorMode: 'browser' },
     );
+    const crawlerDoc = await buildTopicSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      '网络安全',
+      new URLSearchParams('sort=hot&page=2'),
+      { visitorMode: 'crawler' },
+    );
 
-    assert.equal(mock.batchCalls(), 1);
-    assert.equal(mock.queries.length, 2);
-    assert.equal(mock.fallbackImageCalls(), 0);
-    assert.equal(
-      mock.queries.some((q) => q.includes('LIMIT ? OFFSET ?')),
-      false,
-    );
-    assert.equal(doc.status, 200);
-    assert.equal(doc.title, '#网络安全 - 最热动态 - 第 2 页 - 极客社区');
-    assert.equal(
-      doc.canonicalUrl,
-      `https://dev.example.com/topics/${encodeURIComponent('网络安全')}?sort=hot&page=2`,
-    );
-    assert.equal(doc.fallbackHtml, '');
+    assert.equal(browserMock.batchCalls(), 1);
+    assert.equal(browserMock.fallbackImageCalls(), 1);
+    assert.equal(browserDoc.status, crawlerDoc.status);
+    assert.equal(browserDoc.title, crawlerDoc.title);
+    assert.equal(browserDoc.description, crawlerDoc.description);
+    assert.equal(browserDoc.canonicalUrl, crawlerDoc.canonicalUrl);
+    assert.equal(browserDoc.prevUrl, crawlerDoc.prevUrl);
+    assert.equal(browserDoc.nextUrl, crawlerDoc.nextUrl);
+    assert.equal(browserDoc.ogImage, 'https://cdn.example.com/cover.png');
+    assert.equal(browserDoc.ogImage, crawlerDoc.ogImage);
+    assert.equal(browserDoc.twitterCard, 'summary_large_image');
+    assert.equal(browserDoc.twitterCard, crawlerDoc.twitterCard);
+    assert.deepEqual(browserDoc.jsonLd, crawlerDoc.jsonLd);
+    const mainEntity = browserDoc.jsonLd?.mainEntity as
+      | { itemListElement?: unknown[] }
+      | undefined;
+    assert.equal(mainEntity?.itemListElement?.length, 1);
+    assert.equal(browserDoc.fallbackHtml, '');
+    assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="topic"'));
 
     const missingMock = createTopicMockD1({
       siteName: '极客社区',
@@ -3489,7 +3592,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
 
     try {
-      // 1. Browser miss on `/` runs ASSETS.fetch and D1 in parallel, sets MISS, omits Vary: User-Agent, and writes cache via waitUntil
+      // 1. Browser miss on `/` runs ASSETS.fetch and D1 in parallel, sets MISS, appends Vary: User-Agent, and writes cache via waitUntil
       const res1 = await testApp.fetch(
         new Request('https://dev.example.com/?utm_source=x', {
           headers: { 'User-Agent': browserUa },
@@ -3499,7 +3602,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(res1.status, 200);
       assert.equal(res1.headers.get('X-Edge-Seo-Cache'), 'MISS');
-      assert.equal(res1.headers.get('Vary'), null);
+      assert.equal(res1.headers.get('Vary'), 'User-Agent');
       const html1 = await res1.text();
       assert.ok(html1.includes('<div id="root"></div>'));
       assert.equal(html1.includes('data-edge-seo="home"'), false);
@@ -3521,7 +3624,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
         'https://dev.example.com/?__seo_visitor=browser',
       );
 
-      // 2. Second browser request (clean URL without utm) hits browser cache with 0 additional D1/ASSETS calls
+      // 2. Second browser request (clean URL without utm) hits browser cache with 0 additional D1/ASSETS calls and preserves Vary: User-Agent
       const prevAssets = assetsFetchCount;
       const prevDb = dbBatchCount;
       const res2 = await testApp.fetch(
@@ -3533,11 +3636,30 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(res2.status, 200);
       assert.equal(res2.headers.get('X-Edge-Seo-Cache'), 'HIT');
-      assert.equal(res2.headers.get('Vary'), null);
+      assert.equal(res2.headers.get('Vary'), 'User-Agent');
       assert.equal(assetsFetchCount, prevAssets);
       assert.equal(dbBatchCount, prevDb);
 
-      // 3. HEAD request on cached `/` returns HIT with empty body
+      // 2b. Even if a legacy cached entry lacked Vary, HIT branch appends Vary: User-Agent
+      const cachedBrowserEntry = cacheStore.get(
+        'https://dev.example.com/?__seo_visitor=browser',
+      );
+      assert.ok(cachedBrowserEntry);
+      cachedBrowserEntry.headers = cachedBrowserEntry.headers.filter(
+        ([k]) => k.toLowerCase() !== 'vary',
+      );
+      const res2LegacyHit = await testApp.fetch(
+        new Request('https://dev.example.com/', {
+          headers: { 'User-Agent': browserUa },
+        }),
+        { DB: mockDb, ASSETS: mockAssets } as never,
+        execCtx as never,
+      );
+      assert.equal(res2LegacyHit.status, 200);
+      assert.equal(res2LegacyHit.headers.get('X-Edge-Seo-Cache'), 'HIT');
+      assert.equal(res2LegacyHit.headers.get('Vary'), 'User-Agent');
+
+      // 3. HEAD request on cached `/` returns HIT with empty body and Vary: User-Agent
       const headHitRes = await testApp.fetch(
         new Request('https://dev.example.com/', {
           method: 'HEAD',
@@ -3548,6 +3670,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(headHitRes.status, 200);
       assert.equal(headHitRes.headers.get('X-Edge-Seo-Cache'), 'HIT');
+      assert.equal(headHitRes.headers.get('Vary'), 'User-Agent');
       assert.equal(await headHitRes.text(), '');
 
       // 4. Crawler request misses browser bucket, populates crawler bucket with fallbackHtml, then hits on repeat
@@ -3560,6 +3683,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(crawlerRes1.status, 200);
       assert.equal(crawlerRes1.headers.get('X-Edge-Seo-Cache'), 'MISS');
+      assert.equal(crawlerRes1.headers.get('Vary'), 'User-Agent');
       const crawlerHtml1 = await crawlerRes1.text();
       assert.ok(crawlerHtml1.includes('data-edge-seo="home"'));
       await Promise.all(waitUntilPromises.splice(0));
@@ -3574,11 +3698,12 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(crawlerRes2.status, 200);
       assert.equal(crawlerRes2.headers.get('X-Edge-Seo-Cache'), 'HIT');
+      assert.equal(crawlerRes2.headers.get('Vary'), 'User-Agent');
       assert.equal(dbBatchCount, dbBeforeCrawlerHit);
       const crawlerHtml2 = await crawlerRes2.text();
       assert.ok(crawlerHtml2.includes('data-edge-seo="home"'));
 
-      // 5. HEAD miss on uncached post does NOT write to cache
+      // 5. HEAD miss on uncached post does NOT write to cache and includes Vary: User-Agent
       const putsBeforeHeadMiss = cachePutKeys.length;
       const headMissRes = await testApp.fetch(
         new Request('https://dev.example.com/posts/post-head-only', {
@@ -3590,11 +3715,12 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       );
       assert.equal(headMissRes.status, 200);
       assert.equal(headMissRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+      assert.equal(headMissRes.headers.get('Vary'), 'User-Agent');
       assert.equal(await headMissRes.text(), '');
       await Promise.all(waitUntilPromises.splice(0));
       assert.equal(cachePutKeys.length, putsBeforeHeadMiss);
 
-      // 6. 404 page is NEVER cached
+      // 6. 404 page is NEVER cached and includes Vary: User-Agent
       const putsBefore404 = cachePutKeys.length;
       const notFoundRes = await testApp.fetch(
         new Request('https://dev.example.com/posts/missing-404', {
@@ -3606,10 +3732,11 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       assert.equal(notFoundRes.status, 404);
       assert.equal(notFoundRes.headers.get('Cache-Control'), 'no-store');
       assert.equal(notFoundRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+      assert.equal(notFoundRes.headers.get('Vary'), 'User-Agent');
       await Promise.all(waitUntilPromises.splice(0));
       assert.equal(cachePutKeys.length, putsBefore404);
 
-      // 7. Private routes are NEVER cached
+      // 7. Private routes are NEVER cached and include Vary: User-Agent
       const putsBeforePrivate = cachePutKeys.length;
       for (const privPath of [
         '/admin',
@@ -3628,11 +3755,12 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
         assert.equal(privRes.status, 200);
         assert.equal(privRes.headers.get('Cache-Control'), 'private, no-store');
         assert.equal(privRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+        assert.equal(privRes.headers.get('Vary'), 'User-Agent');
       }
       await Promise.all(waitUntilPromises.splice(0));
       assert.equal(cachePutKeys.length, putsBeforePrivate);
 
-      // 8. D1 error falls back to raw index.html with no-store and NEVER caches
+      // 8. D1 error falls back to raw index.html with no-store, Vary: User-Agent, and NEVER caches
       failDb = true;
       const putsBeforeD1Error = cachePutKeys.length;
       const errRes = await testApp.fetch(
@@ -3645,6 +3773,7 @@ describe('buildEdgeSeoCacheKey and handleEdgeSeoRequest edge caching', () => {
       assert.equal(errRes.status, 200);
       assert.equal(errRes.headers.get('Cache-Control'), 'no-store');
       assert.equal(errRes.headers.get('X-Edge-Seo-Cache'), 'BYPASS');
+      assert.equal(errRes.headers.get('Vary'), 'User-Agent');
       await Promise.all(waitUntilPromises.splice(0));
       assert.equal(cachePutKeys.length, putsBeforeD1Error);
 
