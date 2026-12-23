@@ -5,6 +5,7 @@ import {
   Bookmark,
   Camera,
   CornerDownRight,
+  Download,
   Edit3,
   FileText,
   Heart,
@@ -45,6 +46,8 @@ import type { ShowToastFn } from '@/components/ui/toast';
 import { useFollowToggle } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyOptimisticToggleInList,
+  type PostSyncPatch,
   type PostSyncState,
   patchPostInList,
   type ShareSyncState,
@@ -221,6 +224,7 @@ interface ProfileViewProps {
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
   onOpenSafetyLists?: () => void;
+  onOpenDataExport?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onStartMessage: (peerId: string) => void;
@@ -255,6 +259,7 @@ export function ProfileView({
   onRequireAuth,
   onOpenEditProfile,
   onOpenSafetyLists,
+  onOpenDataExport,
   onOpenPost,
   onOpenUserProfile,
   onStartMessage,
@@ -280,18 +285,20 @@ export function ProfileView({
     onRequireAuth,
     onToast,
   });
-  const optimisticLikeDeltaRef = React.useRef<Map<string, number>>(new Map());
-  const optimisticBookmarkDeltaRef = React.useRef<Map<string, number>>(
-    new Map(),
-  );
-  const lastLocalLikeSyncRef = React.useRef<{
-    postId: string;
-    liked: boolean;
-  } | null>(null);
-  const lastLocalBookmarkSyncRef = React.useRef<{
-    postId: string;
-    bookmarked: boolean;
-  } | null>(null);
+  const optimisticCounterDeltaRef = React.useRef<{
+    like: Map<string, number>;
+    bookmark: Map<string, number>;
+  }>({
+    like: new Map(),
+    bookmark: new Map(),
+  });
+  const lastLocalCounterSyncRef = React.useRef<{
+    like: { postId: string; active: boolean } | null;
+    bookmark: { postId: string; active: boolean } | null;
+  }>({
+    like: null,
+    bookmark: null,
+  });
   const [followsModalType, setFollowsModalType] = React.useState<
     'following' | 'followers' | null
   >(null);
@@ -697,6 +704,118 @@ export function ProfileView({
     [onToast],
   );
 
+  const setPostItems = (updater: (prev: PostItem[]) => PostItem[]) => {
+    activity.setItems((prev) => updater(prev as PostItem[]));
+  };
+
+  const adjustSelfProfileCount = (
+    countField: 'likesCount' | 'bookmarksCount',
+    delta: number,
+  ) => {
+    setProfile((prev) =>
+      prev?.isSelf
+        ? {
+            ...prev,
+            [countField]: Math.max(0, (prev[countField] ?? 0) + delta),
+          }
+        : prev,
+    );
+  };
+
+  const getCounterMeta = (kind: 'like' | 'bookmark') =>
+    kind === 'like'
+      ? {
+          countField: 'likesCount' as const,
+          activeField: 'likedByMe' as const,
+          otherActiveField: 'bookmarkedByMe' as const,
+        }
+      : {
+          countField: 'bookmarksCount' as const,
+          activeField: 'bookmarkedByMe' as const,
+          otherActiveField: 'likedByMe' as const,
+        };
+
+  const applyProfileOptimisticToggle = (
+    kind: 'like' | 'bookmark',
+    postId: string,
+  ) => {
+    if (!isPostTab) return undefined;
+    const result = applyOptimisticToggleInList(
+      activity.items as PostItem[],
+      setPostItems,
+      postId,
+      kind,
+    );
+    if (!result) return undefined;
+
+    const { countField } = getCounterMeta(kind);
+    const deltaMap = optimisticCounterDeltaRef.current[kind];
+    const { delta } = result.transition;
+    const isSelfProfile = Boolean(profile?.isSelf);
+
+    if (isSelfProfile) {
+      deltaMap.set(postId, delta);
+      adjustSelfProfileCount(countField, delta);
+    }
+
+    return () => {
+      result.rollback();
+      if (isSelfProfile) {
+        deltaMap.delete(postId);
+        adjustSelfProfileCount(countField, -delta);
+      }
+    };
+  };
+
+  const reconcileSelfProfileCounter = (
+    kind: 'like' | 'bookmark',
+    postId: string,
+    active: boolean,
+  ) => {
+    const { countField } = getCounterMeta(kind);
+    const deltaMap = optimisticCounterDeltaRef.current[kind];
+    const appliedDelta = deltaMap.get(postId) ?? 0;
+    deltaMap.delete(postId);
+    if (profile?.isSelf) {
+      if (appliedDelta === 0) {
+        adjustSelfProfileCount(countField, active ? 1 : -1);
+      } else if (appliedDelta > 0 !== active) {
+        adjustSelfProfileCount(countField, -appliedDelta);
+      }
+    }
+    lastLocalCounterSyncRef.current[kind] = { postId, active };
+  };
+
+  const syncSelfProfileCounter = (
+    kind: 'like' | 'bookmark',
+    postId: string,
+    patch: PostSyncPatch,
+    existing: PostItem | undefined,
+  ) => {
+    const { countField, activeField, otherActiveField } = getCounterMeta(kind);
+    const syncedActive = patch[activeField];
+    if (!profile?.isSelf || syncedActive === undefined) {
+      return;
+    }
+    const lastLocal = lastLocalCounterSyncRef.current[kind];
+    if (lastLocal?.postId === postId && lastLocal.active === syncedActive) {
+      lastLocalCounterSyncRef.current[kind] = null;
+      return;
+    }
+    const isPureSync =
+      patch[otherActiveField] === undefined &&
+      patch.viewsCount === undefined &&
+      patch.commentsCount === undefined &&
+      patch.sharesCount === undefined &&
+      patch.feedbackTicket === undefined;
+    if (
+      (existing && existing[activeField] !== syncedActive) ||
+      (!existing && isPureSync)
+    ) {
+      adjustSelfProfileCount(countField, syncedActive ? 1 : -1);
+    }
+  };
+
   const {
     handleToggleLike: handleTogglePostLike,
     handleToggleBookmark: handleTogglePostBookmark,
@@ -708,221 +827,43 @@ export function ProfileView({
     postSync,
     onRequireAuth,
     onActionError: handleActionError,
-    onLikeOptimistic: (postId) => {
-      if (!isPostTab) return undefined;
-      const target = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (!target) return undefined;
-      const prevLiked = target.likedByMe;
-      const prevCount = target.likesCount;
-      const nextLiked = !prevLiked;
-      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-      const delta = nextLiked ? 1 : -1;
-      const isSelfProfile = Boolean(profile?.isSelf);
-
-      activity.setItems((prev) =>
-        patchPostInList(prev as PostItem[], postId, {
-          likedByMe: nextLiked,
-          likesCount: nextCount,
-        }),
-      );
-      if (isSelfProfile) {
-        optimisticLikeDeltaRef.current.set(postId, delta);
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                likesCount: Math.max(0, (prev.likesCount ?? 0) + delta),
-              }
-            : prev,
-        );
-      }
-
-      return () => {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
-            likedByMe: prevLiked,
-            likesCount: prevCount,
-          }),
-        );
-        if (isSelfProfile) {
-          optimisticLikeDeltaRef.current.delete(postId);
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(0, (prev.likesCount ?? 0) - delta),
-                }
-              : prev,
-          );
-        }
-      };
-    },
-    onBookmarkOptimistic: (postId) => {
-      if (!isPostTab) return undefined;
-      const target = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (!target) return undefined;
-      const prevBookmarked = target.bookmarkedByMe;
-      const prevCount = target.bookmarksCount;
-      const nextBookmarked = !prevBookmarked;
-      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
-      const delta = nextBookmarked ? 1 : -1;
-      const isSelfProfile = Boolean(profile?.isSelf);
-
-      activity.setItems((prev) =>
-        patchPostInList(prev as PostItem[], postId, {
-          bookmarkedByMe: nextBookmarked,
-          bookmarksCount: nextCount,
-        }),
-      );
-      if (isSelfProfile) {
-        optimisticBookmarkDeltaRef.current.set(postId, delta);
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                bookmarksCount: Math.max(0, (prev.bookmarksCount ?? 0) + delta),
-              }
-            : prev,
-        );
-      }
-
-      return () => {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
-            bookmarkedByMe: prevBookmarked,
-            bookmarksCount: prevCount,
-          }),
-        );
-        if (isSelfProfile) {
-          optimisticBookmarkDeltaRef.current.delete(postId);
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) - delta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      };
-    },
+    onLikeOptimistic: (postId) => applyProfileOptimisticToggle('like', postId),
+    onBookmarkOptimistic: (postId) =>
+      applyProfileOptimisticToggle('bookmark', postId),
     onRepostOptimistic: (postId, currentlyReposted) => {
       if (!isPostTab) return undefined;
-      const target = (activity.items as PostItem[]).find(
-        (item) => item.id === postId,
-      );
-      if (!target) return undefined;
-      const prevReposted = Boolean(target.repostedByMe);
-      const prevCount = target.repostsCount ?? 0;
-      const nextReposted = !currentlyReposted;
-      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
-      activity.setItems((prev) =>
-        patchPostInList(prev as PostItem[], postId, {
-          repostedByMe: nextReposted,
-          repostsCount: nextCount,
-        }),
-      );
-      return () => {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
-            repostedByMe: prevReposted,
-            repostsCount: prevCount,
-          }),
-        );
-      };
+      return applyOptimisticToggleInList(
+        activity.items as PostItem[],
+        setPostItems,
+        postId,
+        'repost',
+        currentlyReposted,
+      )?.rollback;
     },
     onLikeToggled: (postId, res) => {
       if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
+        setPostItems((prev) =>
+          patchPostInList(prev, postId, {
             likedByMe: res.liked,
             likesCount: res.likesCount,
           }),
         );
       }
-      const appliedDelta = optimisticLikeDeltaRef.current.get(postId) ?? 0;
-      optimisticLikeDeltaRef.current.delete(postId);
-      if (profile?.isSelf) {
-        if (appliedDelta === 0) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(
-                    0,
-                    (prev.likesCount ?? 0) + (res.liked ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        } else if (appliedDelta > 0 !== res.liked) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(
-                    0,
-                    (prev.likesCount ?? 0) - appliedDelta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
-      lastLocalLikeSyncRef.current = { postId, liked: res.liked };
+      reconcileSelfProfileCounter('like', postId, res.liked);
       onLikeChanged?.(postId, res.liked, res.likesCount);
     },
     onBookmarkToggled: (postId, res) => {
       if (loadedTab === 'bookmarks' && !res.bookmarked && profile?.isSelf) {
         activity.removeItem(postId, true);
       } else if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
+        setPostItems((prev) =>
+          patchPostInList(prev, postId, {
             bookmarkedByMe: res.bookmarked,
             bookmarksCount: res.bookmarksCount,
           }),
         );
       }
-      const appliedDelta = optimisticBookmarkDeltaRef.current.get(postId) ?? 0;
-      optimisticBookmarkDeltaRef.current.delete(postId);
-      if (profile?.isSelf) {
-        if (appliedDelta === 0) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) + (res.bookmarked ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        } else if (appliedDelta > 0 !== res.bookmarked) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) - appliedDelta,
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
-      lastLocalBookmarkSyncRef.current = {
-        postId,
-        bookmarked: res.bookmarked,
-      };
+      reconcileSelfProfileCounter('bookmark', postId, res.bookmarked);
       onBookmarkChanged?.(postId, res.bookmarked, res.bookmarksCount);
     },
     onRepostToggled: (postId, res) => {
@@ -944,8 +885,8 @@ export function ProfileView({
             : prev,
         );
       } else if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, {
+        setPostItems((prev) =>
+          patchPostInList(prev, postId, {
             repostedByMe: res.reposted,
             repostsCount: res.repostsCount,
             quotesCount: res.quotesCount,
@@ -956,9 +897,7 @@ export function ProfileView({
     },
     onShareSynced: (postId, sharesCount) => {
       if (isPostTab) {
-        activity.setItems((prev) =>
-          patchPostInList(prev as PostItem[], postId, { sharesCount }),
-        );
+        setPostItems((prev) => patchPostInList(prev, postId, { sharesCount }));
       }
     },
     onPostSynced: (postId, patch) => {
@@ -973,76 +912,12 @@ export function ProfileView({
         ) {
           activity.removeItem(postId, true);
         } else {
-          activity.setItems((prev) =>
-            patchPostInList(prev as PostItem[], postId, patch),
-          );
+          setPostItems((prev) => patchPostInList(prev, postId, patch));
         }
       }
 
-      const isPureBookmarkSync =
-        patch.bookmarkedByMe !== undefined &&
-        patch.likedByMe === undefined &&
-        patch.viewsCount === undefined &&
-        patch.commentsCount === undefined &&
-        patch.sharesCount === undefined &&
-        patch.feedbackTicket === undefined;
-
-      const isPureLikeSync =
-        patch.likedByMe !== undefined &&
-        patch.bookmarkedByMe === undefined &&
-        patch.viewsCount === undefined &&
-        patch.commentsCount === undefined &&
-        patch.sharesCount === undefined &&
-        patch.feedbackTicket === undefined;
-
-      if (profile?.isSelf && patch.bookmarkedByMe !== undefined) {
-        if (
-          lastLocalBookmarkSyncRef.current?.postId === postId &&
-          lastLocalBookmarkSyncRef.current.bookmarked === patch.bookmarkedByMe
-        ) {
-          lastLocalBookmarkSyncRef.current = null;
-        } else if (
-          (existing && existing.bookmarkedByMe !== patch.bookmarkedByMe) ||
-          (!existing && isPureBookmarkSync)
-        ) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  bookmarksCount: Math.max(
-                    0,
-                    (prev.bookmarksCount ?? 0) +
-                      (patch.bookmarkedByMe ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
-
-      if (profile?.isSelf && patch.likedByMe !== undefined) {
-        if (
-          lastLocalLikeSyncRef.current?.postId === postId &&
-          lastLocalLikeSyncRef.current.liked === patch.likedByMe
-        ) {
-          lastLocalLikeSyncRef.current = null;
-        } else if (
-          (existing && existing.likedByMe !== patch.likedByMe) ||
-          (!existing && isPureLikeSync)
-        ) {
-          setProfile((prev) =>
-            prev?.isSelf
-              ? {
-                  ...prev,
-                  likesCount: Math.max(
-                    0,
-                    (prev.likesCount ?? 0) + (patch.likedByMe ? 1 : -1),
-                  ),
-                }
-              : prev,
-          );
-        }
-      }
+      syncSelfProfileCounter('bookmark', postId, patch, existing);
+      syncSelfProfileCounter('like', postId, patch, existing);
     },
     onPostShared,
   });
@@ -1231,6 +1106,17 @@ export function ProfileView({
                   >
                     <Shield className="h-3.5 w-3.5" />
                     隐私与安全
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="profile-data-export-btn"
+                    onClick={() => onOpenDataExport?.()}
+                    className="h-9 px-3.5"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    数据导出
                   </Button>
                 </>
               ) : (

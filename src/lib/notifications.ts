@@ -152,6 +152,14 @@ export interface UnreadByType {
   quote: number;
 }
 
+/**
+ * SQL projection for posts.content in notification queries.
+ * Strips leading ASCII whitespace (space, tab, LF, CR) and reads a 240-char prefix
+ * so makeContentPreview(..., 80) has sufficient context without loading up to 5,000 chars.
+ */
+export const NOTIFICATION_POST_CONTENT_PREVIEW_SQL =
+  "SUBSTR(LTRIM(p.content, ' ' || CHAR(9) || CHAR(10) || CHAR(13)), 1, 240) AS post_content";
+
 export interface NotificationRow {
   id: string;
   recipient_id: string;
@@ -166,6 +174,7 @@ export interface NotificationRow {
   actor_avatar_seed: string;
   actor_avatar_url: string | null;
   joined_post_id: string | null;
+  /** Truncated prefix of posts.content, used only to generate post.contentPreview. */
   post_content: string | null;
   post_image_url: string | null;
   post_content_warning?: string | null;
@@ -209,13 +218,12 @@ export function serializeNotification(row: NotificationRow) {
       row.joined_post_id && projection
         ? {
             id: row.joined_post_id,
-            content: projection.hasContentWarning
-              ? projection.warningNotice
-              : postContent,
             contentPreview: projection.summaryText,
             imageUrl: projection.imageUrl,
-            contentWarning: projection.contentWarning,
-            isSensitive: projection.isSensitive,
+            ...(projection.hasContentWarning
+              ? { contentWarning: projection.contentWarning }
+              : {}),
+            ...(projection.isSensitive ? { isSensitive: true } : {}),
           }
         : null,
     commentId: row.comment_id ?? null,
@@ -306,7 +314,7 @@ export async function fetchSerializedNotification(
               n.content_preview, n.is_read, n.created_at,
               u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
-              p.id AS joined_post_id, p.content AS post_content, p.image_url AS post_image_url,
+              p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
               COALESCE(p.content_warning, '') AS post_content_warning,
               COALESCE(p.is_sensitive, 0) AS post_is_sensitive
        FROM notifications n
