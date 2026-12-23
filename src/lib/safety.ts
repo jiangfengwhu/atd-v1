@@ -75,12 +75,6 @@ export interface BlockState {
   hasBlockedMe: boolean;
 }
 
-export interface MuteState {
-  isMutedByMe: boolean;
-  muteNotifications: boolean;
-  expiresAt: string | null;
-}
-
 export type MutedWordTarget = 'content' | 'tag' | 'both';
 export type MutedWordActorScope = 'all' | 'exclude_following';
 
@@ -354,38 +348,6 @@ export async function getBlockStateBetween(
   return {
     isBlockedByMe: Boolean(byMe?.ok),
     hasBlockedMe: Boolean(blockedMe?.ok),
-  };
-}
-
-/**
- * Returns active mute state from viewerId toward targetId.
- */
-export async function getMuteState(
-  db: D1Database,
-  viewerId: string,
-  targetId: string,
-  nowIso: string = new Date().toISOString(),
-): Promise<MuteState> {
-  if (!viewerId || !targetId || viewerId === targetId) {
-    return { isMutedByMe: false, muteNotifications: false, expiresAt: null };
-  }
-  const row = await db
-    .prepare(
-      `SELECT mute_notifications, expires_at
-       FROM user_mutes
-       WHERE muter_id = ? AND muted_id = ?
-         AND (expires_at IS NULL OR expires_at > ?)
-       LIMIT 1`,
-    )
-    .bind(viewerId, targetId, nowIso)
-    .first<{ mute_notifications: number; expires_at: string | null }>();
-  if (!row) {
-    return { isMutedByMe: false, muteNotifications: false, expiresAt: null };
-  }
-  return {
-    isMutedByMe: true,
-    muteNotifications: Boolean(row.mute_notifications),
-    expiresAt: row.expires_at ?? null,
   };
 }
 
