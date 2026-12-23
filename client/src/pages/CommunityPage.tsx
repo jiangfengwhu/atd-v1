@@ -731,6 +731,7 @@ export function CommunityPage() {
       return {
         items: res.posts,
         total: res.total,
+        hasMore: res.hasMore,
       };
     },
   });

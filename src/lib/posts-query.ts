@@ -105,6 +105,9 @@ export interface PostRow {
   liked_by_me?: number;
   bookmarked_by_me?: number;
   reposted_by_me?: number;
+  has_mentions?: number;
+  has_feedback_ticket?: number;
+  has_poll?: number;
   is_pinned?: number | null;
   reposted_by_id?: string | null;
   reposted_by_nickname?: string | null;
@@ -364,9 +367,19 @@ export function buildPostSelectQuery(
       ? 'CASE WHEN pb_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS bookmarked_by_me'
       : '0 AS bookmarked_by_me';
 
+  const repostedByMeExpr = options.includeViewerState
+    ? 'CASE WHEN pr_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS reposted_by_me'
+    : '0 AS reposted_by_me';
+
+  const enrichmentFlagsExpr = [
+    `EXISTS (SELECT 1 FROM post_mentions pm_ex WHERE pm_ex.post_id = ${alias}.id) AS has_mentions,`,
+    `EXISTS (SELECT 1 FROM feedback_tickets ft_ex WHERE ft_ex.post_id = ${alias}.id) AS has_feedback_ticket,`,
+    `EXISTS (SELECT 1 FROM post_polls pp_ex WHERE pp_ex.post_id = ${alias}.id) AS has_poll`,
+  ].join('\n       ');
+
   const selectTail = extraSelect
-    ? `${bookmarkedByMeExpr},\n       ${extraSelect}`
-    : bookmarkedByMeExpr;
+    ? `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${enrichmentFlagsExpr},\n       ${extraSelect}`
+    : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${enrichmentFlagsExpr}`;
 
   const lines = [
     `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy,`,
@@ -398,6 +411,9 @@ export function buildPostSelectQuery(
         `LEFT JOIN post_bookmarks pb_me ON pb_me.post_id = ${alias}.id AND pb_me.user_id = ?`,
       );
     }
+    lines.push(
+      `LEFT JOIN post_reposts pr_me ON pr_me.post_id = ${alias}.id AND pr_me.user_id = ?`,
+    );
   }
 
   if (extraJoin) {
@@ -478,6 +494,9 @@ export async function fetchPostEnrichments(
   postIds: string[],
   options?: {
     quotedPostIds?: string[];
+    mentionPostIds?: string[];
+    ticketPostIds?: string[];
+    pollPostIds?: string[];
     viewerId?: string | null;
   },
 ): Promise<{
@@ -497,32 +516,45 @@ export async function fetchPostEnrichments(
     };
   }
 
-  const mentionStmts = buildMentionsStatementsForPostIds(db, postIds);
-  const ticketStmts = buildFeedbackTicketsStatementsForPostIds(db, postIds);
+  const mentionTargetIds = options?.mentionPostIds ?? postIds;
+  const ticketTargetIds = options?.ticketPostIds ?? postIds;
+  const pollTargetIds = options?.pollPostIds ?? postIds;
+
+  const mentionStmts = buildMentionsStatementsForPostIds(db, mentionTargetIds);
+  const ticketStmts = buildFeedbackTicketsStatementsForPostIds(
+    db,
+    ticketTargetIds,
+  );
   const quotedPostStmts = buildQuotedPostsStatementsForIds(
     db,
     options?.quotedPostIds ?? [],
   );
-  const repostStateStmts = buildViewerRepostedStatementsForPostIds(
-    db,
-    postIds,
-    options?.viewerId,
-  );
   const { pollStmts, optionStmts, voteStmts } = buildPollsStatementsForPostIds(
     db,
-    postIds,
+    pollTargetIds,
     options?.viewerId,
   );
 
-  const batchResults = await db.batch([
+  const allStmts = [
     ...mentionStmts,
     ...ticketStmts,
     ...quotedPostStmts,
-    ...repostStateStmts,
     ...pollStmts,
     ...optionStmts,
     ...voteStmts,
-  ]);
+  ];
+
+  if (allStmts.length === 0) {
+    return {
+      mentionsMap: new Map(),
+      ticketsMap: new Map(),
+      quotedPostsMap: new Map(),
+      repostedPostIds: new Set(),
+      pollsMap: new Map(),
+    };
+  }
+
+  const batchResults = await db.batch(allStmts);
 
   let cursor = 0;
   const mentionRows: PostMentionRow[] = [];
@@ -545,18 +577,6 @@ export async function fetchPostEnrichments(
     if (rows) {
       for (const qRow of rows) {
         quotedPostsMap.set(qRow.id, serializeQuotedPost(qRow));
-      }
-    }
-  }
-
-  const repostedPostIds = new Set<string>();
-  for (let i = 0; i < repostStateStmts.length; i += 1, cursor += 1) {
-    const rows = batchResults[cursor]?.results as
-      | Array<{ post_id: string }>
-      | undefined;
-    if (rows) {
-      for (const r of rows) {
-        repostedPostIds.add(r.post_id);
       }
     }
   }
@@ -585,7 +605,7 @@ export async function fetchPostEnrichments(
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
     quotedPostsMap,
-    repostedPostIds,
+    repostedPostIds: new Set(),
     pollsMap: mapPollRows(pollRows, pollOptionRows, pollVoteRows),
   };
 }
@@ -603,21 +623,49 @@ export async function hydratePosts(
   const quotedPostIds = rows
     .map((row) => row.quoted_post_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const mentionPostIds = rows
+    .filter(
+      (row) => row.has_mentions === undefined || Boolean(row.has_mentions),
+    )
+    .map((row) => row.id);
+  const ticketPostIds = rows
+    .filter(
+      (row) =>
+        row.has_feedback_ticket === undefined ||
+        Boolean(row.has_feedback_ticket),
+    )
+    .map((row) => row.id);
+  const pollPostIds = rows
+    .filter((row) => row.has_poll === undefined || Boolean(row.has_poll))
+    .map((row) => row.id);
 
-  const { mentionsMap, ticketsMap, quotedPostsMap, repostedPostIds, pollsMap } =
-    await fetchPostEnrichments(db, postIds, {
-      quotedPostIds,
-      viewerId,
-    });
+  const needsEnrichment =
+    quotedPostIds.length > 0 ||
+    mentionPostIds.length > 0 ||
+    ticketPostIds.length > 0 ||
+    pollPostIds.length > 0;
+
+  const { mentionsMap, ticketsMap, quotedPostsMap, pollsMap } = needsEnrichment
+    ? await fetchPostEnrichments(db, postIds, {
+        quotedPostIds,
+        mentionPostIds,
+        ticketPostIds,
+        pollPostIds,
+        viewerId,
+      })
+    : {
+        mentionsMap: new Map<string, ResolvedMention[]>(),
+        ticketsMap: new Map<string, FeedbackTicketSummary>(),
+        quotedPostsMap: new Map<string, QuotedPostSummary>(),
+        pollsMap: new Map<string, PollSummary>(),
+      };
 
   return rows.map((row) => {
     const quotedPost = row.quoted_post_id
       ? (quotedPostsMap.get(row.quoted_post_id) ??
         buildUnavailableQuotedPost(row.quoted_post_id))
       : null;
-    const repostedByMe = viewerId
-      ? repostedPostIds.has(row.id)
-      : Boolean(row.reposted_by_me);
+    const repostedByMe = Boolean(row.reposted_by_me);
     return serializePost(
       row,
       mentionsMap.get(row.id) ?? [],
