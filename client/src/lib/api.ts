@@ -973,10 +973,12 @@ export const api = {
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
     const qs = sp.toString();
-    return requestJson<{ posts: PostItem[]; total: number; siteName?: string }>(
-      `/api/posts${qs ? `?${qs}` : ''}`,
-      { skipUnauthorizedEvent: true },
-    );
+    return requestJson<{
+      posts: PostItem[];
+      total: number;
+      hasMore?: boolean;
+      siteName?: string;
+    }>(`/api/posts${qs ? `?${qs}` : ''}`, { skipUnauthorizedEvent: true });
   },
 
   getPost: (

@@ -1663,6 +1663,7 @@ userRoutes.get('/:id/activity', async (c) => {
       ).bind(targetId),
       c.env.DB.prepare(bookmarksQuery).bind(
         sessionUser!.id,
+        sessionUser!.id,
         targetId,
         limit,
         offset,
@@ -1691,6 +1692,7 @@ userRoutes.get('/:id/activity', async (c) => {
           targetId,
           targetId,
           targetId,
+          sessionUser.id,
           sessionUser.id,
           sessionUser.id,
           limit,
@@ -1733,6 +1735,7 @@ userRoutes.get('/:id/activity', async (c) => {
   if (tab === 'likes') {
     const listStmt = sessionUser
       ? c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.activityLikesListAuth).bind(
+          sessionUser.id,
           sessionUser.id,
           sessionUser.id,
           targetId,

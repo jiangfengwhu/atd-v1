@@ -4,7 +4,11 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
-import { ensureAdminConfig } from '../lib/admin-config';
+import {
+  ensureAdminConfig,
+  getCachedSiteName,
+  setCachedSiteName,
+} from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
 import { sha256Hex } from '../lib/crypto';
 import { checkDmPermissionsBatch } from '../lib/dm-privacy';
@@ -84,7 +88,6 @@ import {
 import {
   buildAuthorVisibilityFilter,
   buildPostMutedWordsFilter,
-  hasActiveMutedWords,
   hasBlockBetween,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
@@ -100,7 +103,7 @@ import {
 } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { isValidAdminSession } from './admin';
-import { getSessionUser } from './auth';
+import { getSessionUser, getSessionUserForFeed } from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
 import { tryPushToAutoDevStudio } from './signals';
 
@@ -372,6 +375,31 @@ async function hydrateCommentPage(
   });
 }
 
+const PUBLIC_POST_COUNT_CACHE_TTL_MS = 15_000;
+const PUBLIC_FEED_CACHE_CONTROL =
+  'public, s-maxage=15, stale-while-revalidate=45';
+const PRIVATE_FEED_CACHE_CONTROL = 'private, no-store';
+
+let cachedPublicPostCount: { value: number; expiresAt: number } | null = null;
+
+function getCachedPublicPostCount(nowMs = Date.now()): number | null {
+  if (cachedPublicPostCount && cachedPublicPostCount.expiresAt > nowMs) {
+    return cachedPublicPostCount.value;
+  }
+  return null;
+}
+
+function setCachedPublicPostCount(count: number, nowMs = Date.now()): void {
+  cachedPublicPostCount = {
+    value: count,
+    expiresAt: nowMs + PUBLIC_POST_COUNT_CACHE_TTL_MS,
+  };
+}
+
+export function invalidatePublicPostCountCache(): void {
+  cachedPublicPostCount = null;
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -410,7 +438,12 @@ postRoutes.get('/', async (c) => {
     return c.json({ error: parsedSearch.error }, 400);
   }
 
-  const user = await getSessionUser(c);
+  const nowIso = new Date().toISOString();
+  const {
+    user,
+    hasSessionCookie,
+    hasActiveMutedWords: viewerHasActiveMutedWords,
+  } = await getSessionUserForFeed(c, nowIso);
   if (listId && !user) {
     return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
   }
@@ -479,14 +512,15 @@ postRoutes.get('/', async (c) => {
     filterParams.push(inlineTag);
   }
 
-  if (user) {
-    const nowIso = new Date().toISOString();
-    const safety = buildAuthorVisibilityFilter('p.author_id', user.id, nowIso);
-    conditions.push(...safety.clauses);
-    filterParams.push(...safety.params);
+  const viewerSafety = user
+    ? buildAuthorVisibilityFilter('p.author_id', user.id, nowIso)
+    : null;
+  if (viewerSafety) {
+    conditions.push(...viewerSafety.clauses);
+    filterParams.push(...viewerSafety.params);
 
-    if (await hasActiveMutedWords(c.env.DB, user.id, { nowIso })) {
-      const mutedWords = buildPostMutedWordsFilter('p', user.id, nowIso);
+    if (viewerHasActiveMutedWords) {
+      const mutedWords = buildPostMutedWordsFilter('p', user!.id, nowIso);
       conditions.push(...mutedWords.clauses);
       filterParams.push(...mutedWords.params);
     }
@@ -494,15 +528,21 @@ postRoutes.get('/', async (c) => {
 
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const needsAuthorJoin = parsedSearch.authors.length > 0;
+  const fetchLimit = limit + 1;
 
-  let countQuery: string;
-  let countBindings: (string | number)[];
+  let countQuery: string | null = null;
+  let countBindings: (string | number)[] = [];
+  let cachePublicCountResult = false;
+  let cachedCountValue: number | null = null;
   let listQuery: string;
   let listBindings: (string | number)[];
 
   if (listId && user) {
-    const reposterSafety = buildAuthorVisibilityFilter('pr.user_id', user.id);
+    const reposterSafety = buildAuthorVisibilityFilter(
+      'pr.user_id',
+      user.id,
+      nowIso,
+    );
     const listCte = `WITH list_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
       FROM posts p
@@ -528,12 +568,6 @@ postRoutes.get('/', async (c) => {
     const listFromSql = tag
       ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
       : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-    const listCountFromSql = needsAuthorJoin
-      ? `${listFromSql} JOIN users u ON u.id = p.author_id`
-      : listFromSql;
-
-    countQuery = `${listCte}\nSELECT COUNT(*) AS total ${listCountFromSql} ${whereSql}`;
-    countBindings = [listId, listId, ...reposterSafety.params, ...filterParams];
 
     listQuery = `${listCte}\n${buildPostSelectQuery({
       fromClause: listFromSql,
@@ -559,20 +593,49 @@ postRoutes.get('/', async (c) => {
       ...reposterSafety.params,
       user.id,
       user.id,
+      user.id,
       ...filterParams,
-      limit,
+      fetchLimit,
       offset,
     ];
   } else if (sort === 'following' && user) {
-    const followingCte = `WITH following_events AS (
-      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
-      FROM posts p
-      JOIN user_follows uf ON uf.following_id = p.author_id AND uf.follower_id = ?
+    const canBoundFollowingBranches =
+      !tag &&
+      !parsedSearch.hasFilters &&
+      !parsedSearch.requireCurrentUser &&
+      !viewerHasActiveMutedWords &&
+      viewerSafety !== null;
+
+    let followingCte: string;
+    let followingCteBindings: (string | number)[];
+    let followingWhereSql: string;
+    let followingOuterFilterParams: (string | number)[];
+
+    if (canBoundFollowingBranches) {
+      const safetyClauseSql = viewerSafety.clauses.join(' AND ');
+      const postsBranchLimit = offset + fetchLimit;
+      const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
+      followingCte = `WITH following_events AS (
+      SELECT post_id, event_at, repost_user_id, is_repost
+      FROM (
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+        FROM user_follows uf
+        JOIN posts p ON p.author_id = uf.following_id
+        WHERE uf.follower_id = ? AND ${safetyClauseSql}
+        ORDER BY p.created_at DESC, p.id DESC
+        LIMIT ?
+      )
       UNION ALL
-      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
-      FROM post_reposts pr
-      JOIN user_follows uf ON uf.following_id = pr.user_id AND uf.follower_id = ?
-      JOIN posts p ON p.id = pr.post_id
+      SELECT post_id, event_at, repost_user_id, is_repost
+      FROM (
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+        FROM user_follows uf
+        JOIN post_reposts pr ON pr.user_id = uf.following_id
+        JOIN posts p ON p.id = pr.post_id
+        WHERE uf.follower_id = ? AND ${safetyClauseSql}
+        ORDER BY pr.created_at DESC, pr.post_id DESC
+        LIMIT ?
+      )
     ),
     ranked_events AS (
       SELECT post_id, event_at, repost_user_id,
@@ -584,16 +647,47 @@ postRoutes.get('/', async (c) => {
       FROM ranked_events
       WHERE rn = 1
     )`;
+      followingCteBindings = [
+        user.id,
+        ...viewerSafety.params,
+        postsBranchLimit,
+        user.id,
+        ...viewerSafety.params,
+        repostsBranchLimit,
+      ];
+      followingWhereSql = '';
+      followingOuterFilterParams = [];
+    } else {
+      followingCte = `WITH following_events AS (
+      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+      FROM user_follows uf
+      JOIN posts p ON p.author_id = uf.following_id
+      WHERE uf.follower_id = ?
+      UNION ALL
+      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+      FROM user_follows uf
+      JOIN post_reposts pr ON pr.user_id = uf.following_id
+      JOIN posts p ON p.id = pr.post_id
+      WHERE uf.follower_id = ?
+    ),
+    ranked_events AS (
+      SELECT post_id, event_at, repost_user_id,
+             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+      FROM following_events
+    ),
+    deduped_events AS (
+      SELECT post_id, event_at, repost_user_id
+      FROM ranked_events
+      WHERE rn = 1
+    )`;
+      followingCteBindings = [user.id, user.id];
+      followingWhereSql = whereSql;
+      followingOuterFilterParams = filterParams;
+    }
 
     const followingFromSql = tag
       ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
       : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-    const followingCountFromSql = needsAuthorJoin
-      ? `${followingFromSql} JOIN users u ON u.id = p.author_id`
-      : followingFromSql;
-
-    countQuery = `${followingCte}\nSELECT COUNT(*) AS total ${followingCountFromSql} ${whereSql}`;
-    countBindings = [user.id, user.id, ...filterParams];
 
     listQuery = `${followingCte}\n${buildPostSelectQuery({
       fromClause: followingFromSql,
@@ -609,26 +703,23 @@ postRoutes.get('/', async (c) => {
         'LEFT JOIN users ru ON ru.id = de.repost_user_id',
         'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
       ].join('\n'),
-      whereClause: whereSql,
+      whereClause: followingWhereSql,
       orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
       limitClause: 'LIMIT ? OFFSET ?',
     })}`;
     listBindings = [
+      ...followingCteBindings,
       user.id,
       user.id,
       user.id,
-      user.id,
-      ...filterParams,
-      limit,
+      ...followingOuterFilterParams,
+      fetchLimit,
       offset,
     ];
   } else {
     const fromPostsSql = tag
       ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
       : 'FROM posts p';
-    const countFromPostsSql = needsAuthorJoin
-      ? `${fromPostsSql} JOIN users u ON u.id = p.author_id`
-      : fromPostsSql;
     const orderSql =
       sort === 'hot'
         ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
@@ -636,11 +727,31 @@ postRoutes.get('/', async (c) => {
           ? 'ORDER BY pt.post_created_at DESC'
           : 'ORDER BY p.created_at DESC';
 
-    countQuery =
-      tag && !parsedSearch.hasFilters && !user
-        ? 'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?'
-        : `SELECT COUNT(*) AS total ${countFromPostsSql} ${whereSql}`;
-    countBindings = [...filterParams];
+    const isPublicUnfilteredFirstPage =
+      !hasSessionCookie &&
+      !user &&
+      !tag &&
+      !parsedSearch.hasFilters &&
+      !parsedSearch.requireCurrentUser &&
+      offset === 0;
+    const isTagOnlyFirstPage =
+      Boolean(tag) &&
+      !parsedSearch.hasFilters &&
+      !parsedSearch.requireCurrentUser &&
+      offset === 0;
+
+    if (isPublicUnfilteredFirstPage) {
+      cachedCountValue = getCachedPublicPostCount();
+      if (cachedCountValue === null) {
+        countQuery = 'SELECT COUNT(*) AS total FROM posts';
+        countBindings = [];
+        cachePublicCountResult = true;
+      }
+    } else if (isTagOnlyFirstPage && tag) {
+      countQuery =
+        'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?';
+      countBindings = [tag];
+    }
 
     listQuery = buildPostSelectQuery({
       fromClause: fromPostsSql,
@@ -650,30 +761,94 @@ postRoutes.get('/', async (c) => {
       limitClause: 'LIMIT ? OFFSET ?',
     });
     listBindings = user
-      ? [user.id, user.id, ...filterParams, limit, offset]
-      : [...filterParams, limit, offset];
+      ? [user.id, user.id, user.id, ...filterParams, fetchLimit, offset]
+      : [...filterParams, fetchLimit, offset];
   }
 
-  const [adminConfigRes, countRes, listRes] = await c.env.DB.batch([
-    c.env.DB.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    c.env.DB.prepare(countQuery).bind(...countBindings),
-    c.env.DB.prepare(listQuery).bind(...listBindings),
-  ]);
+  const cachedSiteName = getCachedSiteName();
+  const batchStmts: D1PreparedStatement[] = [];
+  let adminConfigIdx = -1;
+  let countIdx = -1;
 
-  const adminConfigRow =
-    (adminConfigRes.results?.[0] as { site_name: string } | undefined) ?? null;
-  const siteName = adminConfigRow
-    ? adminConfigRow.site_name
-    : (await ensureAdminConfig(c.env.DB)).site_name;
+  if (cachedSiteName === null) {
+    adminConfigIdx = batchStmts.length;
+    batchStmts.push(
+      c.env.DB.prepare(
+        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+      ),
+    );
+  }
+  if (countQuery !== null) {
+    countIdx = batchStmts.length;
+    batchStmts.push(c.env.DB.prepare(countQuery).bind(...countBindings));
+  }
+  const listIdx = batchStmts.length;
+  batchStmts.push(c.env.DB.prepare(listQuery).bind(...listBindings));
 
-  const countRow =
-    (countRes.results?.[0] as { total: number } | undefined) ?? null;
-  const postResults = (listRes.results ?? []) as PostRow[];
+  const batchResults = await c.env.DB.batch(batchStmts);
+
+  let siteName: string;
+  if (cachedSiteName !== null) {
+    siteName = cachedSiteName;
+  } else {
+    const adminConfigRow =
+      (batchResults[adminConfigIdx]?.results?.[0] as
+        | { site_name: string }
+        | undefined) ?? null;
+    if (adminConfigRow) {
+      siteName = adminConfigRow.site_name;
+      setCachedSiteName(siteName);
+    } else {
+      siteName = (await ensureAdminConfig(c.env.DB)).site_name;
+    }
+  }
+
+  const rawPostResults = (batchResults[listIdx]?.results ?? []) as PostRow[];
+  const hasMore = rawPostResults.length > limit;
+  const postResults = hasMore ? rawPostResults.slice(0, limit) : rawPostResults;
+
+  let total: number;
+  if (countIdx >= 0) {
+    const countRow =
+      (batchResults[countIdx]?.results?.[0] as { total: number } | undefined) ??
+      null;
+    const counted = Number(countRow?.total ?? 0);
+    if (cachePublicCountResult) {
+      setCachedPublicPostCount(counted);
+    }
+    total = Math.max(counted, offset + postResults.length + (hasMore ? 1 : 0));
+  } else if (cachedCountValue !== null) {
+    total = Math.max(
+      cachedCountValue,
+      offset + postResults.length + (hasMore ? 1 : 0),
+    );
+  } else {
+    total = offset + postResults.length + (hasMore ? 1 : 0);
+  }
+
   const posts = await hydratePosts(c.env.DB, postResults, user?.id);
+
+  const isPublicCacheableFeed =
+    !hasSessionCookie &&
+    !user &&
+    !listId &&
+    (sort === 'latest' || sort === 'hot') &&
+    !tag &&
+    !parsedSearch.hasFilters &&
+    !parsedSearch.requireCurrentUser;
+
+  c.header('Vary', 'Cookie');
+  c.header(
+    'Cache-Control',
+    isPublicCacheableFeed
+      ? PUBLIC_FEED_CACHE_CONTROL
+      : PRIVATE_FEED_CACHE_CONTROL,
+  );
 
   return c.json({
     posts,
-    total: Number(countRow?.total ?? 0),
+    total,
+    hasMore,
     siteName,
   });
 });
@@ -932,6 +1107,7 @@ postRoutes.post('/', async (c) => {
   }
 
   await c.env.DB.batch(statements);
+  invalidatePublicPostCountCache();
 
   const postMentionRecipients = mentions.filter(
     (m) => m.userId !== user.id && !m.isOfficial && !m.isFeedbackAccount,
@@ -1176,7 +1352,7 @@ postRoutes.get('/:id', async (c) => {
   });
 
   const postStmt = user
-    ? c.env.DB.prepare(postQuery).bind(user.id, user.id, postId)
+    ? c.env.DB.prepare(postQuery).bind(user.id, user.id, user.id, postId)
     : c.env.DB.prepare(postQuery).bind(postId);
 
   const commentSafety = user
@@ -1226,14 +1402,6 @@ postRoutes.get('/:id', async (c) => {
     ...optionStmts,
     ...voteStmts,
   ];
-  const repostStmtIndex = user ? batchStmts.length : -1;
-  if (user) {
-    batchStmts.push(
-      c.env.DB.prepare(
-        'SELECT 1 AS ok FROM post_reposts WHERE post_id = ? AND user_id = ? LIMIT 1',
-      ).bind(postId, user.id),
-    );
-  }
 
   const batchRes = await c.env.DB.batch(batchStmts);
   const [postRes, commentRows, totalRes, mentionRows, ticketRows] = batchRes;
@@ -1255,16 +1423,12 @@ postRoutes.get('/:id', async (c) => {
     const rows = batchRes[pollCursor]?.results as PostPollVoteRow[] | undefined;
     if (rows) pollVoteRows.push(...rows);
   }
-  const repostedByMe = Boolean(
-    repostStmtIndex >= 0 &&
-      (batchRes[repostStmtIndex]?.results?.[0] as { ok: number } | undefined)
-        ?.ok,
-  );
 
   const row = (postRes.results?.[0] as PostRow | undefined) ?? null;
   if (!row) {
     return c.json({ error: '帖子不存在' }, 404);
   }
+  const repostedByMe = Boolean(row.reposted_by_me);
 
   let quotedPost: QuotedPostSummary | null = null;
   if (row.quoted_post_id) {
@@ -1679,7 +1843,7 @@ postRoutes.patch('/:id', async (c) => {
     limitClause: 'LIMIT 1',
   });
   const updatedRow = await c.env.DB.prepare(postQuery)
-    .bind(user.id, user.id, postId)
+    .bind(user.id, user.id, user.id, postId)
     .first<PostRow>();
 
   if (!updatedRow) {
@@ -1714,6 +1878,7 @@ postRoutes.delete('/:id', async (c) => {
   }
 
   await deletePostCascade(c.env, postId, c);
+  invalidatePublicPostCountCache();
 
   return c.json({ ok: true });
 });
