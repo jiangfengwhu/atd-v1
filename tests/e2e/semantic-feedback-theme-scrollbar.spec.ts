@@ -225,6 +225,9 @@ test.describe('Semantic Toast/Banner, Three-State Theme Switcher & Subtle Scroll
     await expect(page.getByTestId('admin-theme-toggle-dark')).toBeVisible();
     await expect(page.getByTestId('admin-theme-toggle-system')).toBeVisible();
 
+    // Switch to settings tab for password & Resend settings forms
+    await page.getByTestId('admin-tab-settings').click();
+
     // Trigger password validation error -> dismissible Banner with role="alert"
     await page.fill('#cur-pwd', 'admin');
     await page.fill('#new-pwd', 'StrongPass123!');

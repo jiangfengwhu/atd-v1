@@ -105,7 +105,7 @@ test.describe('DM user search dialog & 3-tier DM privacy policy', () => {
       const chatPane = page.getByTestId('messages-chat-pane');
       await expect(chatPane.getByText(target.nickname)).toBeVisible();
 
-      const composer = chatPane.getByPlaceholder('输入私信内容，按回车发送...');
+      const composer = chatPane.getByPlaceholder(/输入私信内容/);
       await expect(composer).toBeEnabled();
       await composer.fill('你好，这是通过私信页搜索发起的第一条消息！');
       await chatPane.getByRole('button', { name: '发送' }).click();
@@ -160,7 +160,7 @@ test.describe('DM user search dialog & 3-tier DM privacy policy', () => {
       const policyBanner = page.getByTestId('dm-policy-blocked-banner');
       await expect(policyBanner).toBeVisible();
       await expect(policyBanner).toContainText('对方仅接收所关注用户的私信');
-      await expect(chatPane.locator('form input')).toBeDisabled();
+      await expect(chatPane.locator('form textarea')).toBeDisabled();
       await expect(
         chatPane.getByRole('button', { name: '发送' }),
       ).toBeDisabled();
