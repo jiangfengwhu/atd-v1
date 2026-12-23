@@ -1,3 +1,7 @@
+import type { ProfileLink } from '@shared/profile-links';
+
+export type { ProfileLink };
+
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
 
@@ -8,6 +12,8 @@ export interface UserProfile {
   avatarSeed: string;
   avatarUrl?: string;
   bio?: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
   dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;
@@ -145,6 +151,10 @@ export interface PostItem {
   replyPolicy?: ReplyPolicy;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  threadRootId?: string | null;
+  parentPostId?: string | null;
+  threadPosition?: number;
+  threadCount?: number;
   author: PostAuthor;
   createdAt: string;
   updatedAt?: string;
@@ -242,6 +252,8 @@ export interface PublicUserProfile {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  bannerUrl?: string;
+  links?: ProfileLink[];
   pinnedPostId?: string | null;
   email?: string;
   isOfficial?: boolean;
@@ -763,7 +775,15 @@ export const api = {
     ),
 
   updateProfile: (
-    payload: string | { nickname?: string; bio?: string; avatarUrl?: string },
+    payload:
+      | string
+      | {
+          nickname?: string;
+          bio?: string;
+          avatarUrl?: string;
+          bannerUrl?: string;
+          links?: ProfileLink[];
+        },
   ) =>
     requestJson<{ ok: true; user: UserProfile }>('/api/auth/profile', {
       method: 'PATCH',
@@ -913,6 +933,7 @@ export const api = {
       post: PostItem;
       comments: CommentItem[];
       commentPagination?: CommentPagination;
+      threadPosts?: PostItem[];
     }>(`/api/posts/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`);
   },
 
@@ -942,6 +963,29 @@ export const api = {
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  createThread: (payload: {
+    posts: Array<{
+      content: string;
+      imageUrl?: string;
+      images?: Array<{ url: string; alt?: string }>;
+      tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
+      quotedPostId?: string;
+      poll?: CreatePollPayload;
+    }>;
+    replyPolicy?: ReplyPolicy;
+  }) =>
+    requestJson<{
+      ok: true;
+      threadRootId: string;
+      post: PostItem;
+      posts: PostItem[];
+    }>('/api/posts/threads', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

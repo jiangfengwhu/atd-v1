@@ -3,6 +3,7 @@ import type {
   DurableObjectNamespace,
   Fetcher,
 } from '@cloudflare/workers-types';
+import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
 
 export interface Bindings {
@@ -28,6 +29,8 @@ export interface AuthUser {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  bannerUrl: string;
+  links: ProfileLink[];
   dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;
