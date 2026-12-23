@@ -3,7 +3,7 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
   ensureAdminConfig,
@@ -596,6 +596,172 @@ export function invalidatePublicPostCountCache(): void {
   cachedPublicPostCount = null;
 }
 
+function buildDedupedEventsCteSuffix(
+  sourceCteName: 'list_events' | 'following_events',
+): string {
+  return `ranked_events AS (
+      SELECT post_id, event_at, repost_user_id,
+             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+      FROM ${sourceCteName}
+    ),
+    deduped_events AS (
+      SELECT post_id, event_at, repost_user_id
+      FROM ranked_events
+      WHERE rn = 1
+    )`;
+}
+
+function buildDedupedRepostFeedQuery(options: {
+  cteSql: string;
+  fromClause: string;
+  whereClause: string;
+  useWindowCount: boolean;
+}): string {
+  const { cteSql, fromClause, whereClause, useWindowCount } = options;
+  return `${cteSql}\n${buildPostSelectQuery({
+    fromClause,
+    includeViewerState: true,
+    extraSelectSql: [
+      'de.repost_user_id AS reposted_by_id,',
+      'ru.nickname AS reposted_by_nickname,',
+      'ru.avatar_seed AS reposted_by_avatar_seed,',
+      "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
+      `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
+      ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
+    ].join('\n       '),
+    extraJoinSql: [
+      'LEFT JOIN users ru ON ru.id = de.repost_user_id',
+      'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+    ].join('\n'),
+    whereClause,
+    orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+    limitClause: 'LIMIT ? OFFSET ?',
+  })}`;
+}
+
+type PostMetricCounterType = 'view' | 'share';
+
+interface PostMetricCounterConfig {
+  upsertSql: string;
+  selectSql: string;
+  heatWeight: number;
+}
+
+const POST_METRIC_COUNTER_CONFIGS: Record<
+  PostMetricCounterType,
+  PostMetricCounterConfig
+> = {
+  view: {
+    upsertSql: `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
+       VALUES (?, 1, 0, 0, ?)
+       ON CONFLICT(post_id) DO UPDATE SET
+         views_count = post_metrics.views_count + 1,
+         updated_at = excluded.updated_at`,
+    selectSql:
+      'SELECT views_count AS count FROM post_metrics WHERE post_id = ? LIMIT 1',
+    heatWeight: TOPIC_HEAT_WEIGHTS.view,
+  },
+  share: {
+    upsertSql: `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
+       VALUES (?, 0, 0, 1, ?)
+       ON CONFLICT(post_id) DO UPDATE SET
+         shares_count = post_metrics.shares_count + 1,
+         updated_at = excluded.updated_at`,
+    selectSql:
+      'SELECT shares_count AS count FROM post_metrics WHERE post_id = ? LIMIT 1',
+    heatWeight: TOPIC_HEAT_WEIGHTS.share,
+  },
+};
+
+async function incrementPostMetricCounter(
+  db: D1Database,
+  postId: string,
+  metric: PostMetricCounterType,
+): Promise<number | null> {
+  const post = await db
+    .prepare('SELECT id FROM posts WHERE id = ? LIMIT 1')
+    .bind(postId)
+    .first<{ id: string }>();
+
+  if (!post) {
+    return null;
+  }
+
+  const config = POST_METRIC_COUNTER_CONFIGS[metric];
+  const nowIso = new Date().toISOString();
+  await db.batch([
+    db.prepare(config.upsertSql).bind(postId, nowIso),
+    buildTopicHeatDeltaStatement(db, postId, config.heatWeight, nowIso),
+  ]);
+
+  const metrics = await db
+    .prepare(config.selectSql)
+    .bind(postId)
+    .first<{ count: number }>();
+
+  return Number(metrics?.count ?? 1);
+}
+
+function enqueueCommentNotifications(
+  c: Context<AppEnv>,
+  params: {
+    postId: string;
+    postAuthorId: string;
+    actorId: string;
+    commentId: string;
+    contentPreview: string;
+    mentionRecipients: ReadonlyArray<Pick<ResolvedMention, 'userId'>>;
+    label: string;
+  },
+): void {
+  const {
+    postId,
+    postAuthorId,
+    actorId,
+    commentId,
+    contentPreview,
+    mentionRecipients,
+    label,
+  } = params;
+  const shouldNotifyAuthor = postAuthorId !== actorId;
+  if (!shouldNotifyAuthor && mentionRecipients.length === 0) {
+    return;
+  }
+
+  runInBackground(
+    c,
+    async () => {
+      const tasks: Array<Promise<void>> = [];
+      if (shouldNotifyAuthor) {
+        tasks.push(
+          createOrUpdateNotification(c.env, {
+            recipientId: postAuthorId,
+            actorId,
+            type: 'comment',
+            postId,
+            commentId,
+            contentPreview,
+          }),
+        );
+      }
+      for (const recipient of mentionRecipients) {
+        tasks.push(
+          createOrUpdateNotification(c.env, {
+            recipientId: recipient.userId,
+            actorId,
+            type: 'mention',
+            postId,
+            commentId,
+            contentPreview,
+          }),
+        );
+      }
+      await Promise.all(tasks);
+    },
+    label,
+  );
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -909,16 +1075,7 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.id = pr.post_id
       WHERE ${reposterSafety.clauses.join(' AND ')}
     ),
-    ranked_events AS (
-      SELECT post_id, event_at, repost_user_id,
-             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-      FROM list_events
-    ),
-    deduped_events AS (
-      SELECT post_id, event_at, repost_user_id
-      FROM ranked_events
-      WHERE rn = 1
-    )`;
+    ${buildDedupedEventsCteSuffix('list_events')}`;
 
     const listFromSql = tag
       ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
@@ -933,25 +1090,12 @@ postRoutes.get('/', async (c) => {
       ];
     }
 
-    listQuery = `${listCte}\n${buildPostSelectQuery({
+    listQuery = buildDedupedRepostFeedQuery({
+      cteSql: listCte,
       fromClause: listFromSql,
-      includeViewerState: true,
-      extraSelectSql: [
-        'de.repost_user_id AS reposted_by_id,',
-        'ru.nickname AS reposted_by_nickname,',
-        'ru.avatar_seed AS reposted_by_avatar_seed,',
-        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
-        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
-      ].join('\n       '),
-      extraJoinSql: [
-        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
-        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
-      ].join('\n'),
       whereClause: whereSql,
-      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
-      limitClause: 'LIMIT ? OFFSET ?',
-    })}`;
+      useWindowCount,
+    });
     listBindings = [
       listId,
       listId,
@@ -1002,16 +1146,7 @@ postRoutes.get('/', async (c) => {
         LIMIT ?
       )
     ),
-    ranked_events AS (
-      SELECT post_id, event_at, repost_user_id,
-             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-      FROM following_events
-    ),
-    deduped_events AS (
-      SELECT post_id, event_at, repost_user_id
-      FROM ranked_events
-      WHERE rn = 1
-    )`;
+    ${buildDedupedEventsCteSuffix('following_events')}`;
       followingCteBindings = [
         user.id,
         ...viewerSafety.params,
@@ -1035,16 +1170,7 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.id = pr.post_id
       WHERE uf.follower_id = ?
     ),
-    ranked_events AS (
-      SELECT post_id, event_at, repost_user_id,
-             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-      FROM following_events
-    ),
-    deduped_events AS (
-      SELECT post_id, event_at, repost_user_id
-      FROM ranked_events
-      WHERE rn = 1
-    )`;
+    ${buildDedupedEventsCteSuffix('following_events')}`;
       followingCteBindings = [user.id, user.id];
       followingWhereSql = whereSql;
       followingOuterFilterParams = filterParams;
@@ -1061,25 +1187,12 @@ postRoutes.get('/', async (c) => {
       ];
     }
 
-    listQuery = `${followingCte}\n${buildPostSelectQuery({
+    listQuery = buildDedupedRepostFeedQuery({
+      cteSql: followingCte,
       fromClause: followingFromSql,
-      includeViewerState: true,
-      extraSelectSql: [
-        'de.repost_user_id AS reposted_by_id,',
-        'ru.nickname AS reposted_by_nickname,',
-        'ru.avatar_seed AS reposted_by_avatar_seed,',
-        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
-        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
-      ].join('\n       '),
-      extraJoinSql: [
-        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
-        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
-      ].join('\n'),
       whereClause: followingWhereSql,
-      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
-      limitClause: 'LIMIT ? OFFSET ?',
-    })}`;
+      useWindowCount,
+    });
     listBindings = [
       ...followingCteBindings,
       user.id,
@@ -2523,42 +2636,14 @@ postRoutes.post('/:id/like', async (c) => {
 
 postRoutes.post('/:id/view', async (c) => {
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ id: string }>();
-
-  if (!post) {
+  const viewsCount = await incrementPostMetricCounter(c.env.DB, postId, 'view');
+  if (viewsCount === null) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const nowIso = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-       VALUES (?, 1, 0, 0, ?)
-       ON CONFLICT(post_id) DO UPDATE SET
-         views_count = post_metrics.views_count + 1,
-         updated_at = excluded.updated_at`,
-    ).bind(postId, nowIso),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      postId,
-      TOPIC_HEAT_WEIGHTS.view,
-      nowIso,
-    ),
-  ]);
-
-  const metrics = await c.env.DB.prepare(
-    'SELECT views_count FROM post_metrics WHERE post_id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ views_count: number }>();
-
   return c.json({
     ok: true,
-    viewsCount: Number(metrics?.views_count ?? 1),
+    viewsCount,
   });
 });
 
@@ -2824,42 +2909,18 @@ postRoutes.post('/:id/share', async (c) => {
   }
 
   const postId = c.req.param('id');
-  const post = await c.env.DB.prepare(
-    'SELECT id FROM posts WHERE id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ id: string }>();
-
-  if (!post) {
+  const sharesCount = await incrementPostMetricCounter(
+    c.env.DB,
+    postId,
+    'share',
+  );
+  if (sharesCount === null) {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const nowIso = new Date().toISOString();
-  await c.env.DB.batch([
-    c.env.DB.prepare(
-      `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
-       VALUES (?, 0, 0, 1, ?)
-       ON CONFLICT(post_id) DO UPDATE SET
-         shares_count = post_metrics.shares_count + 1,
-         updated_at = excluded.updated_at`,
-    ).bind(postId, nowIso),
-    buildTopicHeatDeltaStatement(
-      c.env.DB,
-      postId,
-      TOPIC_HEAT_WEIGHTS.share,
-      nowIso,
-    ),
-  ]);
-
-  const metrics = await c.env.DB.prepare(
-    'SELECT shares_count FROM post_metrics WHERE post_id = ? LIMIT 1',
-  )
-    .bind(postId)
-    .first<{ shares_count: number }>();
-
   return c.json({
     ok: true,
-    sharesCount: Number(metrics?.shares_count ?? 1),
+    sharesCount,
     sharePath: `/posts/${postId}`,
     channel,
   });
@@ -3268,41 +3329,15 @@ postRoutes.post('/:id/comments', async (c) => {
         ),
     });
 
-    const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
-    if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
-      runInBackground(
-        c,
-        async () => {
-          const tasks: Array<Promise<void>> = [];
-          if (shouldNotifyAuthor) {
-            tasks.push(
-              createOrUpdateNotification(c.env, {
-                recipientId: post.author_id,
-                actorId: commentAuthor.id,
-                type: 'comment',
-                postId,
-                commentId: transition.commentId,
-                contentPreview: transition.notificationPreview,
-              }),
-            );
-          }
-          for (const m of commentMentionRecipients) {
-            tasks.push(
-              createOrUpdateNotification(c.env, {
-                recipientId: m.userId,
-                actorId: commentAuthor.id,
-                type: 'mention',
-                postId,
-                commentId: transition.commentId,
-                contentPreview: transition.notificationPreview,
-              }),
-            );
-          }
-          await Promise.all(tasks);
-        },
-        'feedback-ticket-comment-notifications',
-      );
-    }
+    enqueueCommentNotifications(c, {
+      postId,
+      postAuthorId: post.author_id,
+      actorId: commentAuthor.id,
+      commentId: transition.commentId,
+      contentPreview: transition.notificationPreview,
+      mentionRecipients: commentMentionRecipients,
+      label: 'feedback-ticket-comment-notifications',
+    });
 
     return c.json(
       {
@@ -3349,41 +3384,15 @@ postRoutes.post('/:id/comments', async (c) => {
     ),
   ]);
 
-  const shouldNotifyAuthor = post.author_id !== commentAuthor.id;
-  if (shouldNotifyAuthor || commentMentionRecipients.length > 0) {
-    runInBackground(
-      c,
-      async () => {
-        const tasks: Array<Promise<void>> = [];
-        if (shouldNotifyAuthor) {
-          tasks.push(
-            createOrUpdateNotification(c.env, {
-              recipientId: post.author_id,
-              actorId: commentAuthor.id,
-              type: 'comment',
-              postId,
-              commentId,
-              contentPreview: content,
-            }),
-          );
-        }
-        for (const m of commentMentionRecipients) {
-          tasks.push(
-            createOrUpdateNotification(c.env, {
-              recipientId: m.userId,
-              actorId: commentAuthor.id,
-              type: 'mention',
-              postId,
-              commentId,
-              contentPreview: content,
-            }),
-          );
-        }
-        await Promise.all(tasks);
-      },
-      'comment-notifications',
-    );
-  }
+  enqueueCommentNotifications(c, {
+    postId,
+    postAuthorId: post.author_id,
+    actorId: commentAuthor.id,
+    commentId,
+    contentPreview: content,
+    mentionRecipients: commentMentionRecipients,
+    label: 'comment-notifications',
+  });
 
   return c.json(
     {
