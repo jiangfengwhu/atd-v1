@@ -1,5 +1,6 @@
 import { Check, Monitor, Moon, Sun } from 'lucide-react';
 import * as React from 'react';
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import type { ResolvedTheme, ThemeMode } from '@/hooks/useTheme';
 import { cn } from '@/lib/utils';
 
@@ -40,31 +41,20 @@ export function ThemeSwitcher({
 }: ThemeSwitcherProps) {
   const [open, setOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
 
-  React.useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(event.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpen(false);
-        triggerRef.current?.focus();
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
+  const closeMenu = React.useCallback(() => {
+    setOpen(false);
+  }, []);
+
+  const { handleMenuKeyDown } = useMenuKeyboard({
+    open: variant === 'menu' && open,
+    onClose: closeMenu,
+    containerRef,
+    menuRef,
+    triggerRef,
+  });
 
   if (variant === 'segmented') {
     return (
@@ -138,9 +128,11 @@ export function ThemeSwitcher({
 
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           aria-label="选择主题模式"
           data-testid={`${testId}-menu`}
+          onKeyDown={handleMenuKeyDown}
           className={cn(
             'absolute top-full z-50 mt-1.5 w-36 rounded-2xl border border-line-subtle bg-surface-elevated p-1 text-ink-primary shadow-lg',
             align === 'left' ? 'left-0' : 'right-0',
@@ -158,6 +150,7 @@ export function ThemeSwitcher({
                 onClick={() => {
                   setTheme(mode);
                   setOpen(false);
+                  triggerRef.current?.focus();
                 }}
                 className={cn(
                   'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
