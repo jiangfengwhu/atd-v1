@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { runInBackground } from '../lib/background';
 import {
   checkDmPermission,
   evaluateDmPermission,
@@ -516,12 +517,18 @@ messageRoutes.get('/with/:peerId', async (c) => {
     .run();
 
   if (readRes.meta.changes && readRes.meta.changes > 0) {
-    const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
-    await pushUserEvent(c.env, user.id, {
-      type: 'dm:read',
-      peerId,
-      totalUnread,
-    });
+    runInBackground(
+      c,
+      async () => {
+        const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
+        await pushUserEvent(c.env, user.id, {
+          type: 'dm:read',
+          peerId,
+          totalUnread,
+        });
+      },
+      'dm-open-read-sync',
+    );
   }
 
   const countRow = await c.env.DB.prepare(
@@ -625,11 +632,16 @@ messageRoutes.post('/with/:peerId/read', async (c) => {
     .run();
 
   const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
-  await pushUserEvent(c.env, user.id, {
-    type: 'dm:read',
-    peerId,
-    totalUnread,
-  });
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, user.id, {
+        type: 'dm:read',
+        peerId,
+        totalUnread,
+      }),
+    'dm-mark-read-push',
+  );
 
   return c.json({ ok: true, totalUnread });
 });
@@ -701,27 +713,33 @@ messageRoutes.post('/with/:peerId', async (c) => {
     bio: user.bio,
   };
 
-  const [receiverUnread, senderUnread] = await Promise.all([
-    getMessagesUnreadCount(c.env.DB, peerId),
-    getMessagesUnreadCount(c.env.DB, user.id),
-  ]);
+  runInBackground(
+    c,
+    async () => {
+      const [receiverUnread, senderUnread] = await Promise.all([
+        getMessagesUnreadCount(c.env.DB, peerId),
+        getMessagesUnreadCount(c.env.DB, user.id),
+      ]);
 
-  await Promise.all([
-    pushUserEvent(c.env, peerId, {
-      type: 'dm:new',
-      message: messagePayload,
-      sender: senderPayload,
-      receiverId: peerId,
-      totalUnread: receiverUnread,
-    }),
-    pushUserEvent(c.env, user.id, {
-      type: 'dm:new',
-      message: messagePayload,
-      sender: senderPayload,
-      receiverId: peerId,
-      totalUnread: senderUnread,
-    }),
-  ]);
+      await Promise.all([
+        pushUserEvent(c.env, peerId, {
+          type: 'dm:new',
+          message: messagePayload,
+          sender: senderPayload,
+          receiverId: peerId,
+          totalUnread: receiverUnread,
+        }),
+        pushUserEvent(c.env, user.id, {
+          type: 'dm:new',
+          message: messagePayload,
+          sender: senderPayload,
+          receiverId: peerId,
+          totalUnread: senderUnread,
+        }),
+      ]);
+    },
+    'dm-send-realtime-push',
+  );
 
   return c.json(
     {

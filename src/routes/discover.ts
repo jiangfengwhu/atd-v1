@@ -1,6 +1,36 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { getCookie } from 'hono/cookie';
+import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
+
+const DISCOVER_TOPICS_CACHE_CONTROL =
+  'public, s-maxage=60, stale-while-revalidate=120';
+const DISCOVER_GUEST_CACHE_CONTROL =
+  'public, s-maxage=30, stale-while-revalidate=60';
+const DISCOVER_PRIVATE_CACHE_CONTROL = 'private, no-store';
+
+export const STARTER_PACK_TOPIC_POST_WINDOW = 200;
+
+function hasSessionCookies(c: Context<AppEnv>): boolean {
+  return Boolean(
+    getCookie(c, USER_SESSION_COOKIE) ||
+      getCookie(c, USER_SESSION_VAULT_COOKIE),
+  );
+}
+
+function applySessionAwareCacheHeaders(
+  c: Context<AppEnv>,
+  isPublicGuest: boolean,
+): void {
+  c.header(
+    'Cache-Control',
+    isPublicGuest
+      ? DISCOVER_GUEST_CACHE_CONTROL
+      : DISCOVER_PRIVATE_CACHE_CONTROL,
+  );
+  c.header('Vary', 'Cookie');
+}
 
 const FALLBACK_TOPICS = [
   'AI工程',
@@ -97,6 +127,23 @@ export const DISCOVER_RECOMMENDED_USERS_QUERIES = {
      LIMIT ?`,
 } as const;
 
+export const DISCOVER_TOPICS_QUERIES = {
+  topicStats: `SELECT
+       tag,
+       posts_count,
+       heat_score
+     FROM topic_stats
+     WHERE posts_count > 0
+     ORDER BY heat_score DESC, posts_count DESC, tag ASC
+     LIMIT ?`,
+  trendFallback: `SELECT normalized_tag
+     FROM trend_topics
+     WHERE status != 'removed'
+       AND normalized_tag != ''
+     ORDER BY last_seen_at DESC, approx_traffic_num DESC
+     LIMIT ?`,
+} as const;
+
 export const discoverRoutes = new Hono<AppEnv>();
 
 discoverRoutes.get('/topics', async (c) => {
@@ -107,20 +154,28 @@ discoverRoutes.get('/topics', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 12 的整数' }, 400);
   }
 
-  const rows = await c.env.DB.prepare(
-    `SELECT
-       tag,
-       posts_count,
-       heat_score
-     FROM topic_stats
-     WHERE posts_count > 0
-     ORDER BY heat_score DESC, posts_count DESC, tag ASC
-     LIMIT ?`,
-  )
-    .bind(limit)
-    .all<TopicAggregateRow>();
+  let topicStatRows: TopicAggregateRow[] = [];
+  let trendFallbackRows: TrendTopicTagRow[] = [];
 
-  const topics = (rows.results ?? []).map((r) => ({
+  try {
+    const [topicStatsRes, trendFallbackRes] = await c.env.DB.batch([
+      c.env.DB.prepare(DISCOVER_TOPICS_QUERIES.topicStats).bind(limit),
+      c.env.DB.prepare(DISCOVER_TOPICS_QUERIES.trendFallback).bind(limit * 2),
+    ]);
+    topicStatRows = (topicStatsRes.results ?? []) as TopicAggregateRow[];
+    trendFallbackRows = (trendFallbackRes.results ?? []) as TrendTopicTagRow[];
+  } catch (err) {
+    // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
+    console.warn('Failed to query trend_topics for discover fallback:', err);
+    const fallbackRes = await c.env.DB.prepare(
+      DISCOVER_TOPICS_QUERIES.topicStats,
+    )
+      .bind(limit)
+      .all<TopicAggregateRow>();
+    topicStatRows = fallbackRes.results ?? [];
+  }
+
+  const topics = topicStatRows.map((r) => ({
     tag: r.tag,
     postsCount: Number(r.posts_count ?? 0),
     heatScore: Number(r.heat_score ?? 0),
@@ -130,32 +185,16 @@ discoverRoutes.get('/topics', async (c) => {
     const existingTags = new Set(topics.map((t) => t.tag));
 
     // Prefer recent active trend_topics tags before developer static fallbacks
-    try {
-      const trendRows = await c.env.DB.prepare(
-        `SELECT normalized_tag
-         FROM trend_topics
-         WHERE status != 'removed'
-           AND normalized_tag != ''
-         ORDER BY last_seen_at DESC, approx_traffic_num DESC
-         LIMIT ?`,
-      )
-        .bind(limit * 2)
-        .all<TrendTopicTagRow>();
-
-      for (const row of trendRows.results ?? []) {
-        if (topics.length >= limit) break;
-        const trendTag = (row.normalized_tag || '').trim();
-        if (!trendTag || existingTags.has(trendTag)) continue;
-        existingTags.add(trendTag);
-        topics.push({
-          tag: trendTag,
-          postsCount: 0,
-          heatScore: 0,
-        });
-      }
-    } catch (err) {
-      // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
-      console.warn('Failed to query trend_topics for discover fallback:', err);
+    for (const row of trendFallbackRows) {
+      if (topics.length >= limit) break;
+      const trendTag = (row.normalized_tag || '').trim();
+      if (!trendTag || existingTags.has(trendTag)) continue;
+      existingTags.add(trendTag);
+      topics.push({
+        tag: trendTag,
+        postsCount: 0,
+        heatScore: 0,
+      });
     }
 
     for (const fallbackTag of FALLBACK_TOPICS) {
@@ -171,6 +210,7 @@ discoverRoutes.get('/topics', async (c) => {
     }
   }
 
+  c.header('Cache-Control', DISCOVER_TOPICS_CACHE_CONTROL);
   return c.json({ topics });
 });
 
@@ -182,7 +222,8 @@ discoverRoutes.get('/recommended-users', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 10 的整数' }, 400);
   }
 
-  const sessionUser = await getSessionUser(c);
+  const hasCookie = hasSessionCookies(c);
+  const sessionUser = hasCookie ? await getSessionUser(c) : null;
   const viewerId = sessionUser?.id ?? '';
 
   const rows = viewerId
@@ -193,6 +234,7 @@ discoverRoutes.get('/recommended-users', async (c) => {
         .bind(limit)
         .all<RecommendedUserRow>();
 
+  applySessionAwareCacheHeaders(c, !hasCookie && !sessionUser);
   return c.json({
     users: (rows.results ?? []).map((u) => {
       const isOfficial = Boolean(u.is_official);
@@ -212,7 +254,15 @@ discoverRoutes.get('/recommended-users', async (c) => {
   });
 });
 
-const STARTER_PACK_TOPIC_USERS_GUEST_SQL = `SELECT
+export const DISCOVER_STARTER_PACK_QUERIES = {
+  topicUsersGuest: `WITH recent_topic_posts AS (
+    SELECT post_id
+    FROM post_tags
+    WHERE tag = ?
+    ORDER BY post_created_at DESC, post_id ASC
+    LIMIT ?
+  )
+  SELECT
     u.id,
     u.nickname,
     u.avatar_seed,
@@ -222,18 +272,23 @@ const STARTER_PACK_TOPIC_USERS_GUEST_SQL = `SELECT
     COALESCE(oa.badge_label, '') AS official_badge,
     u.followers_count,
     u.posts_count,
-    COUNT(DISTINCT pt.post_id) AS topic_posts_count
-  FROM post_tags pt
-  JOIN posts p ON p.id = pt.post_id
+    COUNT(DISTINCT rtp.post_id) AS topic_posts_count
+  FROM recent_topic_posts rtp
+  JOIN posts p ON p.id = rtp.post_id
   JOIN users u ON u.id = p.author_id
   LEFT JOIN user_profiles up ON up.user_id = u.id
   LEFT JOIN official_accounts oa ON oa.user_id = u.id
-  WHERE pt.tag = ?
   GROUP BY u.id
   ORDER BY u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC
-  LIMIT ?`;
-
-const STARTER_PACK_TOPIC_USERS_AUTH_SQL = `SELECT
+  LIMIT ?`,
+  topicUsersAuth: `WITH recent_topic_posts AS (
+    SELECT post_id
+    FROM post_tags
+    WHERE tag = ?
+    ORDER BY post_created_at DESC, post_id ASC
+    LIMIT ?
+  )
+  SELECT
     u.id,
     u.nickname,
     u.avatar_seed,
@@ -243,27 +298,28 @@ const STARTER_PACK_TOPIC_USERS_AUTH_SQL = `SELECT
     COALESCE(oa.badge_label, '') AS official_badge,
     u.followers_count,
     u.posts_count,
-    COUNT(DISTINCT pt.post_id) AS topic_posts_count
-  FROM post_tags pt
-  JOIN posts p ON p.id = pt.post_id
+    COUNT(DISTINCT rtp.post_id) AS topic_posts_count
+  FROM recent_topic_posts rtp
+  JOIN posts p ON p.id = rtp.post_id
   JOIN users u ON u.id = p.author_id
   LEFT JOIN user_profiles up ON up.user_id = u.id
   LEFT JOIN official_accounts oa ON oa.user_id = u.id
   LEFT JOIN user_follows uf
     ON uf.follower_id = ? AND uf.following_id = u.id
-  WHERE pt.tag = ?
-    AND u.id != ?
+  WHERE u.id != ?
     AND uf.following_id IS NULL
     AND NOT EXISTS (
       SELECT 1 FROM user_blocks ub
-      WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-         OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+      WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      WHERE ub.blocker_id = u.id AND ub.blocked_id = ?
     )
   GROUP BY u.id
   ORDER BY u.followers_count DESC, topic_posts_count DESC, u.posts_count DESC, u.created_at DESC
-  LIMIT ?`;
-
-const STARTER_PACK_FALLBACK_USERS_AUTH_SQL = `SELECT
+  LIMIT ?`,
+  fallbackUsersAuth: `SELECT
     u.id,
     u.nickname,
     u.avatar_seed,
@@ -282,11 +338,15 @@ const STARTER_PACK_FALLBACK_USERS_AUTH_SQL = `SELECT
     AND uf2.following_id IS NULL
     AND NOT EXISTS (
       SELECT 1 FROM user_blocks ub
-      WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-         OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+      WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM user_blocks ub
+      WHERE ub.blocker_id = u.id AND ub.blocked_id = ?
     )
   ORDER BY u.followers_count DESC, u.posts_count DESC, u.created_at DESC
-  LIMIT ?`;
+  LIMIT ?`,
+} as const;
 
 discoverRoutes.get('/starter-packs', async (c) => {
   const limitRaw = c.req.query('limit');
@@ -307,20 +367,15 @@ discoverRoutes.get('/starter-packs', async (c) => {
     return c.json({ error: 'usersPerPack 参数需为 1 到 10 的整数' }, 400);
   }
 
-  const sessionUser = await getSessionUser(c);
+  const hasCookie = hasSessionCookies(c);
+  const sessionUser = hasCookie ? await getSessionUser(c) : null;
   const viewerId = sessionUser?.id ?? '';
   const fallbackPoolLimit = Math.max(usersPerPack * 2, 16);
 
   const [topicsRes, fallbackUsersRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT tag, posts_count, heat_score
-       FROM topic_stats
-       WHERE posts_count > 0
-       ORDER BY heat_score DESC, posts_count DESC, tag ASC
-       LIMIT ?`,
-    ).bind(limit),
+    c.env.DB.prepare(DISCOVER_TOPICS_QUERIES.topicStats).bind(limit),
     viewerId
-      ? c.env.DB.prepare(STARTER_PACK_FALLBACK_USERS_AUTH_SQL).bind(
+      ? c.env.DB.prepare(DISCOVER_STARTER_PACK_QUERIES.fallbackUsersAuth).bind(
           viewerId,
           viewerId,
           viewerId,
@@ -351,18 +406,18 @@ discoverRoutes.get('/starter-packs', async (c) => {
     const topicUserResults = await c.env.DB.batch(
       topicRows.map((topic) =>
         viewerId
-          ? c.env.DB.prepare(STARTER_PACK_TOPIC_USERS_AUTH_SQL).bind(
-              viewerId,
+          ? c.env.DB.prepare(DISCOVER_STARTER_PACK_QUERIES.topicUsersAuth).bind(
               topic.tag,
+              STARTER_PACK_TOPIC_POST_WINDOW,
+              viewerId,
               viewerId,
               viewerId,
               viewerId,
               usersPerPack,
             )
-          : c.env.DB.prepare(STARTER_PACK_TOPIC_USERS_GUEST_SQL).bind(
-              topic.tag,
-              usersPerPack,
-            ),
+          : c.env.DB.prepare(
+              DISCOVER_STARTER_PACK_QUERIES.topicUsersGuest,
+            ).bind(topic.tag, STARTER_PACK_TOPIC_POST_WINDOW, usersPerPack),
       ),
     );
 
@@ -408,5 +463,6 @@ discoverRoutes.get('/starter-packs', async (c) => {
     });
   }
 
+  applySessionAwareCacheHeaders(c, !hasCookie && !sessionUser);
   return c.json({ packs });
 });

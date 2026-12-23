@@ -1,6 +1,7 @@
-import { Check, Loader2, Lock, Search, Send, Users, X } from 'lucide-react';
+import { Check, Loader2, Send, X } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { DmRecipientList } from '@/components/DmRecipientList';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -11,8 +12,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
 import type { ShowToastFn } from '@/components/ui/toast';
+import { useDmRecipientSearch } from '@/hooks/useDmRecipientSearch';
 import {
   ApiError,
   api,
@@ -31,14 +32,6 @@ interface ShareViaDmDialogProps {
   onToast?: ShowToastFn;
 }
 
-function getRelationshipTag(user: ShareRecipientItem): string | null {
-  if (user.hasConversation) return '最近私信';
-  if (user.isMutualFollow) return '互相关注';
-  if (user.isFollowing) return '已关注';
-  if (user.isFollower) return '关注了我';
-  return null;
-}
-
 export function ShareViaDmDialog({
   post,
   open,
@@ -46,10 +39,10 @@ export function ShareViaDmDialog({
   onShared,
   onToast,
 }: ShareViaDmDialogProps) {
-  const [searchQuery, setSearchQuery] = React.useState('');
-  const [recipients, setRecipients] = React.useState<ShareRecipientItem[]>([]);
-  const [loading, setLoading] = React.useState(false);
-  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const isDialogOpen = open && Boolean(post);
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null);
+  const { searchQuery, setSearchQuery, recipients, loading, loadError, retry } =
+    useDmRecipientSearch({ open: isDialogOpen });
   const [selectedUsers, setSelectedUsers] = React.useState<
     ShareRecipientItem[]
   >([]);
@@ -60,36 +53,11 @@ export function ShareViaDmDialog({
   React.useEffect(() => {
     void post?.id;
     if (!open) {
-      setSearchQuery('');
       setSelectedUsers([]);
       setNote('');
-      setLoadError(null);
       setSubmitError(null);
     }
   }, [open, post?.id]);
-
-  const fetchRecipients = React.useCallback(async (q: string) => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      const res = await api.listShareRecipients(q, 15);
-      setRecipients(res.recipients);
-    } catch (err) {
-      setLoadError(err instanceof ApiError ? err.message : '加载好友列表失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    if (!open) return;
-    const trimmed = searchQuery.trim();
-    const delay = trimmed ? 160 : 0;
-    const timer = window.setTimeout(() => {
-      fetchRecipients(trimmed);
-    }, delay);
-    return () => window.clearTimeout(timer);
-  }, [open, searchQuery, fetchRecipients]);
 
   const selectedIds = React.useMemo(
     () => new Set(selectedUsers.map((u) => u.id)),
@@ -140,8 +108,14 @@ export function ShareViaDmDialog({
   };
 
   return (
-    <Dialog open={open && Boolean(post)} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg p-5 sm:p-6">
+    <Dialog open={isDialogOpen} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="max-w-lg p-5 sm:p-6"
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          searchInputRef.current?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>通过私信分享动态</DialogTitle>
           <DialogDescription>
@@ -220,135 +194,34 @@ export function ShareViaDmDialog({
               </div>
             )}
 
-            {/* Search Input */}
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
-              <Input
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索好友或社区用户昵称..."
-                maxLength={30}
-                className="h-9 rounded-xl pl-9 pr-8 text-xs"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  aria-label="清空搜索"
-                  onClick={() => setSearchQuery('')}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+            <DmRecipientList
+              className="space-y-4"
+              searchInputRef={searchInputRef}
+              searchQuery={searchQuery}
+              onSearchQueryChange={setSearchQuery}
+              recipients={recipients}
+              loading={loading}
+              loadError={loadError}
+              onRetry={retry}
+              onSelectRecipient={toggleRecipient}
+              searchPlaceholder="搜索好友或社区用户昵称..."
+              defaultBioText="点击选择该用户"
+              listClassName="max-h-52"
+              stateContainerClassName="h-36"
+              isRecipientSelected={(candidate) => selectedIds.has(candidate.id)}
+              renderTrailing={(_candidate, { isSelected }) => (
+                <span
+                  className={cn(
+                    'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition',
+                    isSelected
+                      ? 'border-accent bg-accent text-accent-foreground'
+                      : 'border-line-strong bg-surface',
+                  )}
                 >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                  {isSelected && <Check className="h-3 w-3" />}
+                </span>
               )}
-            </div>
-
-            {/* Candidate List */}
-            <div className="max-h-52 overflow-y-auto rounded-2xl border border-line-subtle bg-surface">
-              {loading ? (
-                <div className="flex h-36 items-center justify-center">
-                  <Loader2 className="h-5 w-5 animate-spin text-accent-text" />
-                </div>
-              ) : loadError ? (
-                <div className="flex h-36 flex-col items-center justify-center gap-2 px-4 text-center">
-                  <p className="text-xs text-danger-fg">{loadError}</p>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => fetchRecipients(searchQuery.trim())}
-                    className="h-7 text-xs"
-                  >
-                    重试
-                  </Button>
-                </div>
-              ) : recipients.length === 0 ? (
-                <div className="flex h-36 flex-col items-center justify-center gap-1.5 px-4 text-center">
-                  <Users className="h-6 w-6 text-ink-muted/60" />
-                  <p className="text-xs font-medium text-ink-muted">
-                    {searchQuery.trim()
-                      ? '未找到匹配昵称的用户'
-                      : '暂无可私信的好友'}
-                  </p>
-                </div>
-              ) : (
-                <ul className="divide-y divide-line-subtle">
-                  {recipients.map((candidate) => {
-                    const isSelected = selectedIds.has(candidate.id);
-                    const canMessage = candidate.canMessage !== false;
-                    const relTag = getRelationshipTag(candidate);
-                    return (
-                      <li key={candidate.id}>
-                        <button
-                          type="button"
-                          disabled={!canMessage}
-                          onClick={() => toggleRecipient(candidate)}
-                          className={cn(
-                            'flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition',
-                            !canMessage
-                              ? 'cursor-not-allowed bg-surface-subtle/60 opacity-65'
-                              : isSelected
-                                ? 'bg-accent-soft/70'
-                                : 'hover:bg-surface-muted/60',
-                          )}
-                        >
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <AvatarBadge
-                              nickname={candidate.nickname}
-                              seed={candidate.avatarSeed}
-                              avatarUrl={candidate.avatarUrl}
-                              size="sm"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="truncate text-xs font-semibold text-ink-primary">
-                                  {candidate.nickname}
-                                </span>
-                                {candidate.isOfficial && (
-                                  <OfficialBadge
-                                    label={candidate.officialBadge}
-                                  />
-                                )}
-                                {relTag && (
-                                  <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
-                                    {relTag}
-                                  </span>
-                                )}
-                                {!canMessage && (
-                                  <span className="inline-flex items-center gap-0.5 rounded-full border border-warning-border/70 bg-warning-bg px-2 py-0.5 text-[10px] font-medium text-warning-fg">
-                                    <Lock className="h-2.5 w-2.5" />
-                                    暂不接收私信
-                                  </span>
-                                )}
-                              </div>
-                              <p className="truncate text-[11px] text-ink-muted">
-                                {!canMessage
-                                  ? candidate.dmBlockedReason ||
-                                    '对方暂不接收私信'
-                                  : candidate.bio || '点击选择该用户'}
-                              </p>
-                            </div>
-                          </div>
-                          {canMessage ? (
-                            <span
-                              className={cn(
-                                'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition',
-                                isSelected
-                                  ? 'border-accent bg-accent text-accent-foreground'
-                                  : 'border-line-strong bg-surface',
-                              )}
-                            >
-                              {isSelected && <Check className="h-3 w-3" />}
-                            </span>
-                          ) : (
-                            <Lock className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-                          )}
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </div>
+            />
 
             {/* Optional Note */}
             <div className="space-y-1">

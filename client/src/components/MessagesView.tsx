@@ -23,6 +23,7 @@ import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import {
   ApiError,
   api,
@@ -143,6 +144,7 @@ export function MessagesView({
   const [privacyStatus, setPrivacyStatus] = React.useState<string | null>(null);
   const [privacyError, setPrivacyError] = React.useState<string | null>(null);
   const privacyMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const privacyTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
@@ -224,28 +226,16 @@ export function MessagesView({
     };
   }, [currentUser.id]);
 
-  React.useEffect(() => {
-    if (!privacyOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (
-        privacyMenuRef.current &&
-        !privacyMenuRef.current.contains(event.target as Node)
-      ) {
-        setPrivacyOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setPrivacyOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [privacyOpen]);
+  const closePrivacyPopover = React.useCallback(() => {
+    setPrivacyOpen(false);
+  }, []);
+
+  useDismissOnOutsideClickOrEscape({
+    open: privacyOpen,
+    onClose: closePrivacyPopover,
+    containerRef: privacyMenuRef,
+    triggerRef: privacyTriggerRef,
+  });
 
   const handleSelectDmPolicy = async (nextPolicy: DmPolicy) => {
     if (privacySaving || nextPolicy === dmPolicy) return;
@@ -835,6 +825,7 @@ export function MessagesView({
             <span>发起私信</span>
           </Button>
           <Button
+            ref={privacyTriggerRef}
             type="button"
             variant="outline"
             size="sm"
