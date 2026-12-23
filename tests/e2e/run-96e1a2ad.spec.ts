@@ -608,7 +608,14 @@ test.describe
         .getByRole('button', { name: /确认裁剪|应用裁剪|保存裁剪|确认|完成/i })
         .last();
       await expect(confirmCropBtn).toBeVisible({ timeout: 10000 });
+      const uploadPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/uploads') &&
+          res.request().method() === 'POST',
+      );
       await confirmCropBtn.click();
+      const uploadRes = await uploadPromise;
+      expect(uploadRes.status()).toBe(201);
 
       // 裁剪完成后填写正文并发布，校验上传与帖子创建成功
       const postTitle = `裁剪构图发布-${Date.now()}`;
@@ -618,11 +625,6 @@ test.describe
         .first()
         .fill(`${postTitle} 体验新版图片裁剪与旋转编辑后发布的第一条动态`);
 
-      const uploadPromise = page.waitForResponse(
-        (res) =>
-          res.url().includes('/api/uploads') &&
-          res.request().method() === 'POST',
-      );
       const createPostPromise = page.waitForResponse(
         (res) =>
           res.url().endsWith('/api/posts') && res.request().method() === 'POST',
@@ -632,8 +634,6 @@ test.describe
         .getByRole('button', { name: /立即发布/i })
         .last()
         .click();
-      const uploadRes = await uploadPromise;
-      expect(uploadRes.status()).toBe(201);
       const createRes = await createPostPromise;
       expect(createRes.status()).toBe(201);
       const createdPost = (await createRes.json()).post;

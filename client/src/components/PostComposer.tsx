@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import {
   QuotedPostCard,
@@ -29,6 +30,7 @@ import { UserHoverCard } from '@/components/UserHoverCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
+import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
 import {
   ApiError,
@@ -53,10 +55,11 @@ import {
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import {
-  compressImageFile,
-  formatImageSize,
-  MAX_IMAGE_EXPORT_BYTES,
-} from '@/lib/image-crop';
+  isSupportedImageFile,
+  MAX_IMAGE_ALT_LENGTH,
+  MAX_POST_IMAGES,
+  MAX_UPLOAD_CONCURRENCY,
+} from '@/lib/mediaUploadQueue';
 import {
   extractMentionTokens,
   OFFICIAL_MENTION_ALIASES,
@@ -77,8 +80,6 @@ const ImageCropDialog = React.lazy(() =>
   })),
 );
 
-const MAX_POST_IMAGES = 4;
-const MAX_IMAGE_ALT_LENGTH = 1000;
 const MIN_POLL_OPTIONS = 2;
 const MAX_POLL_OPTIONS = 4;
 const MAX_POLL_OPTION_LENGTH = 50;
@@ -107,16 +108,6 @@ function createInitialPollOptions(): ComposerPollOptionItem[] {
   return [createPollOption(''), createPollOption('')];
 }
 
-interface ComposerImageItem {
-  id: string;
-  file: File;
-  previewUrl: string;
-  alt: string;
-  uploadedUrl?: string;
-  autoCompressedSize: string | null;
-  oversizedGif: boolean;
-}
-
 const OFFICIAL_FEEDBACK_SEED: MentionCandidateItem = {
   id: 'official_feedback',
   nickname: '官方反馈',
@@ -136,28 +127,6 @@ function createInitialMentionLookup(): Map<string, MentionCandidateItem> {
   return map;
 }
 
-const ALLOWED_IMAGE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'image/gif',
-]);
-
-function isSupportedImageFile(file: File): boolean {
-  const mime = (file.type || '').trim().toLowerCase();
-  if (mime) {
-    return ALLOWED_IMAGE_TYPES.has(mime);
-  }
-  return /\.(png|jpe?g|webp|gif)$/i.test(file.name || '');
-}
-
-function isGifImageFile(file: File): boolean {
-  const mime = (file.type || '').trim().toLowerCase();
-  if (mime === 'image/gif') return true;
-  return !mime && /\.gif$/i.test(file.name || '');
-}
-
 function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
   if (!dt) return [];
   if (dt.files && dt.files.length > 0) {
@@ -174,16 +143,6 @@ function extractFilesFromTransfer(dt: DataTransfer | null | undefined): File[] {
     return out;
   }
   return [];
-}
-
-function makeImageItemId(): string {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
-    return crypto.randomUUID();
-  }
-  return `img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
 export interface ComposerUnsavedMediaState {
@@ -260,7 +219,14 @@ export function PostComposer({
   });
 
   const [content, setContent] = React.useState(initialDraftBootstrap.content);
-  const [images, setImages] = React.useState<ComposerImageItem[]>([]);
+  const mediaQueue = useMediaUploadQueue({
+    maxImages: MAX_POST_IMAGES,
+    maxConcurrency: MAX_UPLOAD_CONCURRENCY,
+  });
+  const images = mediaQueue.items;
+  const compressingImage = mediaQueue.hasCompressing;
+  const uploadingImages = mediaQueue.hasUploading;
+  const hasFailedImages = mediaQueue.hasFailed;
   const [pollEnabled, setPollEnabled] = React.useState(false);
   const [pollOptions, setPollOptions] = React.useState<
     ComposerPollOptionItem[]
@@ -270,7 +236,6 @@ export function PostComposer({
     React.useState<CreatePollPayload['durationSeconds']>(86400);
   const [autoImageAlt, setAutoImageAlt] = React.useState('');
   const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
-  const [compressingImage, setCompressingImage] = React.useState(false);
   const [imageNotice, setImageNotice] = React.useState<string | null>(null);
   const [dismissedImageUrls, setDismissedImageUrls] = React.useState<string[]>(
     initialDraftBootstrap.dismissedImageUrls,
@@ -297,9 +262,6 @@ export function PostComposer({
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const dragDepthRef = React.useRef(0);
   const isHandlingPasteRef = React.useRef(false);
-  const compressionSeqRef = React.useRef(0);
-  const imagesRef = React.useRef<ComposerImageItem[]>([]);
-  const createdObjectUrlsRef = React.useRef<Set<string>>(new Set());
   const checkedMentionTokensRef = React.useRef<Set<string>>(
     new Set(OFFICIAL_MENTION_ALIASES),
   );
@@ -365,31 +327,6 @@ export function PostComposer({
       instanceId,
     );
   }, [instanceId]);
-
-  imagesRef.current = images;
-
-  const createTrackedObjectUrl = React.useCallback((file: File): string => {
-    const url = URL.createObjectURL(file);
-    createdObjectUrlsRef.current.add(url);
-    return url;
-  }, []);
-
-  const revokeTrackedObjectUrl = React.useCallback((url: string) => {
-    if (createdObjectUrlsRef.current.has(url)) {
-      URL.revokeObjectURL(url);
-      createdObjectUrlsRef.current.delete(url);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    const urls = createdObjectUrlsRef.current;
-    return () => {
-      for (const url of urls) {
-        URL.revokeObjectURL(url);
-      }
-      urls.clear();
-    };
-  }, []);
 
   React.useLayoutEffect(() => {
     void content;
@@ -554,10 +491,11 @@ export function PostComposer({
     };
   }, [draftKey, instanceId, cancelPendingDraftSave]);
 
-  // Warn before unloading tab when an unsaved local image is attached or compressing
+  // Warn before unloading tab when an unsaved local image is attached or uploading/compressing
   const hasLocalImage = images.length > 0;
   const cropOpen = Boolean(cropTargetId);
-  const hasUnsavedLocalMedia = Boolean(hasLocalImage || compressingImage);
+  const isProcessingMedia = Boolean(compressingImage || uploadingImages);
+  const hasUnsavedLocalMedia = Boolean(hasLocalImage || isProcessingMedia);
   React.useEffect(() => {
     if (!hasUnsavedLocalMedia) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -574,10 +512,10 @@ export function PostComposer({
   React.useEffect(() => {
     onUnsavedMediaChange?.({
       hasLocalImage,
-      compressingImage,
+      compressingImage: isProcessingMedia,
       cropOpen,
     });
-  }, [onUnsavedMediaChange, hasLocalImage, compressingImage, cropOpen]);
+  }, [onUnsavedMediaChange, hasLocalImage, isProcessingMedia, cropOpen]);
 
   React.useEffect(() => {
     return () => {
@@ -604,10 +542,10 @@ export function PostComposer({
   );
 
   const handleSubmitShortcut = React.useCallback(() => {
-    if (!submitting && !compressingImage) {
+    if (!submitting && !uploadingImages && !hasFailedImages) {
       submitPostRef.current();
     }
-  }, [submitting, compressingImage]);
+  }, [submitting, uploadingImages, hasFailedImages]);
 
   const {
     mentionTrigger,
@@ -793,24 +731,19 @@ export function PostComposer({
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
-    compressionSeqRef.current += 1;
     setContent('');
     setCwEnabled(false);
     setContentWarning('');
     setIsSensitive(false);
     sensitiveManualOverrideRef.current = false;
     setRestoredDraft(false);
-    for (const item of imagesRef.current) {
-      revokeTrackedObjectUrl(item.previewUrl);
-    }
-    setImages([]);
+    mediaQueue.reset([]);
     setPollEnabled(false);
     setPollOptions(createInitialPollOptions());
     setPollMultiple(false);
     setPollDurationSeconds(86400);
     setAutoImageAlt('');
     setEditingAltId(null);
-    setCompressingImage(false);
     setImageNotice(null);
     setDismissedImageUrls([]);
     setFailedImageUrls([]);
@@ -862,7 +795,7 @@ export function PostComposer({
       !contentContainsTag(content, normalizedInitialTag),
   );
 
-  const acceptImageFiles = async (
+  const acceptImageFiles = (
     incomingFiles: File[],
     source: 'select' | 'drop' | 'paste',
   ) => {
@@ -887,8 +820,7 @@ export function PostComposer({
       return;
     }
 
-    const currentCount = imagesRef.current.length;
-    const remainingSlots = MAX_POST_IMAGES - currentCount;
+    const remainingSlots = MAX_POST_IMAGES - images.length;
     if (remainingSlots <= 0) {
       setImageNotice(`单条动态最多支持 ${MAX_POST_IMAGES} 张图片，已达到上限`);
       return;
@@ -905,113 +837,11 @@ export function PostComposer({
       setImageNotice(null);
     }
 
-    const filesToProcess = supportedFiles.slice(0, remainingSlots);
-    const needsCompression = filesToProcess.some(
-      (file) =>
-        file.size > MAX_IMAGE_EXPORT_BYTES &&
-        file.size <= 10 * 1024 * 1024 &&
-        !isGifImageFile(file),
-    );
-
-    const seq = ++compressionSeqRef.current;
-    if (needsCompression) {
-      setCompressingImage(true);
-    }
-
-    const addedItems: ComposerImageItem[] = [];
-    let lastError: string | null = null;
-
-    try {
-      for (const file of filesToProcess) {
-        if (seq !== compressionSeqRef.current) return;
-
-        if (file.size > 10 * 1024 * 1024) {
-          lastError = '原始图片过大，请选择 10MB 以内的图片';
-          continue;
-        }
-
-        // Preserve GIF animation: skip lossy canvas re-encoding and surface immediate guidance
-        if (isGifImageFile(file) && file.size > MAX_IMAGE_EXPORT_BYTES) {
-          addedItems.push({
-            id: makeImageItemId(),
-            file,
-            previewUrl: createTrackedObjectUrl(file),
-            alt: '',
-            autoCompressedSize: null,
-            oversizedGif: true,
-          });
-          lastError = `GIF 动图超过 2MB 限制（当前 ${formatImageSize(file.size)}），为保留动图效果不会自动压缩。请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`;
-          continue;
-        }
-
-        if (file.size <= MAX_IMAGE_EXPORT_BYTES) {
-          addedItems.push({
-            id: makeImageItemId(),
-            file,
-            previewUrl: createTrackedObjectUrl(file),
-            alt: '',
-            autoCompressedSize: null,
-            oversizedGif: false,
-          });
-          continue;
-        }
-
-        try {
-          const { file: compressedFile, compressed } = await compressImageFile(
-            file,
-            MAX_IMAGE_EXPORT_BYTES,
-          );
-          if (seq !== compressionSeqRef.current) return;
-          if (compressedFile.size > MAX_IMAGE_EXPORT_BYTES) {
-            lastError =
-              '图片体积过大，自动压缩后仍超过 2MB，请选择更小的图片或尝试裁剪';
-            continue;
-          }
-          addedItems.push({
-            id: makeImageItemId(),
-            file: compressedFile,
-            previewUrl: createTrackedObjectUrl(compressedFile),
-            alt: '',
-            autoCompressedSize: compressed
-              ? formatImageSize(compressedFile.size)
-              : null,
-            oversizedGif: false,
-          });
-        } catch (err) {
-          if (seq !== compressionSeqRef.current) return;
-          lastError =
-            err instanceof Error
-              ? err.message
-              : '图片自动压缩失败，请选择 2MB 以内的图片后重试';
-        }
-      }
-
-      if (seq !== compressionSeqRef.current) {
-        for (const item of addedItems) {
-          revokeTrackedObjectUrl(item.previewUrl);
-        }
-        return;
-      }
-
-      if (addedItems.length > 0) {
-        setImages((prev) => {
-          const slots = Math.max(0, MAX_POST_IMAGES - prev.length);
-          const accepted = addedItems.slice(0, slots);
-          const dropped = addedItems.slice(slots);
-          for (const d of dropped) {
-            revokeTrackedObjectUrl(d.previewUrl);
-          }
-          return [...prev, ...accepted];
-        });
-      }
-
-      if (lastError) {
-        setError(lastError);
-      }
-    } finally {
-      if (seq === compressionSeqRef.current) {
-        setCompressingImage(false);
-      }
+    const result = mediaQueue.enqueueFiles(supportedFiles);
+    if (result.oversizedGifMessages.length > 0) {
+      setError(result.oversizedGifMessages[0]);
+    } else if (result.rejectedOversizedCount > 0) {
+      setError('原始图片过大，请选择 10MB 以内的图片');
     }
   };
 
@@ -1019,7 +849,7 @@ export function PostComposer({
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
     if (files.length === 0) return;
-    void acceptImageFiles(files, 'select');
+    acceptImageFiles(files, 'select');
   };
 
   const handlePaste = (e: React.ClipboardEvent) => {
@@ -1144,12 +974,12 @@ export function PostComposer({
   };
 
   const removeImageById = (id: string) => {
-    const target = imagesRef.current.find((img) => img.id === id);
+    const target = images.find((img) => img.id === id);
     if (!target) return;
-    revokeTrackedObjectUrl(target.previewUrl);
-
-    const next = imagesRef.current.filter((img) => img.id !== id);
-    setImages(next);
+    const hasOtherOversizedGif = images.some(
+      (img) => img.id !== id && img.oversizedGif,
+    );
+    mediaQueue.removeItem(id);
     setImageNotice(null);
     if (editingAltId === id) {
       setEditingAltId(null);
@@ -1157,29 +987,17 @@ export function PostComposer({
     if (cropTargetId === id) {
       setCropTargetId(null);
     }
-    if (target.oversizedGif && !next.some((img) => img.oversizedGif)) {
+    if (target.oversizedGif && !hasOtherOversizedGif) {
       setError(null);
     }
   };
 
   const moveImage = (id: string, direction: -1 | 1) => {
-    setImages((prev) => {
-      const idx = prev.findIndex((img) => img.id === id);
-      if (idx < 0) return prev;
-      const targetIdx = idx + direction;
-      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(targetIdx, 0, moved);
-      return copy;
-    });
+    mediaQueue.moveItem(id, direction);
   };
 
   const updateImageAlt = (id: string, nextAlt: string) => {
-    const clamped = nextAlt.slice(0, MAX_IMAGE_ALT_LENGTH);
-    setImages((prev) =>
-      prev.map((img) => (img.id === id ? { ...img, alt: clamped } : img)),
-    );
+    mediaQueue.updateItemAlt(id, nextAlt);
   };
 
   const clearAutoImage = () => {
@@ -1194,7 +1012,7 @@ export function PostComposer({
   };
 
   const submitPost = async () => {
-    if (compressingImage) return;
+    if (submitting) return;
     setError(null);
     const trimmedContent = content.trim();
     if (!trimmedContent) {
@@ -1206,14 +1024,19 @@ export function PostComposer({
       return;
     }
 
-    const oversizedItem = images.find(
-      (img) => img.file.size > MAX_IMAGE_EXPORT_BYTES,
-    );
-    if (oversizedItem) {
+    if (uploadingImages) {
+      setError('图片仍在上传中，请稍候上传完成后再发布');
+      return;
+    }
+
+    if (hasFailedImages) {
+      const firstFailed = images.find(
+        (img) => img.status === 'error' || img.status === 'aborted',
+      );
       setError(
-        oversizedItem.oversizedGif
-          ? `GIF 动图超过 2MB 限制（当前 ${formatImageSize(oversizedItem.file.size)}），请选择 2MB 以内的 GIF，或点击「裁剪编辑」转为静态图片后发布。`
-          : '图片大小不能超过 2MB，请先点击「裁剪编辑」进行压缩裁剪',
+        firstFailed?.oversizedGif && firstFailed.errorMessage
+          ? firstFailed.errorMessage
+          : '存在上传失败的图片，请先点击图片上的「重试」或移除后再发布',
       );
       return;
     }
@@ -1258,20 +1081,14 @@ export function PostComposer({
       const payloadImages: Array<{ url: string; alt: string }> = [];
 
       if (!pollPayload && images.length > 0) {
-        const snapshot = [...images];
-        for (const item of snapshot) {
-          let url = item.uploadedUrl;
-          if (!url) {
-            const uploaded = await api.uploadImage(item.file);
-            url = uploaded.url;
-            setImages((prev) =>
-              prev.map((curr) =>
-                curr.id === item.id ? { ...curr, uploadedUrl: url } : curr,
-              ),
-            );
+        for (const item of images) {
+          if (item.status !== 'uploaded' || !item.uploadedUrl) {
+            setError('部分图片尚未上传完成，请重试后再发布');
+            setSubmitting(false);
+            return;
           }
           payloadImages.push({
-            url,
+            url: item.uploadedUrl,
             alt: item.alt.trim(),
           });
         }
@@ -1748,15 +1565,24 @@ export function PostComposer({
                   {images.map((item, idx) => {
                     const hasAlt = item.alt.trim().length > 0;
                     const isEditingThisAlt = editingAltId === item.id;
+                    const isItemFailed =
+                      item.status === 'error' || item.status === 'aborted';
+                    const isItemUploading =
+                      item.status === 'queued' ||
+                      item.status === 'compressing' ||
+                      item.status === 'uploading';
                     return (
                       <div
                         key={item.id}
                         data-testid={`composer-image-item-${idx}`}
+                        data-upload-status={item.status}
                         className={cn(
                           'relative overflow-hidden rounded-2xl border bg-surface-subtle transition',
-                          isEditingThisAlt
-                            ? 'border-accent ring-2 ring-accent/25'
-                            : 'border-line-subtle',
+                          isItemFailed
+                            ? 'border-danger ring-2 ring-danger/30'
+                            : isEditingThisAlt
+                              ? 'border-accent ring-2 ring-accent/25'
+                              : 'border-line-subtle',
                         )}
                       >
                         <img
@@ -1768,26 +1594,37 @@ export function PostComposer({
                           )}
                         />
 
-                        {item.autoCompressedSize && (
-                          <span
-                            data-testid="image-compression-badge"
-                            className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
-                          >
-                            已自动压缩至 {item.autoCompressedSize}
-                          </span>
-                        )}
+                        {item.autoCompressedSize &&
+                          item.status === 'uploaded' && (
+                            <span
+                              data-testid="image-compression-badge"
+                              className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
+                            >
+                              已自动压缩至 {item.autoCompressedSize}
+                            </span>
+                          )}
+
+                        <MediaUploadStatusOverlay
+                          item={item}
+                          index={idx}
+                          testIdPrefix="composer-image"
+                          onCancel={removeImageById}
+                          onRetry={mediaQueue.retryItem}
+                        />
 
                         {/* Top-Right Controls: Crop & Remove */}
-                        <div className="absolute right-2 top-2 flex items-center gap-1">
-                          <button
-                            type="button"
-                            data-testid={`composer-image-crop-btn-${idx}`}
-                            onClick={() => setCropTargetId(item.id)}
-                            className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
-                          >
-                            <Crop className="h-3 w-3" />
-                            <span>裁剪编辑</span>
-                          </button>
+                        <div className="absolute right-2 top-2 z-20 flex items-center gap-1">
+                          {item.file && !isItemUploading && (
+                            <button
+                              type="button"
+                              data-testid={`composer-image-crop-btn-${idx}`}
+                              onClick={() => setCropTargetId(item.id)}
+                              className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
+                            >
+                              <Crop className="h-3 w-3" />
+                              <span>裁剪编辑</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             data-testid={`composer-image-remove-btn-${idx}`}
@@ -1800,53 +1637,55 @@ export function PostComposer({
                         </div>
 
                         {/* Bottom Controls: ALT Button + Reorder Arrows */}
-                        <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
-                          <button
-                            type="button"
-                            data-testid={`composer-image-alt-btn-${idx}`}
-                            aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
-                            aria-expanded={isEditingThisAlt}
-                            onClick={() =>
-                              setEditingAltId((prev) =>
-                                prev === item.id ? null : item.id,
-                              )
-                            }
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
-                              hasAlt
-                                ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                                : 'bg-black/80 text-white hover:bg-black',
-                            )}
-                          >
-                            <span>ALT</span>
-                            {hasAlt && <Check className="h-3 w-3" />}
-                          </button>
+                        {!isItemUploading && !isItemFailed && (
+                          <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-1.5">
+                            <button
+                              type="button"
+                              data-testid={`composer-image-alt-btn-${idx}`}
+                              aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
+                              aria-expanded={isEditingThisAlt}
+                              onClick={() =>
+                                setEditingAltId((prev) =>
+                                  prev === item.id ? null : item.id,
+                                )
+                              }
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
+                                hasAlt
+                                  ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
+                                  : 'bg-black/80 text-white hover:bg-black',
+                              )}
+                            >
+                              <span>ALT</span>
+                              {hasAlt && <Check className="h-3 w-3" />}
+                            </button>
 
-                          {images.length > 1 && (
-                            <div className="flex items-center gap-1">
-                              <button
-                                type="button"
-                                data-testid={`composer-image-move-left-${idx}`}
-                                aria-label={`将第 ${idx + 1} 张图片前移`}
-                                disabled={idx === 0}
-                                onClick={() => moveImage(item.id, -1)}
-                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                              >
-                                <ArrowLeft className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                data-testid={`composer-image-move-right-${idx}`}
-                                aria-label={`将第 ${idx + 1} 张图片后移`}
-                                disabled={idx === images.length - 1}
-                                onClick={() => moveImage(item.id, 1)}
-                                className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
-                              >
-                                <ArrowRight className="h-3 w-3" />
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                            {images.length > 1 && (
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  data-testid={`composer-image-move-left-${idx}`}
+                                  aria-label={`将第 ${idx + 1} 张图片前移`}
+                                  disabled={idx === 0}
+                                  onClick={() => moveImage(item.id, -1)}
+                                  className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
+                                >
+                                  <ArrowLeft className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`composer-image-move-right-${idx}`}
+                                  aria-label={`将第 ${idx + 1} 张图片后移`}
+                                  disabled={idx === images.length - 1}
+                                  onClick={() => moveImage(item.id, 1)}
+                                  className="rounded-full bg-black/75 p-1 text-white backdrop-blur transition hover:bg-black disabled:pointer-events-none disabled:opacity-40"
+                                >
+                                  <ArrowRight className="h-3 w-3" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2207,6 +2046,24 @@ export function PostComposer({
               </div>
             )}
 
+            {(uploadingImages || (hasFailedImages && !oversizedGifItem)) && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="composer-upload-status-hint"
+                className={cn(
+                  'rounded-xl border px-3 py-2 text-xs font-medium',
+                  hasFailedImages
+                    ? 'border-danger-border bg-danger-bg text-danger-fg'
+                    : 'border-info-border bg-info-bg text-info-fg',
+                )}
+              >
+                {hasFailedImages
+                  ? `有 ${mediaQueue.failedCount} 张图片上传失败，请点击卡片上的「重试」或移除后再发布`
+                  : `正在上传图片（已完成 ${mediaQueue.uploadedCount}/${images.length}），上传完成后即可发布`}
+              </div>
+            )}
+
             <div className="space-y-2 pt-0.5">
               <p className="text-[11px] leading-relaxed text-ink-muted">
                 支持 @提及 · 图片（最多 {MAX_POST_IMAGES} 张）或投票（2–4
@@ -2221,30 +2078,20 @@ export function PostComposer({
                     multiple
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     onChange={handleFileSelect}
-                    disabled={
-                      submitting ||
-                      compressingImage ||
-                      isAtImageLimit ||
-                      pollEnabled
-                    }
+                    disabled={submitting || isAtImageLimit || pollEnabled}
                     aria-label="选择图片"
                     className="sr-only"
                   />
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={
-                      submitting ||
-                      compressingImage ||
-                      isAtImageLimit ||
-                      pollEnabled
-                    }
+                    disabled={submitting || isAtImageLimit || pollEnabled}
                     title={pollEnabled ? '图片与投票不可同时添加' : undefined}
                     data-testid="composer-image-picker-button"
                     aria-label="添加图片"
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
                   >
-                    {compressingImage ? (
+                    {uploadingImages ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
                     ) : (
                       <ImagePlus className="h-3.5 w-3.5 text-ink-secondary" />
@@ -2296,10 +2143,16 @@ export function PostComposer({
                         return;
                       }
                       setError(null);
-                      setPollEnabled((prev) => !prev);
+                      setPollEnabled((prev) => {
+                        const next = !prev;
+                        if (next) {
+                          mediaQueue.reset([]);
+                        }
+                        return next;
+                      });
                     }}
                     disabled={
-                      submitting || compressingImage || images.length > 0
+                      submitting || uploadingImages || images.length > 0
                     }
                     title={
                       images.length > 0 ? '图片与投票不可同时添加' : undefined
@@ -2366,16 +2219,23 @@ export function PostComposer({
                     type="submit"
                     variant="gradient"
                     size={compact ? 'sm' : 'default'}
-                    disabled={submitting || compressingImage || !content.trim()}
+                    disabled={
+                      submitting ||
+                      uploadingImages ||
+                      hasFailedImages ||
+                      !content.trim()
+                    }
                     className={cn(
                       compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm',
                     )}
                   >
-                    {submitting ? (
+                    {submitting || uploadingImages ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        发布中...
+                        {submitting ? '发布中...' : '图片上传中...'}
                       </>
+                    ) : hasFailedImages ? (
+                      '请先处理失败图片'
                     ) : (
                       submitLabel
                     )}
@@ -2387,7 +2247,7 @@ export function PostComposer({
         </div>
       </form>
 
-      {cropTarget && (
+      {cropTarget?.file && (
         <React.Suspense fallback={null}>
           <ImageCropDialog
             open={Boolean(cropTarget)}
@@ -2396,24 +2256,7 @@ export function PostComposer({
             fileName={cropTarget.file.name || 'post-image.png'}
             onClose={() => setCropTargetId(null)}
             onConfirm={(croppedFile) => {
-              const targetId = cropTarget.id;
-              const oldUrl = cropTarget.previewUrl;
-              const nextUrl = createTrackedObjectUrl(croppedFile);
-              revokeTrackedObjectUrl(oldUrl);
-              setImages((prev) =>
-                prev.map((img) =>
-                  img.id === targetId
-                    ? {
-                        ...img,
-                        file: croppedFile,
-                        previewUrl: nextUrl,
-                        uploadedUrl: undefined,
-                        autoCompressedSize: null,
-                        oversizedGif: false,
-                      }
-                    : img,
-                ),
-              );
+              mediaQueue.replaceItemFile(cropTarget.id, croppedFile);
               setError(null);
               setCropTargetId(null);
             }}
