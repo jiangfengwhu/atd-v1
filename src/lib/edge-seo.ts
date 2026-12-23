@@ -1776,18 +1776,11 @@ export function applySeoRewriter(
   return rewriter.transform(responseWithStatus);
 }
 
-interface EdgeCache {
-  match(request: Request | string): Promise<Response | undefined>;
-  put(request: Request | string, response: Response): Promise<void>;
-}
-
-function getDefaultEdgeCache(): EdgeCache | null {
-  const cacheStorage = (
-    globalThis as unknown as {
-      caches?: { default?: EdgeCache };
-    }
-  ).caches;
-  const defaultCache = cacheStorage?.default;
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === 'undefined') {
+    return null;
+  }
+  const defaultCache = caches?.default;
   if (
     !defaultCache ||
     typeof defaultCache.match !== 'function' ||
@@ -1932,7 +1925,7 @@ export async function handleEdgeSeoRequest(
     const baseResponse = await fetchBaseIndexHtml(assets, c.req.url);
     const contentType = baseResponse.headers.get('content-type') || '';
     if (!baseResponse.ok || !contentType.toLowerCase().includes('text/html')) {
-      return baseResponse as unknown as Response;
+      return baseResponse;
     }
     const privateDoc = buildPrivateSeoDocument(
       routeMatch.label,

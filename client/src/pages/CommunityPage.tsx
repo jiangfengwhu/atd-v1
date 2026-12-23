@@ -54,6 +54,7 @@ import { useToast } from '@/components/ui/toast';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
+  applyOptimisticToggleInList,
   type PostSyncPatch,
   type PostSyncState,
   patchPostInList,
@@ -187,6 +188,11 @@ const ProfileView = React.lazy(() =>
 const SafetyListsDialog = React.lazy(() =>
   import('@/components/SafetyListsDialog').then((m) => ({
     default: m.SafetyListsDialog,
+  })),
+);
+const DataExportDialog = React.lazy(() =>
+  import('@/components/DataExportDialog').then((m) => ({
+    default: m.DataExportDialog,
   })),
 );
 const ShareViaDmDialog = React.lazy(() =>
@@ -340,6 +346,7 @@ export function CommunityPage() {
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false);
   const [mobileAccountOpen, setMobileAccountOpen] = React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [dataExportOpen, setDataExportOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
   const [onboardingInitialStep, setOnboardingInitialStep] = React.useState<
@@ -1008,7 +1015,11 @@ export function CommunityPage() {
         event.type === 'notification:read'
       ) {
         setNotificationsUnread(event.unreadCount);
-      } else if (event.type === 'dm:new' || event.type === 'dm:read') {
+      } else if (
+        event.type === 'dm:new' ||
+        event.type === 'dm:read' ||
+        event.type === 'dm:recalled'
+      ) {
         setMessagesUnread(event.totalUnread);
       } else if (event.type === 'connected' && event.reconnected) {
         void loadUnreadSummary(userRef.current);
@@ -1593,72 +1604,19 @@ export function CommunityPage() {
     currentUser: user,
     onRequireAuth: requireAuthThen,
     onActionError: showErrorToast,
-    onLikeOptimistic: (postId) => {
-      const target = posts.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevLiked = target.likedByMe;
-      const prevCount = target.likesCount;
-      const nextLiked = !prevLiked;
-      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          likedByMe: nextLiked,
-          likesCount: nextCount,
-        }),
-      );
-      return () => {
-        setPosts((prev) =>
-          patchPostInList(prev, postId, {
-            likedByMe: prevLiked,
-            likesCount: prevCount,
-          }),
-        );
-      };
-    },
-    onBookmarkOptimistic: (postId) => {
-      const target = posts.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevBookmarked = target.bookmarkedByMe;
-      const prevCount = target.bookmarksCount;
-      const nextBookmarked = !prevBookmarked;
-      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          bookmarkedByMe: nextBookmarked,
-          bookmarksCount: nextCount,
-        }),
-      );
-      return () => {
-        setPosts((prev) =>
-          patchPostInList(prev, postId, {
-            bookmarkedByMe: prevBookmarked,
-            bookmarksCount: prevCount,
-          }),
-        );
-      };
-    },
-    onRepostOptimistic: (postId, currentlyReposted) => {
-      const target = posts.find((post) => post.id === postId);
-      if (!target) return undefined;
-      const prevReposted = Boolean(target.repostedByMe);
-      const prevCount = target.repostsCount ?? 0;
-      const nextReposted = !currentlyReposted;
-      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
-      setPosts((prev) =>
-        patchPostInList(prev, postId, {
-          repostedByMe: nextReposted,
-          repostsCount: nextCount,
-        }),
-      );
-      return () => {
-        setPosts((prev) =>
-          patchPostInList(prev, postId, {
-            repostedByMe: prevReposted,
-            repostsCount: prevCount,
-          }),
-        );
-      };
-    },
+    onLikeOptimistic: (postId) =>
+      applyOptimisticToggleInList(posts, setPosts, postId, 'like')?.rollback,
+    onBookmarkOptimistic: (postId) =>
+      applyOptimisticToggleInList(posts, setPosts, postId, 'bookmark')
+        ?.rollback,
+    onRepostOptimistic: (postId, currentlyReposted) =>
+      applyOptimisticToggleInList(
+        posts,
+        setPosts,
+        postId,
+        'repost',
+        currentlyReposted,
+      )?.rollback,
     onLikeToggled: (postId, res) => {
       const patch = {
         likedByMe: res.liked,
@@ -3494,6 +3452,7 @@ export function CommunityPage() {
                           onRequireAuth={() => requireAuthThen()}
                           onOpenEditProfile={() => setProfileOpen(true)}
                           onOpenSafetyLists={() => setSafetyListsOpen(true)}
+                          onOpenDataExport={() => setDataExportOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onStartMessage={(peerId) => goMessages(peerId)}
@@ -3890,6 +3849,7 @@ export function CommunityPage() {
               onViewProfile={goMyProfile}
               onEditProfile={() => setProfileOpen(true)}
               onOpenSafetyLists={() => setSafetyListsOpen(true)}
+              onOpenDataExport={() => setDataExportOpen(true)}
               onLogout={handleLogout}
             />
           </React.Suspense>
@@ -3907,6 +3867,7 @@ export function CommunityPage() {
               open={safetyListsOpen}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
+              onOpenDataExport={() => setDataExportOpen(true)}
               onChanged={(msg) => {
                 showToast(msg);
                 feedLoadedKeyRef.current = null;
@@ -3917,6 +3878,22 @@ export function CommunityPage() {
                 setBookmarksRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
               }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {user && dataExportOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[dataExportOpen, user.id]}
+          onClose={() => setDataExportOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <DataExportDialog
+              open={dataExportOpen}
+              onOpenChange={setDataExportOpen}
+              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>

@@ -25,7 +25,7 @@ import {
 import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
-export type { PollSummary, PostImageItem };
+export type { PostImageItem };
 
 const QUERY_CHUNK_SIZE = 50;
 
@@ -466,29 +466,6 @@ export function buildQuotedPostsStatementsForIds(
   return statements;
 }
 
-export function buildViewerRepostedStatementsForPostIds(
-  db: D1Database,
-  postIds: string[],
-  viewerId?: string | null,
-): D1PreparedStatement[] {
-  if (!viewerId || postIds.length === 0) return [];
-  const uniqueIds = Array.from(new Set(postIds));
-  const statements: D1PreparedStatement[] = [];
-  for (let i = 0; i < uniqueIds.length; i += QUERY_CHUNK_SIZE) {
-    const chunk = uniqueIds.slice(i, i + QUERY_CHUNK_SIZE);
-    const placeholders = chunk.map(() => '?').join(', ');
-    statements.push(
-      db
-        .prepare(
-          `SELECT post_id FROM post_reposts
-           WHERE user_id = ? AND post_id IN (${placeholders})`,
-        )
-        .bind(viewerId, ...chunk),
-    );
-  }
-  return statements;
-}
-
 export async function fetchPostEnrichments(
   db: D1Database,
   postIds: string[],
@@ -503,7 +480,6 @@ export async function fetchPostEnrichments(
   mentionsMap: Map<string, ResolvedMention[]>;
   ticketsMap: Map<string, FeedbackTicketSummary>;
   quotedPostsMap: Map<string, QuotedPostSummary>;
-  repostedPostIds: Set<string>;
   pollsMap: Map<string, PollSummary>;
 }> {
   if (postIds.length === 0) {
@@ -511,7 +487,6 @@ export async function fetchPostEnrichments(
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
-      repostedPostIds: new Set(),
       pollsMap: new Map(),
     };
   }
@@ -549,7 +524,6 @@ export async function fetchPostEnrichments(
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
-      repostedPostIds: new Set(),
       pollsMap: new Map(),
     };
   }
@@ -605,7 +579,6 @@ export async function fetchPostEnrichments(
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
     quotedPostsMap,
-    repostedPostIds: new Set(),
     pollsMap: mapPollRows(pollRows, pollOptionRows, pollVoteRows),
   };
 }
