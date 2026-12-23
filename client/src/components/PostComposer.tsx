@@ -1405,7 +1405,8 @@ export function PostComposer({
     [images, editingAltItem],
   );
 
-  const hasComposerImages = images.length > 0 || Boolean(autoImageUrl);
+  const effectiveAutoImageUrl = pollEnabled ? '' : autoImageUrl;
+  const hasComposerImages = images.length > 0 || Boolean(effectiveAutoImageUrl);
 
   React.useEffect(() => {
     if (!hasComposerImages) {
@@ -2205,7 +2206,6 @@ export function PostComposer({
             alt: postItem.autoImageAlt.trim(),
           });
         }
-
         builtPayloads.push({
           content: trimmedContent,
           ...(payloadImages.length > 0
@@ -2985,18 +2985,18 @@ export function PostComposer({
               </div>
             )}
 
-            {/* Auto-Detected External Image URL Preview (when no uploaded files) */}
-            {images.length === 0 && autoImageUrl && (
+            {/* Auto-Detected External Image URL Preview (when no uploaded files and no poll) */}
+            {images.length === 0 && effectiveAutoImageUrl && (
               <div className="space-y-2">
                 <div className="relative overflow-hidden rounded-2xl border border-line-subtle bg-surface-subtle">
                   <img
-                    src={autoImageUrl}
+                    src={effectiveAutoImageUrl}
                     alt={autoImageAlt.trim() || '配图预览'}
                     onError={() => {
                       setFailedImageUrls((prev) =>
-                        prev.includes(autoImageUrl)
+                        prev.includes(effectiveAutoImageUrl)
                           ? prev
-                          : [...prev, autoImageUrl],
+                          : [...prev, effectiveAutoImageUrl],
                       );
                     }}
                     className="max-h-56 w-full object-cover"
@@ -3079,6 +3079,31 @@ export function PostComposer({
                     <span>移除投票</span>
                   </button>
                 </div>
+
+                {autoImageUrl && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    data-testid="composer-poll-auto-image-notice"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
+                  >
+                    <span className="leading-relaxed">
+                      自动识别的封面图片与投票互斥，已停用图片外链预览；发布时将仅创建投票，正文中的链接文本仍会保留。
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="composer-poll-restore-auto-image-btn"
+                      disabled={submitting}
+                      onClick={() => {
+                        setPollEnabled(false);
+                        setError(null);
+                      }}
+                      className="shrink-0 rounded-full border border-current/30 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg disabled:opacity-50"
+                    >
+                      改为保留图片
+                    </button>
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   {pollOptions.map((opt, idx) => (
@@ -3343,13 +3368,23 @@ export function PostComposer({
                         return;
                       }
                       setError(null);
-                      setPollEnabled((prev) => !prev);
+                      setPollEnabled((prev) => {
+                        const next = !prev;
+                        if (next && editingAltId === '__auto__') {
+                          setEditingAltId(null);
+                        }
+                        return next;
+                      });
                     }}
                     disabled={
                       submitting || compressingImage || images.length > 0
                     }
                     title={
-                      images.length > 0 ? '图片与投票不可同时添加' : undefined
+                      images.length > 0
+                        ? '图片与投票不可同时添加'
+                        : !pollEnabled && autoImageUrl
+                          ? '自动识别的图片链接与投票互斥，开启投票将停用封面图预览'
+                          : undefined
                     }
                     data-testid="composer-poll-toggle-button"
                     aria-label={pollEnabled ? '收起投票' : '添加投票'}

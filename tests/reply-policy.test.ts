@@ -937,4 +937,175 @@ describe('Post reply_policy API enforcement and serialization', () => {
     assert.equal(blockedBody.post.canReply, false);
     assert.equal(blockedBody.post.replyDisabledReason, REPLY_BLOCKED_REASON);
   });
+
+  it('PATCH /api/posts/:id updates replyPolicy without creating edit history when only replyPolicy changes, and enforces poll-image guard', async () => {
+    // 1. Create a post with default replyPolicy = everyone
+    const createRes = await req('/api/posts', {
+      method: 'POST',
+      token: authorToken,
+      body: { content: '支持事后编辑评论权限的测试动态' },
+    });
+    assert.equal(createRes.status, 201);
+    const created = (await createRes.json()) as {
+      post: { id: string; replyPolicy: string; editedAt: string | null };
+    };
+    const postId = created.post.id;
+    createdPostIds.push(postId);
+    assert.equal(created.post.replyPolicy, 'everyone');
+    assert.equal(created.post.editedAt, null);
+
+    // Stranger can comment initially
+    const initialCommentRes = await req(`/api/posts/${postId}/comments`, {
+      method: 'POST',
+      token: strangerToken,
+      body: { content: '初始开放评论时可以评论' },
+    });
+    assert.equal(initialCommentRes.status, 201);
+
+    // Invalid replyPolicy returns 400
+    const invalidPatchRes = await req(`/api/posts/${postId}`, {
+      method: 'PATCH',
+      token: authorToken,
+      body: {
+        content: '支持事后编辑评论权限的测试动态',
+        replyPolicy: 'invalid_policy',
+      },
+    });
+    assert.equal(invalidPatchRes.status, 400);
+
+    // Update ONLY replyPolicy to 'none'
+    const policyOnlyRes = await req(`/api/posts/${postId}`, {
+      method: 'PATCH',
+      token: authorToken,
+      body: {
+        content: '支持事后编辑评论权限的测试动态',
+        replyPolicy: 'none',
+      },
+    });
+    assert.equal(policyOnlyRes.status, 200);
+    const policyOnlyJson = (await policyOnlyRes.json()) as {
+      post: { id: string; replyPolicy: string; editedAt: string | null };
+    };
+    assert.equal(policyOnlyJson.post.replyPolicy, 'none');
+    assert.equal(policyOnlyJson.post.editedAt, null);
+
+    // Edit history must remain empty (no spurious snapshot)
+    const historyAfterPolicyOnly = await req(`/api/posts/${postId}/history`, {
+      token: authorToken,
+    });
+    assert.equal(historyAfterPolicyOnly.status, 200);
+    const historyJson = (await historyAfterPolicyOnly.json()) as {
+      editedAt: string | null;
+      history: unknown[];
+    };
+    assert.equal(historyJson.editedAt, null);
+    assert.equal(historyJson.history.length, 0);
+
+    // Stranger is now blocked from commenting
+    const blockedCommentRes = await req(`/api/posts/${postId}/comments`, {
+      method: 'POST',
+      token: strangerToken,
+      body: { content: '关闭评论后不应成功' },
+    });
+    assert.equal(blockedCommentRes.status, 403);
+    const blockedCommentBody = (await blockedCommentRes.json()) as {
+      error: string;
+    };
+    assert.equal(blockedCommentBody.error, REPLY_POLICY_NONE_REASON);
+
+    // Update BOTH content and replyPolicy -> writes edit history & updates replyPolicy
+    const bothChangedRes = await req(`/api/posts/${postId}`, {
+      method: 'PATCH',
+      token: authorToken,
+      body: {
+        content: '已修改正文并切换为仅关注者可评论',
+        replyPolicy: 'following',
+      },
+    });
+    assert.equal(bothChangedRes.status, 200);
+    const bothChangedJson = (await bothChangedRes.json()) as {
+      post: {
+        content: string;
+        replyPolicy: string;
+        editedAt: string | null;
+      };
+    };
+    assert.equal(
+      bothChangedJson.post.content,
+      '已修改正文并切换为仅关注者可评论',
+    );
+    assert.equal(bothChangedJson.post.replyPolicy, 'following');
+    assert.ok(bothChangedJson.post.editedAt);
+
+    const historyAfterContentEdit = await req(`/api/posts/${postId}/history`, {
+      token: authorToken,
+    });
+    assert.equal(historyAfterContentEdit.status, 200);
+    const historyJson2 = (await historyAfterContentEdit.json()) as {
+      editedAt: string | null;
+      history: unknown[];
+    };
+    assert.ok(historyJson2.editedAt);
+    assert.equal(historyJson2.history.length, 1);
+
+    // Followed user can comment, stranger still cannot
+    const followedCommentRes = await req(`/api/posts/${postId}/comments`, {
+      method: 'POST',
+      token: followedToken,
+      body: { content: '关注者可以评论' },
+    });
+    assert.equal(followedCommentRes.status, 201);
+
+    const strangerFollowingRes = await req(`/api/posts/${postId}/comments`, {
+      method: 'POST',
+      token: strangerToken,
+      body: { content: '未关注用户不能评论' },
+    });
+    assert.equal(strangerFollowingRes.status, 403);
+
+    // 2. Poll post: PATCH with image still rejected with 400, PATCH with text + replyPolicy succeeds
+    const pollCreateRes = await req('/api/posts', {
+      method: 'POST',
+      token: authorToken,
+      body: {
+        content: '投票动态编辑测试',
+        poll: {
+          options: ['选项 A', '选项 B'],
+          multiple: false,
+          durationSeconds: 86400,
+        },
+      },
+    });
+    assert.equal(pollCreateRes.status, 201);
+    const pollPostId = (
+      (await pollCreateRes.json()) as { post: { id: string } }
+    ).post.id;
+    createdPostIds.push(pollPostId);
+
+    const pollWithImageRes = await req(`/api/posts/${pollPostId}`, {
+      method: 'PATCH',
+      token: authorToken,
+      body: {
+        content: '投票动态尝试加图',
+        images: [{ url: 'https://example.com/blocked.png', alt: '' }],
+        imageUrl: 'https://example.com/blocked.png',
+      },
+    });
+    assert.equal(pollWithImageRes.status, 400);
+
+    const pollPolicyUpdateRes = await req(`/api/posts/${pollPostId}`, {
+      method: 'PATCH',
+      token: authorToken,
+      body: {
+        content: '投票动态编辑测试',
+        replyPolicy: 'none',
+      },
+    });
+    assert.equal(pollPolicyUpdateRes.status, 200);
+    const pollPolicyUpdateJson = (await pollPolicyUpdateRes.json()) as {
+      post: { replyPolicy: string; editedAt: string | null };
+    };
+    assert.equal(pollPolicyUpdateJson.post.replyPolicy, 'none');
+    assert.equal(pollPolicyUpdateJson.post.editedAt, null);
+  });
 });
