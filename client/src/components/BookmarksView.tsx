@@ -20,6 +20,7 @@ import {
 } from '@/lib/api';
 
 interface BookmarksViewProps {
+  hidden?: boolean;
   currentUser: UserProfile;
   refreshKey?: number;
   shareSync?: ShareSyncState | null;
@@ -46,6 +47,7 @@ interface BookmarksViewProps {
 }
 
 export const BookmarksView = React.memo(function BookmarksView({
+  hidden = false,
   currentUser,
   refreshKey = 0,
   shareSync,
@@ -93,11 +95,21 @@ export const BookmarksView = React.memo(function BookmarksView({
     },
   });
 
+  const lastLoadedKeyRef = React.useRef<string | null>(null);
+
   React.useEffect(() => {
-    void currentUser.id;
-    void refreshKey;
-    loadBookmarks();
-  }, [loadBookmarks, currentUser.id, refreshKey]);
+    return () => {
+      lastLoadedKeyRef.current = null;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (hidden) return;
+    const nextKey = `${currentUser.id}:${refreshKey}`;
+    if (lastLoadedKeyRef.current === nextKey) return;
+    lastLoadedKeyRef.current = nextKey;
+    void loadBookmarks();
+  }, [hidden, currentUser.id, refreshKey, loadBookmarks]);
 
   const handleActionError = React.useCallback(
     (msg: string) => onToast?.(msg, 'error'),

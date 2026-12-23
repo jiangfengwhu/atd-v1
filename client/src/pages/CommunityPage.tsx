@@ -3368,6 +3368,7 @@ export function CommunityPage() {
                     {user ? (
                       <React.Suspense fallback={<ViewFallback />}>
                         <BookmarksView
+                          hidden={activeNav !== 'bookmarks'}
                           currentUser={user}
                           refreshKey={bookmarksRefreshKey}
                           shareSync={shareSync}
@@ -3486,6 +3487,7 @@ export function CommunityPage() {
                     {resolvedProfileId ? (
                       <React.Suspense fallback={<ViewFallback />}>
                         <ProfileView
+                          hidden={activeNav !== 'profile'}
                           userId={resolvedProfileId}
                           currentUser={user}
                           refreshKey={profileRefreshKey}
