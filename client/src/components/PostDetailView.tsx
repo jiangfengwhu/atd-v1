@@ -56,6 +56,7 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import type { ShowToastFn } from '@/components/ui/toast';
 import {
+  applyOptimisticToggleOnPost,
   type PostSyncState,
   type ShareSyncState,
   usePostActions,
@@ -675,79 +676,20 @@ export function PostDetailView({
     postSync,
     onRequireAuth,
     onActionError: handleActionError,
-    onLikeOptimistic: (targetPostId) => {
-      if (!post || post.id !== targetPostId) return undefined;
-      const prevLiked = post.likedByMe;
-      const prevCount = post.likesCount;
-      const nextLiked = !prevLiked;
-      const nextCount = Math.max(0, prevCount + (nextLiked ? 1 : -1));
-      setPost((prev) =>
-        prev && prev.id === targetPostId
-          ? { ...prev, likedByMe: nextLiked, likesCount: nextCount }
-          : prev,
-      );
-      return () => {
-        setPost((prev) =>
-          prev && prev.id === targetPostId
-            ? { ...prev, likedByMe: prevLiked, likesCount: prevCount }
-            : prev,
-        );
-      };
-    },
-    onBookmarkOptimistic: (targetPostId) => {
-      if (!post || post.id !== targetPostId) return undefined;
-      const prevBookmarked = post.bookmarkedByMe;
-      const prevCount = post.bookmarksCount;
-      const nextBookmarked = !prevBookmarked;
-      const nextCount = Math.max(0, prevCount + (nextBookmarked ? 1 : -1));
-      setPost((prev) =>
-        prev && prev.id === targetPostId
-          ? {
-              ...prev,
-              bookmarkedByMe: nextBookmarked,
-              bookmarksCount: nextCount,
-            }
-          : prev,
-      );
-      return () => {
-        setPost((prev) =>
-          prev && prev.id === targetPostId
-            ? {
-                ...prev,
-                bookmarkedByMe: prevBookmarked,
-                bookmarksCount: prevCount,
-              }
-            : prev,
-        );
-      };
-    },
-    onRepostOptimistic: (targetPostId, currentlyReposted) => {
-      if (!post || post.id !== targetPostId) return undefined;
-      const prevReposted = Boolean(post.repostedByMe);
-      const prevCount = post.repostsCount ?? 0;
-      const nextReposted = !currentlyReposted;
-      const nextCount = Math.max(0, prevCount + (nextReposted ? 1 : -1));
-      setPost((prev) =>
-        prev && prev.id === targetPostId
-          ? {
-              ...prev,
-              repostedByMe: nextReposted,
-              repostsCount: nextCount,
-            }
-          : prev,
-      );
-      return () => {
-        setPost((prev) =>
-          prev && prev.id === targetPostId
-            ? {
-                ...prev,
-                repostedByMe: prevReposted,
-                repostsCount: prevCount,
-              }
-            : prev,
-        );
-      };
-    },
+    onLikeOptimistic: (targetPostId) =>
+      applyOptimisticToggleOnPost(post, setPost, targetPostId, 'like')
+        ?.rollback,
+    onBookmarkOptimistic: (targetPostId) =>
+      applyOptimisticToggleOnPost(post, setPost, targetPostId, 'bookmark')
+        ?.rollback,
+    onRepostOptimistic: (targetPostId, currentlyReposted) =>
+      applyOptimisticToggleOnPost(
+        post,
+        setPost,
+        targetPostId,
+        'repost',
+        currentlyReposted,
+      )?.rollback,
     onLikeToggled: (targetPostId, res) => {
       if (!post || post.id !== targetPostId) return;
       const updated = {
