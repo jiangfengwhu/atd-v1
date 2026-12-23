@@ -11,6 +11,7 @@ export interface RouteState {
   detailPostId: string | null;
   detailCommentId: string | null;
   activeTag: string;
+  listId: string;
   query: string;
   author: string;
   since: string;
@@ -53,6 +54,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const params = new URLSearchParams(search);
   const sort = parseFeedSort(params.get('sort'));
   const page = parsePositivePage(params.get('page'));
+  const listId = params.get('listId')?.trim() ?? '';
   const query = params.get('q')?.trim() ?? '';
   const author = params.get('author')?.trim() ?? '';
   const since = params.get('since')?.trim() ?? '';
@@ -65,6 +67,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       detailPostId: null,
       detailCommentId: null,
       activeTag: '',
+      listId: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
@@ -77,6 +80,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       detailPostId: null,
       detailCommentId: null,
       activeTag: '',
+      listId: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
@@ -89,6 +93,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       detailPostId: null,
       detailCommentId: null,
       activeTag: '',
+      listId: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
@@ -101,6 +106,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       detailPostId: null,
       detailCommentId: null,
       activeTag: '',
+      listId: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
@@ -116,6 +122,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         detailPostId: null,
         detailCommentId: null,
         activeTag: '',
+        listId: '',
         ...EMPTY_SEARCH_FILTERS,
         sort: 'latest',
         page: 1,
@@ -133,6 +140,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         detailPostId: decoded,
         detailCommentId: commentId,
         activeTag: '',
+        listId: '',
         ...EMPTY_SEARCH_FILTERS,
         sort: 'latest',
         page: 1,
@@ -149,6 +157,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         detailPostId: null,
         detailCommentId: null,
         activeTag: decoded,
+        listId,
         query,
         author,
         since,
@@ -163,6 +172,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       detailPostId: null,
       detailCommentId: null,
       activeTag: '',
+      listId: '',
       ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
@@ -176,6 +186,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     detailPostId: null,
     detailCommentId: null,
     activeTag: legacyTag,
+    listId,
     query,
     author,
     since,
@@ -187,6 +198,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
 
 export interface FeedHrefOptions {
   tag?: string;
+  listId?: string;
   sort?: FeedSort;
   page?: number;
   q?: string;
@@ -197,6 +209,7 @@ export interface FeedHrefOptions {
 
 export function buildFeedHref(options?: FeedHrefOptions): string {
   const tag = options?.tag?.trim() ?? '';
+  const listId = options?.listId?.trim() ?? '';
   const sort = options?.sort ?? 'latest';
   const page = options?.page ?? 1;
   const q = options?.q?.trim() ?? '';
@@ -206,7 +219,9 @@ export function buildFeedHref(options?: FeedHrefOptions): string {
 
   const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
   const params = new URLSearchParams();
-  if (sort === 'hot') {
+  if (listId) {
+    params.set('listId', listId);
+  } else if (sort === 'hot') {
     params.set('sort', 'hot');
   }
   if (q) {
@@ -230,6 +245,7 @@ export function buildFeedHref(options?: FeedHrefOptions): string {
 
 export interface FeedBrowserUrlOptions {
   tag?: string;
+  listId?: string;
   sort?: FeedSort;
   query?: string;
   author?: string;
@@ -240,6 +256,7 @@ export interface FeedBrowserUrlOptions {
 
 export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
   const tag = options?.tag?.trim() ?? '';
+  const listId = options?.listId?.trim() ?? '';
   const sort = options?.sort ?? 'latest';
   const query = options?.query?.trim() ?? '';
   const author = options?.author?.trim() ?? '';
@@ -249,7 +266,9 @@ export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
 
   const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
   const params = new URLSearchParams();
-  if (sort === 'hot' || sort === 'following') {
+  if (listId) {
+    params.set('listId', listId);
+  } else if (sort === 'hot' || sort === 'following') {
     params.set('sort', sort);
   }
   if (query) {

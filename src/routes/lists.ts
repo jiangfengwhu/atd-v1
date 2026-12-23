@@ -1,0 +1,524 @@
+import type { D1Database } from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { hasBlockBetween } from '../lib/safety';
+import type { AppEnv } from '../types';
+import { getSessionUser } from './auth';
+
+export const MAX_LISTS_PER_USER = 20;
+export const MAX_MEMBERS_PER_LIST = 200;
+export const MIN_LIST_NAME_LENGTH = 1;
+export const MAX_LIST_NAME_LENGTH = 30;
+export const MAX_LIST_DESCRIPTION_LENGTH = 120;
+
+interface UserListRow {
+  id: string;
+  owner_id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+  members_count?: number;
+  is_member?: number;
+}
+
+interface UserListMemberRow {
+  id: string;
+  nickname: string;
+  avatar_seed: string;
+  avatar_url: string;
+  bio: string;
+  is_official: number;
+  official_badge: string;
+  added_at: string;
+}
+
+function charLength(value: string): number {
+  return Array.from(value).length;
+}
+
+function validateListName(
+  raw: unknown,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: '列表名称不能为空' };
+  }
+  const trimmed = raw.trim();
+  const len = charLength(trimmed);
+  if (len < MIN_LIST_NAME_LENGTH || len > MAX_LIST_NAME_LENGTH) {
+    return {
+      ok: false,
+      error: `列表名称长度需在 ${MIN_LIST_NAME_LENGTH} 到 ${MAX_LIST_NAME_LENGTH} 个字符之间`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function validateListDescription(
+  raw: unknown,
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: '' };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: '列表简介格式无效' };
+  }
+  const trimmed = raw.trim();
+  if (charLength(trimmed) > MAX_LIST_DESCRIPTION_LENGTH) {
+    return {
+      ok: false,
+      error: `列表简介不能超过 ${MAX_LIST_DESCRIPTION_LENGTH} 个字符`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function serializeList(row: UserListRow) {
+  const base = {
+    id: row.id,
+    ownerId: row.owner_id,
+    name: row.name,
+    description: row.description ?? '',
+    membersCount: Number(row.members_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  if (row.is_member !== undefined) {
+    return {
+      ...base,
+      isMember: Boolean(row.is_member),
+    };
+  }
+  return base;
+}
+
+async function getOwnedList(
+  db: D1Database,
+  listId: string,
+  ownerId: string,
+): Promise<
+  | { ok: true; list: UserListRow }
+  | { ok: false; status: 403 | 404; error: string }
+> {
+  const row = await db
+    .prepare(
+      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+              (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
+       FROM user_lists ul
+       WHERE ul.id = ?
+       LIMIT 1`,
+    )
+    .bind(listId)
+    .first<UserListRow>();
+
+  if (!row) {
+    return { ok: false, status: 404, error: '列表不存在' };
+  }
+  if (row.owner_id !== ownerId) {
+    return { ok: false, status: 403, error: '无权访问或修改他人的私密列表' };
+  }
+  return { ok: true, list: row };
+}
+
+export const listRoutes = new Hono<AppEnv>();
+
+// GET /api/lists - list current user's private lists (optionally annotated for a target memberUserId)
+listRoutes.get('/', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再管理个人列表' }, 401);
+  }
+
+  const memberUserId = (c.req.query('memberUserId') || '').trim();
+
+  if (memberUserId) {
+    const res = await c.env.DB.prepare(
+      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+              (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM user_list_members ulm2
+                WHERE ulm2.list_id = ul.id AND ulm2.member_user_id = ?
+              ) THEN 1 ELSE 0 END AS is_member
+       FROM user_lists ul
+       WHERE ul.owner_id = ?
+       ORDER BY ul.updated_at DESC, ul.created_at DESC`,
+    )
+      .bind(memberUserId, user.id)
+      .all<UserListRow>();
+
+    return c.json({
+      lists: (res.results ?? []).map(serializeList),
+    });
+  }
+
+  const res = await c.env.DB.prepare(
+    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+            (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
+     FROM user_lists ul
+     WHERE ul.owner_id = ?
+     ORDER BY ul.updated_at DESC, ul.created_at DESC`,
+  )
+    .bind(user.id)
+    .all<UserListRow>();
+
+  return c.json({
+    lists: (res.results ?? []).map(serializeList),
+  });
+});
+
+// GET /api/lists/memberships/:userId - query which of current user's lists contain target userId
+listRoutes.get('/memberships/:userId', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再查看列表归属' }, 401);
+  }
+
+  const targetUserId = c.req.param('userId').trim();
+  if (!targetUserId) {
+    return c.json({ error: '目标用户 ID 无效' }, 400);
+  }
+
+  const res = await c.env.DB.prepare(
+    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+            (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
+            CASE WHEN EXISTS (
+              SELECT 1 FROM user_list_members ulm2
+              WHERE ulm2.list_id = ul.id AND ulm2.member_user_id = ?
+            ) THEN 1 ELSE 0 END AS is_member
+     FROM user_lists ul
+     WHERE ul.owner_id = ?
+     ORDER BY ul.updated_at DESC, ul.created_at DESC`,
+  )
+    .bind(targetUserId, user.id)
+    .all<UserListRow>();
+
+  const rows = res.results ?? [];
+  const lists = rows.map(serializeList);
+  const listIds = rows
+    .filter((row) => Boolean(row.is_member))
+    .map((row) => row.id);
+
+  return c.json({
+    userId: targetUserId,
+    listIds,
+    lists,
+  });
+});
+
+// POST /api/lists - create a private list
+listRoutes.post('/', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再创建列表' }, 401);
+  }
+
+  const body = await c.req
+    .json<{ name?: unknown; description?: unknown }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const nameResult = validateListName(body.name);
+  if (!nameResult.ok) {
+    return c.json({ error: nameResult.error }, 400);
+  }
+
+  const descResult = validateListDescription(body.description);
+  if (!descResult.ok) {
+    return c.json({ error: descResult.error }, 400);
+  }
+
+  const countRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM user_lists WHERE owner_id = ?',
+  )
+    .bind(user.id)
+    .first<{ cnt: number }>();
+
+  if (Number(countRow?.cnt ?? 0) >= MAX_LISTS_PER_USER) {
+    return c.json(
+      { error: `每位用户最多创建 ${MAX_LISTS_PER_USER} 个私密列表` },
+      400,
+    );
+  }
+
+  const id = crypto.randomUUID();
+  const now = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(id, user.id, nameResult.value, descResult.value, now, now)
+    .run();
+
+  return c.json(
+    {
+      ok: true,
+      list: {
+        id,
+        ownerId: user.id,
+        name: nameResult.value,
+        description: descResult.value,
+        membersCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+    },
+    201,
+  );
+});
+
+// PATCH /api/lists/:id - update list name and/or description
+listRoutes.patch('/:id', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再编辑列表' }, 401);
+  }
+
+  const listId = c.req.param('id').trim();
+  const owned = await getOwnedList(c.env.DB, listId, user.id);
+  if (!owned.ok) {
+    return c.json({ error: owned.error }, owned.status);
+  }
+
+  const body = await c.req
+    .json<{ name?: unknown; description?: unknown }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object') {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  let nextName = owned.list.name;
+  let nextDescription = owned.list.description ?? '';
+
+  if (body.name !== undefined) {
+    const nameResult = validateListName(body.name);
+    if (!nameResult.ok) {
+      return c.json({ error: nameResult.error }, 400);
+    }
+    nextName = nameResult.value;
+  }
+
+  if (body.description !== undefined) {
+    const descResult = validateListDescription(body.description);
+    if (!descResult.ok) {
+      return c.json({ error: descResult.error }, 400);
+    }
+    nextDescription = descResult.value;
+  }
+
+  const now = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE user_lists
+     SET name = ?, description = ?, updated_at = ?
+     WHERE id = ? AND owner_id = ?`,
+  )
+    .bind(nextName, nextDescription, now, listId, user.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    list: {
+      id: owned.list.id,
+      ownerId: owned.list.owner_id,
+      name: nextName,
+      description: nextDescription,
+      membersCount: Number(owned.list.members_count ?? 0),
+      createdAt: owned.list.created_at,
+      updatedAt: now,
+    },
+  });
+});
+
+// DELETE /api/lists/:id - delete list and cascade-clean user_list_members (never touches user_follows)
+listRoutes.delete('/:id', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再删除列表' }, 401);
+  }
+
+  const listId = c.req.param('id').trim();
+  const owned = await getOwnedList(c.env.DB, listId, user.id);
+  if (!owned.ok) {
+    return c.json({ error: owned.error }, owned.status);
+  }
+
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM user_list_members WHERE list_id = ?').bind(
+      listId,
+    ),
+    c.env.DB.prepare(
+      'DELETE FROM user_lists WHERE id = ? AND owner_id = ?',
+    ).bind(listId, user.id),
+  ]);
+
+  return c.json({ ok: true });
+});
+
+// GET /api/lists/:id/members - list members of an owned list
+listRoutes.get('/:id/members', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再查看列表成员' }, 401);
+  }
+
+  const listId = c.req.param('id').trim();
+  const owned = await getOwnedList(c.env.DB, listId, user.id);
+  if (!owned.ok) {
+    return c.json({ error: owned.error }, owned.status);
+  }
+
+  const res = await c.env.DB.prepare(
+    `SELECT u.id, u.nickname, u.avatar_seed,
+            COALESCE(up.avatar_url, '') AS avatar_url,
+            COALESCE(up.bio, '') AS bio,
+            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+            COALESCE(oa.badge_label, '') AS official_badge,
+            ulm.added_at
+     FROM user_list_members ulm
+     JOIN users u ON u.id = ulm.member_user_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     WHERE ulm.list_id = ?
+     ORDER BY ulm.added_at DESC`,
+  )
+    .bind(listId)
+    .all<UserListMemberRow>();
+
+  const members = (res.results ?? []).map((row) => ({
+    id: row.id,
+    nickname: row.nickname,
+    avatarSeed: row.avatar_seed,
+    avatarUrl: row.avatar_url || '',
+    bio: row.bio || '',
+    isOfficial: Boolean(row.is_official),
+    officialBadge: row.official_badge || (row.is_official ? '官方' : ''),
+    addedAt: row.added_at,
+  }));
+
+  return c.json({
+    list: serializeList(owned.list),
+    members,
+  });
+});
+
+// POST /api/lists/:id/members - add a user to an owned list (no notification sent)
+listRoutes.post('/:id/members', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再添加列表成员' }, 401);
+  }
+
+  const listId = c.req.param('id').trim();
+  const owned = await getOwnedList(c.env.DB, listId, user.id);
+  if (!owned.ok) {
+    return c.json({ error: owned.error }, owned.status);
+  }
+
+  const body = await c.req.json<{ userId?: unknown }>().catch(() => null);
+  const targetUserId =
+    body && typeof body.userId === 'string' ? body.userId.trim() : '';
+  if (!targetUserId) {
+    return c.json({ error: '请提供有效的目标用户 ID' }, 400);
+  }
+
+  const targetUser = await c.env.DB.prepare(
+    'SELECT id FROM users WHERE id = ? LIMIT 1',
+  )
+    .bind(targetUserId)
+    .first<{ id: string }>();
+  if (!targetUser) {
+    return c.json({ error: '目标用户不存在' }, 404);
+  }
+
+  const blocked = await hasBlockBetween(c.env.DB, user.id, targetUserId);
+  if (blocked) {
+    return c.json({ error: '无法将已拉黑或拉黑您的用户加入列表' }, 403);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT 1 AS ok FROM user_list_members WHERE list_id = ? AND member_user_id = ? LIMIT 1',
+  )
+    .bind(listId, targetUserId)
+    .first<{ ok: number }>();
+
+  if (existing?.ok) {
+    return c.json({
+      ok: true,
+      added: false,
+      membersCount: Number(owned.list.members_count ?? 0),
+    });
+  }
+
+  if (Number(owned.list.members_count ?? 0) >= MAX_MEMBERS_PER_LIST) {
+    return c.json(
+      { error: `单个列表最多包含 ${MAX_MEMBERS_PER_LIST} 名成员` },
+      400,
+    );
+  }
+
+  const now = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT OR IGNORE INTO user_list_members (list_id, member_user_id, added_at)
+       VALUES (?, ?, ?)`,
+    ).bind(listId, targetUserId, now),
+    c.env.DB.prepare(
+      'UPDATE user_lists SET updated_at = ? WHERE id = ? AND owner_id = ?',
+    ).bind(now, listId, user.id),
+  ]);
+
+  const updatedCountRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM user_list_members WHERE list_id = ?',
+  )
+    .bind(listId)
+    .first<{ cnt: number }>();
+
+  return c.json({
+    ok: true,
+    added: true,
+    membersCount: Number(updatedCountRow?.cnt ?? 0),
+  });
+});
+
+// DELETE /api/lists/:id/members/:userId - remove a user from an owned list (no notification sent)
+listRoutes.delete('/:id/members/:userId', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再移除列表成员' }, 401);
+  }
+
+  const listId = c.req.param('id').trim();
+  const targetUserId = c.req.param('userId').trim();
+  if (!targetUserId) {
+    return c.json({ error: '目标用户 ID 无效' }, 400);
+  }
+
+  const owned = await getOwnedList(c.env.DB, listId, user.id);
+  if (!owned.ok) {
+    return c.json({ error: owned.error }, owned.status);
+  }
+
+  const now = new Date().toISOString();
+  const [deleteRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'DELETE FROM user_list_members WHERE list_id = ? AND member_user_id = ?',
+    ).bind(listId, targetUserId),
+    c.env.DB.prepare(
+      'UPDATE user_lists SET updated_at = ? WHERE id = ? AND owner_id = ?',
+    ).bind(now, listId, user.id),
+  ]);
+
+  const removed = Number(deleteRes.meta?.changes ?? 0) > 0;
+  const updatedCountRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM user_list_members WHERE list_id = ?',
+  )
+    .bind(listId)
+    .first<{ cnt: number }>();
+
+  return c.json({
+    ok: true,
+    removed,
+    membersCount: Number(updatedCountRow?.cnt ?? 0),
+  });
+});
