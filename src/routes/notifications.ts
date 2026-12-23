@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { runInBackground } from '../lib/background';
 import {
   getNotificationPreferences,
   getNotificationsUnreadByType,
@@ -178,14 +179,20 @@ notificationRoutes.post('/read', async (c) => {
 
     const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id);
     const unreadCount = sumUnreadByType(unreadByType);
-    await pushUserEvent(c.env, user.id, {
-      type: 'notification:read',
-      unreadCount,
-      unreadByType,
-      ...(body.type === 'all'
-        ? { all: true }
-        : { category: body.type as NotificationType }),
-    });
+    const readType = body.type;
+    runInBackground(
+      c,
+      () =>
+        pushUserEvent(c.env, user.id, {
+          type: 'notification:read',
+          unreadCount,
+          unreadByType,
+          ...(readType === 'all'
+            ? { all: true }
+            : { category: readType as NotificationType }),
+        }),
+      'notifications-read-by-type-push',
+    );
 
     return c.json({ ok: true, unreadCount, unreadByType });
   }
@@ -199,12 +206,17 @@ notificationRoutes.post('/read', async (c) => {
 
     const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id);
     const unreadCount = sumUnreadByType(unreadByType);
-    await pushUserEvent(c.env, user.id, {
-      type: 'notification:read',
-      unreadCount,
-      unreadByType,
-      all: true,
-    });
+    runInBackground(
+      c,
+      () =>
+        pushUserEvent(c.env, user.id, {
+          type: 'notification:read',
+          unreadCount,
+          unreadByType,
+          all: true,
+        }),
+      'notifications-read-all-push',
+    );
 
     return c.json({ ok: true, unreadCount, unreadByType });
   }
@@ -240,12 +252,17 @@ notificationRoutes.post('/read', async (c) => {
 
   const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id);
   const unreadCount = sumUnreadByType(unreadByType);
-  await pushUserEvent(c.env, user.id, {
-    type: 'notification:read',
-    unreadCount,
-    unreadByType,
-    ids: uniqueIds,
-  });
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, user.id, {
+        type: 'notification:read',
+        unreadCount,
+        unreadByType,
+        ids: uniqueIds,
+      }),
+    'notifications-read-ids-push',
+  );
 
   return c.json({ ok: true, unreadCount, unreadByType });
 });

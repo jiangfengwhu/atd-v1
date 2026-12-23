@@ -1,5 +1,6 @@
 import { Quote, Repeat2 } from 'lucide-react';
 import * as React from 'react';
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import type { PostItem } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -26,37 +27,23 @@ export function RepostMenu({
 }: RepostMenuProps) {
   const [open, setOpen] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const reposted = Boolean(post.repostedByMe);
   const totalCount = (post.repostsCount ?? 0) + (post.quotesCount ?? 0);
 
-  React.useEffect(() => {
-    if (!open) return;
+  const closeMenu = React.useCallback(() => {
+    setOpen(false);
+  }, []);
 
-    const handlePointerDown = (e: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [open]);
+  const { handleMenuKeyDown } = useMenuKeyboard({
+    open,
+    onClose: closeMenu,
+    containerRef,
+    menuRef,
+    triggerRef,
+  });
 
   const handleRepostOption = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -73,6 +60,7 @@ export function RepostMenu({
   return (
     <div ref={containerRef} className="relative inline-flex">
       <button
+        ref={triggerRef}
         type="button"
         aria-label={reposted ? '已转发，打开转发菜单' : '转发'}
         aria-haspopup="menu"
@@ -103,10 +91,11 @@ export function RepostMenu({
 
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           aria-label="转发选项"
           onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
+          onKeyDown={handleMenuKeyDown}
           className={cn(
             'absolute z-40 w-44 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl',
             placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-1.5',
