@@ -15,6 +15,7 @@ import {
   randomTokenHex,
   sha256Hex,
 } from '../lib/crypto';
+import { normalizeDmPolicy } from '../lib/dm-privacy';
 import {
   isOfficialAccountEmail,
   isOfficialUserId,
@@ -35,6 +36,7 @@ interface UserRow {
   avatar_seed: string;
   avatar_url?: string | null;
   bio?: string | null;
+  dm_policy?: string | null;
   created_at: string;
 }
 
@@ -57,6 +59,7 @@ function mapUserRow(row: UserRow): AuthUser {
     avatarSeed: row.avatar_seed,
     avatarUrl: row.avatar_url ?? '',
     bio: row.bio ?? '',
+    dmPolicy: normalizeDmPolicy(row.dm_policy),
     createdAt: row.created_at,
   };
 }
@@ -94,7 +97,8 @@ async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
   const rows = await c.env.DB.prepare(
     `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio
+              COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -142,6 +146,7 @@ function serializeAccountSummaries(
     avatarSeed: e.user.avatarSeed,
     avatarUrl: e.user.avatarUrl,
     bio: e.user.bio,
+    dmPolicy: e.user.dmPolicy ?? 'everyone',
     createdAt: e.user.createdAt,
     isActive: e.user.id === activeUserId,
   }));
@@ -158,7 +163,8 @@ export async function getSessionUser(
   const row = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio
+              COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -393,10 +399,12 @@ authRoutes.post('/verify-code', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
+  let isNewUser = false;
   let user = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio
+            COALESCE(up.bio, '') AS bio,
+            COALESCE(up.dm_policy, 'everyone') AS dm_policy
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
      WHERE u.email = ?
@@ -406,6 +414,7 @@ authRoutes.post('/verify-code', async (c) => {
     .first<UserRow>();
 
   if (!user) {
+    isNewUser = true;
     const userId = crypto.randomUUID();
     const rawDefaultNick =
       requestedNickname || rawEmail.split('@')[0].slice(0, 24) || '社区旅人';
@@ -436,6 +445,7 @@ authRoutes.post('/verify-code', async (c) => {
       avatar_seed: avatarSeed,
       avatar_url: '',
       bio: '',
+      dm_policy: 'everyone',
       created_at: nowIso,
     };
   }
@@ -501,6 +511,7 @@ authRoutes.post('/verify-code', async (c) => {
 
   return c.json({
     ok: true,
+    isNewUser,
     user: mapUserRow(user),
   });
 });
@@ -519,6 +530,7 @@ authRoutes.get('/me', async (c) => {
       avatarSeed: user.avatarSeed,
       avatarUrl: user.avatarUrl,
       bio: user.bio,
+      dmPolicy: user.dmPolicy ?? 'everyone',
       createdAt: user.createdAt,
     },
   });
@@ -854,6 +866,7 @@ authRoutes.patch('/profile', async (c) => {
       avatarSeed: user.avatarSeed,
       avatarUrl: nextAvatarUrl,
       bio: nextBio,
+      dmPolicy: user.dmPolicy ?? 'everyone',
       createdAt: user.createdAt,
     },
   });

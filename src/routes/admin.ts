@@ -39,6 +39,7 @@ import {
   updateTrendConfig,
 } from '../lib/trends';
 import {
+  escapeSqlLike,
   isValidFromEmail,
   makeContentPreview,
   maskApiKey,
@@ -174,12 +175,13 @@ adminRoutes.post('/password', async (c) => {
   const newPassword =
     typeof body?.newPassword === 'string' ? body.newPassword : '';
 
-  const isRestoringDefault = newPassword === 'admin';
-  if (
-    !currentPassword ||
-    (!isRestoringDefault && newPassword.length < 6) ||
-    newPassword.length > 128
-  ) {
+  if (!currentPassword) {
+    return c.json({ error: '请输入当前密码' }, 400);
+  }
+  if (newPassword === 'admin') {
+    return c.json({ error: '新密码不能设置为默认密码 admin' }, 400);
+  }
+  if (newPassword.length < 6 || newPassword.length > 128) {
     return c.json({ error: '新密码长度需在 6 到 128 个字符之间' }, 400);
   }
 
@@ -193,13 +195,12 @@ adminRoutes.post('/password', async (c) => {
   }
 
   const newHash = await hashPasswordPBKDF2(newPassword);
-  const isDefault = newPassword === 'admin' ? 1 : 0;
   const nowIso = new Date().toISOString();
 
   await c.env.DB.prepare(
-    'UPDATE admin_config SET password_hash = ?, is_default_password = ?, updated_at = ? WHERE id = 1',
+    'UPDATE admin_config SET password_hash = ?, is_default_password = 0, updated_at = ? WHERE id = 1',
   )
-    .bind(newHash, isDefault, nowIso)
+    .bind(newHash, nowIso)
     .run();
 
   // Invalidate all previous admin sessions and rotate current caller session
@@ -342,27 +343,71 @@ adminRoutes.get('/posts', async (c) => {
     return c.json({ error: '未授权访问管理后台' }, 401);
   }
 
-  const rows = await c.env.DB.prepare(
-    `SELECT p.id, p.content, p.image_url, p.likes_count, p.comments_count, p.created_at,
-            u.id AS author_id, u.nickname AS author_nickname, u.email AS author_email
-     FROM posts p
-     JOIN users u ON u.id = p.author_id
-     ORDER BY p.created_at DESC
-     LIMIT 50`,
-  ).all<{
-    id: string;
-    content: string;
-    image_url: string;
-    likes_count: number;
-    comments_count: number;
-    created_at: string;
-    author_id: string;
-    author_nickname: string;
-    author_email: string;
-  }>();
+  const q = (c.req.query('q') || '').trim();
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+
+  const limit =
+    limitRaw !== undefined && limitRaw !== '' ? Number(limitRaw) : 20;
+  const offset =
+    offsetRaw !== undefined && offsetRaw !== '' ? Number(offsetRaw) : 0;
+
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '分页参数无效' }, 400);
+  }
+
+  const filterParams: (string | number)[] = [];
+  let whereSql = '';
+  if (q) {
+    const pattern = `%${escapeSqlLike(q)}%`;
+    whereSql =
+      "WHERE (p.content LIKE ? ESCAPE '\\' OR u.nickname LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\')";
+    filterParams.push(pattern, pattern, pattern);
+  }
+
+  const [countRow, rows] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS count
+       FROM posts p
+       JOIN users u ON u.id = p.author_id
+       ${whereSql}`,
+    )
+      .bind(...filterParams)
+      .first<{ count: number }>(),
+    c.env.DB.prepare(
+      `SELECT p.id, p.content, p.image_url, p.likes_count, p.comments_count, p.created_at,
+              u.id AS author_id, u.nickname AS author_nickname, u.email AS author_email
+       FROM posts p
+       JOIN users u ON u.id = p.author_id
+       ${whereSql}
+       ORDER BY p.created_at DESC, p.id DESC
+       LIMIT ? OFFSET ?`,
+    )
+      .bind(...filterParams, limit, offset)
+      .all<{
+        id: string;
+        content: string;
+        image_url: string;
+        likes_count: number;
+        comments_count: number;
+        created_at: string;
+        author_id: string;
+        author_nickname: string;
+        author_email: string;
+      }>(),
+  ]);
+
+  const total = Number(countRow?.count ?? 0);
+  const items = rows.results ?? [];
 
   return c.json({
-    posts: (rows.results ?? []).map((r) => ({
+    posts: items.map((r) => ({
       id: r.id,
       content: r.content,
       contentPreview: makeContentPreview(r.content, 80),
@@ -376,6 +421,8 @@ adminRoutes.get('/posts', async (c) => {
         email: r.author_email,
       },
     })),
+    total,
+    hasMore: offset + items.length < total,
   });
 });
 

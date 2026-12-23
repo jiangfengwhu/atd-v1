@@ -5,8 +5,16 @@ import type {
   UnreadByType,
 } from '@/lib/api';
 
+export type RealtimeConnectionStatus =
+  'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+
 export type RealtimeEvent =
-  | { type: 'connected'; userId: string; timestamp: string }
+  | {
+      type: 'connected';
+      userId: string;
+      timestamp: string;
+      reconnected?: boolean;
+    }
   | {
       type: 'notification:new';
       notification: NotificationItem;
@@ -38,18 +46,23 @@ export type RealtimeEvent =
   | { type: 'pong'; timestamp?: string };
 
 type RealtimeListener = (event: RealtimeEvent) => void;
+type RealtimeStatusListener = (status: RealtimeConnectionStatus) => void;
 
 const HEARTBEAT_INTERVAL_MS = 45_000;
 const BASE_RECONNECT_MS = 1_000;
 const MAX_RECONNECT_MS = 30_000;
 
-class RealtimeClient {
+export class RealtimeClient {
   private ws: WebSocket | null = null;
   private shouldStayConnected = false;
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
   private heartbeatTimer: number | null = null;
   private listeners = new Set<RealtimeListener>();
+  private statusListeners = new Set<RealtimeStatusListener>();
+  private status: RealtimeConnectionStatus = 'disconnected';
+  private hasConnectedOnce = false;
+  private pendingReconnectSync = false;
   private visibilityBound = false;
 
   private handleVisibilityChange = () => {
@@ -58,10 +71,41 @@ class RealtimeClient {
       this.shouldStayConnected &&
       (!this.ws || this.ws.readyState === WebSocket.CLOSED)
     ) {
+      if (this.hasConnectedOnce) {
+        this.pendingReconnectSync = true;
+      }
       this.clearReconnectTimer();
       this.openSocket();
     }
   };
+
+  getStatus(): RealtimeConnectionStatus {
+    return this.status;
+  }
+
+  subscribeStatus(listener: RealtimeStatusListener): () => void {
+    this.statusListeners.add(listener);
+    try {
+      listener(this.status);
+    } catch (err) {
+      console.error('Realtime status listener error:', err);
+    }
+    return () => {
+      this.statusListeners.delete(listener);
+    };
+  }
+
+  private setStatus(next: RealtimeConnectionStatus) {
+    if (this.status === next) return;
+    this.status = next;
+    for (const listener of this.statusListeners) {
+      try {
+        listener(next);
+      } catch (err) {
+        console.error('Realtime status listener error:', err);
+      }
+    }
+  }
 
   connect() {
     this.shouldStayConnected = true;
@@ -85,6 +129,8 @@ class RealtimeClient {
   disconnect() {
     this.shouldStayConnected = false;
     this.reconnectAttempts = 0;
+    this.hasConnectedOnce = false;
+    this.pendingReconnectSync = false;
     this.clearReconnectTimer();
     this.clearHeartbeat();
     if (this.visibilityBound && typeof document !== 'undefined') {
@@ -103,6 +149,7 @@ class RealtimeClient {
         // ignore close errors
       }
     }
+    this.setStatus('disconnected');
   }
 
   subscribe(listener: RealtimeListener): () => void {
@@ -115,6 +162,14 @@ class RealtimeClient {
   private openSocket() {
     if (!this.shouldStayConnected || typeof window === 'undefined') return;
 
+    this.setStatus(
+      this.hasConnectedOnce ||
+        this.pendingReconnectSync ||
+        this.reconnectAttempts > 0
+        ? 'reconnecting'
+        : 'connecting',
+    );
+
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/api/ws`;
 
@@ -122,6 +177,8 @@ class RealtimeClient {
     try {
       socket = new WebSocket(wsUrl);
     } catch {
+      this.pendingReconnectSync = true;
+      this.setStatus('reconnecting');
       this.scheduleReconnect();
       return;
     }
@@ -132,6 +189,7 @@ class RealtimeClient {
       if (this.ws !== socket) return;
       this.reconnectAttempts = 0;
       this.startHeartbeat();
+      this.setStatus('connected');
     };
 
     socket.onmessage = (event) => {
@@ -142,9 +200,18 @@ class RealtimeClient {
       try {
         const parsed = JSON.parse(event.data) as RealtimeEvent;
         if (!parsed || typeof parsed.type !== 'string') return;
+        let payload: RealtimeEvent = parsed;
+        if (parsed.type === 'connected') {
+          this.setStatus('connected');
+          const reconnected =
+            this.hasConnectedOnce || this.pendingReconnectSync;
+          this.hasConnectedOnce = true;
+          this.pendingReconnectSync = false;
+          payload = { ...parsed, reconnected };
+        }
         for (const listener of this.listeners) {
           try {
-            listener(parsed);
+            listener(payload);
           } catch (err) {
             console.error('Realtime listener error:', err);
           }
@@ -157,10 +224,16 @@ class RealtimeClient {
     socket.onclose = () => {
       if (this.ws === socket) {
         this.ws = null;
+      } else {
+        return;
       }
       this.clearHeartbeat();
       if (this.shouldStayConnected) {
+        this.pendingReconnectSync = true;
+        this.setStatus('reconnecting');
         this.scheduleReconnect();
+      } else {
+        this.setStatus('disconnected');
       }
     };
 

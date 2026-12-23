@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import {
+  OFFICIAL_TRENDS_AVATAR_URL,
   OFFICIAL_TRENDS_BADGE,
   OFFICIAL_TRENDS_EMAIL,
   OFFICIAL_TRENDS_HANDLE,
@@ -435,10 +436,11 @@ async function ensureOfficialTrendsAccount(db: D1Database): Promise<void> {
     db
       .prepare(
         `INSERT OR IGNORE INTO user_profiles (user_id, avatar_url, bio, updated_at)
-         VALUES (?, '', ?, ?)`,
+         VALUES (?, ?, ?, ?)`,
       )
       .bind(
         OFFICIAL_TRENDS_USER_ID,
+        OFFICIAL_TRENDS_AVATAR_URL,
         'dev社区官方热点趋势观察账号，定期同步全球开发者与科技热点讨论。',
         seedTime,
       ),

@@ -16,7 +16,7 @@ interface AuthDialogProps {
   open: boolean;
   mode?: 'login' | 'add';
   onOpenChange: (open: boolean) => void;
-  onSuccess: (user: UserProfile) => void;
+  onSuccess: (user: UserProfile, meta?: { isNewUser: boolean }) => void;
 }
 
 export function AuthDialog({
@@ -106,7 +106,7 @@ export function AuthDialog({
       setCode('');
       setDevCode(null);
       setDeliveryHint(null);
-      onSuccess(res.user);
+      onSuccess(res.user, { isNewUser: Boolean(res.isNewUser) });
       onOpenChange(false);
     } catch (err) {
       setError(

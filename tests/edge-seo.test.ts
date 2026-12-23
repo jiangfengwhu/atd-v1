@@ -200,6 +200,20 @@ describe('edge-seo helpers', () => {
     );
     assert.equal(
       resolvePublicImageUrl(
+        '/avatars/official-trends.svg',
+        'https://dev.example.com',
+      ),
+      'https://dev.example.com/avatars/official-trends.svg',
+    );
+    assert.equal(
+      resolvePublicImageUrl(
+        '/avatars/../secret.svg',
+        'https://dev.example.com',
+      ),
+      null,
+    );
+    assert.equal(
+      resolvePublicImageUrl(
         'https://cdn.example.com/pic.png',
         'https://dev.example.com',
       ),

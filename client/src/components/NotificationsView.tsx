@@ -132,6 +132,7 @@ export function NotificationsView({
     error,
     loadMoreError,
     loadInitial: loadInitialNotifications,
+    refreshSilent: refreshSilentNotifications,
     loadMore: loadMoreNotifications,
     setItems: setNotifications,
     prependItem: prependNotification,
@@ -181,6 +182,28 @@ export function NotificationsView({
     [loadInitialNotifications, onUnreadUpdated],
   );
 
+  const refreshNotificationsSilently = React.useCallback(
+    async (selectedFilter: FilterType) => {
+      await refreshSilentNotifications(async (offset, limit, isCurrent) => {
+        const res = await api.listNotifications({
+          type: selectedFilter,
+          limit,
+          offset,
+        });
+        if (isCurrent()) {
+          setUnreadCount(res.unreadCount);
+          setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+          onUnreadUpdated(res.unreadCount);
+        }
+        return {
+          items: res.notifications,
+          total: res.total,
+        };
+      });
+    },
+    [onUnreadUpdated, refreshSilentNotifications],
+  );
+
   // Initial load preserves unread red dots on category tabs
   React.useEffect(() => {
     loadNotifications('all');
@@ -188,7 +211,11 @@ export function NotificationsView({
 
   React.useEffect(() => {
     return realtimeClient.subscribe((event) => {
-      if (event.type === 'notification:new') {
+      if (event.type === 'connected') {
+        if (event.reconnected) {
+          void refreshNotificationsSilently(filter);
+        }
+      } else if (event.type === 'notification:new') {
         setUnreadCount(event.unreadCount);
         if (event.unreadByType) {
           setUnreadByType(event.unreadByType);
@@ -231,7 +258,13 @@ export function NotificationsView({
         }
       }
     });
-  }, [filter, onUnreadUpdated, prependNotification, setNotifications]);
+  }, [
+    filter,
+    onUnreadUpdated,
+    prependNotification,
+    refreshNotificationsSilently,
+    setNotifications,
+  ]);
 
   const handleSelectFilter = async (nextFilter: FilterType) => {
     setFilter(nextFilter);

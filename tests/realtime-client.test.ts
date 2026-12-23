@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import {
+  RealtimeClient,
+  type RealtimeConnectionStatus,
+  type RealtimeEvent,
+} from '../client/src/lib/realtime';
+
+class FakeWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static instances: FakeWebSocket[] = [];
+
+  readonly CONNECTING = 0;
+  readonly OPEN = 1;
+  readonly CLOSING = 2;
+  readonly CLOSED = 3;
+
+  url: string;
+  readyState = FakeWebSocket.CONNECTING;
+  onopen: ((ev: Event) => void) | null = null;
+  onmessage: ((ev: MessageEvent) => void) | null = null;
+  onclose: ((ev: CloseEvent) => void) | null = null;
+  onerror: ((ev: Event) => void) | null = null;
+  sent: string[] = [];
+
+  constructor(url: string) {
+    this.url = url;
+    FakeWebSocket.instances.push(this);
+  }
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  close() {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({} as CloseEvent);
+  }
+
+  emitOpen() {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.({} as Event);
+  }
+
+  emitMessage(payload: unknown) {
+    const data =
+      typeof payload === 'string' ? payload : JSON.stringify(payload);
+    this.onmessage?.({ data } as MessageEvent);
+  }
+
+  emitUnexpectedClose() {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({} as CloseEvent);
+  }
+}
+
+describe('RealtimeClient connection status and reconnect tracking', () => {
+  const originalWindow = globalThis.window;
+  const originalDocument = globalThis.document;
+  const originalWebSocket = globalThis.WebSocket;
+
+  let scheduledTimeouts: Array<{ id: number; fn: () => void; delay: number }> =
+    [];
+  let nextTimerId = 1;
+  let visibilityListeners: Array<() => void> = [];
+  let visibilityState: 'visible' | 'hidden' = 'visible';
+
+  beforeEach(() => {
+    FakeWebSocket.instances = [];
+    scheduledTimeouts = [];
+    nextTimerId = 1;
+    visibilityListeners = [];
+    visibilityState = 'visible';
+
+    Object.defineProperty(globalThis, 'WebSocket', {
+      value: FakeWebSocket,
+      configurable: true,
+      writable: true,
+    });
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        location: {
+          protocol: 'http:',
+          host: '127.0.0.1:8787',
+        },
+        setTimeout: (fn: () => void, delay: number) => {
+          const id = nextTimerId++;
+          scheduledTimeouts.push({ id, fn, delay });
+          return id;
+        },
+        clearTimeout: (id: number) => {
+          scheduledTimeouts = scheduledTimeouts.filter((t) => t.id !== id);
+        },
+        setInterval: () => nextTimerId++,
+        clearInterval: () => {},
+      },
+      configurable: true,
+      writable: true,
+    });
+
+    Object.defineProperty(globalThis, 'document', {
+      value: {
+        get visibilityState() {
+          return visibilityState;
+        },
+        addEventListener: (event: string, listener: () => void) => {
+          if (event === 'visibilitychange') {
+            visibilityListeners.push(listener);
+          }
+        },
+        removeEventListener: (event: string, listener: () => void) => {
+          if (event === 'visibilitychange') {
+            visibilityListeners = visibilityListeners.filter(
+              (l) => l !== listener,
+            );
+          }
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, 'window', {
+      value: originalWindow,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'document', {
+      value: originalDocument,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'WebSocket', {
+      value: originalWebSocket,
+      configurable: true,
+      writable: true,
+    });
+  });
+
+  it('tracks connecting -> connected -> reconnecting -> connected -> disconnected and marks reconnected flag accurately', () => {
+    const client = new RealtimeClient();
+    const statuses: RealtimeConnectionStatus[] = [];
+    const events: RealtimeEvent[] = [];
+
+    client.subscribeStatus((status) => statuses.push(status));
+    client.subscribe((event) => events.push(event));
+
+    assert.deepEqual(statuses, ['disconnected']);
+
+    // Initial connection
+    client.connect();
+    assert.equal(FakeWebSocket.instances.length, 1);
+    assert.equal(client.getStatus(), 'connecting');
+
+    const firstSocket = FakeWebSocket.instances[0];
+    firstSocket.emitOpen();
+    assert.equal(client.getStatus(), 'connected');
+
+    firstSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-1',
+      timestamp: '2026-12-22T00:00:00.000Z',
+    });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, 'connected');
+    if (events[0].type === 'connected') {
+      assert.equal(events[0].reconnected, false);
+    }
+
+    // Unexpected disconnect -> reconnecting
+    firstSocket.emitUnexpectedClose();
+    assert.equal(client.getStatus(), 'reconnecting');
+    assert.equal(scheduledTimeouts.length, 1);
+
+    // Fire reconnect timer
+    const reconnectTask = scheduledTimeouts.shift();
+    assert.ok(reconnectTask);
+    reconnectTask.fn();
+
+    assert.equal(FakeWebSocket.instances.length, 2);
+    assert.equal(client.getStatus(), 'reconnecting');
+
+    const secondSocket = FakeWebSocket.instances[1];
+    secondSocket.emitOpen();
+    assert.equal(client.getStatus(), 'connected');
+
+    secondSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-1',
+      timestamp: '2026-12-22T00:01:00.000Z',
+    });
+    assert.equal(events.length, 2);
+    assert.equal(events[1].type, 'connected');
+    if (events[1].type === 'connected') {
+      assert.equal(events[1].reconnected, true);
+    }
+
+    // Explicit disconnect resets state so next connect is a fresh initial connection
+    client.disconnect();
+    assert.equal(client.getStatus(), 'disconnected');
+    assert.deepEqual(statuses, [
+      'disconnected',
+      'connecting',
+      'connected',
+      'reconnecting',
+      'connected',
+      'disconnected',
+    ]);
+
+    client.connect();
+    assert.equal(client.getStatus(), 'connecting');
+    const thirdSocket = FakeWebSocket.instances[2];
+    thirdSocket.emitOpen();
+    thirdSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-1',
+      timestamp: '2026-12-22T00:02:00.000Z',
+    });
+    assert.equal(events.length, 3);
+    if (events[2].type === 'connected') {
+      assert.equal(events[2].reconnected, false);
+    }
+
+    client.disconnect();
+  });
+
+  it('reconnects immediately when tab becomes visible after a drop', () => {
+    const client = new RealtimeClient();
+    const events: RealtimeEvent[] = [];
+    client.subscribe((event) => events.push(event));
+
+    client.connect();
+    const firstSocket = FakeWebSocket.instances[0];
+    firstSocket.emitOpen();
+    firstSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-2',
+      timestamp: '2026-12-22T00:00:00.000Z',
+    });
+
+    visibilityState = 'hidden';
+    firstSocket.emitUnexpectedClose();
+    assert.equal(client.getStatus(), 'reconnecting');
+    assert.equal(scheduledTimeouts.length, 1);
+
+    visibilityState = 'visible';
+    for (const listener of visibilityListeners) {
+      listener();
+    }
+
+    // Timer cleared and new socket opened immediately
+    assert.equal(scheduledTimeouts.length, 0);
+    assert.equal(FakeWebSocket.instances.length, 2);
+
+    const secondSocket = FakeWebSocket.instances[1];
+    secondSocket.emitOpen();
+    secondSocket.emitMessage({
+      type: 'connected',
+      userId: 'user-2',
+      timestamp: '2026-12-22T00:00:10.000Z',
+    });
+    assert.equal(events.length, 2);
+    if (events[1].type === 'connected') {
+      assert.equal(events[1].reconnected, true);
+    }
+
+    client.disconnect();
+  });
+});

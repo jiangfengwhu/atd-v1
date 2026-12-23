@@ -1,6 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
+import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
 import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
@@ -172,6 +173,7 @@ interface UserProfileRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  dm_policy: string | null;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -562,6 +564,134 @@ userRoutes.get('/me/mutes', async (c) => {
   });
 });
 
+const MAX_BATCH_FOLLOW_IDS = 30;
+
+userRoutes.post('/follow-batch', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录后再关注用户' }, 401);
+  }
+
+  const body = await c.req.json<{ userIds?: unknown }>().catch(() => null);
+  if (!body || !Array.isArray(body.userIds)) {
+    return c.json({ error: 'userIds 需为非空用户 ID 数组' }, 400);
+  }
+  if (body.userIds.length === 0) {
+    return c.json({ error: '请至少选择一位要关注的用户' }, 400);
+  }
+  if (body.userIds.length > MAX_BATCH_FOLLOW_IDS) {
+    return c.json(
+      { error: `单次最多批量关注 ${MAX_BATCH_FOLLOW_IDS} 位用户` },
+      400,
+    );
+  }
+
+  const seen = new Set<string>();
+  const candidateIds: string[] = [];
+  for (const rawId of body.userIds) {
+    if (typeof rawId !== 'string') continue;
+    const trimmed = rawId.trim();
+    if (!trimmed || trimmed === sessionUser.id || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    candidateIds.push(trimmed);
+  }
+
+  if (candidateIds.length === 0) {
+    const myFollowingRow = await c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+    )
+      .bind(sessionUser.id)
+      .first<{ cnt: number }>();
+
+    return c.json({
+      ok: true,
+      followedCount: 0,
+      followedUserIds: [] as string[],
+      followingCount: Number(myFollowingRow?.cnt ?? 0),
+    });
+  }
+
+  const placeholders = candidateIds.map(() => '?').join(', ');
+  const validUsersRes = await c.env.DB.prepare(
+    `SELECT u.id
+     FROM users u
+     WHERE u.id IN (${placeholders})
+       AND NOT EXISTS (
+         SELECT 1 FROM user_blocks ub
+         WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+            OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+       )`,
+  )
+    .bind(...candidateIds, sessionUser.id, sessionUser.id)
+    .all<{ id: string }>();
+
+  const validIdSet = new Set((validUsersRes.results ?? []).map((r) => r.id));
+  const validOrderedIds = candidateIds.filter((id) => validIdSet.has(id));
+
+  const newlyFollowedIds: string[] = [];
+  if (validOrderedIds.length > 0) {
+    const nowIso = new Date().toISOString();
+    const insertResults = await c.env.DB.batch(
+      validOrderedIds.map((targetId) =>
+        c.env.DB.prepare(
+          'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+        ).bind(sessionUser.id, targetId, nowIso),
+      ),
+    );
+
+    for (let i = 0; i < validOrderedIds.length; i += 1) {
+      const changes = insertResults[i]?.meta?.changes ?? 0;
+      if (changes > 0) {
+        newlyFollowedIds.push(validOrderedIds[i]);
+      }
+    }
+
+    if (newlyFollowedIds.length > 0) {
+      const updatePlaceholders = newlyFollowedIds.map(() => '?').join(', ');
+      await c.env.DB.prepare(
+        `UPDATE users
+         SET followers_count = followers_count + 1
+         WHERE id IN (${updatePlaceholders})`,
+      )
+        .bind(...newlyFollowedIds)
+        .run();
+    }
+  }
+
+  const myFollowingRow = await c.env.DB.prepare(
+    'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+  )
+    .bind(sessionUser.id)
+    .first<{ cnt: number }>();
+
+  if (newlyFollowedIds.length > 0) {
+    const notifyIds = [...newlyFollowedIds];
+    runInBackground(
+      c,
+      async () => {
+        await Promise.allSettled(
+          notifyIds.map((recipientId) =>
+            createOrUpdateNotification(c.env, {
+              recipientId,
+              actorId: sessionUser.id,
+              type: 'follow',
+              contentPreview: '关注了你',
+            }),
+          ),
+        );
+      },
+      'user-follow-batch-notifications',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    followedCount: newlyFollowedIds.length,
+    followedUserIds: newlyFollowedIds,
+    followingCount: Number(myFollowingRow?.cnt ?? 0),
+  });
+});
+
 userRoutes.get('/:id', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
@@ -578,6 +708,7 @@ userRoutes.get('/:id', async (c) => {
       `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(oa.handle, '') AS official_handle
@@ -628,6 +759,7 @@ userRoutes.get('/:id', async (c) => {
   }
 
   let followRelIdx = -1;
+  let targetFollowsMeIdx = -1;
   let blockedByMeIdx = -1;
   let hasBlockedMeIdx = -1;
   let mutedByMeIdx = -1;
@@ -638,6 +770,12 @@ userRoutes.get('/:id', async (c) => {
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
       ).bind(sessionUser!.id, targetId),
+    );
+    targetFollowsMeIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+      ).bind(targetId, sessionUser!.id),
     );
     blockedByMeIdx = statements.length;
     statements.push(
@@ -695,6 +833,12 @@ userRoutes.get('/:id', async (c) => {
     followRelIdx >= 0
       ? (batchResults[followRelIdx]?.results?.[0] as { ok: number } | undefined)
       : undefined;
+  const targetFollowsMeRel =
+    targetFollowsMeIdx >= 0
+      ? (batchResults[targetFollowsMeIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined)
+      : undefined;
   const blockedByMeRel =
     blockedByMeIdx >= 0
       ? (batchResults[blockedByMeIdx]?.results?.[0] as
@@ -715,6 +859,17 @@ userRoutes.get('/:id', async (c) => {
       : undefined;
 
   const isOfficial = Boolean(row.is_official);
+  const dmPolicy = normalizeDmPolicy(row.dm_policy);
+  const isBlockedByMe = Boolean(blockedByMeRel?.ok);
+  const hasBlockedMe = Boolean(hasBlockedMeRel?.ok);
+  const dmPermission = !isSelf
+    ? evaluateDmPermission({
+        dmPolicy,
+        recipientFollowsSender: Boolean(targetFollowsMeRel?.ok),
+        isBlocked: isBlockedByMe || hasBlockedMe,
+      })
+    : null;
+
   const userPayload: Record<string, unknown> = {
     id: row.id,
     nickname: row.nickname,
@@ -736,13 +891,19 @@ userRoutes.get('/:id', async (c) => {
     commentsCount: Number(commentsRow?.cnt ?? 0),
     repliesCount: Number(repliesRow?.cnt ?? 0),
     isFollowing: Boolean(followRel?.ok),
-    isBlockedByMe: Boolean(blockedByMeRel?.ok),
-    hasBlockedMe: Boolean(hasBlockedMeRel?.ok),
+    isBlockedByMe,
+    hasBlockedMe,
     isMutedByMe: Boolean(mutedByMeRel),
     ...(mutedByMeRel
       ? {
           muteNotifications: Boolean(mutedByMeRel.mute_notifications),
           muteExpiresAt: mutedByMeRel.expires_at ?? null,
+        }
+      : {}),
+    ...(dmPermission
+      ? {
+          canMessage: dmPermission.canMessage,
+          dmBlockedReason: dmPermission.reason,
         }
       : {}),
     isSelf,
@@ -751,6 +912,7 @@ userRoutes.get('/:id', async (c) => {
   if (isSelf) {
     userPayload.email = row.email;
     userPayload.bookmarksCount = Number(bookmarksRow?.cnt ?? 0);
+    userPayload.dmPolicy = dmPolicy;
   }
 
   return c.json({ user: userPayload });

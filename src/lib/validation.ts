@@ -14,6 +14,8 @@ export {
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
+const STATIC_AVATAR_PATH_REGEX =
+  /^\/avatars\/[a-zA-Z0-9_-]{1,80}\.(?:svg|png|webp|jpg|jpeg)$/;
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/png',
@@ -45,6 +47,7 @@ export function isValidImageUrl(url: string): boolean {
   if (!trimmed) return true;
   if (trimmed.length > 1024) return false;
   if (UPLOAD_PATH_REGEX.test(trimmed)) return true;
+  if (STATIC_AVATAR_PATH_REGEX.test(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';

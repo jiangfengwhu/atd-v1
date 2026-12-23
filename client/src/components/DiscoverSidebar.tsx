@@ -81,6 +81,7 @@ export function DiscoverCards({
   const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
     () => new Set(),
   );
+  const [batchFollowing, setBatchFollowing] = React.useState(false);
   const followInFlightRef = React.useRef<Set<string>>(new Set());
 
   const loadLocalTopics = React.useCallback(async () => {
@@ -213,6 +214,55 @@ export function DiscoverCards({
     }
   };
 
+  const unfollowedUsers = React.useMemo(
+    () => users.filter((u) => !u.isFollowing),
+    [users],
+  );
+
+  const handleFollowAllRecommended = async () => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    if (batchFollowing || unfollowedUsers.length === 0) return;
+
+    const targetIds = unfollowedUsers.map((u) => u.id);
+    setBatchFollowing(true);
+    try {
+      const res = await api.followUsersBatch(targetIds);
+      const followedSet = new Set(res.followedUserIds);
+      const targetSet = new Set(targetIds);
+      setUsers((prev) =>
+        prev.map((u) =>
+          targetSet.has(u.id)
+            ? {
+                ...u,
+                isFollowing: true,
+                followersCount:
+                  u.followersCount + (followedSet.has(u.id) ? 1 : 0),
+              }
+            : u,
+        ),
+      );
+      if (res.followedUserIds.length > 0) {
+        onFollowChanged?.(res.followedUserIds[0], true);
+        onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`);
+      } else {
+        onToast?.('推荐作者已全部关注');
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onRequireAuth();
+      } else {
+        onToast?.(
+          err instanceof ApiError ? err.message : '批量关注失败，请稍后重试',
+        );
+      }
+    } finally {
+      setBatchFollowing(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* Trending Topics Card */}
@@ -315,13 +365,31 @@ export function DiscoverCards({
 
       {/* Recommended Users Card */}
       <section className="rounded-2xl border border-line-subtle bg-surface p-4 shadow-card">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between gap-2">
           <h2 className="flex items-center gap-2 text-sm font-extrabold text-ink-primary">
             <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-surface-muted text-ink-secondary">
               <Users className="h-3.5 w-3.5" />
             </span>
             <span>推荐关注</span>
           </h2>
+          {!usersLoading && !usersError && unfollowedUsers.length > 0 && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="discover-follow-all-btn"
+              disabled={batchFollowing}
+              onClick={handleFollowAllRecommended}
+              className="h-7 rounded-full px-2.5 text-[11px] font-semibold text-accent-text hover:bg-accent-soft hover:text-accent-text"
+            >
+              {batchFollowing ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <UserPlus className="h-3 w-3" />
+              )}
+              一键关注全部
+            </Button>
+          )}
         </div>
 
         {usersLoading ? (
@@ -395,7 +463,7 @@ export function DiscoverCards({
                     type="button"
                     size="sm"
                     variant={u.isFollowing ? 'outline' : 'default'}
-                    disabled={pending}
+                    disabled={pending || batchFollowing}
                     onClick={() => handleToggleFollow(u.id)}
                     className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
                   >

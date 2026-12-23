@@ -1,6 +1,8 @@
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   FileText,
   Flag,
@@ -11,6 +13,7 @@ import {
   MessageSquare,
   Moon,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
   Sun,
@@ -18,6 +21,7 @@ import {
   Trash2,
   TrendingUp,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import * as React from 'react';
@@ -47,6 +51,8 @@ import {
 } from '@/lib/api';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
+const ADMIN_POSTS_PAGE_SIZE = 20;
+
 const TICKET_REPLY_TEMPLATES: Partial<Record<FeedbackTicketStatus, string>> = {
   confirmed: '已确认收到你的反馈，我们已将此需求纳入评估与排期队列！',
   in_progress: '该反馈正在研发处理中，有新进展会第一时间在此同步。',
@@ -73,6 +79,15 @@ export function AdminPage() {
   const [savingSettings, setSavingSettings] = React.useState(false);
   const [settingsMsg, setSettingsMsg] = React.useState<string | null>(null);
   const [settingsErr, setSettingsErr] = React.useState<string | null>(null);
+  const [clearKeyConfirmOpen, setClearKeyConfirmOpen] = React.useState(false);
+  const [clearingKey, setClearingKey] = React.useState(false);
+  const [clearKeyError, setClearKeyError] = React.useState<string | null>(null);
+
+  // Dashboard loading error
+  const [dashboardError, setDashboardError] = React.useState<string | null>(
+    null,
+  );
+  const [loadingDashboard, setLoadingDashboard] = React.useState(false);
 
   // Password form
   const [currentPassword, setCurrentPassword] = React.useState('');
@@ -84,6 +99,13 @@ export function AdminPage() {
 
   // Posts moderation
   const [posts, setPosts] = React.useState<AdminPostItem[]>([]);
+  const [postsTotal, setPostsTotal] = React.useState(0);
+  const [postsHasMore, setPostsHasMore] = React.useState(false);
+  const [postsOffset, setPostsOffset] = React.useState(0);
+  const [postsQuery, setPostsQuery] = React.useState('');
+  const [postsSearchInput, setPostsSearchInput] = React.useState('');
+  const [loadingPosts, setLoadingPosts] = React.useState(false);
+  const [postsErr, setPostsErr] = React.useState<string | null>(null);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<AdminPostItem | null>(
     null,
@@ -148,26 +170,69 @@ export function AdminPage() {
   const [trendsMsg, setTrendsMsg] = React.useState<string | null>(null);
   const [trendsErr, setTrendsErr] = React.useState<string | null>(null);
 
+  const loadPosts = React.useCallback(
+    async (nextOffset: number, nextQuery: string) => {
+      setLoadingPosts(true);
+      setPostsErr(null);
+      try {
+        const postRes = await api.adminListPosts({
+          q: nextQuery,
+          limit: ADMIN_POSTS_PAGE_SIZE,
+          offset: nextOffset,
+        });
+        setPosts(postRes.posts);
+        setPostsTotal(postRes.total);
+        setPostsHasMore(postRes.hasMore);
+        setPostsOffset(nextOffset);
+        setPostsQuery(nextQuery);
+      } catch (err) {
+        setPostsErr(err instanceof ApiError ? err.message : '加载帖子列表失败');
+      } finally {
+        setLoadingPosts(false);
+      }
+    },
+    [],
+  );
+
   const loadDashboard = React.useCallback(async () => {
-    const [cfg, postRes, ticketRes, trendsRes, reportsRes] = await Promise.all([
-      api.adminGetSettings(),
-      api.adminListPosts(),
-      api.adminListFeedbackTickets(),
-      api.adminGetTrendsStatus(),
-      api.adminListReports({ status: 'all', targetType: 'all', limit: 50 }),
-    ]);
-    setSettings(cfg);
-    setResendFromEmail(cfg.resendFromEmail);
-    setSiteName(cfg.siteName);
-    setPosts(postRes.posts);
-    setTickets(ticketRes.tickets);
-    setTrendsStatus(trendsRes);
-    setTrendEnabled(trendsRes.config.enabled);
-    setTrendGeo(trendsRes.config.geo);
-    setTrendMaxPosts(trendsRes.config.maxPostsPerRun);
-    setTrendFilterMode(trendsRes.config.filterMode);
-    setReports(reportsRes.reports);
-    setReportCounts(reportsRes.counts);
+    setLoadingDashboard(true);
+    setDashboardError(null);
+    try {
+      const [cfg, postRes, ticketRes, trendsRes, reportsRes] =
+        await Promise.all([
+          api.adminGetSettings(),
+          api.adminListPosts({ limit: ADMIN_POSTS_PAGE_SIZE, offset: 0 }),
+          api.adminListFeedbackTickets(),
+          api.adminGetTrendsStatus(),
+          api.adminListReports({ status: 'all', targetType: 'all', limit: 50 }),
+        ]);
+      setSettings(cfg);
+      setResendFromEmail(cfg.resendFromEmail);
+      setSiteName(cfg.siteName);
+      setPosts(postRes.posts);
+      setPostsTotal(postRes.total);
+      setPostsHasMore(postRes.hasMore);
+      setPostsOffset(0);
+      setPostsQuery('');
+      setPostsSearchInput('');
+      setPostsErr(null);
+      setTickets(ticketRes.tickets);
+      setTrendsStatus(trendsRes);
+      setTrendEnabled(trendsRes.config.enabled);
+      setTrendGeo(trendsRes.config.geo);
+      setTrendMaxPosts(trendsRes.config.maxPostsPerRun);
+      setTrendFilterMode(trendsRes.config.filterMode);
+      setReports(reportsRes.reports);
+      setReportCounts(reportsRes.counts);
+    } catch (err) {
+      setDashboardError(
+        err instanceof ApiError
+          ? `管理后台数据加载失败：${err.message}`
+          : '管理后台数据加载失败，请检查服务状态后重试',
+      );
+    } finally {
+      setLoadingDashboard(false);
+    }
   }, []);
 
   const reloadReports = React.useCallback(
@@ -207,7 +272,13 @@ export function AdminPage() {
           await loadDashboard();
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        setLoginError(
+          err instanceof ApiError
+            ? err.message
+            : '检查登录状态失败，请刷新重试',
+        );
+      })
       .finally(() => setChecking(false));
   }, [loadDashboard]);
 
@@ -266,10 +337,12 @@ export function AdminPage() {
     }
   };
 
-  const handleClearResendKey = async () => {
+  const handleConfirmClearResendKey = async () => {
+    if (clearingKey) return;
     setSettingsMsg(null);
     setSettingsErr(null);
-    setSavingSettings(true);
+    setClearKeyError(null);
+    setClearingKey(true);
     try {
       const res = await api.adminSaveSettings({ resendApiKey: '' });
       setSettings((prev) =>
@@ -282,10 +355,13 @@ export function AdminPage() {
           : prev,
       );
       setSettingsMsg('已清空 Resend API Key');
+      setClearKeyConfirmOpen(false);
     } catch (err) {
-      setSettingsErr(err instanceof ApiError ? err.message : '清空失败');
+      setClearKeyError(
+        err instanceof ApiError ? err.message : '清空失败，请稍后重试',
+      );
     } finally {
-      setSavingSettings(false);
+      setClearingKey(false);
     }
   };
 
@@ -293,18 +369,30 @@ export function AdminPage() {
     e.preventDefault();
     setPwdMsg(null);
     setPwdErr(null);
-    if (newPassword.length < 6) {
-      setPwdErr('新密码至少需要 6 个字符');
+    if (!currentPassword) {
+      setPwdErr('请输入当前管理员密码');
       return;
     }
-    if (confirmPassword && newPassword !== confirmPassword) {
+    if (newPassword === 'admin') {
+      setPwdErr('新密码不能设置为默认密码 admin');
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      setPwdErr('新密码长度需在 6 到 128 个字符之间');
+      return;
+    }
+    if (!confirmPassword) {
+      setPwdErr('请再次输入确认新密码');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
       setPwdErr('两次输入的新密码不一致');
       return;
     }
     setSavingPwd(true);
     try {
       await api.adminChangePassword(currentPassword, newPassword);
-      setMustChangeDefault(newPassword === 'admin');
+      setMustChangeDefault(false);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
@@ -323,7 +411,8 @@ export function AdminPage() {
     setDeleteError(null);
     try {
       await api.adminDeletePost(id);
-      setPosts((prev) => prev.filter((p) => p.id !== id));
+      const remainingInPage = posts.filter((p) => p.id !== id);
+      const nextTotal = Math.max(0, postsTotal - 1);
       setSettings((prev) =>
         prev
           ? {
@@ -336,6 +425,16 @@ export function AdminPage() {
           : prev,
       );
       setDeleteTarget(null);
+      if (remainingInPage.length === 0 && postsOffset > 0) {
+        await loadPosts(
+          Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
+          postsQuery,
+        );
+      } else {
+        setPosts(remainingInPage);
+        setPostsTotal(nextTotal);
+        setPostsHasMore(postsOffset + remainingInPage.length < nextTotal);
+      }
     } catch (err) {
       setDeleteError(
         err instanceof ApiError ? err.message : '下架删除失败，请稍后重试',
@@ -348,8 +447,17 @@ export function AdminPage() {
   const handleLogout = async () => {
     await api.adminLogout().catch(() => {});
     setAuthenticated(false);
+    setDashboardError(null);
     setSettings(null);
+    setClearKeyConfirmOpen(false);
+    setClearKeyError(null);
     setPosts([]);
+    setPostsTotal(0);
+    setPostsHasMore(false);
+    setPostsOffset(0);
+    setPostsQuery('');
+    setPostsSearchInput('');
+    setPostsErr(null);
     setTickets([]);
     setReports([]);
     setReportCounts({ pending: 0, resolved: 0, dismissed: 0 });
@@ -667,6 +775,38 @@ export function AdminPage() {
       </header>
 
       <main className="mx-auto max-w-5xl space-y-6 px-4 py-6 sm:px-6">
+        {dashboardError && (
+          <Banner
+            variant="danger"
+            role="alert"
+            data-testid="admin-dashboard-error-banner"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4"
+          >
+            <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{dashboardError}</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={loadingDashboard}
+              data-testid="admin-dashboard-retry-btn"
+              onClick={() => {
+                void loadDashboard();
+              }}
+              className="shrink-0 rounded-xl"
+            >
+              {loadingDashboard ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              重新加载
+            </Button>
+          </Banner>
+        )}
+
         {mustChangeDefault && (
           <Banner
             variant="warning"
@@ -755,7 +895,11 @@ export function AdminPage() {
                     <span>当前脱敏密钥：{settings.resendApiKeyMasked}</span>
                     <button
                       type="button"
-                      onClick={handleClearResendKey}
+                      data-testid="admin-clear-resend-key-btn"
+                      onClick={() => {
+                        setClearKeyError(null);
+                        setClearKeyConfirmOpen(true);
+                      }}
                       className="text-danger-fg hover:underline"
                     >
                       清空密钥
@@ -817,7 +961,11 @@ export function AdminPage() {
               </h2>
             </div>
 
-            <form onSubmit={handleChangePassword} className="space-y-4">
+            <form
+              onSubmit={handleChangePassword}
+              noValidate
+              className="space-y-4"
+            >
               <div className="space-y-1.5">
                 <label
                   htmlFor="cur-pwd"
@@ -828,6 +976,7 @@ export function AdminPage() {
                 <Input
                   id="cur-pwd"
                   type="password"
+                  required
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   placeholder="输入当前管理员密码"
@@ -844,6 +993,7 @@ export function AdminPage() {
                 <Input
                   id="new-pwd"
                   type="password"
+                  required
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="输入新密码"
@@ -860,6 +1010,7 @@ export function AdminPage() {
                 <Input
                   id="confirm-pwd"
                   type="password"
+                  required
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="再次输入新密码"
@@ -1633,19 +1784,93 @@ export function AdminPage() {
         </section>
 
         {/* Posts Moderation */}
-        <section className="rounded-2xl border border-line-subtle bg-surface p-6">
-          <h2 className="mb-4 text-base font-bold text-ink-primary">
-            内容管理（最新 50 条图文）
-          </h2>
-          {posts.length === 0 ? (
+        <section
+          data-testid="admin-posts-section"
+          className="rounded-2xl border border-line-subtle bg-surface p-6"
+        >
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <h2 className="text-base font-bold text-ink-primary">内容管理</h2>
+              <Badge
+                variant="neutral"
+                data-testid="admin-posts-total-badge"
+                className="px-2 text-xs"
+              >
+                共 {postsTotal} 条
+              </Badge>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void loadPosts(0, postsSearchInput.trim());
+              }}
+              className="flex w-full flex-wrap items-center gap-2 sm:w-auto"
+            >
+              <div className="relative flex-1 sm:w-64">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
+                <Input
+                  data-testid="admin-posts-search-input"
+                  value={postsSearchInput}
+                  onChange={(e) => setPostsSearchInput(e.target.value)}
+                  placeholder="搜索正文、作者昵称或邮箱..."
+                  className="h-9 pl-8 pr-8 text-xs"
+                />
+                {(postsSearchInput || postsQuery) && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    data-testid="admin-posts-search-clear"
+                    onClick={() => {
+                      setPostsSearchInput('');
+                      void loadPosts(0, '');
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-muted hover:text-ink-primary"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              <Button
+                type="submit"
+                size="sm"
+                variant="outline"
+                disabled={loadingPosts}
+                data-testid="admin-posts-search-submit"
+                className="h-9 rounded-xl"
+              >
+                {loadingPosts ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Search className="h-3.5 w-3.5" />
+                )}
+                搜索
+              </Button>
+            </form>
+          </div>
+
+          {postsErr && (
+            <Banner variant="danger" className="mb-4">
+              {postsErr}
+            </Banner>
+          )}
+
+          {loadingPosts ? (
+            <div className="flex justify-center py-8 text-ink-muted">
+              <Loader2 className="h-5 w-5 animate-spin" />
+            </div>
+          ) : posts.length === 0 ? (
             <p className="py-8 text-center text-xs text-ink-muted">
-              暂无社区图文
+              {postsQuery
+                ? `未找到包含「${postsQuery}」的帖子`
+                : '暂无社区图文'}
             </p>
           ) : (
             <div className="divide-y divide-line-subtle">
               {posts.map((post) => (
                 <div
                   key={post.id}
+                  data-testid={`admin-post-row-${post.id}`}
                   className="flex items-center justify-between gap-4 py-3.5 first:pt-0 last:pb-0"
                 >
                   <div className="min-w-0 flex-1">
@@ -1658,30 +1883,105 @@ export function AdminPage() {
                       {post.likesCount} · 评论 {post.commentsCount}
                     </p>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={deletingId === post.id}
-                    onClick={() => {
-                      setDeleteError(null);
-                      setDeleteTarget(post);
-                    }}
-                    className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
-                  >
-                    {deletingId === post.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                    下架删除
-                  </Button>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <a
+                      href={`/posts/${encodeURIComponent(post.id)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`admin-post-view-link-${post.id}`}
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-accent-text transition hover:bg-accent-soft hover:underline"
+                    >
+                      查看原帖
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={deletingId === post.id}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeleteTarget(post);
+                      }}
+                      className="shrink-0 text-danger-fg hover:bg-danger-bg hover:text-danger-fg"
+                    >
+                      {deletingId === post.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      下架删除
+                    </Button>
+                  </div>
                 </div>
               ))}
             </div>
           )}
+
+          {postsTotal > 0 && (
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
+              <span data-testid="admin-posts-pagination-info">
+                第 {Math.floor(postsOffset / ADMIN_POSTS_PAGE_SIZE) + 1} /{' '}
+                {Math.max(1, Math.ceil(postsTotal / ADMIN_POSTS_PAGE_SIZE))} 页
+                · 共 {postsTotal} 条
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={postsOffset === 0 || loadingPosts}
+                  data-testid="admin-posts-prev-btn"
+                  onClick={() => {
+                    void loadPosts(
+                      Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
+                      postsQuery,
+                    );
+                  }}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  上一页
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={!postsHasMore || loadingPosts}
+                  data-testid="admin-posts-next-btn"
+                  onClick={() => {
+                    void loadPosts(
+                      postsOffset + ADMIN_POSTS_PAGE_SIZE,
+                      postsQuery,
+                    );
+                  }}
+                >
+                  下一页
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            </div>
+          )}
         </section>
       </main>
+
+      <ConfirmDialog
+        open={clearKeyConfirmOpen}
+        onOpenChange={(open) => {
+          if (!clearingKey && !open) {
+            setClearKeyConfirmOpen(false);
+            setClearKeyError(null);
+          }
+        }}
+        title="确认清空 Resend API Key？"
+        description="清空后若生产环境未配置 RESEND_API_KEY 环境变量回退，邮箱验证码登录接口将直接返回 503，导致用户无法通过邮箱验证码登录。确认要继续清空吗？"
+        confirmLabel="确认清空密钥"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={clearingKey}
+        error={clearKeyError}
+        onConfirm={handleConfirmClearResendKey}
+        testId="admin-clear-resend-key-confirm-dialog"
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
