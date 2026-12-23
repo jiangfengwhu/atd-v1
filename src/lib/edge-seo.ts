@@ -8,6 +8,7 @@ import type {
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import type { AppEnv } from '../types';
+import { parsePostImages } from './posts-query';
 import { isValidImageUrl, makeContentPreview } from './validation';
 
 type HTMLRewriterConstructor = new () => CfHTMLRewriter;
@@ -74,6 +75,7 @@ interface SeoHomePostRow {
   author_id: string;
   content: string;
   image_url?: string | null;
+  images_json?: string | null;
   tags_json: string;
   likes_count: number;
   comments_count: number;
@@ -86,7 +88,8 @@ interface SeoTopicPostRow extends SeoHomePostRow {
 }
 
 interface SeoTopicImageRow {
-  image_url: string;
+  image_url: string | null;
+  images_json?: string | null;
 }
 
 interface SeoPostDetailRow {
@@ -94,6 +97,7 @@ interface SeoPostDetailRow {
   author_id: string;
   content: string;
   image_url: string;
+  images_json?: string | null;
   tags_json: string;
   likes_count: number;
   comments_count: number;
@@ -182,6 +186,11 @@ export function extractPostHeadline(content: string, maxLength = 50): string {
   return `${normalized.slice(0, maxLength)}...`;
 }
 
+export interface ResolvedPublicPostImage {
+  url: string;
+  alt: string;
+}
+
 export function resolvePublicImageUrl(
   rawUrl: string | null | undefined,
   origin: string,
@@ -198,6 +207,34 @@ export function resolvePublicImageUrl(
   } catch {
     return null;
   }
+}
+
+export function resolvePublicPostImages(
+  imagesJson: string | null | undefined,
+  fallbackImageUrl: string | null | undefined,
+  origin: string,
+): ResolvedPublicPostImage[] {
+  const parsed = parsePostImages(imagesJson, fallbackImageUrl);
+  const resolved: ResolvedPublicPostImage[] = [];
+  const seen = new Set<string>();
+
+  for (const item of parsed) {
+    const url = resolvePublicImageUrl(item.url, origin);
+    if (!url || seen.has(url)) continue;
+    seen.add(url);
+    resolved.push({ url, alt: item.alt });
+  }
+
+  if (resolved.length > 0) {
+    return resolved;
+  }
+
+  const fallbackUrl = resolvePublicImageUrl(fallbackImageUrl, origin);
+  if (fallbackUrl) {
+    return [{ url: fallbackUrl, alt: '' }];
+  }
+
+  return [];
 }
 
 function parseTagsJson(raw: string): string[] {
@@ -381,7 +418,7 @@ export async function buildHomeSeoDocument(
     db.prepare('SELECT COUNT(*) AS cnt FROM posts'),
     db
       .prepare(
-        `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM posts p
@@ -500,7 +537,11 @@ export async function buildHomeSeoDocument(
 
   let homeOgImage: string | null = null;
   for (const post of posts) {
-    const resolved = resolvePublicImageUrl(post.image_url, origin);
+    const resolved = resolvePublicPostImages(
+      post.images_json,
+      post.image_url,
+      origin,
+    )[0]?.url;
     if (resolved) {
       homeOgImage = resolved;
       break;
@@ -581,7 +622,7 @@ export async function buildPostSeoDocument(
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
     db
       .prepare(
-        `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
                 p.updated_at, p.edited_at, p.quoted_post_id,
                 qp.id AS quoted_id,
@@ -634,7 +675,14 @@ export async function buildPostSeoDocument(
   const canonicalUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
   const authorUrl = `${origin}/users/${encodeURIComponent(post.author_id)}`;
   const authorPath = `/users/${encodeURIComponent(post.author_id)}`;
-  const postImageUrl = resolvePublicImageUrl(post.image_url, origin);
+  const postImages = resolvePublicPostImages(
+    post.images_json,
+    post.image_url,
+    origin,
+  );
+  const primaryImage = postImages[0] ?? null;
+  const postImageUrl = primaryImage?.url ?? null;
+  const postImageAlt = primaryImage ? primaryImage.alt || headline : undefined;
   const editedAt = post.edited_at?.trim() || null;
   const updatedAt = post.updated_at?.trim() || null;
   const modifiedAt = editedAt || updatedAt || null;
@@ -680,8 +728,8 @@ export async function buildPostSeoDocument(
   if (modifiedAt) {
     jsonLd.dateModified = modifiedAt;
   }
-  if (postImageUrl) {
-    jsonLd.image = [postImageUrl];
+  if (postImages.length > 0) {
+    jsonLd.image = postImages.map((img) => img.url);
   }
   if (tags.length > 0) {
     jsonLd.keywords = tags.join(', ');
@@ -796,9 +844,12 @@ export async function buildPostSeoDocument(
     quotedPostHtml = '<blockquote><p>引用的原帖已删除或不可见</p></blockquote>';
   }
 
-  const imageHtml = postImageUrl
-    ? `<figure><img src="${escapeHtml(postImageUrl)}" alt="${escapeHtml(headline)}" /></figure>`
-    : '';
+  const imageHtml = postImages
+    .map(
+      (img) =>
+        `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" /></figure>`,
+    )
+    .join('');
 
   const commentsHtml =
     comments.length > 0
@@ -845,7 +896,7 @@ export async function buildPostSeoDocument(
     ogSiteName: siteName,
     ogLocale: 'zh_CN',
     ogImage: postImageUrl,
-    ogImageAlt: postImageUrl ? headline : undefined,
+    ogImageAlt: postImageAlt,
     articlePublishedTime: post.created_at,
     articleModifiedTime: modifiedAt ?? undefined,
     twitterCard: postImageUrl ? 'summary_large_image' : 'summary',
@@ -1058,7 +1109,7 @@ export async function buildTopicSeoDocument(
       .bind(normalizedTag),
     db
       .prepare(
-        `SELECT p.id, p.author_id, p.content, p.image_url, p.tags_json,
+        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM post_tags pt
@@ -1090,7 +1141,11 @@ export async function buildTopicSeoDocument(
 
   let ogImage: string | null = null;
   for (const post of posts) {
-    const resolved = resolvePublicImageUrl(post.image_url, origin);
+    const resolved = resolvePublicPostImages(
+      post.images_json,
+      post.image_url,
+      origin,
+    )[0]?.url;
     if (resolved) {
       ogImage = resolved;
       break;
@@ -1100,17 +1155,25 @@ export async function buildTopicSeoDocument(
   if (!ogImage && !isOutOfRange && posts.length < totalPosts) {
     const fallbackImageResult = await db
       .prepare(
-        `SELECT p.image_url
+        `SELECT p.image_url, p.images_json
          FROM post_tags pt
          JOIN posts p ON p.id = pt.post_id
-         WHERE pt.tag = ? AND TRIM(COALESCE(p.image_url, '')) != ''
+         WHERE pt.tag = ?
+           AND (
+             TRIM(COALESCE(p.image_url, '')) != ''
+             OR TRIM(COALESCE(p.images_json, '')) NOT IN ('', '[]')
+           )
          ORDER BY pt.post_created_at DESC, pt.post_id ASC
          LIMIT 5`,
       )
       .bind(normalizedTag)
       .all<SeoTopicImageRow>();
     for (const row of fallbackImageResult?.results ?? []) {
-      const resolved = resolvePublicImageUrl(row.image_url, origin);
+      const resolved = resolvePublicPostImages(
+        row.images_json,
+        row.image_url,
+        origin,
+      )[0]?.url;
       if (resolved) {
         ogImage = resolved;
         break;

@@ -24,6 +24,7 @@ import {
   parseHomeSeoQuery,
   renderTagsHtml,
   resolvePublicImageUrl,
+  resolvePublicPostImages,
   type SeoDocument,
   serializeJsonLd,
 } from '../src/lib/edge-seo';
@@ -41,6 +42,7 @@ function createMockHomeDb(options: {
     author_id: string;
     content: string;
     image_url?: string | null;
+    images_json?: string | null;
     tags_json: string;
     likes_count: number;
     comments_count: number;
@@ -99,13 +101,17 @@ function createTopicMockD1(options: {
     author_id: string;
     content: string;
     image_url?: string;
+    images_json?: string | null;
     tags_json: string;
     likes_count: number;
     comments_count: number;
     created_at: string;
     author_nickname: string;
   }>;
-  fallbackImages?: Array<{ image_url: string }>;
+  fallbackImages?: Array<{
+    image_url?: string | null;
+    images_json?: string | null;
+  }>;
 }): {
   db: D1Database;
   batchCalls: () => number;
@@ -1532,6 +1538,7 @@ interface MockPostDetailRow {
   author_id: string;
   content: string;
   image_url: string;
+  images_json?: string | null;
   tags_json: string;
   likes_count: number;
   comments_count: number;
@@ -1621,6 +1628,7 @@ function makeBasePostRow(
     author_id: 'user-1',
     content: '边缘 SEO 结构化数据实践总结。详细记录了 Workers 优化方案。',
     image_url: '',
+    images_json: null,
     tags_json: '[]',
     likes_count: 12,
     comments_count: 3,
@@ -2045,5 +2053,265 @@ describe('buildPostSeoDocument', () => {
       ),
       true,
     );
+  });
+
+  it('resolves multi-image lists with deduplication, scheme filtering, 4-image cap, and safe fallbacks', () => {
+    const resolved = resolvePublicPostImages(
+      JSON.stringify([
+        { url: '/api/uploads/img-0001', alt: '第一张图' },
+        { url: 'https://dev.example.com/api/uploads/img-0001', alt: '重复图' },
+        { url: 'javascript:alert(1)', alt: '恶意协议' },
+        { url: 'https://cdn.example.com/img-2.png', alt: '  第二张图  ' },
+        { url: '/api/uploads/img-0003', alt: '' },
+        { url: 'https://cdn.example.com/img-4.webp', alt: '第四张图' },
+      ]),
+      '/api/uploads/legacy-cover',
+      'https://dev.example.com',
+    );
+    // parsePostImages caps raw entries at 4: img-0001, duplicate img-0001, javascript:alert(1), img-2
+    assert.deepEqual(resolved, [
+      { url: 'https://dev.example.com/api/uploads/img-0001', alt: '第一张图' },
+      { url: 'https://cdn.example.com/img-2.png', alt: '第二张图' },
+    ]);
+
+    // Exactly 4 valid images + 5th truncated
+    const fourImages = resolvePublicPostImages(
+      JSON.stringify([
+        { url: '/api/uploads/post-img-1', alt: '图1' },
+        { url: '/api/uploads/post-img-2', alt: '图2' },
+        { url: '/api/uploads/post-img-3', alt: '图3' },
+        { url: '/api/uploads/post-img-4', alt: '图4' },
+        { url: '/api/uploads/post-img-5', alt: '图5' },
+      ]),
+      '',
+      'https://dev.example.com',
+    );
+    assert.equal(fourImages.length, 4);
+    assert.equal(
+      fourImages[3].url,
+      'https://dev.example.com/api/uploads/post-img-4',
+    );
+
+    // Malformed JSON safely falls back to image_url
+    assert.deepEqual(
+      resolvePublicPostImages(
+        '{malformed-json',
+        '/api/uploads/legacy-1',
+        'https://dev.example.com',
+      ),
+      [{ url: 'https://dev.example.com/api/uploads/legacy-1', alt: '' }],
+    );
+
+    // Invalid-only images_json safely falls back to valid image_url
+    assert.deepEqual(
+      resolvePublicPostImages(
+        JSON.stringify([{ url: 'javascript:alert(1)', alt: 'bad' }]),
+        '/api/uploads/legacy-2',
+        'https://dev.example.com',
+      ),
+      [{ url: 'https://dev.example.com/api/uploads/legacy-2', alt: '' }],
+    );
+  });
+
+  it('outputs all post images in JSON-LD, custom alt in OG/Twitter meta, and all figure images in fallbackHtml', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '多图与自定义 Alt 帖子标题。这是正文详情',
+        image_url: '/api/uploads/img-alpha',
+        images_json: JSON.stringify([
+          { url: '/api/uploads/img-alpha', alt: '封面 "架构图" & <v2>' },
+          { url: 'https://cdn.example.com/img-b.png', alt: '第二张实拍图' },
+          { url: '/api/uploads/img-gamma', alt: '   ' },
+          { url: 'https://cdn.example.com/img-d.webp', alt: '第四张总结图' },
+        ]),
+      }),
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+
+    const postQuery = mock.queries.find((q) => q.includes('FROM posts p'));
+    assert.ok(postQuery?.includes('p.images_json'));
+
+    assert.deepEqual(doc.jsonLd?.image, [
+      'https://dev.example.com/api/uploads/img-alpha',
+      'https://cdn.example.com/img-b.png',
+      'https://dev.example.com/api/uploads/img-gamma',
+      'https://cdn.example.com/img-d.webp',
+    ]);
+    assert.equal(doc.ogImage, 'https://dev.example.com/api/uploads/img-alpha');
+    assert.equal(doc.ogImageAlt, '封面 "架构图" & <v2>');
+    assert.equal(doc.twitterCard, 'summary_large_image');
+
+    const headHtml = buildHeadTagsHtml(doc);
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image:alt" content="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:image:alt" content="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" />',
+      ),
+      true,
+    );
+
+    // All 4 images rendered in fallbackHtml with per-image alt (3rd falls back to headline)
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题" /></figure>',
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" /></figure>',
+      ),
+      true,
+    );
+  });
+
+  it('preserves legacy image_url fallback and tolerates malformed images_json in post SEO', async () => {
+    const legacyMock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '历史单图帖子标题。正文',
+        image_url: '/api/uploads/legacy-single',
+        images_json: null,
+      }),
+    });
+    const legacyDoc = await buildPostSeoDocument(
+      legacyMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.deepEqual(legacyDoc.jsonLd?.image, [
+      'https://dev.example.com/api/uploads/legacy-single',
+    ]);
+    assert.equal(
+      legacyDoc.ogImage,
+      'https://dev.example.com/api/uploads/legacy-single',
+    );
+    assert.equal(legacyDoc.ogImageAlt, '历史单图帖子标题');
+    assert.equal(
+      legacyDoc.fallbackHtml.includes(
+        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题" /></figure>',
+      ),
+      true,
+    );
+
+    const brokenMock = createPostMockD1({
+      post: makeBasePostRow({
+        content: '损坏 JSON 容错测试。正文',
+        image_url: 'https://cdn.example.com/fallback.png',
+        images_json: '{not-valid-json',
+      }),
+    });
+    const brokenDoc = await buildPostSeoDocument(
+      brokenMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.deepEqual(brokenDoc.jsonLd?.image, [
+      'https://cdn.example.com/fallback.png',
+    ]);
+    assert.equal(brokenDoc.ogImage, 'https://cdn.example.com/fallback.png');
+    assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试');
+    assert.equal(
+      brokenDoc.fallbackHtml.includes(
+        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试" /></figure>',
+      ),
+      true,
+    );
+  });
+
+  it('extracts cover og:image from images_json on home and topic SEO pages when image_url is empty', async () => {
+    const homeMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-multi-home',
+          author_id: 'u-1',
+          content: '首页仅含 images_json 的多图帖子',
+          image_url: '',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/home-multi-1', alt: '首页首图' },
+            { url: '/api/uploads/home-multi-2', alt: '首页次图' },
+          ]),
+          tags_json: '[]',
+          likes_count: 5,
+          comments_count: 1,
+          created_at: '2026-05-01T01:00:00.000Z',
+          author_nickname: '作者A',
+        },
+      ],
+    });
+    const homeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+    );
+    assert.equal(homeMock.statements[2].sql.includes('p.images_json'), true);
+    assert.equal(
+      homeDoc.ogImage,
+      'https://dev.example.com/api/uploads/home-multi-1',
+    );
+    assert.equal(homeDoc.twitterCard, 'summary_large_image');
+
+    const topicMock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: FEED_PAGE_SIZE + 2,
+      posts: [
+        {
+          id: 'p-topic-text',
+          author_id: 'u-1',
+          content: '当前页无图帖子',
+          image_url: '',
+          images_json: '[]',
+          tags_json: '["SEO"]',
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-05-01T01:00:00.000Z',
+          author_nickname: '作者B',
+        },
+      ],
+      fallbackImages: [
+        {
+          image_url: '',
+          images_json: JSON.stringify([
+            { url: '/api/uploads/topic-multi-cover', alt: '话题封面' },
+          ]),
+        },
+      ],
+    });
+    const topicDoc = await buildTopicSeoDocument(
+      topicMock.db,
+      'https://dev.example.com',
+      'SEO',
+      new URLSearchParams('page=2'),
+    );
+    assert.equal(topicMock.statements[2].sql.includes('p.images_json'), true);
+    assert.equal(topicMock.fallbackImageCalls(), 1);
+    assert.equal(
+      topicDoc.ogImage,
+      'https://dev.example.com/api/uploads/topic-multi-cover',
+    );
+    assert.equal(topicDoc.twitterCard, 'summary_large_image');
   });
 });
