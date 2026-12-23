@@ -37,6 +37,7 @@ export const OFFICIAL_TRENDS_EMAIL = 'official_trends@system.local';
 export const OFFICIAL_TRENDS_NICKNAME = '热点观察';
 export const OFFICIAL_TRENDS_HANDLE = 'official_trends';
 export const OFFICIAL_TRENDS_BADGE = '官方';
+export const OFFICIAL_TRENDS_AVATAR_URL = '/avatars/official-trends.svg';
 
 export const OFFICIAL_TRENDS_ALIASES = [
   OFFICIAL_TRENDS_USER_ID.toLowerCase(),

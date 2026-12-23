@@ -1,6 +1,7 @@
 import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
+import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
 import {
   clearUnreadFollowNotification,
   createOrUpdateNotification,
@@ -172,6 +173,7 @@ interface UserProfileRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  dm_policy: string | null;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -578,6 +580,7 @@ userRoutes.get('/:id', async (c) => {
       `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(oa.handle, '') AS official_handle
@@ -628,6 +631,7 @@ userRoutes.get('/:id', async (c) => {
   }
 
   let followRelIdx = -1;
+  let targetFollowsMeIdx = -1;
   let blockedByMeIdx = -1;
   let hasBlockedMeIdx = -1;
   let mutedByMeIdx = -1;
@@ -638,6 +642,12 @@ userRoutes.get('/:id', async (c) => {
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
       ).bind(sessionUser!.id, targetId),
+    );
+    targetFollowsMeIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+      ).bind(targetId, sessionUser!.id),
     );
     blockedByMeIdx = statements.length;
     statements.push(
@@ -695,6 +705,12 @@ userRoutes.get('/:id', async (c) => {
     followRelIdx >= 0
       ? (batchResults[followRelIdx]?.results?.[0] as { ok: number } | undefined)
       : undefined;
+  const targetFollowsMeRel =
+    targetFollowsMeIdx >= 0
+      ? (batchResults[targetFollowsMeIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined)
+      : undefined;
   const blockedByMeRel =
     blockedByMeIdx >= 0
       ? (batchResults[blockedByMeIdx]?.results?.[0] as
@@ -715,6 +731,17 @@ userRoutes.get('/:id', async (c) => {
       : undefined;
 
   const isOfficial = Boolean(row.is_official);
+  const dmPolicy = normalizeDmPolicy(row.dm_policy);
+  const isBlockedByMe = Boolean(blockedByMeRel?.ok);
+  const hasBlockedMe = Boolean(hasBlockedMeRel?.ok);
+  const dmPermission = !isSelf
+    ? evaluateDmPermission({
+        dmPolicy,
+        recipientFollowsSender: Boolean(targetFollowsMeRel?.ok),
+        isBlocked: isBlockedByMe || hasBlockedMe,
+      })
+    : null;
+
   const userPayload: Record<string, unknown> = {
     id: row.id,
     nickname: row.nickname,
@@ -736,13 +763,19 @@ userRoutes.get('/:id', async (c) => {
     commentsCount: Number(commentsRow?.cnt ?? 0),
     repliesCount: Number(repliesRow?.cnt ?? 0),
     isFollowing: Boolean(followRel?.ok),
-    isBlockedByMe: Boolean(blockedByMeRel?.ok),
-    hasBlockedMe: Boolean(hasBlockedMeRel?.ok),
+    isBlockedByMe,
+    hasBlockedMe,
     isMutedByMe: Boolean(mutedByMeRel),
     ...(mutedByMeRel
       ? {
           muteNotifications: Boolean(mutedByMeRel.mute_notifications),
           muteExpiresAt: mutedByMeRel.expires_at ?? null,
+        }
+      : {}),
+    ...(dmPermission
+      ? {
+          canMessage: dmPermission.canMessage,
+          dmBlockedReason: dmPermission.reason,
         }
       : {}),
     isSelf,
@@ -751,6 +784,7 @@ userRoutes.get('/:id', async (c) => {
   if (isSelf) {
     userPayload.email = row.email;
     userPayload.bookmarksCount = Number(bookmarksRow?.cnt ?? 0);
+    userPayload.dmPolicy = dmPolicy;
   }
 
   return c.json({ user: userPayload });

@@ -3,6 +3,7 @@ import type {
   DurableObjectNamespace,
   Fetcher,
 } from '@cloudflare/workers-types';
+import type { DmPolicy } from './lib/dm-privacy';
 
 export interface Bindings {
   DB: D1Database;
@@ -22,6 +23,7 @@ export interface AuthUser {
   avatarSeed: string;
   avatarUrl: string;
   bio: string;
+  dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt: string;
