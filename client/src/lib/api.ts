@@ -73,6 +73,8 @@ export interface QuotedPostSummary {
   imageUrl: string;
   images: PostImageItem[];
   tags: string[];
+  contentWarning?: string;
+  isSensitive?: boolean;
   author: PostAuthor | null;
   createdAt: string | null;
   editedAt?: string | null;
@@ -122,6 +124,8 @@ export interface PostItem {
   imageUrl: string;
   images?: PostImageItem[];
   tags: string[];
+  contentWarning?: string;
+  isSensitive?: boolean;
   mentions?: PostMentionItem[];
   feedbackTicket?: FeedbackTicketSummary | null;
   poll?: PollSummary | null;
@@ -196,6 +200,8 @@ export interface BatchFollowResponse {
   ok: true;
   followedCount: number;
   followedUserIds: string[];
+  alreadyFollowingUserIds?: string[];
+  skippedUserIds?: string[];
   followingCount: number;
 }
 
@@ -281,6 +287,41 @@ export interface MutedUserItem {
   muteNotifications: boolean;
   expiresAt: string | null;
   mutedAt: string;
+}
+
+export interface UserListItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  membersCount: number;
+  createdAt: string;
+  updatedAt: string;
+  isMember?: boolean;
+}
+
+export interface UserListMemberItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  addedAt: string;
+}
+
+export type MutedWordTarget = 'content' | 'tag' | 'both';
+export type MutedWordActorScope = 'all' | 'exclude_following';
+
+export interface MutedWordItem {
+  id: string;
+  keyword: string;
+  target: MutedWordTarget;
+  actorScope: MutedWordActorScope;
+  muteNotifications: boolean;
+  expiresAt: string | null;
+  createdAt: string;
 }
 
 export interface MessageBlockState {
@@ -916,6 +957,7 @@ export const api = {
     author?: string;
     since?: string;
     until?: string;
+    listId?: string;
     sort?: 'latest' | 'hot' | 'following';
     limit?: number;
     offset?: number;
@@ -926,6 +968,7 @@ export const api = {
     if (params.author) sp.set('author', params.author);
     if (params.since) sp.set('since', params.since);
     if (params.until) sp.set('until', params.until);
+    if (params.listId) sp.set('listId', params.listId);
     if (params.sort) sp.set('sort', params.sort);
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
     if (params.offset !== undefined) sp.set('offset', String(params.offset));
@@ -974,6 +1017,8 @@ export const api = {
     imageUrl?: string;
     images?: Array<{ url: string; alt?: string }>;
     tags?: string[];
+    contentWarning?: string;
+    isSensitive?: boolean;
     quotedPostId?: string;
     replyPolicy?: ReplyPolicy;
     poll?: CreatePollPayload;
@@ -999,6 +1044,8 @@ export const api = {
       imageUrl?: string;
       images?: PostImageItem[];
       tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
     },
   ) =>
     requestJson<{ ok: true; post: PostItem }>(
@@ -1442,6 +1489,32 @@ export const api = {
   listMutedUsers: () =>
     requestJson<{ users: MutedUserItem[] }>('/api/users/me/mutes'),
 
+  listMutedWords: () =>
+    requestJson<{ rules: MutedWordItem[]; maxRules: number }>(
+      '/api/users/me/muted-words',
+    ),
+
+  createMutedWord: (payload: {
+    keyword: string;
+    target?: MutedWordTarget;
+    actorScope?: MutedWordActorScope;
+    muteNotifications?: boolean;
+    durationHours?: number | null;
+  }) =>
+    requestJson<{ ok: true; updated: boolean; rule: MutedWordItem }>(
+      '/api/users/me/muted-words',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteMutedWord: (ruleId: string) =>
+    requestJson<{ ok: true; deleted: boolean }>(
+      `/api/users/me/muted-words/${encodeURIComponent(ruleId)}`,
+      { method: 'DELETE' },
+    ),
+
   pinMyPost: (postId: string) =>
     requestJson<{ ok: true; pinnedPostId: string }>(
       '/api/users/me/pinned-post',
@@ -1529,4 +1602,64 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
+
+  // Private User Lists
+  listUserLists: (memberUserId?: string) => {
+    const qs = memberUserId
+      ? `?memberUserId=${encodeURIComponent(memberUserId)}`
+      : '';
+    return requestJson<{ lists: UserListItem[] }>(`/api/lists${qs}`);
+  },
+
+  getUserListMemberships: (userId: string) =>
+    requestJson<{
+      userId: string;
+      listIds: string[];
+      lists: Array<UserListItem & { isMember: boolean }>;
+    }>(`/api/lists/memberships/${encodeURIComponent(userId)}`),
+
+  createUserList: (payload: { name: string; description?: string }) =>
+    requestJson<{ ok: true; list: UserListItem }>('/api/lists', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateUserList: (
+    listId: string,
+    payload: { name?: string; description?: string },
+  ) =>
+    requestJson<{ ok: true; list: UserListItem }>(
+      `/api/lists/${encodeURIComponent(listId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteUserList: (listId: string) =>
+    requestJson<{ ok: true }>(`/api/lists/${encodeURIComponent(listId)}`, {
+      method: 'DELETE',
+    }),
+
+  getUserListMembers: (listId: string) =>
+    requestJson<{ list: UserListItem; members: UserListMemberItem[] }>(
+      `/api/lists/${encodeURIComponent(listId)}/members`,
+    ),
+
+  addUserListMember: (listId: string, userId: string) =>
+    requestJson<{ ok: true; added: boolean; membersCount: number }>(
+      `/api/lists/${encodeURIComponent(listId)}/members`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ userId }),
+      },
+    ),
+
+  removeUserListMember: (listId: string, userId: string) =>
+    requestJson<{ ok: true; removed: boolean; membersCount: number }>(
+      `/api/lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
 };

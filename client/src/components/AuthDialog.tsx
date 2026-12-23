@@ -30,7 +30,10 @@ interface AuthDialogProps {
   open: boolean;
   mode?: 'login' | 'add';
   onOpenChange: (open: boolean) => void;
-  onSuccess: (user: UserProfile, meta?: { isNewUser: boolean }) => void;
+  onSuccess: (
+    user: UserProfile,
+    meta?: { isNewUser: boolean; hasCustomNickname?: boolean },
+  ) => void;
 }
 
 export function AuthDialog({
@@ -191,18 +194,23 @@ export function AuthDialog({
       return;
     }
 
+    const trimmedNickname = nickname.trim();
     setVerifying(true);
     try {
       const res = await api.verifyCode({
         email: trimmedEmail,
         code: trimmedCode,
-        nickname: nickname.trim() || undefined,
+        nickname: trimmedNickname || undefined,
       });
       setCode('');
+      setNickname('');
       setDevCode(null);
       setDeliveryHint(null);
       setSentEmail(null);
-      onSuccess(res.user, { isNewUser: Boolean(res.isNewUser) });
+      onSuccess(res.user, {
+        isNewUser: Boolean(res.isNewUser),
+        hasCustomNickname: trimmedNickname.length > 0,
+      });
       onOpenChange(false);
     } catch (err) {
       setError(

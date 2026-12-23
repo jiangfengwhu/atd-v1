@@ -3,12 +3,16 @@ import {
   Bell,
   Bookmark,
   Check,
+  ChevronDown,
   ChevronUp,
   Clock,
   Compass,
+  Edit3,
   Flame,
   Hash,
   Image as ImageIcon,
+  List,
+  Lock,
   LogIn,
   LogOut,
   MessageSquare,
@@ -72,6 +76,7 @@ import {
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
   type TrendingTopicItem,
+  type UserListItem,
   type UserProfile,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
@@ -176,6 +181,11 @@ const ShareViaDmDialog = React.lazy(() =>
     default: m.ShareViaDmDialog,
   })),
 );
+const UserListsManagerDialog = React.lazy(() =>
+  import('@/components/UserListsManagerDialog').then((m) => ({
+    default: m.UserListsManagerDialog,
+  })),
+);
 
 function extractClientPostHeadline(content: string, maxLength = 50): string {
   const cleaned = content.replace(/\r\n/g, '\n').trim();
@@ -241,8 +251,20 @@ export function CommunityPage() {
   const [untilFilter, setUntilFilter] = React.useState(initialRoute.until);
   const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
+  const [activeListId, setActiveListId] = React.useState(initialRoute.listId);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
   const [page, setPage] = React.useState(initialRoute.page);
+
+  const [userLists, setUserLists] = React.useState<UserListItem[]>([]);
+  const [userListsLoading, setUserListsLoading] = React.useState(false);
+  const [listMenuOpen, setListMenuOpen] = React.useState(false);
+  const [listsManagerOpen, setListsManagerOpen] = React.useState(false);
+  const [listsManagerInitialId, setListsManagerInitialId] = React.useState<
+    string | null
+  >(null);
+  const listMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const listMenuPanelRef = React.useRef<HTMLDivElement | null>(null);
+  const listMenuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const [discoverTopics, setDiscoverTopics] = React.useState<
     TrendingTopicItem[]
@@ -303,6 +325,12 @@ export function CommunityPage() {
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
   const [discoverDrawerOpen, setDiscoverDrawerOpen] = React.useState(false);
   const [onboardingOpen, setOnboardingOpen] = React.useState(false);
+  const [onboardingInitialStep, setOnboardingInitialStep] = React.useState<
+    1 | 2
+  >(1);
+  const [onboardingEntrySource, setOnboardingEntrySource] = React.useState<
+    'signup' | 'discover'
+  >('signup');
   const [switchingAccountId, setSwitchingAccountId] = React.useState<
     string | null
   >(null);
@@ -334,6 +362,8 @@ export function CommunityPage() {
   viewingUserIdRef.current = viewingUserId;
   const sortRef = React.useRef<FeedSort>(sort);
   sortRef.current = sort;
+  const activeListIdRef = React.useRef<string>(activeListId);
+  activeListIdRef.current = activeListId;
   const activeQueryRef = React.useRef<string>(activeQuery);
   activeQueryRef.current = activeQuery;
   const authorFilterRef = React.useRef<string>(authorFilter);
@@ -379,6 +409,7 @@ export function CommunityPage() {
       }
       return buildFeedHref({
         tag: feedOpts?.tag,
+        listId: feedOpts?.listId,
         sort: feedOpts?.sort,
         page: feedOpts?.page,
         q: feedOpts?.q,
@@ -408,6 +439,7 @@ export function CommunityPage() {
       }
       return buildFeedBrowserUrl({
         tag: feedOpts?.tag,
+        listId: feedOpts?.listId,
         sort: feedOpts?.sort,
         query: feedOpts?.query,
         author: feedOpts?.author,
@@ -498,6 +530,7 @@ export function CommunityPage() {
         setSinceFilter(parsed.since);
         setUntilFilter(parsed.until);
         setActiveTag(parsed.activeTag);
+        setActiveListId(parsed.listId);
         setSort(parsed.sort);
         setPage(parsed.page);
       }
@@ -544,6 +577,10 @@ export function CommunityPage() {
     setAccountMenuOpen(false);
   }, []);
 
+  const closeListMenu = React.useCallback(() => {
+    setListMenuOpen(false);
+  }, []);
+
   const { handleMenuKeyDown: handleAccountMenuKeyDown } = useMenuKeyboard({
     open: accountMenuOpen,
     onClose: closeAccountMenu,
@@ -551,6 +588,43 @@ export function CommunityPage() {
     menuRef: accountMenuListRef,
     triggerRef: accountMenuTriggerRef,
   });
+
+  const { handleMenuKeyDown: handleListMenuKeyDown } = useMenuKeyboard({
+    open: listMenuOpen,
+    onClose: closeListMenu,
+    containerRef: listMenuRef,
+    menuRef: listMenuPanelRef,
+    triggerRef: listMenuTriggerRef,
+  });
+
+  const loadUserLists = React.useCallback(async () => {
+    if (!userRef.current) {
+      setUserLists([]);
+      return;
+    }
+    setUserListsLoading(true);
+    try {
+      const res = await api.listUserLists();
+      setUserLists(res.lists);
+    } catch {
+      // Ignore transient list fetch errors
+    } finally {
+      setUserListsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (!user?.id) {
+      setUserLists([]);
+      return;
+    }
+    void loadUserLists();
+  }, [user?.id, loadUserLists]);
+
+  const activeList = React.useMemo(
+    () => userLists.find((item) => item.id === activeListId) ?? null,
+    [userLists, activeListId],
+  );
 
   const unreadSummarySeqRef = React.useRef(0);
 
@@ -634,7 +708,8 @@ export function CommunityPage() {
         author: authorFilter || undefined,
         since: sinceFilter || undefined,
         until: untilFilter || undefined,
-        sort,
+        listId: activeListId || undefined,
+        sort: activeListId ? 'latest' : sort,
         limit,
         offset,
       });
@@ -648,19 +723,19 @@ export function CommunityPage() {
     },
   });
 
-  const followingAuthKey =
-    sort === 'following'
+  const authRequiredFeedKey =
+    sort === 'following' || activeListId
       ? authLoaded
         ? (user?.id ?? 'guest')
         : 'loading'
       : '';
 
-  const currentFeedKey = `${sort}|${activeQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${activeTag}|${page}|${authRevision}|${followingAuthKey}`;
+  const currentFeedKey = `${sort}|${activeListId}|${activeQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${activeTag}|${page}|${authRevision}|${authRequiredFeedKey}`;
 
   const loadPosts = React.useCallback(async () => {
-    if (sort === 'following') {
-      if (followingAuthKey === 'loading') return;
-      if (followingAuthKey === 'guest') {
+    if (sort === 'following' || activeListId) {
+      if (authRequiredFeedKey === 'loading') return;
+      if (authRequiredFeedKey === 'guest') {
         feedLoadedKeyRef.current = currentFeedKey;
         resetPosts();
         return;
@@ -671,7 +746,8 @@ export function CommunityPage() {
     await loadInitialPosts(undefined, initialOffset);
   }, [
     sort,
-    followingAuthKey,
+    activeListId,
+    authRequiredFeedKey,
     page,
     currentFeedKey,
     resetPosts,
@@ -976,6 +1052,7 @@ export function CommunityPage() {
       syncUrl(
         getBrowserUrlForView(target.view, target.profileUserId, user?.id, {
           tag: activeTag,
+          listId: activeListId,
           sort,
           query: activeQuery,
           author: authorFilter,
@@ -999,6 +1076,7 @@ export function CommunityPage() {
       setSinceFilter('');
       setUntilFilter('');
       setActiveTag('');
+      setActiveListId('');
       setSort('latest');
       setPage(1);
       resetScrollPositionAndSnapshot();
@@ -1009,6 +1087,7 @@ export function CommunityPage() {
     syncUrl(
       buildFeedBrowserUrl({
         tag: activeTag,
+        listId: activeListId,
         sort,
         query: activeQuery,
         author: authorFilter,
@@ -1018,6 +1097,47 @@ export function CommunityPage() {
       }),
     );
   };
+
+  const selectUserList = React.useCallback(
+    (listId: string) => {
+      setActiveListId(listId);
+      setPage(1);
+      setActiveNav('feed');
+      setViewingUserId(null);
+      setDetailPostId(null);
+      setAccountMenuOpen(false);
+      setListMenuOpen(false);
+      resetScrollPositionAndSnapshot();
+      syncUrl(
+        buildFeedBrowserUrl({
+          tag: activeTag,
+          listId,
+          query: activeQueryRef.current,
+          author: authorFilterRef.current,
+          since: sinceFilterRef.current,
+          until: untilFilterRef.current,
+        }),
+      );
+    },
+    [activeTag, resetScrollPositionAndSnapshot, syncUrl],
+  );
+
+  const clearActiveList = React.useCallback(() => {
+    setActiveListId('');
+    setPage(1);
+    setListMenuOpen(false);
+    resetScrollPositionAndSnapshot();
+    syncUrl(
+      buildFeedBrowserUrl({
+        tag: activeTag,
+        sort: sortRef.current,
+        query: activeQueryRef.current,
+        author: authorFilterRef.current,
+        since: sinceFilterRef.current,
+        until: untilFilterRef.current,
+      }),
+    );
+  }, [activeTag, resetScrollPositionAndSnapshot, syncUrl]);
 
   const selectTopicTag = React.useCallback(
     (nextTag: string) => {
@@ -1031,6 +1151,7 @@ export function CommunityPage() {
       syncUrl(
         buildFeedBrowserUrl({
           tag: nextTag,
+          listId: activeListIdRef.current,
           sort: sortRef.current,
           query: activeQueryRef.current,
           author: authorFilterRef.current,
@@ -1049,6 +1170,7 @@ export function CommunityPage() {
         syncUrl(
           buildFeedBrowserUrl({
             tag: nextTag,
+            listId: activeListIdRef.current,
             sort: sortRef.current,
             query: activeQueryRef.current,
             author: authorFilterRef.current,
@@ -1068,9 +1190,42 @@ export function CommunityPage() {
     [resetScrollPositionAndSnapshot, syncUrl],
   );
 
-  const changeFeedSort = (nextSort: FeedSort) => {
+  const openStarterPacksEntry = React.useCallback(() => {
+    const openModal = () => {
+      setOnboardingInitialStep(2);
+      setOnboardingEntrySource('discover');
+      setOnboardingOpen(true);
+    };
+    if (!user) {
+      requireAuthThen(openModal);
+      return;
+    }
+    openModal();
+  }, [requireAuthThen, user]);
+
+  const changeFeedSort = (
+    nextSort: FeedSort,
+    options?: { resetFilters?: boolean },
+  ) => {
+    setActiveListId('');
+    setListMenuOpen(false);
+    setActiveNav('feed');
+    setDetailPostId(null);
+    setViewingUserId(null);
+    setAccountMenuOpen(false);
     setSort(nextSort);
     setPage(1);
+    if (options?.resetFilters) {
+      setSearchInput('');
+      setActiveQuery('');
+      setAuthorFilter('');
+      setSinceFilter('');
+      setUntilFilter('');
+      setActiveTag('');
+      resetScrollPositionAndSnapshot();
+      syncUrl(buildFeedBrowserUrl({ sort: nextSort }));
+      return;
+    }
     resetScrollPositionAndSnapshot();
     syncUrl(
       buildFeedBrowserUrl({
@@ -1091,6 +1246,7 @@ export function CommunityPage() {
     setSinceFilter('');
     setUntilFilter('');
     setActiveTag('');
+    setActiveListId('');
     setPage(1);
     resetScrollPositionAndSnapshot();
     syncUrl(buildFeedBrowserUrl({ sort }));
@@ -1179,6 +1335,7 @@ export function CommunityPage() {
         syncUrl(
           buildFeedBrowserUrl({
             tag: activeTag,
+            listId: activeListId,
             sort,
             query: '',
             author: authorFilter,
@@ -1203,6 +1360,7 @@ export function CommunityPage() {
     syncUrl(
       buildFeedBrowserUrl({
         tag: activeTag,
+        listId: activeListId,
         sort,
         query: nextQuery,
         author: authorFilter,
@@ -1220,6 +1378,7 @@ export function CommunityPage() {
     syncUrl(
       buildFeedBrowserUrl({
         tag: activeTag,
+        listId: activeListId,
         sort,
         query: '',
         author: authorFilter,
@@ -1236,6 +1395,7 @@ export function CommunityPage() {
     syncUrl(
       buildFeedBrowserUrl({
         tag: activeTag,
+        listId: activeListId,
         sort,
         query: activeQuery,
         since: sinceFilter,
@@ -1251,6 +1411,7 @@ export function CommunityPage() {
     syncUrl(
       buildFeedBrowserUrl({
         tag: activeTag,
+        listId: activeListId,
         sort,
         query: activeQuery,
         author: authorFilter,
@@ -1266,6 +1427,7 @@ export function CommunityPage() {
     syncUrl(
       buildFeedBrowserUrl({
         tag: activeTag,
+        listId: activeListId,
         sort,
         query: activeQuery,
         author: authorFilter,
@@ -1357,7 +1519,7 @@ export function CommunityPage() {
     handlePostShared: handlePostSharedCount,
   } = usePostActions({
     currentUser: user,
-    onRequireAuth: () => requireAuthThen(),
+    onRequireAuth: requireAuthThen,
     onActionError: showErrorToast,
     onLikeOptimistic: (postId) => {
       const target = posts.find((post) => post.id === postId);
@@ -2066,85 +2228,286 @@ export function CommunityPage() {
             >
               <ErrorBoundary
                 variant="section"
-                resetKeys={[activeNav, detailPostId, resolvedProfileId]}
+                resetKeys={[
+                  activeNav,
+                  detailPostId,
+                  resolvedProfileId,
+                  activeListId,
+                ]}
               >
                 {isFeedMounted && (
                   <div className={cn(activeNav !== 'feed' && 'hidden')}>
-                    {/* Sticky Full-Width X.com Style Tab Bar */}
+                    {/* Sticky Full-Width X.com Style Tab Bar + Private List Switcher */}
                     <div
                       data-testid="feed-sort-bar"
                       className="sticky top-14 z-20 w-full bg-canvas/95 pt-3 pb-2.5 backdrop-blur-md md:top-0 md:pt-5"
                     >
-                      <nav
-                        aria-label="动态流排序"
-                        className="grid w-full grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
-                      >
-                        <a
-                          href={buildFeedHref({
-                            tag: activeTag,
-                            sort: 'latest',
-                            q: activeQuery,
-                            author: authorFilter,
-                            since: sinceFilter,
-                            until: untilFilter,
-                          })}
-                          aria-current={sort === 'latest' ? 'page' : undefined}
-                          onClick={(e) =>
-                            handleClientNavigation(e, () =>
-                              changeFeedSort('latest'),
-                            )
-                          }
-                          className={cn(
-                            'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                            sort === 'latest'
-                              ? 'bg-accent text-accent-foreground shadow-sm'
-                              : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                          )}
+                      <div className="flex items-center gap-2">
+                        <nav
+                          aria-label="动态流排序"
+                          className="grid min-w-0 flex-1 grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
                         >
-                          <Clock className="h-3.5 w-3.5" />
-                          <span>最新</span>
-                        </a>
-                        <a
-                          href={buildFeedHref({
-                            tag: activeTag,
-                            sort: 'hot',
-                            q: activeQuery,
-                            author: authorFilter,
-                            since: sinceFilter,
-                            until: untilFilter,
-                          })}
-                          aria-current={sort === 'hot' ? 'page' : undefined}
-                          onClick={(e) =>
-                            handleClientNavigation(e, () =>
-                              changeFeedSort('hot'),
-                            )
-                          }
-                          className={cn(
-                            'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                            sort === 'hot'
-                              ? 'bg-accent text-accent-foreground shadow-sm'
-                              : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                          <a
+                            href={buildFeedHref({
+                              tag: activeTag,
+                              sort: 'latest',
+                              q: activeQuery,
+                              author: authorFilter,
+                              since: sinceFilter,
+                              until: untilFilter,
+                            })}
+                            aria-current={
+                              !activeListId && sort === 'latest'
+                                ? 'page'
+                                : undefined
+                            }
+                            onClick={(e) =>
+                              handleClientNavigation(e, () =>
+                                changeFeedSort('latest'),
+                              )
+                            }
+                            className={cn(
+                              'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                              !activeListId && sort === 'latest'
+                                ? 'bg-accent text-accent-foreground shadow-sm'
+                                : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                            )}
+                          >
+                            <Clock className="h-3.5 w-3.5" />
+                            <span>最新</span>
+                          </a>
+                          <a
+                            href={buildFeedHref({
+                              tag: activeTag,
+                              sort: 'hot',
+                              q: activeQuery,
+                              author: authorFilter,
+                              since: sinceFilter,
+                              until: untilFilter,
+                            })}
+                            aria-current={
+                              !activeListId && sort === 'hot'
+                                ? 'page'
+                                : undefined
+                            }
+                            onClick={(e) =>
+                              handleClientNavigation(e, () =>
+                                changeFeedSort('hot'),
+                              )
+                            }
+                            className={cn(
+                              'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                              !activeListId && sort === 'hot'
+                                ? 'bg-accent text-accent-foreground shadow-sm'
+                                : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                            )}
+                          >
+                            <Flame className="h-3.5 w-3.5" />
+                            <span>最热</span>
+                          </a>
+                          <button
+                            type="button"
+                            aria-pressed={!activeListId && sort === 'following'}
+                            onClick={() => changeFeedSort('following')}
+                            className={cn(
+                              'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                              !activeListId && sort === 'following'
+                                ? 'bg-accent text-accent-foreground shadow-sm'
+                                : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                            )}
+                          >
+                            <Users className="h-3.5 w-3.5" />
+                            <span>我的关注</span>
+                          </button>
+                        </nav>
+
+                        <div ref={listMenuRef} className="relative shrink-0">
+                          <button
+                            ref={listMenuTriggerRef}
+                            type="button"
+                            data-testid="feed-list-switcher-btn"
+                            aria-haspopup="menu"
+                            aria-expanded={listMenuOpen}
+                            onClick={() => {
+                              if (!user) {
+                                requireAuthThen(() => {
+                                  setListMenuOpen(true);
+                                });
+                                return;
+                              }
+                              setListMenuOpen((prev) => !prev);
+                              void loadUserLists();
+                            }}
+                            className={cn(
+                              'inline-flex h-[44px] max-w-[140px] items-center gap-1.5 rounded-2xl border px-3 text-xs sm:text-sm font-semibold shadow-card transition',
+                              activeListId
+                                ? 'border-accent bg-accent text-accent-foreground'
+                                : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                            )}
+                          >
+                            {activeListId ? (
+                              <Lock className="h-3.5 w-3.5 shrink-0" />
+                            ) : (
+                              <List className="h-3.5 w-3.5 shrink-0" />
+                            )}
+                            <span className="truncate">
+                              {activeList ? activeList.name : '列表'}
+                            </span>
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                          </button>
+
+                          {listMenuOpen && user && (
+                            <div
+                              ref={listMenuPanelRef}
+                              role="menu"
+                              aria-label="切换个人列表"
+                              data-testid="feed-list-switcher-menu"
+                              onKeyDown={handleListMenuKeyDown}
+                              className="absolute right-0 top-[calc(100%+6px)] z-30 w-64 overflow-hidden rounded-2xl border border-line-strong bg-surface-elevated p-1.5 shadow-xl"
+                            >
+                              <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-semibold text-ink-muted">
+                                <span className="inline-flex items-center gap-1">
+                                  <Lock className="h-3 w-3" />
+                                  我的私密列表
+                                </span>
+                                <span>{userLists.length}/20</span>
+                              </div>
+
+                              {activeListId && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid="feed-list-clear-btn"
+                                  onClick={clearActiveList}
+                                  className="mb-1 flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold text-accent-text transition hover:bg-accent-soft/50"
+                                >
+                                  <span>返回全部动态</span>
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+
+                              <div className="max-h-60 space-y-0.5 overflow-y-auto">
+                                {userListsLoading && userLists.length === 0 ? (
+                                  <div className="px-3 py-4 text-center text-xs text-ink-muted">
+                                    加载中...
+                                  </div>
+                                ) : userLists.length === 0 ? (
+                                  <div className="px-3 py-4 text-center text-xs text-ink-muted">
+                                    还没有创建私密列表
+                                  </div>
+                                ) : (
+                                  userLists.map((item) => {
+                                    const isSelected = item.id === activeListId;
+                                    return (
+                                      <button
+                                        key={item.id}
+                                        type="button"
+                                        role="menuitem"
+                                        data-testid={`feed-list-option-${item.id}`}
+                                        onClick={() => selectUserList(item.id)}
+                                        className={cn(
+                                          'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition',
+                                          isSelected
+                                            ? 'bg-accent-soft/60 font-semibold text-ink-primary'
+                                            : 'text-ink-primary hover:bg-surface-subtle',
+                                        )}
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <div className="truncate font-semibold">
+                                            {item.name}
+                                          </div>
+                                          <div className="text-[11px] text-ink-muted">
+                                            {item.membersCount} 位成员
+                                          </div>
+                                        </div>
+                                        {isSelected && (
+                                          <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                                        )}
+                                      </button>
+                                    );
+                                  })
+                                )}
+                              </div>
+
+                              <div className="mt-1 border-t border-line-subtle pt-1">
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  data-testid="feed-list-manage-btn"
+                                  onClick={() => {
+                                    setListMenuOpen(false);
+                                    setListsManagerInitialId(
+                                      activeListId || null,
+                                    );
+                                    setListsManagerOpen(true);
+                                  }}
+                                  className="flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:bg-surface-subtle hover:text-ink-primary"
+                                >
+                                  <Settings className="h-3.5 w-3.5" />
+                                  <span>管理 / 新建列表</span>
+                                </button>
+                              </div>
+                            </div>
                           )}
-                        >
-                          <Flame className="h-3.5 w-3.5" />
-                          <span>最热</span>
-                        </a>
-                        <button
-                          type="button"
-                          aria-pressed={sort === 'following'}
-                          onClick={() => changeFeedSort('following')}
-                          className={cn(
-                            'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                            sort === 'following'
-                              ? 'bg-accent text-accent-foreground shadow-sm'
-                              : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                          )}
-                        >
-                          <Users className="h-3.5 w-3.5" />
-                          <span>我的关注</span>
-                        </button>
-                      </nav>
+                        </div>
+                      </div>
                     </div>
+
+                    {/* Active Private List Banner */}
+                    {activeListId && user && (
+                      <div
+                        data-testid="active-list-banner"
+                        className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-accent-soft/30 px-4 py-3 shadow-card"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent-text">
+                              <Lock className="h-3 w-3" />
+                              私密列表
+                            </span>
+                            <h2 className="truncate text-sm font-bold text-ink-primary">
+                              {activeList?.name ?? '自定义列表'}
+                            </h2>
+                            {activeList && (
+                              <span className="text-xs text-ink-secondary">
+                                · {activeList.membersCount} 位成员
+                              </span>
+                            )}
+                          </div>
+                          {activeList?.description && (
+                            <p className="mt-1 text-xs text-ink-secondary">
+                              {activeList.description}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="active-list-edit-btn"
+                            onClick={() => {
+                              setListsManagerInitialId(activeListId);
+                              setListsManagerOpen(true);
+                            }}
+                            className="h-8 px-2.5 text-xs"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                            编辑列表
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="active-list-back-btn"
+                            onClick={clearActiveList}
+                            className="h-8 px-2.5 text-xs"
+                          >
+                            返回全部
+                          </Button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Mobile / Tablet Search & Collapsible Structured Filter */}
                     <div className="mb-3 space-y-2.5 lg:hidden">
@@ -2204,7 +2567,7 @@ export function CommunityPage() {
                     />
 
                     {/* X.com Inline Titleless Post Composer */}
-                    {user && sort !== 'following' && (
+                    {user && !activeListId && sort !== 'following' && (
                       <div className="mb-3">
                         <React.Suspense fallback={<InlineComposerSkeleton />}>
                           <PostComposer
@@ -2315,7 +2678,31 @@ export function CommunityPage() {
                     )}
 
                     {/* Feed Content */}
-                    {sort === 'following' && authLoaded && !user ? (
+                    {activeListId && authLoaded && !user ? (
+                      <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
+                        <Lock className="h-10 w-10 text-ink-muted" />
+                        <h2 className="mt-4 text-lg font-bold text-ink-primary">
+                          登录后查看自定义列表动态
+                        </h2>
+                        <p className="mt-1 text-xs text-ink-secondary">
+                          私密列表仅对本人可见，请先登录账号以访问该列表时间线
+                        </p>
+                        <div className="mt-5 flex items-center gap-2">
+                          <Button
+                            variant="gradient"
+                            onClick={() => requireAuthThen()}
+                          >
+                            立即登录
+                          </Button>
+                          <Button variant="outline" onClick={clearActiveList}>
+                            返回全部动态
+                          </Button>
+                        </div>
+                      </div>
+                    ) : sort === 'following' &&
+                      !activeListId &&
+                      authLoaded &&
+                      !user ? (
                       <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/80 py-20 px-6 text-center">
                         <Users className="h-10 w-10 text-ink-muted" />
                         <h2 className="mt-4 text-lg font-bold text-ink-primary">
@@ -2385,6 +2772,15 @@ export function CommunityPage() {
                                   清除筛选
                                 </Button>
                               )}
+                              {activeListId && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={clearActiveList}
+                                >
+                                  返回全部动态
+                                </Button>
+                              )}
                             </>
                           ) : (
                             <>
@@ -2405,12 +2801,63 @@ export function CommunityPage() {
                                 <RefreshCw className="h-3.5 w-3.5" />
                                 重新加载
                               </Button>
+                              {activeListId && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={clearActiveList}
+                                >
+                                  返回全部动态
+                                </Button>
+                              )}
                             </>
                           )}
                         </div>
                       </Banner>
                     ) : posts.length === 0 ? (
-                      sort === 'following' ? (
+                      activeListId ? (
+                        <div
+                          data-testid={
+                            activeList && activeList.membersCount === 0
+                              ? 'empty-list-no-members'
+                              : 'empty-list-no-posts'
+                          }
+                          className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-line-strong bg-surface/90 px-6 py-16 text-center shadow-card"
+                        >
+                          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+                            <List className="h-5 w-5" />
+                          </div>
+                          <h2 className="mt-3 text-base font-bold text-ink-primary">
+                            {activeList && activeList.membersCount === 0
+                              ? `列表「${activeList.name}」暂无成员`
+                              : `列表「${activeList?.name ?? '当前列表'}」成员暂未发布动态`}
+                          </h2>
+                          <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
+                            {activeList && activeList.membersCount === 0
+                              ? '前往感兴趣的创作者主页点击「加入列表」，或先管理列表成员，即可在这里集中浏览他们的动态。'
+                              : '列表成员近期还没有发布或转发新内容，你可以继续发现更多创作者加入该列表，或返回全部动态。'}
+                          </p>
+                          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                            <Button
+                              variant="gradient"
+                              size="sm"
+                              onClick={() => {
+                                setListsManagerInitialId(activeListId);
+                                setListsManagerOpen(true);
+                              }}
+                            >
+                              管理列表
+                            </Button>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={clearActiveList}
+                            >
+                              返回全部动态
+                            </Button>
+                          </div>
+                        </div>
+                      ) : sort === 'following' ? (
                         hasActiveFilters ? (
                           <div
                             data-testid="empty-following-filtered"
@@ -2470,11 +2917,15 @@ export function CommunityPage() {
                                 onFollowed={(res) => {
                                   setDiscoverRefreshKey((k) => k + 1);
                                   setProfileRefreshKey((k) => k + 1);
-                                  feedLoadedKeyRef.current = null;
-                                  void loadPosts();
                                   if (res.followedCount > 0) {
+                                    feedLoadedKeyRef.current = null;
+                                    void loadPosts();
+                                    const skippedCount =
+                                      res.skippedUserIds?.length ?? 0;
                                     showToast(
-                                      `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
+                                      skippedCount > 0
+                                        ? `已关注 ${res.followedCount} 位创作者（${skippedCount} 位因拉黑或不可用被跳过），正在刷新关注动态`
+                                        : `已关注 ${res.followedCount} 位创作者，正在刷新关注动态`,
                                     );
                                   }
                                 }}
@@ -2872,6 +3323,12 @@ export function CommunityPage() {
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
+                          onUserListsChanged={() => {
+                            void loadUserLists();
+                            if (activeListIdRef.current) {
+                              feedLoadedKeyRef.current = null;
+                            }
+                          }}
                           onLikeChanged={(postId, liked, likesCount) => {
                             const patch = {
                               likedByMe: liked,
@@ -2961,8 +3418,15 @@ export function CommunityPage() {
                   onApplyStructuredFilters={applyStructuredFilters}
                   onSelectTag={selectTopicTag}
                   onOpenUserProfile={goUserProfile}
+                  onOpenStarterPacks={openStarterPacksEntry}
                   onRequireAuth={() => requireAuthThen()}
                   onToast={showToast}
+                  onFollowChanged={() => {
+                    if (activeNav === 'feed' && sort === 'following') {
+                      feedLoadedKeyRef.current = null;
+                      void loadPosts();
+                    }
+                  }}
                 />
               </ErrorBoundary>
             )}
@@ -3076,6 +3540,8 @@ export function CommunityPage() {
                   setPendingAction(null);
                   act();
                 } else if (meta?.isNewUser && authMode === 'login') {
+                  setOnboardingInitialStep(meta.hasCustomNickname ? 2 : 1);
+                  setOnboardingEntrySource('signup');
                   setOnboardingOpen(true);
                 }
               }}
@@ -3094,6 +3560,8 @@ export function CommunityPage() {
             <OnboardingWizardDialog
               open={onboardingOpen}
               user={user}
+              initialStep={onboardingInitialStep}
+              entrySource={onboardingEntrySource}
               onOpenChange={setOnboardingOpen}
               onProfileUpdated={(updated) => {
                 setUser(updated);
@@ -3101,19 +3569,50 @@ export function CommunityPage() {
                 setProfileRefreshKey((k) => k + 1);
                 setDiscoverRefreshKey((k) => k + 1);
               }}
-              onCompleted={({ followedCount, switchToFollowing }) => {
+              onCompleted={({
+                followedCount,
+                alreadyFollowingCount = 0,
+                skippedCount = 0,
+                switchToFollowing,
+              }) => {
                 setDiscoverRefreshKey((k) => k + 1);
                 setProfileRefreshKey((k) => k + 1);
                 if (switchToFollowing) {
                   feedLoadedKeyRef.current = null;
-                  if (activeNav !== 'feed' || sort !== 'following') {
-                    changeFeedSort('following');
+                  const needsNavOrFilterReset =
+                    activeNav !== 'feed' ||
+                    sort !== 'following' ||
+                    Boolean(
+                      activeTag ||
+                        activeQuery ||
+                        authorFilter ||
+                        sinceFilter ||
+                        untilFilter,
+                    );
+                  if (needsNavOrFilterReset) {
+                    changeFeedSort('following', { resetFilters: true });
                   } else {
                     void loadPosts();
                   }
                 }
                 if (followedCount > 0) {
-                  showToast(`已关注 ${followedCount} 位创作者，欢迎来到社区！`);
+                  if (skippedCount > 0) {
+                    showToast(
+                      `已关注 ${followedCount} 位创作者，另有 ${skippedCount} 位因拉黑或不可用被跳过`,
+                    );
+                  } else if (alreadyFollowingCount > 0) {
+                    showToast(
+                      `已新增关注 ${followedCount} 位创作者（${alreadyFollowingCount} 位此前已关注）`,
+                    );
+                  } else {
+                    showToast(
+                      onboardingEntrySource === 'discover'
+                        ? `已关注 ${followedCount} 位创作者`
+                        : `已关注 ${followedCount} 位创作者，欢迎来到社区！`,
+                    );
+                  }
+                } else {
+                  showToast('未新增关注，请调整勾选后重试');
                 }
               }}
               onToast={showToast}
@@ -3230,7 +3729,16 @@ export function CommunityPage() {
               open={safetyListsOpen}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
-              onChanged={showToast}
+              onChanged={(msg) => {
+                showToast(msg);
+                feedLoadedKeyRef.current = null;
+                if (activeNavRef.current === 'feed') {
+                  void loadPosts();
+                }
+                void loadUnreadSummary(user);
+                setBookmarksRefreshKey((k) => k + 1);
+                setDiscoverRefreshKey((k) => k + 1);
+              }}
             />
           </React.Suspense>
         </ErrorBoundary>
@@ -3249,6 +3757,7 @@ export function CommunityPage() {
         onReloadTopics={loadDiscoverTopics}
         onSelectTag={selectTopicTag}
         onOpenUserProfile={goUserProfile}
+        onOpenStarterPacks={openStarterPacksEntry}
         onRequireAuth={() => requireAuthThen()}
         onToast={showToast}
         onFollowChanged={() => {
@@ -3445,6 +3954,37 @@ export function CommunityPage() {
                   setDeletingPostBusy(false);
                 }
               }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+      {listsManagerOpen && user && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[listsManagerInitialId, activeListId]}
+          onClose={() => setListsManagerOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <UserListsManagerDialog
+              open={listsManagerOpen}
+              onOpenChange={setListsManagerOpen}
+              initialSelectedListId={listsManagerInitialId}
+              activeListId={activeListId}
+              onSelectListTimeline={(listId) => selectUserList(listId)}
+              onOpenUser={goUserProfile}
+              onListsChanged={(nextLists, deletedListId) => {
+                setUserLists(nextLists);
+                if (
+                  deletedListId &&
+                  activeListIdRef.current === deletedListId
+                ) {
+                  clearActiveList();
+                } else if (activeListIdRef.current) {
+                  feedLoadedKeyRef.current = null;
+                  void loadPosts();
+                }
+              }}
+              onToast={showToast}
             />
           </React.Suspense>
         </ErrorBoundary>

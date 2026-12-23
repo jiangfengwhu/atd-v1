@@ -27,6 +27,42 @@ export const ALLOWED_IMAGE_MIME_TYPES = new Set([
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2MB
 export const MAX_POST_IMAGES = 4;
 export const MAX_IMAGE_ALT_LENGTH = 1000;
+export const MAX_CONTENT_WARNING_LENGTH = 100;
+
+export type SanitizeContentWarningResult =
+  { ok: true; value: string } | { ok: false; error: string };
+
+export function sanitizeContentWarning(
+  raw: unknown,
+): SanitizeContentWarningResult {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: '' };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: '内容警告格式无效' };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length > MAX_CONTENT_WARNING_LENGTH) {
+    return {
+      ok: false,
+      error: `内容警告长度不能超过 ${MAX_CONTENT_WARNING_LENGTH} 个字符`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+export type SanitizeIsSensitiveResult =
+  { ok: true; value: boolean } | { ok: false; error: string };
+
+export function sanitizeIsSensitive(raw: unknown): SanitizeIsSensitiveResult {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: false };
+  }
+  if (typeof raw !== 'boolean') {
+    return { ok: false, error: '敏感图片标记格式无效' };
+  }
+  return { ok: true, value: raw };
+}
 
 export interface PostImageItem {
   url: string;

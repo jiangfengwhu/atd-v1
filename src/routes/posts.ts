@@ -81,13 +81,20 @@ import {
   normalizeReplyPolicy,
   type ReplyPolicy,
 } from '../lib/reply-policy';
-import { buildAuthorVisibilityFilter, hasBlockBetween } from '../lib/safety';
+import {
+  buildAuthorVisibilityFilter,
+  buildPostMutedWordsFilter,
+  hasActiveMutedWords,
+  hasBlockBetween,
+} from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
 import {
   escapeSqlLike,
   isValidImageUrl,
   makeContentPreview,
   mergePostTags,
+  sanitizeContentWarning,
+  sanitizeIsSensitive,
   sanitizePostImages,
   sanitizeTags,
 } from '../lib/validation';
@@ -373,6 +380,7 @@ postRoutes.get('/', async (c) => {
   const authorRaw = c.req.query('author') || '';
   const sinceRaw = c.req.query('since') || '';
   const untilRaw = c.req.query('until') || '';
+  const listId = (c.req.query('listId') || '').trim();
   const sort = c.req.query('sort') || 'latest';
   const limitRaw = c.req.query('limit');
   const offsetRaw = c.req.query('offset');
@@ -403,11 +411,28 @@ postRoutes.get('/', async (c) => {
   }
 
   const user = await getSessionUser(c);
-  if (sort === 'following' && !user) {
+  if (listId && !user) {
+    return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
+  }
+  if (!listId && sort === 'following' && !user) {
     return c.json({ error: '请先登录后再查看我的关注动态' }, 401);
   }
   if (parsedSearch.requireCurrentUser && !user) {
     return c.json({ error: '请先登录后再使用 from:me 筛选动态' }, 401);
+  }
+
+  if (listId && user) {
+    const listRow = await c.env.DB.prepare(
+      'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
+    )
+      .bind(listId)
+      .first<{ id: string; owner_id: string }>();
+    if (!listRow) {
+      return c.json({ error: '列表不存在' }, 404);
+    }
+    if (listRow.owner_id !== user.id) {
+      return c.json({ error: '无权访问该私密列表' }, 403);
+    }
   }
 
   const tag = parsedSearch.explicitTag;
@@ -455,9 +480,16 @@ postRoutes.get('/', async (c) => {
   }
 
   if (user) {
-    const safety = buildAuthorVisibilityFilter('p.author_id', user.id);
+    const nowIso = new Date().toISOString();
+    const safety = buildAuthorVisibilityFilter('p.author_id', user.id, nowIso);
     conditions.push(...safety.clauses);
     filterParams.push(...safety.params);
+
+    if (await hasActiveMutedWords(c.env.DB, user.id, { nowIso })) {
+      const mutedWords = buildPostMutedWordsFilter('p', user.id, nowIso);
+      conditions.push(...mutedWords.clauses);
+      filterParams.push(...mutedWords.params);
+    }
   }
 
   const whereSql =
@@ -469,7 +501,69 @@ postRoutes.get('/', async (c) => {
   let listQuery: string;
   let listBindings: (string | number)[];
 
-  if (sort === 'following' && user) {
+  if (listId && user) {
+    const reposterSafety = buildAuthorVisibilityFilter('pr.user_id', user.id);
+    const listCte = `WITH list_events AS (
+      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+      FROM posts p
+      JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
+      UNION ALL
+      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+      FROM post_reposts pr
+      JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
+      JOIN posts p ON p.id = pr.post_id
+      WHERE ${reposterSafety.clauses.join(' AND ')}
+    ),
+    ranked_events AS (
+      SELECT post_id, event_at, repost_user_id,
+             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+      FROM list_events
+    ),
+    deduped_events AS (
+      SELECT post_id, event_at, repost_user_id
+      FROM ranked_events
+      WHERE rn = 1
+    )`;
+
+    const listFromSql = tag
+      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+    const listCountFromSql = needsAuthorJoin
+      ? `${listFromSql} JOIN users u ON u.id = p.author_id`
+      : listFromSql;
+
+    countQuery = `${listCte}\nSELECT COUNT(*) AS total ${listCountFromSql} ${whereSql}`;
+    countBindings = [listId, listId, ...reposterSafety.params, ...filterParams];
+
+    listQuery = `${listCte}\n${buildPostSelectQuery({
+      fromClause: listFromSql,
+      includeViewerState: true,
+      extraSelectSql: [
+        'de.repost_user_id AS reposted_by_id,',
+        'ru.nickname AS reposted_by_nickname,',
+        'ru.avatar_seed AS reposted_by_avatar_seed,',
+        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
+        'CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at',
+      ].join('\n       '),
+      extraJoinSql: [
+        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
+        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+      ].join('\n'),
+      whereClause: whereSql,
+      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    })}`;
+    listBindings = [
+      listId,
+      listId,
+      ...reposterSafety.params,
+      user.id,
+      user.id,
+      ...filterParams,
+      limit,
+      offset,
+    ];
+  } else if (sort === 'following' && user) {
     const followingCte = `WITH following_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
       FROM posts p
@@ -596,6 +690,8 @@ postRoutes.post('/', async (c) => {
       imageUrl?: unknown;
       images?: unknown;
       tags?: unknown;
+      contentWarning?: unknown;
+      isSensitive?: unknown;
       quotedPostId?: unknown;
       replyPolicy?: unknown;
       poll?: unknown;
@@ -619,6 +715,18 @@ postRoutes.post('/', async (c) => {
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
   const extraTags = sanitizeTags(body.tags);
+
+  const cwResult = sanitizeContentWarning(body.contentWarning);
+  if (!cwResult.ok) {
+    return c.json({ error: cwResult.error }, 400);
+  }
+  const contentWarning = cwResult.value;
+
+  const sensitiveResult = sanitizeIsSensitive(body.isSensitive);
+  if (!sensitiveResult.ok) {
+    return c.json({ error: sensitiveResult.error }, 400);
+  }
+  const isSensitive = sensitiveResult.value;
 
   let quotedPostId: string | null = null;
   if (
@@ -656,7 +764,7 @@ postRoutes.post('/', async (c) => {
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (quotedPostId) {
     quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.created_at, p.edited_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -697,8 +805,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, reply_policy, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -706,6 +814,8 @@ postRoutes.post('/', async (c) => {
       imageUrl,
       JSON.stringify(images),
       JSON.stringify(tags),
+      contentWarning,
+      isSensitive ? 1 : 0,
       quotedPostId,
       replyPolicy,
       nowIso,
@@ -879,6 +989,8 @@ postRoutes.post('/', async (c) => {
         imageUrl,
         images,
         tags,
+        contentWarning,
+        isSensitive,
         mentions,
         feedbackTicket: createdTicket,
         poll: createdPoll,
@@ -1316,7 +1428,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -1329,6 +1441,8 @@ postRoutes.patch('/:id', async (c) => {
       image_url: string;
       images_json?: string | null;
       tags_json: string;
+      content_warning?: string | null;
+      is_sensitive?: number | null;
       created_at: string;
       updated_at: string;
       edited_at: string | null;
@@ -1347,6 +1461,8 @@ postRoutes.patch('/:id', async (c) => {
       imageUrl?: unknown;
       images?: unknown;
       tags?: unknown;
+      contentWarning?: unknown;
+      isSensitive?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -1409,6 +1525,24 @@ postRoutes.patch('/:id', async (c) => {
     return c.json({ error: '话题标签格式无效' }, 400);
   }
 
+  let contentWarning = existing.content_warning ?? '';
+  if (body.contentWarning !== undefined) {
+    const cwResult = sanitizeContentWarning(body.contentWarning);
+    if (!cwResult.ok) {
+      return c.json({ error: cwResult.error }, 400);
+    }
+    contentWarning = cwResult.value;
+  }
+
+  let isSensitive = Boolean(existing.is_sensitive);
+  if (body.isSensitive !== undefined) {
+    const sensitiveResult = sanitizeIsSensitive(body.isSensitive);
+    if (!sensitiveResult.ok) {
+      return c.json({ error: sensitiveResult.error }, 400);
+    }
+    isSensitive = sensitiveResult.value;
+  }
+
   const nextTags = mergePostTags(content, extraTags);
   let previousTags: string[] = [];
   try {
@@ -1427,6 +1561,8 @@ postRoutes.patch('/:id', async (c) => {
     content !== existing.content ||
     imageUrl !== existing.image_url ||
     nextImagesJson !== existingImagesJson ||
+    contentWarning !== (existing.content_warning ?? '') ||
+    isSensitive !== Boolean(existing.is_sensitive) ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
 
   if (hasChanged) {
@@ -1475,13 +1611,15 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
         imageUrl,
         nextImagesJson,
         JSON.stringify(nextTags),
+        contentWarning,
+        isSensitive ? 1 : 0,
         updatedAtIso,
         updatedAtIso,
         postId,

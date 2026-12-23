@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -110,7 +111,14 @@ export function PostEditorForm({
   autoFocus = false,
 }: PostEditorFormProps) {
   const contentInputId = React.useId();
+  const cwInputId = React.useId();
   const [content, setContent] = React.useState(post.content);
+  const [contentWarning, setContentWarning] = React.useState(
+    post.contentWarning ?? '',
+  );
+  const [isSensitive, setIsSensitive] = React.useState(
+    Boolean(post.isSensitive),
+  );
   const [images, setImages] = React.useState<EditorImageItem[]>(() =>
     toEditorImages(post),
   );
@@ -131,6 +139,8 @@ export function PostEditorForm({
 
   React.useEffect(() => {
     setContent(post.content);
+    setContentWarning(post.contentWarning ?? '');
+    setIsSensitive(Boolean(post.isSensitive));
     setImages(toEditorImages(post));
     setImageUrlInput('');
     setEditingAltId(null);
@@ -332,6 +342,12 @@ export function PostEditorForm({
       finalImages = [...finalImages, { url: pendingUrl, alt: '' }];
     }
 
+    const trimmedCw = contentWarning.trim();
+    if (trimmedCw.length > 100) {
+      setError('内容警告长度不能超过 100 个字符');
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
@@ -340,6 +356,8 @@ export function PostEditorForm({
         images: finalImages,
         imageUrl: finalImages[0]?.url ?? '',
         tags: extraTags,
+        contentWarning: trimmedCw,
+        isSensitive,
       });
       onSaved(res.post);
     } catch (err) {
@@ -713,6 +731,48 @@ export function PostEditorForm({
               </div>
             )}
           </div>
+        )}
+      </div>
+
+      {/* Optional Content Warning & Sensitive Media Controls */}
+      <div className="space-y-2 rounded-xl border border-line-subtle bg-surface-subtle/60 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor={cwInputId}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 text-warning-fg" />
+            <span>内容警告（可选，默认折叠正文）</span>
+          </label>
+          <span className="text-[11px] text-ink-muted tabular-nums">
+            {contentWarning.length}/100
+          </span>
+        </div>
+        <Input
+          id={cwInputId}
+          data-testid="edit-post-cw-input"
+          type="text"
+          maxLength={100}
+          value={contentWarning}
+          onChange={(e) => setContentWarning(e.target.value.slice(0, 100))}
+          disabled={saving}
+          placeholder="输入内容警告提示（清空即移除警告，最多 100 字）..."
+          className="h-9 text-xs"
+        />
+        {(images.length > 0 ||
+          imageUrlInput.trim().length > 0 ||
+          isSensitive) && (
+          <label className="inline-flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-ink-secondary select-none">
+            <input
+              type="checkbox"
+              data-testid="edit-post-sensitive-checkbox"
+              checked={isSensitive}
+              disabled={saving}
+              onChange={(e) => setIsSensitive(e.target.checked)}
+              className="h-3.5 w-3.5 rounded border-line-strong text-accent focus:ring-accent"
+            />
+            <span>标记为敏感图片（默认模糊遮罩）</span>
+          </label>
         )}
       </div>
 

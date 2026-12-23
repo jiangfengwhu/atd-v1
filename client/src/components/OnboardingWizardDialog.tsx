@@ -26,10 +26,14 @@ import { cn } from '@/lib/utils';
 interface OnboardingWizardDialogProps {
   open: boolean;
   user: UserProfile | null;
+  initialStep?: 1 | 2;
+  entrySource?: 'signup' | 'discover';
   onOpenChange: (open: boolean) => void;
   onProfileUpdated: (user: UserProfile) => void;
   onCompleted: (options: {
     followedCount: number;
+    alreadyFollowingCount?: number;
+    skippedCount?: number;
     switchToFollowing?: boolean;
   }) => void;
   onToast?: ShowToastFn;
@@ -38,12 +42,16 @@ interface OnboardingWizardDialogProps {
 export function OnboardingWizardDialog({
   open,
   user,
+  initialStep = 1,
+  entrySource = 'signup',
   onOpenChange,
   onProfileUpdated,
   onCompleted,
   onToast,
 }: OnboardingWizardDialogProps) {
-  const [step, setStep] = React.useState<1 | 2>(1);
+  const effectiveInitialStep: 1 | 2 =
+    entrySource === 'discover' ? 2 : initialStep;
+  const [step, setStep] = React.useState<1 | 2>(effectiveInitialStep);
   const [nickname, setNickname] = React.useState(user?.nickname ?? '');
   const [bio, setBio] = React.useState(user?.bio ?? '');
   const [savingProfile, setSavingProfile] = React.useState(false);
@@ -52,13 +60,13 @@ export function OnboardingWizardDialog({
 
   React.useEffect(() => {
     if (open && !wasOpenRef.current && user) {
-      setStep(1);
+      setStep(effectiveInitialStep);
       setNickname(user.nickname);
       setBio(user.bio ?? '');
       setProfileError(null);
     }
     wasOpenRef.current = open;
-  }, [open, user]);
+  }, [open, user, effectiveInitialStep]);
 
   const handleSaveProfileAndNext = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,16 +124,22 @@ export function OnboardingWizardDialog({
           <div className="mb-2 flex items-center justify-between pr-8">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-1 text-[11px] font-bold text-accent-text">
               <Sparkles className="h-3.5 w-3.5" />
-              <span>新用户引导 · 第 {step}/2 步</span>
+              <span>
+                {entrySource === 'discover'
+                  ? '话题入门包'
+                  : `新用户引导 · 第 ${step}/2 步`}
+              </span>
             </div>
-            <button
-              type="button"
-              data-testid="onboarding-skip-all-btn"
-              onClick={handleSkipAll}
-              className="text-xs font-semibold text-ink-muted transition hover:text-ink-primary"
-            >
-              跳过引导
-            </button>
+            {entrySource === 'signup' && (
+              <button
+                type="button"
+                data-testid="onboarding-skip-all-btn"
+                onClick={handleSkipAll}
+                className="text-xs font-semibold text-ink-muted transition hover:text-ink-primary"
+              >
+                跳过引导
+              </button>
+            )}
           </div>
 
           <DialogTitle className="flex items-center gap-2 text-lg">
@@ -149,20 +163,22 @@ export function OnboardingWizardDialog({
         </DialogHeader>
 
         {/* Step progress bar */}
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          <div
-            className={cn(
-              'h-1.5 rounded-full transition',
-              step >= 1 ? 'bg-accent' : 'bg-surface-muted',
-            )}
-          />
-          <div
-            className={cn(
-              'h-1.5 rounded-full transition',
-              step >= 2 ? 'bg-accent' : 'bg-surface-muted',
-            )}
-          />
-        </div>
+        {entrySource === 'signup' && (
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            <div
+              className={cn(
+                'h-1.5 rounded-full transition',
+                step >= 1 ? 'bg-accent' : 'bg-surface-muted',
+              )}
+            />
+            <div
+              className={cn(
+                'h-1.5 rounded-full transition',
+                step >= 2 ? 'bg-accent' : 'bg-surface-muted',
+              )}
+            />
+          </div>
+        )}
 
         {step === 1 ? (
           <form onSubmit={handleSaveProfileAndNext} className="mt-4 space-y-4">
@@ -259,25 +275,35 @@ export function OnboardingWizardDialog({
               mode="wizard"
               onToast={onToast}
               onFollowed={(res) => {
+                if (res.followedCount <= 0) {
+                  return;
+                }
                 onOpenChange(false);
                 onCompleted({
                   followedCount: res.followedCount,
+                  alreadyFollowingCount:
+                    res.alreadyFollowingUserIds?.length ?? 0,
+                  skippedCount: res.skippedUserIds?.length ?? 0,
                   switchToFollowing: true,
                 });
               }}
             />
 
             <div className="flex items-center justify-between border-t border-line-subtle pt-3">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                data-testid="onboarding-step2-back-btn"
-                onClick={() => setStep(1)}
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                返回上一步
-              </Button>
+              {entrySource === 'signup' ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="onboarding-step2-back-btn"
+                  onClick={() => setStep(1)}
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  {initialStep === 2 ? '完善个人名片' : '返回上一步'}
+                </Button>
+              ) : (
+                <span />
+              )}
               <Button
                 type="button"
                 variant="outline"
@@ -285,7 +311,7 @@ export function OnboardingWizardDialog({
                 data-testid="onboarding-step2-skip-btn"
                 onClick={handleSkipAll}
               >
-                暂不关注，进入社区
+                {entrySource === 'discover' ? '关闭' : '暂不关注，进入社区'}
               </Button>
             </div>
           </div>
