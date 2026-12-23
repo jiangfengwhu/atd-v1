@@ -43,6 +43,7 @@ import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import { PostPollCard } from '@/components/PostPollCard';
 import { QuotedPostCard } from '@/components/QuotedPostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { RepostMenu } from '@/components/RepostMenu';
@@ -1768,7 +1769,23 @@ export function PostDetailView({
                     </p>
                   )}
 
-                  {postImages.length > 0 && !shouldFallbackToLinkPreview ? (
+                  {post.poll ? (
+                    <PostPollCard
+                      postId={post.id}
+                      poll={post.poll}
+                      isAuthenticated={Boolean(currentUser)}
+                      onRequireAuth={onRequireAuth}
+                      onPollUpdated={(_postId, updatedPoll) => {
+                        setPost((prev) => {
+                          if (!prev) return prev;
+                          const nextPost = { ...prev, poll: updatedPoll };
+                          onPostUpdated(nextPost);
+                          return nextPost;
+                        });
+                      }}
+                      onToast={onToast}
+                    />
+                  ) : postImages.length > 0 && !shouldFallbackToLinkPreview ? (
                     <PostImagesGrid
                       key={imagesKey || post.id}
                       images={postImages}

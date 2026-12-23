@@ -91,6 +91,31 @@ export interface PostImageItem {
   alt: string;
 }
 
+export interface PollOptionItem {
+  id: string;
+  position: number;
+  label: string;
+  votesCount: number;
+}
+
+export interface PollSummary {
+  id: string;
+  multiple: boolean;
+  expiresAt: string;
+  expired: boolean;
+  votesCount: number;
+  votersCount: number;
+  voted: boolean;
+  ownOptionIds: string[];
+  options: PollOptionItem[];
+}
+
+export interface CreatePollPayload {
+  options: string[];
+  multiple: boolean;
+  durationSeconds: 3600 | 86400 | 259200 | 604800;
+}
+
 export interface PostItem {
   id: string;
   content: string;
@@ -99,6 +124,7 @@ export interface PostItem {
   tags: string[];
   mentions?: PostMentionItem[];
   feedbackTicket?: FeedbackTicketSummary | null;
+  poll?: PollSummary | null;
   likesCount: number;
   commentsCount: number;
   viewsCount: number;
@@ -949,11 +975,21 @@ export const api = {
     tags?: string[];
     quotedPostId?: string;
     replyPolicy?: ReplyPolicy;
+    poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  votePostPoll: (id: string, optionIds: string[]) =>
+    requestJson<{ ok: true; poll: PollSummary }>(
+      `/api/posts/${encodeURIComponent(id)}/poll/vote`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ optionIds }),
+      },
+    ),
 
   updatePost: (
     id: string,

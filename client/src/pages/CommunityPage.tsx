@@ -2581,6 +2581,14 @@ export function CommunityPage() {
                             onQuotePost={handleRequestQuotePost}
                             onShareViaDm={handleRequestShareViaDm}
                             onPostShared={handlePostSharedCount}
+                            onRequireAuth={() => requireAuthThen()}
+                            onPollUpdated={(postId, updatedPoll) => {
+                              setPosts((prev) =>
+                                patchPostInList(prev, postId, {
+                                  poll: updatedPoll,
+                                }),
+                              );
+                            }}
                             onToast={showToast}
                             onOpenAuthor={goUserProfile}
                             onSelectTag={handleToggleTopicTag}
