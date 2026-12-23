@@ -256,7 +256,9 @@ const D1_COMMENT_MENTIONS_CHUNK_SIZE = 20;
 
 /**
  * Build chunked queries for comment & reply mentions scoped strictly to the given top-level comment IDs.
- * Uses chunk size 20 so bound parameters per statement stay <= 41 (well under D1's 100-param limit).
+ * Splits into two indexed queries per chunk (top-level comments via idx_comment_mentions_target,
+ * and replies driven from comment_replies via idx_comment_replies_comment_created_id)
+ * so bound parameters per statement stay <= 21 (well under D1's 100-param limit).
  */
 export function buildCommentMentionsStatementsForCommentIds(
   db: D1Database,
@@ -272,11 +274,11 @@ export function buildCommentMentionsStatementsForCommentIds(
     const placeholders = chunk.map(() => '?').join(', ');
     const commentClause =
       chunk.length === 1
-        ? `cm.target_id = ?`
+        ? 'cm.target_id = ?'
         : `cm.target_id IN (${placeholders})`;
-    const replySubqueryClause =
+    const replyClause =
       chunk.length === 1
-        ? `r.comment_id = ?`
+        ? 'r.comment_id = ?'
         : `r.comment_id IN (${placeholders})`;
 
     statements.push(
@@ -290,19 +292,30 @@ export function buildCommentMentionsStatementsForCommentIds(
            FROM comment_mentions cm
            JOIN users u ON u.id = cm.mentioned_user_id
            LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           WHERE cm.post_id = ?
-             AND (
-               (cm.target_type = 'comment' AND ${commentClause})
-               OR (
-                 cm.target_type = 'reply'
-                 AND cm.target_id IN (
-                   SELECT r.id FROM comment_replies r WHERE ${replySubqueryClause}
-                 )
-               )
-             )
+           WHERE cm.target_type = 'comment'
+             AND ${commentClause}
+             AND cm.post_id = ?
            ORDER BY is_official DESC, cm.created_at ASC`,
         )
-        .bind(postId, ...chunk, ...chunk),
+        .bind(...chunk, postId),
+      db
+        .prepare(
+          `SELECT cm.target_type, cm.target_id, cm.mentioned_user_id, cm.matched_text,
+                  u.nickname,
+                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                  COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
+                  COALESCE(oa.badge_label, '') AS official_badge
+           FROM comment_replies r
+           CROSS JOIN comment_mentions cm
+             ON cm.target_type = 'reply'
+            AND cm.target_id = r.id
+           JOIN users u ON u.id = cm.mentioned_user_id
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           WHERE ${replyClause}
+             AND cm.post_id = ?
+           ORDER BY is_official DESC, cm.created_at ASC`,
+        )
+        .bind(...chunk, postId),
     );
   }
 

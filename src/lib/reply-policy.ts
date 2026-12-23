@@ -1,6 +1,7 @@
 import type {
   D1Database,
   D1PreparedStatement,
+  D1Result,
 } from '@cloudflare/workers-types';
 
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
@@ -112,55 +113,92 @@ export function evaluateReplyPermission(params: {
   };
 }
 
+export interface ReplyPermissionCheckParams {
+  postId: string;
+  postAuthorId: string;
+  replyPolicy: ReplyPolicy;
+  viewerId: string | null;
+  isOfficialExempt?: boolean;
+  /**
+   * Optional precomputed mention state for viewerId (e.g. reused from post detail's
+   * mentionsMap). When provided for replyPolicy === 'mentioned', skips the duplicate
+   * post_mentions lookup while still running the bidirectional user_blocks check.
+   */
+  knownViewerIsMentioned?: boolean;
+}
+
+export interface ReplyPermissionStatementsPlan {
+  statements: D1PreparedStatement[];
+  immediateResult: ReplyPermissionResult | null;
+  replyPolicy: ReplyPolicy;
+  needFollow: boolean;
+  needMention: boolean;
+  knownViewerIsMentioned: boolean;
+}
+
 /**
- * Checks whether viewerId is permitted to comment on or reply within a post,
- * combining author/official exemptions, bidirectional blocks, follow relationship,
- * and persisted post_mentions in a single D1 db.batch round-trip.
+ * Builds the minimal set of D1 prepared statements needed to evaluate reply
+ * permission so callers can merge them into an existing db.batch round-trip.
  */
-export async function checkReplyPermission(
+export function buildReplyPermissionStatements(
   db: D1Database,
-  params: {
-    postId: string;
-    postAuthorId: string;
-    replyPolicy: ReplyPolicy;
-    viewerId: string | null;
-    isOfficialExempt?: boolean;
-  },
-): Promise<ReplyPermissionResult> {
+  params: ReplyPermissionCheckParams,
+): ReplyPermissionStatementsPlan {
   const { postId, postAuthorId, replyPolicy, viewerId } = params;
   const isOfficialExempt = Boolean(params.isOfficialExempt);
 
   if (isOfficialExempt) {
-    return evaluateReplyPermission({
+    return {
+      statements: [],
+      immediateResult: evaluateReplyPermission({
+        replyPolicy,
+        isAuthor: false,
+        isOfficialExempt: true,
+        isBlocked: false,
+        authorFollowsViewer: false,
+        viewerIsMentioned: false,
+      }),
       replyPolicy,
-      isAuthor: false,
-      isOfficialExempt: true,
-      isBlocked: false,
-      authorFollowsViewer: false,
-      viewerIsMentioned: false,
-    });
+      needFollow: false,
+      needMention: false,
+      knownViewerIsMentioned: false,
+    };
   }
 
   if (!viewerId) {
-    return evaluateReplyPermission({
+    return {
+      statements: [],
+      immediateResult: evaluateReplyPermission({
+        replyPolicy,
+        isAuthor: false,
+        isOfficialExempt: false,
+        isBlocked: false,
+        authorFollowsViewer: false,
+        viewerIsMentioned: false,
+      }),
       replyPolicy,
-      isAuthor: false,
-      isOfficialExempt: false,
-      isBlocked: false,
-      authorFollowsViewer: false,
-      viewerIsMentioned: false,
-    });
+      needFollow: false,
+      needMention: false,
+      knownViewerIsMentioned: false,
+    };
   }
 
   if (viewerId === postAuthorId) {
-    return evaluateReplyPermission({
+    return {
+      statements: [],
+      immediateResult: evaluateReplyPermission({
+        replyPolicy,
+        isAuthor: true,
+        isOfficialExempt: false,
+        isBlocked: false,
+        authorFollowsViewer: false,
+        viewerIsMentioned: false,
+      }),
       replyPolicy,
-      isAuthor: true,
-      isOfficialExempt: false,
-      isBlocked: false,
-      authorFollowsViewer: false,
-      viewerIsMentioned: false,
-    });
+      needFollow: false,
+      needMention: false,
+      knownViewerIsMentioned: false,
+    };
   }
 
   const statements: D1PreparedStatement[] = [
@@ -175,7 +213,8 @@ export async function checkReplyPermission(
   ];
 
   const needFollow = replyPolicy === 'following';
-  const needMention = replyPolicy === 'mentioned';
+  const hasKnownMention = params.knownViewerIsMentioned !== undefined;
+  const needMention = replyPolicy === 'mentioned' && !hasKnownMention;
 
   if (needFollow) {
     statements.push(
@@ -197,24 +236,64 @@ export async function checkReplyPermission(
     );
   }
 
-  const results = await db.batch(statements);
+  return {
+    statements,
+    immediateResult: null,
+    replyPolicy,
+    needFollow,
+    needMention,
+    knownViewerIsMentioned: Boolean(params.knownViewerIsMentioned),
+  };
+}
+
+/**
+ * Resolves the D1 batch results corresponding to a ReplyPermissionStatementsPlan
+ * into a ReplyPermissionResult via evaluateReplyPermission.
+ */
+export function resolveReplyPermissionResults(
+  plan: ReplyPermissionStatementsPlan,
+  results: D1Result[],
+): ReplyPermissionResult {
+  if (plan.immediateResult) {
+    return plan.immediateResult;
+  }
+
   let cursor = 0;
   const blockRow = results[cursor++]?.results?.[0] as
     | { ok: number }
     | undefined;
-  const followRow = needFollow
+  const followRow = plan.needFollow
     ? (results[cursor++]?.results?.[0] as { ok: number } | undefined)
     : undefined;
-  const mentionRow = needMention
+  const mentionRow = plan.needMention
     ? (results[cursor++]?.results?.[0] as { ok: number } | undefined)
     : undefined;
 
   return evaluateReplyPermission({
-    replyPolicy,
+    replyPolicy: plan.replyPolicy,
     isAuthor: false,
     isOfficialExempt: false,
     isBlocked: Boolean(blockRow?.ok),
     authorFollowsViewer: Boolean(followRow?.ok),
-    viewerIsMentioned: Boolean(mentionRow?.ok),
+    viewerIsMentioned: plan.needMention
+      ? Boolean(mentionRow?.ok)
+      : plan.knownViewerIsMentioned,
   });
+}
+
+/**
+ * Checks whether viewerId is permitted to comment on or reply within a post,
+ * combining author/official exemptions, bidirectional blocks, follow relationship,
+ * and persisted post_mentions in a single D1 db.batch round-trip.
+ */
+export async function checkReplyPermission(
+  db: D1Database,
+  params: ReplyPermissionCheckParams,
+): Promise<ReplyPermissionResult> {
+  const plan = buildReplyPermissionStatements(db, params);
+  if (plan.immediateResult) {
+    return plan.immediateResult;
+  }
+  const results = await db.batch(plan.statements);
+  return resolveReplyPermissionResults(plan, results);
 }
