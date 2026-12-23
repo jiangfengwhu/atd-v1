@@ -991,8 +991,22 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  adminListPosts: () =>
-    requestJson<{ posts: AdminPostItem[] }>('/api/admin/posts'),
+  adminListPosts: (params?: {
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.q?.trim()) sp.set('q', params.q.trim());
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.offset !== undefined) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return requestJson<{
+      posts: AdminPostItem[];
+      total: number;
+      hasMore: boolean;
+    }>(`/api/admin/posts${qs ? `?${qs}` : ''}`);
+  },
 
   adminDeletePost: (id: string) =>
     requestJson<{ ok: true }>(`/api/admin/posts/${encodeURIComponent(id)}`, {
