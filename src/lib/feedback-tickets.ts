@@ -136,48 +136,6 @@ export function mapFeedbackTicketRows(
   return map;
 }
 
-/**
- * Batch-load feedback tickets keyed by post_id with chunked parameter binding.
- */
-export async function fetchFeedbackTicketsForPostIds(
-  db: D1Database,
-  postIds: string[],
-): Promise<Map<string, FeedbackTicketSummary>> {
-  const statements = buildFeedbackTicketsStatementsForPostIds(db, postIds);
-  if (statements.length === 0) return new Map();
-
-  if (statements.length === 1) {
-    const res = await statements[0].all<FeedbackTicketRow>();
-    return mapFeedbackTicketRows(res.results ?? []);
-  }
-
-  const batchResults = await db.batch<FeedbackTicketRow>(statements);
-  const allRows: FeedbackTicketRow[] = [];
-  for (const res of batchResults) {
-    if (res.results) {
-      allRows.push(...res.results);
-    }
-  }
-  return mapFeedbackTicketRows(allRows);
-}
-
-/**
- * Build a post-scoped query for comment ticket events using idx_comment_ticket_events_post_created.
- */
-export function buildTicketEventsStatementForPostId(
-  db: D1Database,
-  postId: string,
-): D1PreparedStatement {
-  return db
-    .prepare(
-      `SELECT comment_id, ticket_id, from_status, to_status
-       FROM comment_ticket_events
-       WHERE post_id = ?
-       ORDER BY created_at ASC`,
-    )
-    .bind(postId);
-}
-
 export function mapTicketEventRows(
   rows: CommentTicketEventRow[],
 ): Map<string, CommentTicketEvent> {
@@ -224,31 +182,6 @@ export function buildTicketEventsStatementsForCommentIds(
       )
       .bind(...chunk);
   });
-}
-
-/**
- * Batch-load comment ticket status transition events keyed by comment_id with chunked parameter binding.
- */
-export async function fetchTicketEventsForCommentIds(
-  db: D1Database,
-  commentIds: string[],
-): Promise<Map<string, CommentTicketEvent>> {
-  const statements = buildTicketEventsStatementsForCommentIds(db, commentIds);
-  if (statements.length === 0) return new Map();
-
-  if (statements.length === 1) {
-    const res = await statements[0].all<CommentTicketEventRow>();
-    return mapTicketEventRows(res.results ?? []);
-  }
-
-  const batchResults = await db.batch<CommentTicketEventRow>(statements);
-  const allRows: CommentTicketEventRow[] = [];
-  for (const res of batchResults) {
-    if (res.results) {
-      allRows.push(...res.results);
-    }
-  }
-  return mapTicketEventRows(allRows);
 }
 
 export type FeedbackTicketActorType = 'admin' | 'autodev';

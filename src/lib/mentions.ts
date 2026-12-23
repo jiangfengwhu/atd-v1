@@ -195,31 +195,6 @@ export function mapMentionRows(
   return result;
 }
 
-/**
- * Batch-load resolved mentions for a list of post IDs with chunked parameter binding.
- */
-export async function fetchMentionsForPostIds(
-  db: D1Database,
-  postIds: string[],
-): Promise<Map<string, ResolvedMention[]>> {
-  const statements = buildMentionsStatementsForPostIds(db, postIds);
-  if (statements.length === 0) return new Map();
-
-  if (statements.length === 1) {
-    const res = await statements[0].all<PostMentionRow>();
-    return mapMentionRows(res.results ?? []);
-  }
-
-  const batchResults = await db.batch<PostMentionRow>(statements);
-  const allRows: PostMentionRow[] = [];
-  for (const res of batchResults) {
-    if (res.results) {
-      allRows.push(...res.results);
-    }
-  }
-  return mapMentionRows(allRows);
-}
-
 export type CommentMentionTargetType = 'comment' | 'reply';
 
 export interface CommentMentionRow {
@@ -307,26 +282,6 @@ export function buildCommentMentionsStatementsForCommentIds(
   }
 
   return statements;
-}
-
-export function buildCommentMentionsStatementForPostId(
-  db: D1Database,
-  postId: string,
-): D1PreparedStatement {
-  return db
-    .prepare(
-      `SELECT cm.target_type, cm.target_id, cm.mentioned_user_id, cm.matched_text,
-              u.nickname,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.is_feedback_account, 0) AS is_feedback_account,
-              COALESCE(oa.badge_label, '') AS official_badge
-       FROM comment_mentions cm
-       JOIN users u ON u.id = cm.mentioned_user_id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE cm.post_id = ?
-       ORDER BY is_official DESC, cm.created_at ASC`,
-    )
-    .bind(postId);
 }
 
 export function mapCommentMentionRows(rows: CommentMentionRow[]): {
