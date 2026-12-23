@@ -121,18 +121,10 @@ if (entryStats.gzipBytes > ENTRY_MAX_GZIP_BYTES) {
   );
 }
 
-for (const token of FORBIDDEN_IN_ENTRY) {
+for (const token of [...FORBIDDEN_IN_ENTRY, ...FORBIDDEN_IN_ENTRY_ONLY]) {
   if (entryStats.content.includes(token)) {
     fail(
       `Entry chunk ${entryFileName} must not contain "${token}". Code splitting regression detected.`,
-    );
-  }
-}
-
-for (const token of FORBIDDEN_IN_ENTRY_ONLY) {
-  if (entryStats.content.includes(token)) {
-    fail(
-      `Entry chunk ${entryFileName} must not contain "${token}" (tailwind-merge / lucide-react icons / toast viewport must stay out of cold-start entry).`,
     );
   }
 }
