@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageAltEditor } from '@/components/PostImageAltEditor';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
@@ -21,6 +22,7 @@ import { normalizePostImages } from '@/components/PostImagesGrid';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
 import {
   ApiError,
   api,
@@ -29,36 +31,18 @@ import {
   type ReplyPolicy,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
-import { compressImageFile, MAX_IMAGE_EXPORT_BYTES } from '@/lib/image-crop';
 import {
-  isGifImageFile,
+  type InitialMediaImage,
   isSupportedImageFile,
   MAX_POST_IMAGES,
-  movePostImageById,
-  updatePostImageAltById,
-} from '@/lib/post-image-utils';
+  MAX_UPLOAD_CONCURRENCY,
+} from '@/lib/mediaUploadQueue';
 import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import { cn } from '@/lib/utils';
 
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
 const STATIC_AVATAR_PATH_REGEX =
   /^\/avatars\/[a-zA-Z0-9_-]{1,80}\.(?:svg|png|webp|jpg|jpeg)$/;
-
-interface EditorImageItem {
-  id: string;
-  url: string;
-  alt: string;
-}
-
-function makeImageId(): string {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
-    return crypto.randomUUID();
-  }
-  return `edit_img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-}
 
 function isValidClientImageUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -73,9 +57,8 @@ function isValidClientImageUrl(url: string): boolean {
   }
 }
 
-function toEditorImages(post: PostItem): EditorImageItem[] {
+function toInitialMediaImages(post: PostItem): InitialMediaImage[] {
   return normalizePostImages(post).map((img) => ({
-    id: makeImageId(),
     url: img.url,
     alt: img.alt,
   }));
@@ -119,9 +102,15 @@ export function PostEditorForm({
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     post.replyPolicy ?? 'everyone',
   );
-  const [images, setImages] = React.useState<EditorImageItem[]>(() =>
-    toEditorImages(post),
-  );
+  const mediaQueue = useMediaUploadQueue({
+    initialImages: toInitialMediaImages(post),
+    maxImages: MAX_POST_IMAGES,
+    maxConcurrency: MAX_UPLOAD_CONCURRENCY,
+  });
+  const images = mediaQueue.items;
+  const uploading = mediaQueue.hasUploading;
+  const hasFailedImages = mediaQueue.hasFailed;
+  const { reset: resetMediaQueue } = mediaQueue;
   const [imageUrlInput, setImageUrlInput] = React.useState('');
   const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
   const [extraTags, setExtraTags] = React.useState<string[]>(() => {
@@ -129,20 +118,22 @@ export function PostEditorForm({
     return (post.tags ?? []).filter((t) => !inlineSet.has(t));
   });
   const [tagInput, setTagInput] = React.useState('');
-  const [uploading, setUploading] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [imageNotice, setImageNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const imagesRef = React.useRef<EditorImageItem[]>(images);
-  imagesRef.current = images;
+  const isFirstPostSyncRef = React.useRef(true);
 
   React.useEffect(() => {
+    if (isFirstPostSyncRef.current) {
+      isFirstPostSyncRef.current = false;
+      return;
+    }
     setContent(post.content);
     setContentWarning(post.contentWarning ?? '');
     setIsSensitive(Boolean(post.isSensitive));
     setReplyPolicy(post.replyPolicy ?? 'everyone');
-    setImages(toEditorImages(post));
+    resetMediaQueue(toInitialMediaImages(post));
     setImageUrlInput('');
     setEditingAltId(null);
     const inlineSet = new Set(extractHashtagsFromContent(post.content));
@@ -150,7 +141,7 @@ export function PostEditorForm({
     setTagInput('');
     setImageNotice(null);
     setError(null);
-  }, [post]);
+  }, [post, resetMediaQueue]);
 
   const busy = saving || uploading;
   React.useEffect(() => {
@@ -222,16 +213,13 @@ export function PostEditorForm({
       setError('图片链接仅支持站内上传路径或 http/https 地址');
       return;
     }
-    setImages((prev) => [
-      ...prev,
-      { id: makeImageId(), url: trimmed, alt: '' },
-    ]);
+    mediaQueue.addExternalUrl(trimmed, '');
     setImageUrlInput('');
     setImageNotice(null);
     setError(null);
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
     if (hasPoll) {
@@ -240,7 +228,7 @@ export function PostEditorForm({
     }
     if (selectedFiles.length === 0) return;
 
-    const remainingSlots = MAX_POST_IMAGES - imagesRef.current.length;
+    const remainingSlots = MAX_POST_IMAGES - images.length;
     if (remainingSlots <= 0) {
       setImageNotice(`单条动态最多支持 ${MAX_POST_IMAGES} 张配图`);
       return;
@@ -252,69 +240,47 @@ export function PostEditorForm({
       return;
     }
 
-    const filesToUpload = supportedFiles.slice(0, remainingSlots);
     if (supportedFiles.length > remainingSlots) {
       setImageNotice(
         `单条动态最多支持 ${MAX_POST_IMAGES} 张配图，已自动选取前 ${remainingSlots} 张`,
       );
+    } else if (supportedFiles.length < selectedFiles.length) {
+      setImageNotice('已忽略非图片文件，仅支持 PNG、JPEG、WebP、GIF 格式');
     } else {
       setImageNotice(null);
     }
 
-    setUploading(true);
     setError(null);
-    try {
-      const uploadedItems: EditorImageItem[] = [];
-      for (const file of filesToUpload) {
-        let uploadFile = file;
-        if (file.size > MAX_IMAGE_EXPORT_BYTES) {
-          if (isGifImageFile(file)) {
-            throw new Error('GIF 动图超过 2MB 限制，请压缩后再上传');
-          }
-          const compressed = await compressImageFile(file);
-          uploadFile = compressed.file;
-        }
-        const uploaded = await api.uploadImage(uploadFile);
-        uploadedItems.push({
-          id: makeImageId(),
-          url: uploaded.url,
-          alt: '',
-        });
-      }
-      if (uploadedItems.length > 0) {
-        setImages((prev) =>
-          [...prev, ...uploadedItems].slice(0, MAX_POST_IMAGES),
-        );
-      }
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : err instanceof Error
-            ? err.message
-            : '图片上传失败，请稍后重试',
-      );
-    } finally {
-      setUploading(false);
+    const result = mediaQueue.enqueueFiles(supportedFiles);
+    if (result.rejectedOversizedCount > 0) {
+      setError('原始图片过大，请选择 10MB 以内的图片');
     }
   };
 
   const removeImageById = (id: string) => {
-    setImages((prev) => prev.filter((item) => item.id !== id));
+    mediaQueue.removeItem(id);
     setEditingAltId((prev) => (prev === id ? null : prev));
     setImageNotice(null);
   };
 
   const moveImage = (id: string, delta: -1 | 1) => {
-    setImages((prev) => movePostImageById(prev, id, delta));
+    mediaQueue.moveItem(id, delta);
   };
 
   const updateImageAlt = (id: string, nextAlt: string) => {
-    setImages((prev) => updatePostImageAltById(prev, id, nextAlt));
+    mediaQueue.updateItemAlt(id, nextAlt);
   };
 
   const submitForm = async () => {
-    if (saving || uploading) return;
+    if (saving) return;
+    if (uploading) {
+      setError('图片仍在上传中，请稍候完成后再保存');
+      return;
+    }
+    if (hasFailedImages) {
+      setError('存在上传失败的图片，请先重试或移除失败图片后再保存');
+      return;
+    }
 
     const trimmed = content.trim();
     if (trimmed.length < 1 || trimmed.length > 5000) {
@@ -325,10 +291,14 @@ export function PostEditorForm({
     const pendingUrl = imageUrlInput.trim();
     let finalImages: PostImageItem[] = hasPoll
       ? []
-      : images.map((item) => ({
-          url: item.url.trim(),
-          alt: item.alt.trim(),
-        }));
+      : images
+          .filter(
+            (item) => item.status === 'uploaded' && Boolean(item.uploadedUrl),
+          )
+          .map((item) => ({
+            url: (item.uploadedUrl ?? '').trim(),
+            alt: item.alt.trim(),
+          }));
 
     if (hasPoll) {
       if (pendingUrl || images.length > 0) {
@@ -408,7 +378,7 @@ export function PostEditorForm({
           value={content}
           onChange={setContent}
           onSubmitShortcut={() => {
-            if (!saving && !uploading && content.trim()) {
+            if (!saving && !uploading && !hasFailedImages && content.trim()) {
               void submitForm();
             }
           }}
@@ -526,9 +496,7 @@ export function PostEditorForm({
                 variant="outline"
                 size="sm"
                 data-testid="edit-image-upload-btn"
-                disabled={
-                  saving || uploading || images.length >= MAX_POST_IMAGES
-                }
+                disabled={saving || images.length >= MAX_POST_IMAGES}
                 onClick={() => fileInputRef.current?.click()}
                 className="h-7 px-2.5 text-xs"
               >
@@ -591,16 +559,45 @@ export function PostEditorForm({
             <div className="space-y-2">
               <PostImageQueueGrid
                 items={images}
-                getImageSrc={(item) => item.url}
+                getImageSrc={(item) => item.previewUrl}
                 getImageAlt={(item, idx) =>
                   item.alt.trim() || `配图 ${idx + 1} 预览`
                 }
                 editingAltId={editingAltId}
                 testIdPrefix="edit"
-                disabled={saving || uploading}
+                disabled={saving}
+                removeDisabled={saving}
                 itemClassName="bg-surface-muted"
                 singleImageClassName="max-h-56 object-contain"
                 getRemoveAriaLabel={(idx) => `移除第 ${idx + 1} 张配图`}
+                getItemUploadStatus={(item) => item.status}
+                isItemFailed={(item) =>
+                  item.status === 'error' || item.status === 'aborted'
+                }
+                isItemUploading={(item) =>
+                  item.status === 'queued' ||
+                  item.status === 'compressing' ||
+                  item.status === 'uploading'
+                }
+                renderTopLeft={(item) =>
+                  item.autoCompressedSize && item.status === 'uploaded' ? (
+                    <span
+                      data-testid="image-compression-badge"
+                      className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
+                    >
+                      已自动压缩至 {item.autoCompressedSize}
+                    </span>
+                  ) : null
+                }
+                renderOverlay={(item, idx) => (
+                  <MediaUploadStatusOverlay
+                    item={item}
+                    index={idx}
+                    testIdPrefix="edit-image"
+                    onCancel={removeImageById}
+                    onRetry={mediaQueue.retryItem}
+                  />
+                )}
                 onRemove={removeImageById}
                 onToggleAlt={(id) =>
                   setEditingAltId((prev) => (prev === id ? null : id))
@@ -710,13 +707,31 @@ export function PostEditorForm({
           )}
       </div>
 
+      {(uploading || hasFailedImages) && (
+        <div
+          role={hasFailedImages ? 'alert' : 'status'}
+          aria-live="polite"
+          data-testid="edit-upload-status-hint"
+          className={cn(
+            'rounded-xl border px-3 py-2 text-xs font-medium',
+            hasFailedImages
+              ? 'border-danger-border bg-danger-bg text-danger-fg'
+              : 'border-info-border bg-info-bg text-info-fg',
+          )}
+        >
+          {hasFailedImages
+            ? `有 ${mediaQueue.failedCount} 张图片上传失败或不符合要求，请点击图片上的「重试」或移除后再保存`
+            : `正在上传图片（已完成 ${mediaQueue.uploadedCount}/${images.length}），上传完成后即可保存修改`}
+        </div>
+      )}
+
       <div className="flex items-center justify-end gap-2 pt-2">
         <Button
           type="button"
           variant="outline"
           size="sm"
           data-testid="edit-post-cancel"
-          disabled={saving || uploading}
+          disabled={saving}
           onClick={onCancel}
         >
           取消
@@ -725,10 +740,18 @@ export function PostEditorForm({
           type="submit"
           size="sm"
           data-testid={submitTestId}
-          disabled={saving || uploading || !content.trim()}
+          disabled={saving || uploading || hasFailedImages || !content.trim()}
         >
-          {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          保存修改
+          {(saving || uploading) && (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          )}
+          {saving
+            ? '保存中...'
+            : uploading
+              ? '图片上传中...'
+              : hasFailedImages
+                ? '请先处理失败图片'
+                : '保存修改'}
         </Button>
       </div>
     </form>
