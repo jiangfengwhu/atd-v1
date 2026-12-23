@@ -39,6 +39,17 @@ import {
 } from '../lib/notifications';
 import { getOfficialFeedbackAuthor, isOfficialUserId } from '../lib/official';
 import {
+  buildCreatePollStatements,
+  buildPollsStatementsForPostIds,
+  mapPollRows,
+  type PollSummary,
+  type PostPollOptionRow,
+  type PostPollRow,
+  type PostPollVoteRow,
+  sanitizePollInput,
+  serializePoll,
+} from '../lib/polls';
+import {
   buildInsertPostTagsStatements,
   buildSyncPostTagsStatements,
   buildTopicHeatDeltaStatement,
@@ -55,13 +66,21 @@ import {
   buildUnavailableQuotedPost,
   fetchPostEnrichments,
   hydratePosts,
+  type PostImageItem,
   type PostRow,
+  parsePostImages,
   type QuotedPostRow,
   type QuotedPostSummary,
   serializePost,
   serializeQuotedPost,
 } from '../lib/posts-query';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
+import {
+  checkReplyPermission,
+  isValidReplyPolicy,
+  normalizeReplyPolicy,
+  type ReplyPolicy,
+} from '../lib/reply-policy';
 import {
   buildAuthorVisibilityFilter,
   buildPostMutedWordsFilter,
@@ -590,10 +609,24 @@ postRoutes.post('/', async (c) => {
       images?: unknown;
       tags?: unknown;
       quotedPostId?: unknown;
+      replyPolicy?: unknown;
+      poll?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  let replyPolicy: ReplyPolicy = 'everyone';
+  if (
+    body.replyPolicy !== undefined &&
+    body.replyPolicy !== null &&
+    body.replyPolicy !== ''
+  ) {
+    if (!isValidReplyPolicy(body.replyPolicy)) {
+      return c.json({ error: '评论权限参数无效' }, 400);
+    }
+    replyPolicy = body.replyPolicy;
   }
 
   const content = typeof body.content === 'string' ? body.content.trim() : '';
@@ -619,6 +652,14 @@ postRoutes.post('/', async (c) => {
     return c.json({ error: imagesResult.error }, 400);
   }
   const { images, primaryImageUrl: imageUrl } = imagesResult;
+  const pollResult = sanitizePollInput(body.poll);
+  if (!pollResult.ok) {
+    return c.json({ error: pollResult.error }, 400);
+  }
+  const pollInput = pollResult.poll;
+  if (pollInput && (images.length > 0 || imageUrl.length > 0)) {
+    return c.json({ error: '图片与投票不能同时添加，请仅选择其一' }, 400);
+  }
   if (extraTags === null) {
     return c.json({ error: '话题标签格式无效' }, 400);
   }
@@ -660,6 +701,7 @@ postRoutes.post('/', async (c) => {
   );
 
   let createdTicket: FeedbackTicketSummary | null = null;
+  let createdPoll: PollSummary | null = null;
   let feedbackQueuePush: {
     rowId: string;
     payload: Record<string, unknown>;
@@ -667,8 +709,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quoted_post_id, reply_policy, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -677,6 +719,7 @@ postRoutes.post('/', async (c) => {
       JSON.stringify(images),
       JSON.stringify(tags),
       quotedPostId,
+      replyPolicy,
       nowIso,
       nowIso,
     ),
@@ -691,6 +734,17 @@ postRoutes.post('/', async (c) => {
       ).bind(postId, m.userId, m.matchedText, nowIso),
     ),
   ];
+
+  if (pollInput) {
+    const builtPoll = buildCreatePollStatements(
+      c.env.DB,
+      postId,
+      pollInput,
+      nowIso,
+    );
+    createdPoll = builtPoll.summary;
+    statements.push(...builtPoll.statements);
+  }
 
   if (quotedPostId) {
     statements.push(
@@ -839,6 +893,7 @@ postRoutes.post('/', async (c) => {
         tags,
         mentions,
         feedbackTicket: createdTicket,
+        poll: createdPoll,
         likesCount: 0,
         commentsCount: 0,
         viewsCount: 0,
@@ -850,6 +905,9 @@ postRoutes.post('/', async (c) => {
         bookmarkedByMe: false,
         repostedByMe: false,
         quotedPost: quotedPostSummary,
+        replyPolicy,
+        canReply: true,
+        replyDisabledReason: null,
         author: {
           id: user.id,
           nickname: user.nickname,
@@ -1052,6 +1110,11 @@ postRoutes.get('/:id', async (c) => {
   const [ticketStmt] = buildFeedbackTicketsStatementsForPostIds(c.env.DB, [
     postId,
   ]);
+  const { pollStmts, optionStmts, voteStmts } = buildPollsStatementsForPostIds(
+    c.env.DB,
+    [postId],
+    user?.id,
+  );
 
   const batchStmts = [
     postStmt,
@@ -1059,7 +1122,11 @@ postRoutes.get('/:id', async (c) => {
     totalCommentsStmt,
     mentionsStmt,
     ticketStmt,
+    ...pollStmts,
+    ...optionStmts,
+    ...voteStmts,
   ];
+  const repostStmtIndex = user ? batchStmts.length : -1;
   if (user) {
     batchStmts.push(
       c.env.DB.prepare(
@@ -1070,8 +1137,28 @@ postRoutes.get('/:id', async (c) => {
 
   const batchRes = await c.env.DB.batch(batchStmts);
   const [postRes, commentRows, totalRes, mentionRows, ticketRows] = batchRes;
+  let pollCursor = 5;
+  const pollRows: PostPollRow[] = [];
+  for (let i = 0; i < pollStmts.length; i += 1, pollCursor += 1) {
+    const rows = batchRes[pollCursor]?.results as PostPollRow[] | undefined;
+    if (rows) pollRows.push(...rows);
+  }
+  const pollOptionRows: PostPollOptionRow[] = [];
+  for (let i = 0; i < optionStmts.length; i += 1, pollCursor += 1) {
+    const rows = batchRes[pollCursor]?.results as
+      | PostPollOptionRow[]
+      | undefined;
+    if (rows) pollOptionRows.push(...rows);
+  }
+  const pollVoteRows: PostPollVoteRow[] = [];
+  for (let i = 0; i < voteStmts.length; i += 1, pollCursor += 1) {
+    const rows = batchRes[pollCursor]?.results as PostPollVoteRow[] | undefined;
+    if (rows) pollVoteRows.push(...rows);
+  }
   const repostedByMe = Boolean(
-    user && (batchRes[5]?.results?.[0] as { ok: number } | undefined)?.ok,
+    repostStmtIndex >= 0 &&
+      (batchRes[repostStmtIndex]?.results?.[0] as { ok: number } | undefined)
+        ?.ok,
   );
 
   const row = (postRes.results?.[0] as PostRow | undefined) ?? null;
@@ -1118,6 +1205,14 @@ postRoutes.get('/:id', async (c) => {
   const ticketsMap = mapFeedbackTicketRows(
     (ticketRows.results ?? []) as FeedbackTicketRow[],
   );
+  const pollsMap = mapPollRows(pollRows, pollOptionRows, pollVoteRows);
+
+  const replyPermission = await checkReplyPermission(c.env.DB, {
+    postId,
+    postAuthorId: row.author_id,
+    replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    viewerId: user?.id ?? null,
+  });
 
   return c.json({
     post: serializePost(
@@ -1126,6 +1221,11 @@ postRoutes.get('/:id', async (c) => {
       ticketsMap.get(postId) ?? null,
       quotedPost,
       repostedByMe,
+      pollsMap.get(postId) ?? null,
+      {
+        canReply: replyPermission.canReply,
+        replyDisabledReason: replyPermission.reason,
+      },
     ),
     comments: hydratedComments,
     commentPagination: {
@@ -1156,7 +1256,7 @@ postRoutes.get('/:id/history', async (c) => {
   }
 
   const rows = await c.env.DB.prepare(
-    `SELECT h.id, h.post_id, h.editor_id, h.previous_content, h.previous_image_url, h.previous_tags_json, h.edited_at,
+    `SELECT h.id, h.post_id, h.editor_id, h.previous_content, h.previous_image_url, h.previous_images_json, h.previous_tags_json, h.edited_at,
             u.nickname AS editor_nickname, u.avatar_seed AS editor_avatar_seed,
             COALESCE(up.avatar_url, '') AS editor_avatar_url
      FROM post_edit_history h
@@ -1173,6 +1273,7 @@ postRoutes.get('/:id/history', async (c) => {
       editor_id: string;
       previous_content: string;
       previous_image_url: string;
+      previous_images_json?: string | null;
       previous_tags_json: string;
       edited_at: string;
       editor_nickname: string | null;
@@ -1190,6 +1291,10 @@ postRoutes.get('/:id/history', async (c) => {
     } catch {
       previousTags = [];
     }
+    const previousImages = parsePostImages(
+      row.previous_images_json,
+      row.previous_image_url,
+    );
     return {
       id: row.id,
       postId: row.post_id,
@@ -1202,6 +1307,7 @@ postRoutes.get('/:id/history', async (c) => {
       },
       previousContent: row.previous_content,
       previousImageUrl: row.previous_image_url ?? '',
+      previousImages,
       previousTags,
       editedAt: row.edited_at,
     };
@@ -1248,7 +1354,12 @@ postRoutes.patch('/:id', async (c) => {
   }
 
   const body = await c.req
-    .json<{ content?: unknown; imageUrl?: unknown; tags?: unknown }>()
+    .json<{
+      content?: unknown;
+      imageUrl?: unknown;
+      images?: unknown;
+      tags?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return c.json({ error: '请求格式错误' }, 400);
@@ -1259,8 +1370,21 @@ postRoutes.patch('/:id', async (c) => {
     return c.json({ error: '正文长度需在 1 到 5000 个字符之间' }, 400);
   }
 
+  const existingImages = parsePostImages(
+    existing.images_json,
+    existing.image_url,
+  );
+  let nextImages: PostImageItem[] = existingImages;
   let imageUrl = existing.image_url;
-  if (body.imageUrl !== undefined) {
+
+  if (body.images !== undefined) {
+    const imagesResult = sanitizePostImages(body.images);
+    if (!imagesResult.ok) {
+      return c.json({ error: imagesResult.error }, 400);
+    }
+    nextImages = imagesResult.images;
+    imageUrl = imagesResult.primaryImageUrl;
+  } else if (body.imageUrl !== undefined) {
     if (body.imageUrl === null) {
       imageUrl = '';
     } else if (typeof body.imageUrl === 'string') {
@@ -1271,12 +1395,25 @@ postRoutes.patch('/:id', async (c) => {
         400,
       );
     }
+    if (!isValidImageUrl(imageUrl)) {
+      return c.json(
+        { error: '图片链接仅支持站内上传路径或 http/https 地址' },
+        400,
+      );
+    }
+    if (imageUrl !== existing.image_url) {
+      nextImages = imageUrl ? [{ url: imageUrl, alt: '' }] : [];
+    }
   }
-  if (!isValidImageUrl(imageUrl)) {
-    return c.json(
-      { error: '图片链接仅支持站内上传路径或 http/https 地址' },
-      400,
-    );
+  if (imageUrl) {
+    const existingPoll = await c.env.DB.prepare(
+      'SELECT id FROM post_polls WHERE post_id = ? LIMIT 1',
+    )
+      .bind(postId)
+      .first<{ id: string }>();
+    if (existingPoll) {
+      return c.json({ error: '包含投票的动态不能同时添加配图' }, 400);
+    }
   }
 
   const extraTags = sanitizeTags(body.tags);
@@ -1295,9 +1432,13 @@ postRoutes.patch('/:id', async (c) => {
     previousTags = [];
   }
 
+  const existingImagesJson = JSON.stringify(existingImages);
+  const nextImagesJson = JSON.stringify(nextImages);
+
   const hasChanged =
     content !== existing.content ||
     imageUrl !== existing.image_url ||
+    nextImagesJson !== existingImagesJson ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
 
   if (hasChanged) {
@@ -1332,14 +1473,15 @@ postRoutes.patch('/:id', async (c) => {
     await c.env.DB.batch([
       c.env.DB.prepare(
         `INSERT INTO post_edit_history
-           (id, post_id, editor_id, previous_content, previous_image_url, previous_tags_json, edited_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+           (id, post_id, editor_id, previous_content, previous_image_url, previous_images_json, previous_tags_json, edited_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).bind(
         historyId,
         postId,
         user.id,
         existing.content,
         existing.image_url,
+        existingImagesJson,
         existing.tags_json,
         updatedAtIso,
       ),
@@ -1350,9 +1492,7 @@ postRoutes.patch('/:id', async (c) => {
       ).bind(
         content,
         imageUrl,
-        imageUrl !== existing.image_url
-          ? JSON.stringify(imageUrl ? [{ url: imageUrl, alt: '' }] : [])
-          : (existing.images_json ?? '[]'),
+        nextImagesJson,
         JSON.stringify(nextTags),
         updatedAtIso,
         updatedAtIso,
@@ -1450,6 +1590,185 @@ postRoutes.delete('/:id', async (c) => {
   await deletePostCascade(c.env, postId, c);
 
   return c.json({ ok: true });
+});
+
+postRoutes.post('/:id/poll/vote', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再参与投票' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const body = await c.req.json<{ optionIds?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  if (!Array.isArray(body.optionIds) || body.optionIds.length === 0) {
+    return c.json({ error: '请至少选择一个投票选项' }, 400);
+  }
+
+  const optionIds: string[] = [];
+  const seenOptionIds = new Set<string>();
+  for (const rawId of body.optionIds) {
+    if (typeof rawId !== 'string' || !rawId.trim()) {
+      return c.json({ error: '所选投票选项无效' }, 400);
+    }
+    const id = rawId.trim();
+    if (seenOptionIds.has(id)) {
+      return c.json({ error: '不能重复选择同一投票选项' }, 400);
+    }
+    seenOptionIds.add(id);
+    optionIds.push(id);
+  }
+
+  const [pollRes, optionsRes, existingVotesRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT id, post_id, multiple, expires_at, voters_count, votes_count, created_at
+       FROM post_polls
+       WHERE post_id = ?
+       LIMIT 1`,
+    ).bind(postId),
+    c.env.DB.prepare(
+      `SELECT o.id, o.poll_id, o.position, o.label, o.votes_count
+       FROM post_poll_options o
+       JOIN post_polls pp ON pp.id = o.poll_id
+       WHERE pp.post_id = ?
+       ORDER BY o.position ASC`,
+    ).bind(postId),
+    c.env.DB.prepare(
+      `SELECT v.poll_id, v.option_id
+       FROM post_poll_votes v
+       JOIN post_polls pp ON pp.id = v.poll_id
+       WHERE pp.post_id = ? AND v.user_id = ?`,
+    ).bind(postId, user.id),
+  ]);
+
+  const pollRow = (pollRes.results?.[0] as PostPollRow | undefined) ?? null;
+  if (!pollRow) {
+    return c.json({ error: '该动态未发起投票' }, 404);
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  if (Date.parse(pollRow.expires_at) <= nowMs) {
+    return c.json({ error: '该投票已结束，无法继续投票' }, 400);
+  }
+
+  if (!pollRow.multiple && optionIds.length > 1) {
+    return c.json({ error: '该投票为单选模式，只能选择 1 个选项' }, 400);
+  }
+
+  const pollOptionRows = (optionsRes.results ?? []) as PostPollOptionRow[];
+  const validOptionIds = new Set(pollOptionRows.map((opt) => opt.id));
+  for (const id of optionIds) {
+    if (!validOptionIds.has(id)) {
+      return c.json({ error: '所选投票选项无效' }, 400);
+    }
+  }
+
+  const existingVotes = (existingVotesRes.results ?? []) as PostPollVoteRow[];
+  if (existingVotes.length > 0) {
+    return c.json({ error: '您已经参与过该投票，不能重复投票' }, 409);
+  }
+
+  const placeholders = optionIds.map(() => '?').join(', ');
+  const [updatePollRes, , , latestPollRes, latestOptionsRes, latestVotesRes] =
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `UPDATE post_polls
+         SET voters_count = voters_count + 1,
+             votes_count = votes_count + ?
+         WHERE id = ?
+           AND expires_at > ?
+           AND NOT EXISTS (
+             SELECT 1 FROM post_poll_votes
+             WHERE poll_id = ? AND user_id = ?
+           )`,
+      ).bind(optionIds.length, pollRow.id, nowIso, pollRow.id, user.id),
+      c.env.DB.prepare(
+        `UPDATE post_poll_options
+         SET votes_count = votes_count + 1
+         WHERE poll_id = ?
+           AND id IN (${placeholders})
+           AND EXISTS (
+             SELECT 1 FROM post_polls
+             WHERE id = ? AND expires_at > ?
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM post_poll_votes
+             WHERE poll_id = ? AND user_id = ?
+           )`,
+      ).bind(pollRow.id, ...optionIds, pollRow.id, nowIso, pollRow.id, user.id),
+      c.env.DB.prepare(
+        `INSERT INTO post_poll_votes (poll_id, option_id, user_id, created_at)
+         SELECT ?, id, ?, ?
+         FROM post_poll_options
+         WHERE poll_id = ?
+           AND id IN (${placeholders})
+           AND EXISTS (
+             SELECT 1 FROM post_polls
+             WHERE id = ? AND expires_at > ?
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM post_poll_votes
+             WHERE poll_id = ? AND user_id = ?
+           )`,
+      ).bind(
+        pollRow.id,
+        user.id,
+        nowIso,
+        pollRow.id,
+        ...optionIds,
+        pollRow.id,
+        nowIso,
+        pollRow.id,
+        user.id,
+      ),
+      c.env.DB.prepare(
+        `SELECT id, post_id, multiple, expires_at, voters_count, votes_count, created_at
+         FROM post_polls
+         WHERE id = ?
+         LIMIT 1`,
+      ).bind(pollRow.id),
+      c.env.DB.prepare(
+        `SELECT id, poll_id, position, label, votes_count
+         FROM post_poll_options
+         WHERE poll_id = ?
+         ORDER BY position ASC`,
+      ).bind(pollRow.id),
+      c.env.DB.prepare(
+        `SELECT poll_id, option_id
+         FROM post_poll_votes
+         WHERE poll_id = ? AND user_id = ?`,
+      ).bind(pollRow.id, user.id),
+    ]);
+
+  const latestPollRow =
+    (latestPollRes.results?.[0] as PostPollRow | undefined) ?? pollRow;
+  const latestOptionRows = (latestOptionsRes.results ??
+    []) as PostPollOptionRow[];
+  const latestVoteRows = (latestVotesRes.results ?? []) as PostPollVoteRow[];
+
+  if (Number(updatePollRes.meta.changes ?? 0) === 0) {
+    if (latestVoteRows.length > 0) {
+      return c.json({ error: '您已经参与过该投票，不能重复投票' }, 409);
+    }
+    if (Date.parse(latestPollRow.expires_at) <= Date.now()) {
+      return c.json({ error: '该投票已结束，无法继续投票' }, 400);
+    }
+    return c.json({ error: '投票状态已变更，请刷新后重试' }, 409);
+  }
+
+  const ownOptionIdSet = new Set(latestVoteRows.map((v) => v.option_id));
+  const poll = serializePoll(
+    latestPollRow,
+    latestOptionRows,
+    ownOptionIdSet,
+    Date.now(),
+  );
+
+  return c.json({ ok: true, poll });
 });
 
 postRoutes.post('/:id/like', async (c) => {
@@ -2191,10 +2510,15 @@ postRoutes.post('/:id/comments', async (c) => {
 
   const postId = c.req.param('id');
   const post = await c.env.DB.prepare(
-    'SELECT id, author_id, content FROM posts WHERE id = ? LIMIT 1',
+    'SELECT id, author_id, content, reply_policy FROM posts WHERE id = ? LIMIT 1',
   )
     .bind(postId)
-    .first<{ id: string; author_id: string; content: string }>();
+    .first<{
+      id: string;
+      author_id: string;
+      content: string;
+      reply_policy?: string | null;
+    }>();
 
   if (!post) {
     return c.json({ error: '帖子不存在' }, 404);
@@ -2233,10 +2557,18 @@ postRoutes.post('/:id/comments', async (c) => {
     hasTicketStatusUpdate && (!user || body.asOfficial === true),
   );
 
-  if (!actAsOfficial && user && user.id !== post.author_id) {
-    if (await hasBlockBetween(c.env.DB, user.id, post.author_id)) {
-      return c.json({ error: '由于隐私或安全限制，暂时无法评论该动态' }, 403);
-    }
+  const replyPermission = await checkReplyPermission(c.env.DB, {
+    postId,
+    postAuthorId: post.author_id,
+    replyPolicy: normalizeReplyPolicy(post.reply_policy),
+    viewerId: user?.id ?? null,
+    isOfficialExempt: actAsOfficial,
+  });
+  if (!replyPermission.canReply) {
+    return c.json(
+      { error: replyPermission.reason ?? '暂时无法评论该动态' },
+      403,
+    );
   }
 
   const commentAuthor = actAsOfficial
@@ -2407,9 +2739,15 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
 
   // Verify the comment exists and belongs to the specified post
   const [post, parentComment] = await Promise.all([
-    c.env.DB.prepare('SELECT id, author_id FROM posts WHERE id = ? LIMIT 1')
+    c.env.DB.prepare(
+      'SELECT id, author_id, reply_policy FROM posts WHERE id = ? LIMIT 1',
+    )
       .bind(postId)
-      .first<{ id: string; author_id: string }>(),
+      .first<{
+        id: string;
+        author_id: string;
+        reply_policy?: string | null;
+      }>(),
     c.env.DB.prepare(
       'SELECT id, author_id FROM comments WHERE id = ? AND post_id = ? LIMIT 1',
     )
@@ -2421,14 +2759,25 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
     return c.json({ error: '帖子或评论不存在' }, 404);
   }
 
-  const [blockedPostAuthor, blockedParentAuthor] = await Promise.all([
-    hasBlockBetween(c.env.DB, user.id, post.author_id),
+  const [replyPermission, blockedParentAuthor] = await Promise.all([
+    checkReplyPermission(c.env.DB, {
+      postId,
+      postAuthorId: post.author_id,
+      replyPolicy: normalizeReplyPolicy(post.reply_policy),
+      viewerId: user.id,
+    }),
     parentComment.author_id === post.author_id
       ? Promise.resolve(false)
       : hasBlockBetween(c.env.DB, user.id, parentComment.author_id),
   ]);
-  if (blockedPostAuthor || blockedParentAuthor) {
+  if (replyPermission.code === 'blocked' || blockedParentAuthor) {
     return c.json({ error: '由于隐私或安全限制，暂时无法回复该评论' }, 403);
+  }
+  if (!replyPermission.canReply) {
+    return c.json(
+      { error: replyPermission.reason ?? '暂时无法回复该评论' },
+      403,
+    );
   }
 
   const body = await c.req

@@ -291,6 +291,7 @@ export function BookmarksView({
             <PostCard
               key={post.id}
               post={post}
+              currentUserId={currentUser.id}
               onOpen={onOpenPost}
               onToggleLike={handleToggleLike}
               onToggleBookmark={handleToggleBookmark}
@@ -298,6 +299,7 @@ export function BookmarksView({
               onQuotePost={onQuotePost}
               onShareViaDm={onShareViaDm}
               onPostShared={handlePostShared}
+              onRequireAuth={onRequireAuth}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}
               onSelectTag={onSelectTag}

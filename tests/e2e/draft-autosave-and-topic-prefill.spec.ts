@@ -195,8 +195,8 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     const inlineTextarea = page.locator('#inline-post-content');
     await expect(inlineTextarea).toHaveValue(`#${uniqueTag} `);
 
-    // Clicking empty-state "发布第一条动态" opens ComposeDialog prefilled with `#<uniqueTag> `
-    await page.getByRole('button', { name: '发布第一条动态' }).click();
+    // Clicking empty-state "发布相关动态" opens ComposeDialog prefilled with `#<uniqueTag> `
+    await page.getByRole('button', { name: '发布相关动态' }).click();
     const dialogTextarea = page.locator('#dialog-post-content');
     await expect(dialogTextarea).toHaveValue(`#${uniqueTag} `);
 

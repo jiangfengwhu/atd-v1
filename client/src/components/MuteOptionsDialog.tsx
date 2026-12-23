@@ -10,6 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { ApiError, api } from '@/lib/api';
+import { emitSafetySync } from '@/lib/safetySync';
 
 export const MUTE_DURATION_OPTIONS: Array<{
   label: string;
@@ -70,6 +71,13 @@ export function MuteOptionsDialog({
       const res = await api.muteUser(target.userId, {
         muteNotifications,
         durationHours,
+      });
+      emitSafetySync({
+        userId: target.userId,
+        action: 'mute',
+        nickname: target.nickname,
+        muteNotifications: res.muteNotifications,
+        expiresAt: res.expiresAt,
       });
       onMuted({
         userId: target.userId,
