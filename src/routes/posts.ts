@@ -6,6 +6,7 @@ import { Hono } from 'hono';
 import { ensureAdminConfig } from '../lib/admin-config';
 import { runInBackground } from '../lib/background';
 import { sha256Hex } from '../lib/crypto';
+import { checkDmPermissionsBatch } from '../lib/dm-privacy';
 import {
   buildFeedbackTicketsStatementsForPostIds,
   buildTicketEventsStatementsForCommentIds,
@@ -1906,33 +1907,49 @@ postRoutes.post('/:id/share-dm', async (c) => {
         author_official_badge: string;
       }>(),
     c.env.DB.prepare(
-      `SELECT id FROM users WHERE id IN (${recipientPlaceholders})`,
+      `SELECT id, nickname FROM users WHERE id IN (${recipientPlaceholders})`,
     )
       .bind(...uniqueRecipients)
-      .all<{ id: string }>(),
+      .all<{ id: string; nickname: string }>(),
   ]);
 
   if (!postRow) {
     return c.json({ error: '动态不存在或已被删除' }, 404);
   }
 
-  const foundIds = new Set((recipientRows.results ?? []).map((r) => r.id));
-  if (foundIds.size !== uniqueRecipients.length) {
+  const recipientNameMap = new Map<string, string>();
+  for (const r of recipientRows.results ?? []) {
+    recipientNameMap.set(r.id, r.nickname);
+  }
+  if (recipientNameMap.size !== uniqueRecipients.length) {
     return c.json({ error: '部分接收好友不存在' }, 404);
   }
 
-  const blockHit = await c.env.DB.prepare(
-    `SELECT 1 AS ok FROM user_blocks
-     WHERE (blocker_id = ? AND blocked_id IN (${recipientPlaceholders}))
-        OR (blocked_id = ? AND blocker_id IN (${recipientPlaceholders}))
-     LIMIT 1`,
-  )
-    .bind(user.id, ...uniqueRecipients, user.id, ...uniqueRecipients)
-    .first<{ ok: number }>();
+  const permissionMap = await checkDmPermissionsBatch(
+    c.env.DB,
+    user.id,
+    uniqueRecipients,
+  );
+  const disallowed = uniqueRecipients
+    .map((id) => ({
+      id,
+      nickname: recipientNameMap.get(id) ?? id,
+      permission: permissionMap.get(id),
+    }))
+    .filter((entry) => entry.permission && !entry.permission.canMessage);
 
-  if (blockHit?.ok) {
+  if (disallowed.length > 0) {
+    const blockedRecipientIds = disallowed.map((d) => d.id);
+    const errorMessage =
+      disallowed.length === 1
+        ? (disallowed[0].permission?.reason ??
+          '由于隐私或安全限制，暂时无法向该用户发送私信')
+        : `以下用户暂不接收私信，无法分享：${disallowed.map((d) => d.nickname).join('、')}`;
     return c.json(
-      { error: '由于隐私或安全限制，暂时无法向所选用户发送私信' },
+      {
+        error: errorMessage,
+        blockedRecipientIds,
+      },
       403,
     );
   }

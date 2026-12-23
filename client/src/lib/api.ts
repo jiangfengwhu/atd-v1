@@ -1,3 +1,5 @@
+export type DmPolicy = 'everyone' | 'following' | 'none';
+
 export interface UserProfile {
   id: string;
   email: string;
@@ -5,6 +7,7 @@ export interface UserProfile {
   avatarSeed: string;
   avatarUrl?: string;
   bio?: string;
+  dmPolicy?: DmPolicy;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
@@ -190,6 +193,9 @@ export interface PublicUserProfile {
   isMutedByMe?: boolean;
   muteNotifications?: boolean;
   muteExpiresAt?: string | null;
+  canMessage?: boolean;
+  dmBlockedReason?: string | null;
+  dmPolicy?: DmPolicy;
   isSelf: boolean;
 }
 
@@ -307,6 +313,8 @@ export interface ShareRecipientItem {
   isFollower: boolean;
   isMutualFollow: boolean;
   hasConversation: boolean;
+  canMessage?: boolean;
+  dmBlockedReason?: string | null;
 }
 
 export interface SharedPostSummary {
@@ -859,6 +867,15 @@ export const api = {
   },
 
   // Direct Messages
+  getDmPrivacy: () =>
+    requestJson<{ dmPolicy: DmPolicy }>('/api/messages/privacy'),
+
+  updateDmPrivacy: (dmPolicy: DmPolicy) =>
+    requestJson<{ ok: true; dmPolicy: DmPolicy }>('/api/messages/privacy', {
+      method: 'PUT',
+      body: JSON.stringify({ dmPolicy }),
+    }),
+
   listShareRecipients: (q = '', limit = 15) => {
     const sp = new URLSearchParams();
     if (q) sp.set('q', q);
@@ -885,6 +902,9 @@ export const api = {
         officialBadge?: string;
       };
       blockState?: MessageBlockState;
+      canMessage?: boolean;
+      dmBlockedReason?: string | null;
+      peerDmPolicy?: DmPolicy;
       messages: DirectMessageItem[];
       total: number;
       hasMore: boolean;
