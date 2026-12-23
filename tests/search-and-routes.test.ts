@@ -222,16 +222,30 @@ describe('GET /api/posts structured filters and inline search operators (D1 inte
     await db.batch([
       db
         .prepare(
-          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-           VALUES (?, ?, ?, 'seedA', ?, ?)`,
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'seedA', ?, ?)`,
         )
-        .bind(aliceId, `${aliceId}@example.com`, aliceNickname, nowIso, nowIso),
+        .bind(
+          aliceId,
+          `${aliceId}@example.com`,
+          aliceNickname,
+          aliceNickname.toLowerCase(),
+          nowIso,
+          nowIso,
+        ),
       db
         .prepare(
-          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
-           VALUES (?, ?, ?, 'seedB', ?, ?)`,
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'seedB', ?, ?)`,
         )
-        .bind(bobId, `${bobId}@example.com`, bobNickname, nowIso, nowIso),
+        .bind(
+          bobId,
+          `${bobId}@example.com`,
+          bobNickname,
+          bobNickname.toLowerCase(),
+          nowIso,
+          nowIso,
+        ),
       db
         .prepare(
           `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)

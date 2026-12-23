@@ -372,6 +372,20 @@ async function hydrateCommentPage(
   });
 }
 
+const AUTHOR_LOOKUP_CHUNK_SIZE = 50;
+
+export function buildAuthorLookupByIdSql(count: number): string {
+  return count === 1
+    ? 'SELECT id FROM users WHERE id = ?'
+    : `SELECT id FROM users WHERE id IN (${Array.from({ length: count }, () => '?').join(', ')})`;
+}
+
+export function buildAuthorLookupByNicknameLowerSql(count: number): string {
+  return count === 1
+    ? 'SELECT id, nickname_lower FROM users WHERE nickname_lower = ?'
+    : `SELECT id, nickname_lower FROM users WHERE nickname_lower IN (${Array.from({ length: count }, () => '?').join(', ')})`;
+}
+
 export const postRoutes = new Hono<AppEnv>();
 
 postRoutes.get('/', async (c) => {
@@ -435,18 +449,142 @@ postRoutes.get('/', async (c) => {
     }
   }
 
+  let prefetchedSiteName: string | null = null;
+  let resolvedAuthorIds: string[] | null = null;
+
+  if (parsedSearch.authors.length > 0) {
+    const uniqueRawAuthors = Array.from(new Set(parsedSearch.authors));
+    const uniqueLowerAuthors = Array.from(
+      new Set(parsedSearch.authors.map((a) => a.toLowerCase())),
+    );
+
+    const idStatements: D1PreparedStatement[] = [];
+    for (
+      let i = 0;
+      i < uniqueRawAuthors.length;
+      i += AUTHOR_LOOKUP_CHUNK_SIZE
+    ) {
+      const chunk = uniqueRawAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
+      idStatements.push(
+        c.env.DB.prepare(buildAuthorLookupByIdSql(chunk.length)).bind(...chunk),
+      );
+    }
+
+    const nickStatements: D1PreparedStatement[] = [];
+    for (
+      let i = 0;
+      i < uniqueLowerAuthors.length;
+      i += AUTHOR_LOOKUP_CHUNK_SIZE
+    ) {
+      const chunk = uniqueLowerAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
+      nickStatements.push(
+        c.env.DB.prepare(
+          buildAuthorLookupByNicknameLowerSql(chunk.length),
+        ).bind(...chunk),
+      );
+    }
+
+    const authorBatch = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+      ),
+      ...idStatements,
+      ...nickStatements,
+    ]);
+
+    const adminConfigRow =
+      (authorBatch[0]?.results?.[0] as { site_name: string } | undefined) ??
+      null;
+    prefetchedSiteName = adminConfigRow ? adminConfigRow.site_name : null;
+
+    const matchedById = new Set<string>();
+    for (let i = 1; i <= idStatements.length; i += 1) {
+      const rows = (authorBatch[i]?.results ?? []) as Array<{ id: string }>;
+      for (const row of rows) {
+        matchedById.add(row.id);
+      }
+    }
+
+    const matchedByNicknameLower = new Map<string, Set<string>>();
+    for (let i = 1 + idStatements.length; i < authorBatch.length; i += 1) {
+      const rows = (authorBatch[i]?.results ?? []) as Array<{
+        id: string;
+        nickname_lower: string;
+      }>;
+      for (const row of rows) {
+        const set = matchedByNicknameLower.get(row.nickname_lower) ?? new Set();
+        set.add(row.id);
+        matchedByNicknameLower.set(row.nickname_lower, set);
+      }
+    }
+
+    let intersected: Set<string> | null =
+      parsedSearch.requireCurrentUser && user ? new Set([user.id]) : null;
+
+    for (const authorVal of parsedSearch.authors) {
+      const matchesForVal = new Set<string>();
+      if (matchedById.has(authorVal)) {
+        matchesForVal.add(authorVal);
+      }
+      const nickSet = matchedByNicknameLower.get(authorVal.toLowerCase());
+      if (nickSet) {
+        for (const id of nickSet) {
+          matchesForVal.add(id);
+        }
+      }
+
+      if (matchesForVal.size === 0) {
+        intersected = new Set();
+        break;
+      }
+
+      if (intersected === null) {
+        intersected = matchesForVal;
+      } else {
+        for (const existingId of Array.from(intersected)) {
+          if (!matchesForVal.has(existingId)) {
+            intersected.delete(existingId);
+          }
+        }
+        if (intersected.size === 0) {
+          break;
+        }
+      }
+    }
+
+    if (!intersected || intersected.size === 0) {
+      const siteName =
+        prefetchedSiteName ?? (await ensureAdminConfig(c.env.DB)).site_name;
+      return c.json({
+        posts: [],
+        total: 0,
+        siteName,
+      });
+    }
+
+    resolvedAuthorIds = Array.from(intersected);
+  }
+
   const tag = parsedSearch.explicitTag;
   const conditions: string[] = [];
   const filterParams: (string | number)[] = [];
 
-  if (parsedSearch.requireCurrentUser && user) {
+  if (resolvedAuthorIds !== null) {
+    if (resolvedAuthorIds.length === 1) {
+      conditions.push('p.author_id = ?');
+      filterParams.push(resolvedAuthorIds[0]);
+    } else if (resolvedAuthorIds.length <= AUTHOR_LOOKUP_CHUNK_SIZE) {
+      conditions.push(
+        `p.author_id IN (${resolvedAuthorIds.map(() => '?').join(', ')})`,
+      );
+      filterParams.push(...resolvedAuthorIds);
+    } else {
+      conditions.push('p.author_id IN (SELECT value FROM json_each(?))');
+      filterParams.push(JSON.stringify(resolvedAuthorIds));
+    }
+  } else if (parsedSearch.requireCurrentUser && user) {
     conditions.push('p.author_id = ?');
     filterParams.push(user.id);
-  }
-
-  for (const authorVal of parsedSearch.authors) {
-    conditions.push('(p.author_id = ? OR LOWER(u.nickname) = LOWER(?))');
-    filterParams.push(authorVal, authorVal);
   }
 
   if (parsedSearch.sinceIso) {
@@ -494,7 +632,7 @@ postRoutes.get('/', async (c) => {
 
   const whereSql =
     conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-  const needsAuthorJoin = parsedSearch.authors.length > 0;
+  const useWindowCount = parsedSearch.keywords.length > 0;
 
   let countQuery: string;
   let countBindings: (string | number)[];
@@ -528,11 +666,8 @@ postRoutes.get('/', async (c) => {
     const listFromSql = tag
       ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
       : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-    const listCountFromSql = needsAuthorJoin
-      ? `${listFromSql} JOIN users u ON u.id = p.author_id`
-      : listFromSql;
 
-    countQuery = `${listCte}\nSELECT COUNT(*) AS total ${listCountFromSql} ${whereSql}`;
+    countQuery = `${listCte}\nSELECT COUNT(*) AS total ${listFromSql} ${whereSql}`;
     countBindings = [listId, listId, ...reposterSafety.params, ...filterParams];
 
     listQuery = `${listCte}\n${buildPostSelectQuery({
@@ -543,7 +678,8 @@ postRoutes.get('/', async (c) => {
         'ru.nickname AS reposted_by_nickname,',
         'ru.avatar_seed AS reposted_by_avatar_seed,',
         "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        'CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at',
+        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
+        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
       ].join('\n       '),
       extraJoinSql: [
         'LEFT JOIN users ru ON ru.id = de.repost_user_id',
@@ -588,11 +724,8 @@ postRoutes.get('/', async (c) => {
     const followingFromSql = tag
       ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
       : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-    const followingCountFromSql = needsAuthorJoin
-      ? `${followingFromSql} JOIN users u ON u.id = p.author_id`
-      : followingFromSql;
 
-    countQuery = `${followingCte}\nSELECT COUNT(*) AS total ${followingCountFromSql} ${whereSql}`;
+    countQuery = `${followingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${whereSql}`;
     countBindings = [user.id, user.id, ...filterParams];
 
     listQuery = `${followingCte}\n${buildPostSelectQuery({
@@ -603,7 +736,8 @@ postRoutes.get('/', async (c) => {
         'ru.nickname AS reposted_by_nickname,',
         'ru.avatar_seed AS reposted_by_avatar_seed,',
         "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        'CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at',
+        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
+        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
       ].join('\n       '),
       extraJoinSql: [
         'LEFT JOIN users ru ON ru.id = de.repost_user_id',
@@ -626,9 +760,6 @@ postRoutes.get('/', async (c) => {
     const fromPostsSql = tag
       ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
       : 'FROM posts p';
-    const countFromPostsSql = needsAuthorJoin
-      ? `${fromPostsSql} JOIN users u ON u.id = p.author_id`
-      : fromPostsSql;
     const orderSql =
       sort === 'hot'
         ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC'
@@ -639,12 +770,15 @@ postRoutes.get('/', async (c) => {
     countQuery =
       tag && !parsedSearch.hasFilters && !user
         ? 'SELECT COUNT(*) AS total FROM post_tags pt WHERE pt.tag = ?'
-        : `SELECT COUNT(*) AS total ${countFromPostsSql} ${whereSql}`;
+        : `SELECT COUNT(*) AS total ${fromPostsSql} ${whereSql}`;
     countBindings = [...filterParams];
 
     listQuery = buildPostSelectQuery({
       fromClause: fromPostsSql,
       includeViewerState: Boolean(user),
+      ...(useWindowCount
+        ? { extraSelectSql: 'COUNT(*) OVER() AS total_count' }
+        : {}),
       whereClause: whereSql,
       orderByClause: orderSql,
       limitClause: 'LIMIT ? OFFSET ?',
@@ -654,26 +788,82 @@ postRoutes.get('/', async (c) => {
       : [...filterParams, limit, offset];
   }
 
-  const [adminConfigRes, countRes, listRes] = await c.env.DB.batch([
-    c.env.DB.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    c.env.DB.prepare(countQuery).bind(...countBindings),
-    c.env.DB.prepare(listQuery).bind(...listBindings),
-  ]);
+  type PostRowWithTotal = PostRow & { total_count?: number };
 
-  const adminConfigRow =
-    (adminConfigRes.results?.[0] as { site_name: string } | undefined) ?? null;
-  const siteName = adminConfigRow
-    ? adminConfigRow.site_name
-    : (await ensureAdminConfig(c.env.DB)).site_name;
+  let siteName: string;
+  let total: number;
+  let postResults: PostRowWithTotal[];
 
-  const countRow =
-    (countRes.results?.[0] as { total: number } | undefined) ?? null;
-  const postResults = (listRes.results ?? []) as PostRow[];
+  if (useWindowCount) {
+    if (prefetchedSiteName !== null) {
+      const listRes = await c.env.DB.prepare(listQuery)
+        .bind(...listBindings)
+        .all<PostRowWithTotal>();
+      siteName = prefetchedSiteName;
+      postResults = listRes.results ?? [];
+    } else {
+      const [adminConfigRes, listRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+        ),
+        c.env.DB.prepare(listQuery).bind(...listBindings),
+      ]);
+      const adminConfigRow =
+        (adminConfigRes.results?.[0] as { site_name: string } | undefined) ??
+        null;
+      siteName = adminConfigRow
+        ? adminConfigRow.site_name
+        : (await ensureAdminConfig(c.env.DB)).site_name;
+      postResults = (listRes.results ?? []) as PostRowWithTotal[];
+    }
+
+    if (postResults.length > 0) {
+      total = Number(postResults[0]?.total_count ?? 0);
+    } else if (offset > 0) {
+      const countRow = await c.env.DB.prepare(countQuery)
+        .bind(...countBindings)
+        .first<{ total: number }>();
+      total = Number(countRow?.total ?? 0);
+    } else {
+      total = 0;
+    }
+  } else if (prefetchedSiteName !== null) {
+    const [countRes, listRes] = await c.env.DB.batch([
+      c.env.DB.prepare(countQuery).bind(...countBindings),
+      c.env.DB.prepare(listQuery).bind(...listBindings),
+    ]);
+    siteName = prefetchedSiteName;
+    const countRow =
+      (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    total = Number(countRow?.total ?? 0);
+    postResults = (listRes.results ?? []) as PostRowWithTotal[];
+  } else {
+    const [adminConfigRes, countRes, listRes] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        'SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1',
+      ),
+      c.env.DB.prepare(countQuery).bind(...countBindings),
+      c.env.DB.prepare(listQuery).bind(...listBindings),
+    ]);
+
+    const adminConfigRow =
+      (adminConfigRes.results?.[0] as { site_name: string } | undefined) ??
+      null;
+    siteName = adminConfigRow
+      ? adminConfigRow.site_name
+      : (await ensureAdminConfig(c.env.DB)).site_name;
+
+    const countRow =
+      (countRes.results?.[0] as { total: number } | undefined) ?? null;
+    total = Number(countRow?.total ?? 0);
+    postResults = (listRes.results ?? []) as PostRowWithTotal[];
+  }
+
   const posts = await hydratePosts(c.env.DB, postResults, user?.id);
 
   return c.json({
     posts,
-    total: Number(countRow?.total ?? 0),
+    total,
     siteName,
   });
 });
