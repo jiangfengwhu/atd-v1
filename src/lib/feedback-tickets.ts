@@ -210,6 +210,7 @@ export interface ReplyAndTransitionFeedbackTicketParams {
   toStatus: FeedbackTicketStatus;
   actorType: FeedbackTicketActorType;
   author: FeedbackTicketAuthor;
+  skipNotification?: boolean;
   extraStatements?: (ctx: {
     commentId: string;
     nowIso: string;
@@ -246,6 +247,7 @@ export async function replyAndTransitionFeedbackTicket(
     toStatus,
     actorType,
     author,
+    skipNotification,
     extraStatements,
   } = params;
 
@@ -298,14 +300,16 @@ export async function replyAndTransitionFeedbackTicket(
   const toStatusLabel = getFeedbackTicketStatusLabel(toStatus);
   const notificationPreview = `[工单${toStatusLabel}] ${content}`;
 
-  await createOrUpdateNotification(env, {
-    recipientId: postAuthorId,
-    actorId: author.id,
-    type: 'comment',
-    postId: ticket.post_id,
-    commentId,
-    contentPreview: notificationPreview,
-  });
+  if (!skipNotification) {
+    await createOrUpdateNotification(env, {
+      recipientId: postAuthorId,
+      actorId: author.id,
+      type: 'comment',
+      postId: ticket.post_id,
+      commentId,
+      contentPreview: notificationPreview,
+    });
+  }
 
   const ticketEvent: CommentTicketEvent = {
     ticketId: ticket.id,

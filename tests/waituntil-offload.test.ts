@@ -11,6 +11,8 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { runInBackground } from '../src/lib/background';
 import type { RealtimeServerEvent } from '../src/lib/realtime';
+import { messageRoutes } from '../src/routes/messages';
+import { notificationRoutes } from '../src/routes/notifications';
 import { postRoutes } from '../src/routes/posts';
 import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
@@ -24,6 +26,8 @@ app.use('*', async (_c, next) => {
 });
 app.route('/api/posts', postRoutes);
 app.route('/api/users', userRoutes);
+app.route('/api/messages', messageRoutes);
+app.route('/api/notifications', notificationRoutes);
 
 interface D1Stats {
   roundTrips: number;
@@ -275,16 +279,22 @@ describe('waitUntil notification & realtime push offloading', () => {
   const actorId = `${prefix}_actor`;
   const replierId = `${prefix}_replier`;
   const recipientIds: string[] = [];
+  const mentionUsers: Array<{ id: string; nickname: string }> = [];
 
   const authorToken = `${prefix}_author_tok_123456`;
   const actorToken = `${prefix}_actor_tok_123456`;
   const replierToken = `${prefix}_replier_tok_123456`;
+  const adminToken = `${prefix}_admin_tok_123456`;
   const authorCookie = `session_token=${authorToken}`;
   const actorCookie = `session_token=${actorToken}`;
   const replierCookie = `session_token=${replierToken}`;
+  const adminCookie = `admin_session=${adminToken}`;
 
   const mainPostId = `${prefix}_post_main`;
   const deletePostId = `${prefix}_post_delete`;
+  const feedbackPostId = `${prefix}_post_feedback`;
+  const feedbackTicketId = `${prefix}_ticket_feedback`;
+  const feedbackQueueId = `${prefix}_queue_feedback`;
   const parentCommentId = `${prefix}_comment_parent`;
 
   before(async () => {
@@ -295,10 +305,11 @@ describe('waitUntil notification & realtime push offloading', () => {
     disposeProxy = proxy.dispose;
 
     const now = '2026-03-01T00:00:00.000Z';
-    const [authorHash, actorHash, replierHash] = await Promise.all([
+    const [authorHash, actorHash, replierHash, adminHash] = await Promise.all([
       sha256Hex(authorToken),
       sha256Hex(actorToken),
       sha256Hex(replierToken),
+      sha256Hex(adminToken),
     ]);
 
     const seedStmts: D1PreparedStatement[] = [
@@ -355,6 +366,12 @@ describe('waitUntil notification & realtime push offloading', () => {
         .bind(replierHash, replierId, now),
       rawDb
         .prepare(
+          `INSERT INTO admin_sessions (token_hash, expires_at, created_at)
+           VALUES (?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(adminHash, now),
+      rawDb
+        .prepare(
           `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
            VALUES (?, ?, 'Main test post for waitUntil offloading', '', '[]', 0, 1, ?, ?)`,
         )
@@ -367,11 +384,44 @@ describe('waitUntil notification & realtime push offloading', () => {
         .bind(deletePostId, authorId, now, now),
       rawDb
         .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, 'Feedback ticket post for waitUntil offloading', '', '[]', 0, 0, ?, ?)`,
+        )
+        .bind(feedbackPostId, authorId, now, now),
+      rawDb
+        .prepare(
+          `INSERT INTO feedback_tickets (id, post_id, author_id, feedback_queue_id, content, status, status_note, updated_by_admin, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'Feedback ticket content', 'pending', '', 0, ?, ?)`,
+        )
+        .bind(
+          feedbackTicketId,
+          feedbackPostId,
+          authorId,
+          feedbackQueueId,
+          now,
+          now,
+        ),
+      rawDb
+        .prepare(
           `INSERT INTO comments (id, post_id, author_id, content, created_at)
            VALUES (?, ?, ?, 'Parent comment by actor', ?)`,
         )
         .bind(parentCommentId, mainPostId, actorId, now),
     ];
+
+    for (let i = 0; i < 3; i++) {
+      const mid = `${prefix}_mention_${i}`;
+      const mNick = `${prefix}M${i}`;
+      mentionUsers.push({ id: mid, nickname: mNick });
+      seedStmts.push(
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(mid, `${mid}@example.com`, mNick, `seedM${i}`, now, now),
+      );
+    }
 
     for (let i = 0; i < 10; i++) {
       const rid = `${prefix}_recv_${i}`;
@@ -886,5 +936,443 @@ describe('waitUntil notification & realtime push offloading', () => {
     } finally {
       console.error = origError;
     }
+  });
+
+  it('POST /api/posts offloads multi-mention and quote notifications to waitUntil', async () => {
+    const realtime = createMockRealtimeNamespace();
+    const exec = createMockExecutionCtx();
+    const stats = createD1Stats();
+
+    const mentionText = mentionUsers.map((m) => `@${m.nickname}`).join(' ');
+    const res = await fetchWithResponseSnapshot(
+      new Request('http://127.0.0.1/api/posts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: actorCookie,
+        },
+        body: JSON.stringify({
+          content: `Hello ${mentionText} quoting main post!`,
+          quotedPostId: mainPostId,
+        }),
+      }),
+      rawDb,
+      stats,
+      realtime,
+      exec.ctx,
+    );
+
+    assert.equal(res.status, 201);
+    const json = (await res.json()) as {
+      ok: boolean;
+      post: { id: string; quotedPost: { id: string } | null };
+    };
+    assert.equal(json.ok, true);
+    assert.equal(json.post.quotedPost?.id, mainPostId);
+    assert.equal(
+      realtime.getResponsePathFetchCalls(),
+      0,
+      'Expected 0 DO pushes before HTTP 201 on POST /api/posts',
+    );
+    assert.equal(
+      stats.sqls.some((s) => /notifications/i.test(s)),
+      false,
+      'Must not execute notification queries before HTTP 201 on POST /api/posts',
+    );
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    // 3 mention notifications + 1 quote notification = 4 pushes
+    assert.equal(realtime.getFetchCalls(), 4);
+    const notifRows = await rawDb
+      .prepare(
+        'SELECT recipient_id, type FROM notifications WHERE post_id = ? AND actor_id = ?',
+      )
+      .bind(json.post.id, actorId)
+      .all<{ recipient_id: string; type: string }>();
+    const results = notifRows.results ?? [];
+    assert.equal(results.length, 4);
+    for (const m of mentionUsers) {
+      assert.ok(
+        results.some((r) => r.recipient_id === m.id && r.type === 'mention'),
+        `Expected mention notification for ${m.id}`,
+      );
+    }
+    assert.ok(
+      results.some((r) => r.recipient_id === authorId && r.type === 'quote'),
+      'Expected quote notification for original post author',
+    );
+
+    // Plain post without mentions or quote schedules 0 background tasks
+    const plainRes = await app.fetch(
+      new Request('http://127.0.0.1/api/posts', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: actorCookie,
+        },
+        body: JSON.stringify({ content: 'Plain post without mentions' }),
+      }),
+      { DB: rawDb, USER_REALTIME: realtime.namespace } as never,
+      exec.ctx as never,
+    );
+    assert.equal(plainRes.status, 201);
+    assert.equal(
+      exec.pending.length,
+      0,
+      'Plain post without mentions or quote must not schedule a background task',
+    );
+  });
+
+  it('POST /api/posts/:id/comments (feedback ticket reply) offloads author and mention notifications to waitUntil', async () => {
+    const realtime = createMockRealtimeNamespace();
+    const exec = createMockExecutionCtx();
+    const stats = createD1Stats();
+
+    const targetMention = mentionUsers[0];
+    const res = await fetchWithResponseSnapshot(
+      new Request(`http://127.0.0.1/api/posts/${feedbackPostId}/comments`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: adminCookie,
+        },
+        body: JSON.stringify({
+          content: `工单已确认，请 @${targetMention.nickname} 协助跟进`,
+          ticketStatus: 'confirmed',
+          asOfficial: true,
+        }),
+      }),
+      rawDb,
+      stats,
+      realtime,
+      exec.ctx,
+    );
+
+    assert.equal(res.status, 201);
+    const json = (await res.json()) as {
+      ok: boolean;
+      comment: { id: string };
+      feedbackTicket: { status: string };
+    };
+    assert.equal(json.ok, true);
+    assert.equal(json.feedbackTicket.status, 'confirmed');
+    assert.equal(
+      realtime.getResponsePathFetchCalls(),
+      0,
+      'Expected 0 DO pushes before HTTP 201 on feedback ticket comment reply',
+    );
+    assert.equal(
+      stats.sqls.some((s) => /notifications/i.test(s)),
+      false,
+      'Must not execute notification queries before HTTP 201 on feedback ticket reply',
+    );
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    assert.equal(realtime.getFetchCalls(), 2);
+    const notifRows = await rawDb
+      .prepare(
+        'SELECT recipient_id, type, content_preview FROM notifications WHERE comment_id = ?',
+      )
+      .bind(json.comment.id)
+      .all<{ recipient_id: string; type: string; content_preview: string }>();
+    const results = notifRows.results ?? [];
+    assert.equal(results.length, 2);
+    const authorNotif = results.find(
+      (r) => r.recipient_id === authorId && r.type === 'comment',
+    );
+    assert.ok(authorNotif, 'Expected author comment notification');
+    assert.ok(authorNotif.content_preview.startsWith('[工单已确认]'));
+    const mentionNotif = results.find(
+      (r) => r.recipient_id === targetMention.id && r.type === 'mention',
+    );
+    assert.ok(mentionNotif, 'Expected mention notification');
+    assert.ok(mentionNotif.content_preview.startsWith('[工单已确认]'));
+  });
+
+  it('POST /api/messages/with/:peerId, GET /api/messages/with/:peerId, and POST /api/messages/with/:peerId/read offload realtime pushes to waitUntil', async () => {
+    const realtime = createMockRealtimeNamespace();
+    const exec = createMockExecutionCtx();
+
+    // 1. POST /api/messages/with/:peerId (actor -> author)
+    const sendStats = createD1Stats();
+    const sendRes = await fetchWithResponseSnapshot(
+      new Request(`http://127.0.0.1/api/messages/with/${authorId}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: actorCookie,
+        },
+        body: JSON.stringify({ content: 'Hi author via DM!' }),
+      }),
+      rawDb,
+      sendStats,
+      realtime,
+      exec.ctx,
+    );
+
+    assert.equal(sendRes.status, 201);
+    const sendJson = (await sendRes.json()) as {
+      ok: boolean;
+      message: {
+        id: string;
+        content: string;
+        senderId: string;
+        receiverId: string;
+      };
+    };
+    assert.equal(sendJson.ok, true);
+    assert.equal(sendJson.message.content, 'Hi author via DM!');
+    assert.equal(realtime.getResponsePathFetchCalls(), 0);
+    assert.equal(
+      sendStats.sqls.some((s) =>
+        /SELECT\s+COUNT\(\*\).*FROM\s+direct_messages/i.test(s),
+      ),
+      false,
+      'Must not query DM unread counts before HTTP 201 on POST /api/messages/with/:peerId',
+    );
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    assert.equal(realtime.getFetchCalls(), 2);
+    assert.ok(realtime.pushes.every((p) => p.event.type === 'dm:new'));
+    const pushedUsers = new Set(realtime.pushes.map((p) => p.userId));
+    assert.ok(pushedUsers.has(authorId));
+    assert.ok(pushedUsers.has(actorId));
+
+    // 2. GET /api/messages/with/:peerId (author opens unread thread with actor)
+    realtime.reset();
+    const getStats = createD1Stats();
+    const getRes = await fetchWithResponseSnapshot(
+      new Request(`http://127.0.0.1/api/messages/with/${actorId}`, {
+        method: 'GET',
+        headers: { cookie: authorCookie },
+      }),
+      rawDb,
+      getStats,
+      realtime,
+      exec.ctx,
+    );
+
+    assert.equal(getRes.status, 200);
+    const getJson = (await getRes.json()) as {
+      messages: Array<{ id: string; isRead: boolean }>;
+      total: number;
+    };
+    assert.ok(getJson.total >= 1);
+    assert.ok(
+      getJson.messages.some((m) => m.id === sendJson.message.id && m.isRead),
+    );
+    assert.equal(realtime.getResponsePathFetchCalls(), 0);
+    assert.equal(
+      getStats.sqls.some((s) =>
+        /WHERE\s+receiver_id\s*=\s*\?\s+AND\s+is_read\s*=\s*0/i.test(s),
+      ),
+      false,
+      'Must not query unread count synchronously before scheduling dm-open-read-sync',
+    );
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    assert.equal(realtime.getFetchCalls(), 1);
+    assert.equal(realtime.pushes[0].userId, authorId);
+    assert.deepEqual(realtime.pushes[0].event, {
+      type: 'dm:read',
+      peerId: actorId,
+      totalUnread: 0,
+    });
+
+    // Re-opening thread with 0 unread messages schedules 0 background tasks
+    realtime.reset();
+    const getAgainRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${actorId}`, {
+        method: 'GET',
+        headers: { cookie: authorCookie },
+      }),
+      { DB: rawDb, USER_REALTIME: realtime.namespace } as never,
+      exec.ctx as never,
+    );
+    assert.equal(getAgainRes.status, 200);
+    assert.equal(
+      exec.pending.length,
+      0,
+      'Opening an already-read thread must not schedule a background dm:read sync',
+    );
+
+    // 3. POST /api/messages/with/:peerId/read
+    // Send another unread DM from actor -> author first
+    const send2Res = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${authorId}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: actorCookie,
+        },
+        body: JSON.stringify({ content: 'Second DM for read endpoint' }),
+      }),
+      { DB: rawDb, USER_REALTIME: realtime.namespace } as never,
+      exec.ctx as never,
+    );
+    assert.equal(send2Res.status, 201);
+    await exec.flush();
+    realtime.reset();
+
+    const readStats = createD1Stats();
+    const readRes = await fetchWithResponseSnapshot(
+      new Request(`http://127.0.0.1/api/messages/with/${actorId}/read`, {
+        method: 'POST',
+        headers: { cookie: authorCookie },
+      }),
+      rawDb,
+      readStats,
+      realtime,
+      exec.ctx,
+    );
+
+    assert.equal(readRes.status, 200);
+    assert.deepEqual(await readRes.json(), { ok: true, totalUnread: 0 });
+    assert.equal(realtime.getResponsePathFetchCalls(), 0);
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    assert.equal(realtime.getFetchCalls(), 1);
+    assert.equal(realtime.pushes[0].userId, authorId);
+    assert.deepEqual(realtime.pushes[0].event, {
+      type: 'dm:read',
+      peerId: actorId,
+      totalUnread: 0,
+    });
+  });
+
+  it('POST /api/notifications/read offloads pushUserEvent across type, ids, and all branches', async () => {
+    const now = '2026-03-02T00:00:00.000Z';
+    const nLikeId = `${prefix}_n_like`;
+    const nCommentId = `${prefix}_n_comment`;
+    const nFollowId = `${prefix}_n_follow`;
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'like', ?, NULL, 'liked', 0, ?)`,
+        )
+        .bind(nLikeId, replierId, actorId, mainPostId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'comment', ?, NULL, 'commented', 0, ?)`,
+        )
+        .bind(nCommentId, replierId, actorId, mainPostId, now),
+      rawDb
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'follow', NULL, NULL, 'followed', 0, ?)`,
+        )
+        .bind(nFollowId, replierId, actorId, now),
+    ]);
+
+    const realtime = createMockRealtimeNamespace();
+    const exec = createMockExecutionCtx();
+
+    // Branch 1: by type
+    const byTypeRes = await fetchWithResponseSnapshot(
+      new Request('http://127.0.0.1/api/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: replierCookie,
+        },
+        body: JSON.stringify({ type: 'like' }),
+      }),
+      rawDb,
+      createD1Stats(),
+      realtime,
+      exec.ctx,
+    );
+    assert.equal(byTypeRes.status, 200);
+    const byTypeJson = (await byTypeRes.json()) as {
+      ok: boolean;
+      unreadCount: number;
+      unreadByType: Record<string, number>;
+    };
+    assert.equal(byTypeJson.ok, true);
+    assert.equal(byTypeJson.unreadCount, 2);
+    assert.equal(byTypeJson.unreadByType.like, 0);
+    assert.equal(realtime.getResponsePathFetchCalls(), 0);
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    assert.equal(realtime.getFetchCalls(), 1);
+    assert.equal(realtime.pushes[0].userId, replierId);
+    assert.equal(realtime.pushes[0].event.type, 'notification:read');
+    assert.equal(
+      (realtime.pushes[0].event as { category?: string }).category,
+      'like',
+    );
+
+    // Branch 2: by ids
+    realtime.reset();
+    const byIdsRes = await fetchWithResponseSnapshot(
+      new Request('http://127.0.0.1/api/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: replierCookie,
+        },
+        body: JSON.stringify({ ids: [nCommentId] }),
+      }),
+      rawDb,
+      createD1Stats(),
+      realtime,
+      exec.ctx,
+    );
+    assert.equal(byIdsRes.status, 200);
+    const byIdsJson = (await byIdsRes.json()) as {
+      ok: boolean;
+      unreadCount: number;
+    };
+    assert.equal(byIdsJson.ok, true);
+    assert.equal(byIdsJson.unreadCount, 1);
+    assert.equal(realtime.getResponsePathFetchCalls(), 0);
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    assert.equal(realtime.getFetchCalls(), 1);
+    assert.equal(realtime.pushes[0].userId, replierId);
+    assert.deepEqual((realtime.pushes[0].event as { ids?: string[] }).ids, [
+      nCommentId,
+    ]);
+
+    // Branch 3: all: true
+    realtime.reset();
+    const allRes = await fetchWithResponseSnapshot(
+      new Request('http://127.0.0.1/api/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: replierCookie,
+        },
+        body: JSON.stringify({ all: true }),
+      }),
+      rawDb,
+      createD1Stats(),
+      realtime,
+      exec.ctx,
+    );
+    assert.equal(allRes.status, 200);
+    const allJson = (await allRes.json()) as {
+      ok: boolean;
+      unreadCount: number;
+    };
+    assert.equal(allJson.ok, true);
+    assert.equal(allJson.unreadCount, 0);
+    assert.equal(realtime.getResponsePathFetchCalls(), 0);
+    assert.equal(exec.pending.length, 1);
+
+    await exec.flush();
+    assert.equal(realtime.getFetchCalls(), 1);
+    assert.equal(realtime.pushes[0].userId, replierId);
+    assert.equal((realtime.pushes[0].event as { all?: boolean }).all, true);
   });
 });
