@@ -170,18 +170,49 @@ test.describe('Share recipients query plan, ordering, and benchmark suite', () =
         `Unexpected full table scan on u:\n${defaultJoined}`,
       ).toBe(false);
 
-      const searchPlan = explainQueryPlan(
+      const prefixPlan = explainQueryPlan(
         db,
-        SHARE_RECIPIENTS_QUERIES.searchByNickname,
-        ['u-1', 'u-1', 'u-1', 'u-1', 'u-1', '%alice%', 'alice%', 15],
+        SHARE_RECIPIENTS_QUERIES.searchByNicknamePrefix,
+        ['u-1', 'u-1', 'u-1', 'u-1', 'alice', 'alice\u{10FFFF}', 'u-1', 15],
       );
-      const searchJoined = searchPlan.join('\n');
+      const prefixJoined = prefixPlan.join('\n');
 
-      expect(searchJoined).not.toContain('CORRELATED SCALAR SUBQUERY');
-      expect(searchJoined).toContain(
+      expect(prefixJoined).not.toContain('CORRELATED SCALAR SUBQUERY');
+      expect(prefixJoined).toContain(
+        'SEARCH u USING INDEX idx_users_nickname_lower_rank (nickname_lower>? AND nickname_lower<?)',
+      );
+      expect(
+        prefixPlan.some((line) => /^SCAN\s+u(\b|$)/i.test(line)),
+        `Unexpected full table scan on u:\n${prefixJoined}`,
+      ).toBe(false);
+      expect(prefixJoined).toContain(
         'SEARCH direct_messages USING COVERING INDEX idx_dm_sender_receiver_created',
       );
-      expect(searchJoined).toContain(
+      expect(prefixJoined).toContain(
+        'SEARCH direct_messages USING COVERING INDEX idx_dm_receiver_sender_created',
+      );
+
+      const infixPlan = explainQueryPlan(
+        db,
+        SHARE_RECIPIENTS_QUERIES.searchByNicknameInfix,
+        [
+          'u-1',
+          'u-1',
+          'u-1',
+          'u-1',
+          'u-1',
+          '%alice%',
+          'alice',
+          'alice\u{10FFFF}',
+          15,
+        ],
+      );
+      const infixJoined = infixPlan.join('\n');
+      expect(infixJoined).not.toContain('CORRELATED SCALAR SUBQUERY');
+      expect(infixJoined).toContain(
+        'SEARCH direct_messages USING COVERING INDEX idx_dm_sender_receiver_created',
+      );
+      expect(infixJoined).toContain(
         'SEARCH direct_messages USING COVERING INDEX idx_dm_receiver_sender_created',
       );
     } finally {
@@ -196,7 +227,7 @@ test.describe('Share recipients query plan, ordering, and benchmark suite', () =
       db.exec('DELETE FROM users; DELETE FROM official_accounts;');
 
       const insUser = db.prepare(
-        'INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       );
       const insFollow = db.prepare(
         'INSERT INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
@@ -221,7 +252,15 @@ test.describe('Share recipients query plan, ordering, and benchmark suite', () =
         ['u-brand-new', 'BrandNewUser', '2026-01-01T00:12:00.000Z'],
       ];
       for (const [id, nick, ts] of users) {
-        insUser.run(id, `${id}@example.com`, nick, `seed-${id}`, ts, ts);
+        insUser.run(
+          id,
+          `${id}@example.com`,
+          nick,
+          nick.toLowerCase(),
+          `seed-${id}`,
+          ts,
+          ts,
+        );
       }
 
       // Follows relative to u-me
@@ -337,9 +376,26 @@ test.describe('Share recipients query plan, ordering, and benchmark suite', () =
       ]);
 
       // Non-empty q: prefix matches come before substring matches, preserving DM/follow ordering
-      const searchOpt = db
-        .prepare(SHARE_RECIPIENTS_QUERIES.searchByNickname)
-        .all('u-me', 'u-me', 'u-me', 'u-me', 'u-me', '%Dm%', 'dm%', 15);
+      const prefixOpt = db
+        .prepare(SHARE_RECIPIENTS_QUERIES.searchByNicknamePrefix)
+        .all('u-me', 'u-me', 'u-me', 'u-me', 'dm', 'dm\u{10FFFF}', 'u-me', 15);
+      const infixOpt =
+        prefixOpt.length < 15
+          ? db
+              .prepare(SHARE_RECIPIENTS_QUERIES.searchByNicknameInfix)
+              .all(
+                'u-me',
+                'u-me',
+                'u-me',
+                'u-me',
+                'u-me',
+                '%dm%',
+                'dm',
+                'dm\u{10FFFF}',
+                15 - prefixOpt.length,
+              )
+          : [];
+      const searchOpt = [...prefixOpt, ...infixOpt];
       const searchLegacy = db
         .prepare(LEGACY_SEARCH_QUERY)
         .all('u-me', 'u-me', 'u-me', 'u-me', 'u-me', '%Dm%', 'dm%', 15);
@@ -368,7 +424,7 @@ test.describe('Share recipients query plan, ordering, and benchmark suite', () =
 
       db.exec('BEGIN');
       const insUser = db.prepare(
-        'INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        'INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       );
       const baseTs = Date.UTC(2026, 0, 1, 0, 0, 0);
       for (let i = 0; i < 5000; i++) {
@@ -380,7 +436,15 @@ test.describe('Share recipients query plan, ordering, and benchmark suite', () =
             : i % 75 === 0
               ? `Bob_Alice_${i}`
               : `User_${i}`;
-        insUser.run(id, `${id}@example.com`, nick, `seed-${i}`, ts, ts);
+        insUser.run(
+          id,
+          `${id}@example.com`,
+          nick,
+          nick.toLowerCase(),
+          `seed-${i}`,
+          ts,
+          ts,
+        );
       }
 
       const insFollow = db.prepare(
@@ -485,15 +549,15 @@ test.describe('Share recipients query plan, ordering, and benchmark suite', () =
       ]);
       const afterSearch = measure(
         dbAfter,
-        SHARE_RECIPIENTS_QUERIES.searchByNickname,
+        SHARE_RECIPIENTS_QUERIES.searchByNicknamePrefix,
         [
           'u-00000',
           'u-00000',
           'u-00000',
           'u-00000',
+          'alice',
+          'alice\u{10FFFF}',
           'u-00000',
-          '%Alice%',
-          'alice%',
           15,
         ],
       );
