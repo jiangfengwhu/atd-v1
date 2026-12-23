@@ -1,5 +1,6 @@
 import { Check, Copy, Link2, Send, Share, Share2 } from 'lucide-react';
 import * as React from 'react';
+import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { api, type PostItem, type ShareChannel } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -37,34 +38,20 @@ export function SharePostMenu({
   const [copied, setCopied] = React.useState(false);
   const [pending, setPending] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
 
-  React.useEffect(() => {
-    if (!open) return;
+  const closeMenu = React.useCallback(() => {
+    setOpen(false);
+  }, []);
 
-    const handlePointerDown = (e: MouseEvent) => {
-      if (
-        containerRef.current &&
-        !containerRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false);
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [open]);
+  const { handleMenuKeyDown } = useMenuKeyboard({
+    open,
+    onClose: closeMenu,
+    containerRef,
+    menuRef,
+    triggerRef,
+  });
 
   const markCopied = () => {
     setCopied(true);
@@ -140,6 +127,7 @@ export function SharePostMenu({
   return (
     <div ref={containerRef} className="relative inline-flex">
       <button
+        ref={triggerRef}
         type="button"
         aria-label="分享"
         aria-haspopup="menu"
@@ -177,10 +165,11 @@ export function SharePostMenu({
 
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           aria-label="分享方式"
           onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => e.stopPropagation()}
+          onKeyDown={handleMenuKeyDown}
           className={cn(
             'absolute z-40 w-52 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl',
             placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-1.5',

@@ -48,3 +48,9 @@ body::-webkit-scrollbar,
 .animate-float-slow {
   animation: floatSlow 3.5s ease-in-out infinite;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
