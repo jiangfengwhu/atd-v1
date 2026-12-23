@@ -64,7 +64,6 @@ export interface UsePostActionsOptions {
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
   onRequireAuth?: () => void;
-  onUnauthorized?: () => void;
   onLikeOptimistic?: (postId: string) => (() => void) | undefined;
   onBookmarkOptimistic?: (postId: string) => (() => void) | undefined;
   onActionError?: (message: string) => void;
@@ -150,16 +149,12 @@ export function usePostActions(
         });
       } catch (err) {
         rollback?.();
-        if (err instanceof ApiError && err.status === 401) {
-          (
-            optionsRef.current.onUnauthorized ??
-            optionsRef.current.onRequireAuth
-          )?.();
-        } else {
-          const message =
-            err instanceof ApiError ? err.message : '点赞失败，请稍后重试';
-          optionsRef.current.onActionError?.(message);
+        if (err instanceof ApiError && err.kind === 'unauthorized') {
+          return;
         }
+        const message =
+          err instanceof ApiError ? err.message : '点赞失败，请稍后重试';
+        optionsRef.current.onActionError?.(message);
       } finally {
         likeInFlightRef.current.delete(postId);
       }
@@ -188,16 +183,12 @@ export function usePostActions(
         });
       } catch (err) {
         rollback?.();
-        if (err instanceof ApiError && err.status === 401) {
-          (
-            optionsRef.current.onUnauthorized ??
-            optionsRef.current.onRequireAuth
-          )?.();
-        } else {
-          const message =
-            err instanceof ApiError ? err.message : '收藏失败，请稍后重试';
-          optionsRef.current.onActionError?.(message);
+        if (err instanceof ApiError && err.kind === 'unauthorized') {
+          return;
         }
+        const message =
+          err instanceof ApiError ? err.message : '收藏失败，请稍后重试';
+        optionsRef.current.onActionError?.(message);
       } finally {
         bookmarkInFlightRef.current.delete(postId);
       }
@@ -227,12 +218,12 @@ export function usePostActions(
           quotesCount: res.quotesCount,
         });
       } catch (err) {
-        if (err instanceof ApiError && err.status === 401) {
-          (
-            optionsRef.current.onUnauthorized ??
-            optionsRef.current.onRequireAuth
-          )?.();
+        if (err instanceof ApiError && err.kind === 'unauthorized') {
+          return;
         }
+        const message =
+          err instanceof ApiError ? err.message : '转发操作失败，请稍后重试';
+        optionsRef.current.onActionError?.(message);
       }
     },
     [],
