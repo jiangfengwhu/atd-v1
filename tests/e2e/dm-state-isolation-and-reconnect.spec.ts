@@ -409,7 +409,7 @@ test.describe
 
         // Switch to 'like' filter, drop WS, have peerA like the post, reconnect -> like notification silently appears
         await page.getByRole('tab', { name: '点赞' }).click();
-        await expect(page.getByText('暂无相关通知')).toBeVisible({
+        await expect(page.getByText('暂无点赞通知')).toBeVisible({
           timeout: 10_000,
         });
 
