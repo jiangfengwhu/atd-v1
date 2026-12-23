@@ -6,14 +6,17 @@ import {
   AtSign,
   BarChart3,
   Check,
+  ChevronDown,
   Crop,
   FileText,
+  FolderOpen,
   Globe,
   Hash,
   ImagePlus,
   Loader2,
   Lock,
   Plus,
+  Save,
   Trash2,
   UserCheck,
   X,
@@ -42,13 +45,22 @@ import {
 import {
   clearPostDraft,
   contentContainsTag,
+  deletePostDraftFromList,
   formatInitialTagPrefix,
   getPostDraftStorageKey,
+  hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
+  MAX_SAVED_DRAFTS,
   normalizeInitialTag,
   POST_DRAFT_SYNC_EVENT,
+  type PostDraft,
+  type PostDraftInput,
   type PostDraftSyncDetail,
   readPostDraft,
+  readPostDraftList,
+  type SavedPostDraft,
+  savePostDraftToList,
+  switchActivePostDraft,
   writePostDraft,
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
@@ -62,7 +74,7 @@ import {
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
-import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
+import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
@@ -186,10 +198,48 @@ function makeImageItemId(): string {
   return `img_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function formatDraftTimestamp(ts: number): string {
+  const diffMs = Date.now() - ts;
+  if (diffMs < 60_000) return '刚刚';
+  if (diffMs < 3_600_000) return `${Math.floor(diffMs / 60_000)} 分钟前`;
+  if (diffMs < 86_400_000) return `${Math.floor(diffMs / 3_600_000)} 小时前`;
+  const d = new Date(ts);
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${mm}-${dd} ${hh}:${min}`;
+}
+
+function createPollOptionsFromDraft(
+  draft: PostDraft | null | undefined,
+): ComposerPollOptionItem[] {
+  if (draft?.poll?.enabled && draft.poll.options.length >= MIN_POLL_OPTIONS) {
+    return draft.poll.options
+      .slice(0, MAX_POLL_OPTIONS)
+      .map((label) => createPollOption(label));
+  }
+  return createInitialPollOptions();
+}
+
 export interface ComposerUnsavedMediaState {
   hasLocalImage: boolean;
   compressingImage: boolean;
   cropOpen: boolean;
+  hasDraftChanges: boolean;
+  hasTextContent: boolean;
+  hasPollConfig: boolean;
+  hasContentWarning: boolean;
+  hasSensitiveFlag: boolean;
+  hasNonDefaultReplyPolicy: boolean;
+  draftSaveFailed: boolean;
+}
+
+export type ComposerCloseGuardState = ComposerUnsavedMediaState;
+
+export interface ComposerDraftActions {
+  flushDraft: () => boolean;
+  discardDraft: () => void;
 }
 
 interface PostComposerProps {
@@ -203,6 +253,7 @@ interface PostComposerProps {
   onCreated: (post: PostItem) => void;
   onCancel?: () => void;
   onUnsavedMediaChange?: (state: ComposerUnsavedMediaState) => void;
+  draftActionsRef?: React.MutableRefObject<ComposerDraftActions | null>;
 }
 
 const DRAFT_SAVE_DEBOUNCE_MS = 250;
@@ -218,8 +269,11 @@ export function PostComposer({
   onCreated,
   onCancel,
   onUnsavedMediaChange,
+  draftActionsRef,
 }: PostComposerProps) {
   const instanceId = React.useId();
+  const userId = currentUser?.id ?? null;
+  const isMultiDraftMode = Boolean(userId && !quotedPost);
   const draftKey = React.useMemo(
     () => getPostDraftStorageKey(currentUser?.id, quotedPost?.id),
     [currentUser?.id, quotedPost?.id],
@@ -234,40 +288,90 @@ export function PostComposer({
   );
 
   const [initialDraftBootstrap] = React.useState(() => {
-    const saved = readPostDraft(draftKey);
+    let saved: PostDraft | null = null;
+    let activeDraftId: string | null = null;
+    let savedDrafts: SavedPostDraft[] = [];
+
+    if (isMultiDraftMode && userId) {
+      const store = readPostDraftList(userId);
+      savedDrafts = store.drafts;
+      const active = store.activeDraftId
+        ? (store.drafts.find((d) => d.id === store.activeDraftId) ?? null)
+        : null;
+      saved = active;
+      activeDraftId = active?.id ?? null;
+    } else {
+      saved = readPostDraft(draftKey);
+    }
+
     if (saved) {
       return {
         content: saved.content,
         dismissedImageUrls: saved.dismissedImageUrls,
+        pollEnabled: Boolean(saved.poll?.enabled),
+        pollOptions: createPollOptionsFromDraft(saved),
+        pollMultiple: Boolean(saved.poll?.multiple),
+        pollDurationSeconds: saved.poll?.durationSeconds ?? 86400,
+        cwEnabled: Boolean(saved.cwEnabled),
+        contentWarning: saved.contentWarning ?? '',
+        isSensitive: Boolean(saved.isSensitive),
+        replyPolicy: saved.replyPolicy ?? ('everyone' as ReplyPolicy),
         restored: true,
         autoPrefilledText: null as string | null,
+        activeDraftId,
+        savedDrafts,
       };
     }
     if (initialTagPrefix) {
       return {
         content: initialTagPrefix,
         dismissedImageUrls: [] as string[],
+        pollEnabled: false,
+        pollOptions: createInitialPollOptions(),
+        pollMultiple: false,
+        pollDurationSeconds: 86400 as CreatePollPayload['durationSeconds'],
+        cwEnabled: false,
+        contentWarning: '',
+        isSensitive: false,
+        replyPolicy: 'everyone' as ReplyPolicy,
         restored: false,
         autoPrefilledText: initialTagPrefix,
+        activeDraftId: null as string | null,
+        savedDrafts,
       };
     }
     return {
       content: '',
       dismissedImageUrls: [] as string[],
+      pollEnabled: false,
+      pollOptions: createInitialPollOptions(),
+      pollMultiple: false,
+      pollDurationSeconds: 86400 as CreatePollPayload['durationSeconds'],
+      cwEnabled: false,
+      contentWarning: '',
+      isSensitive: false,
+      replyPolicy: 'everyone' as ReplyPolicy,
       restored: false,
       autoPrefilledText: null as string | null,
+      activeDraftId: null as string | null,
+      savedDrafts,
     };
   });
 
   const [content, setContent] = React.useState(initialDraftBootstrap.content);
   const [images, setImages] = React.useState<ComposerImageItem[]>([]);
-  const [pollEnabled, setPollEnabled] = React.useState(false);
+  const [pollEnabled, setPollEnabled] = React.useState(
+    initialDraftBootstrap.pollEnabled,
+  );
   const [pollOptions, setPollOptions] = React.useState<
     ComposerPollOptionItem[]
-  >(() => createInitialPollOptions());
-  const [pollMultiple, setPollMultiple] = React.useState(false);
-  const [pollDurationSeconds, setPollDurationSeconds] =
-    React.useState<CreatePollPayload['durationSeconds']>(86400);
+  >(() => initialDraftBootstrap.pollOptions);
+  const [pollMultiple, setPollMultiple] = React.useState(
+    initialDraftBootstrap.pollMultiple,
+  );
+  const [pollDurationSeconds, setPollDurationSeconds] = React.useState<
+    CreatePollPayload['durationSeconds']
+  >(initialDraftBootstrap.pollDurationSeconds);
   const [autoImageAlt, setAutoImageAlt] = React.useState('');
   const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
   const [compressingImage, setCompressingImage] = React.useState(false);
@@ -278,16 +382,37 @@ export function PostComposer({
   const [restoredDraft, setRestoredDraft] = React.useState(
     initialDraftBootstrap.restored,
   );
+  const [activeDraftId, setActiveDraftId] = React.useState<string | null>(
+    initialDraftBootstrap.activeDraftId,
+  );
+  const [savedDrafts, setSavedDrafts] = React.useState<SavedPostDraft[]>(
+    initialDraftBootstrap.savedDrafts,
+  );
+  const [draftsPanelOpen, setDraftsPanelOpen] = React.useState(false);
+  const [draftSaveFailed, setDraftSaveFailed] = React.useState(false);
+  const [draftActionNotice, setDraftActionNotice] = React.useState<
+    string | null
+  >(null);
   const [failedImageUrls, setFailedImageUrls] = React.useState<string[]>([]);
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
-  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>('everyone');
+  const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
+    initialDraftBootstrap.replyPolicy,
+  );
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [cwEnabled, setCwEnabled] = React.useState(false);
-  const [contentWarning, setContentWarning] = React.useState('');
-  const [isSensitive, setIsSensitive] = React.useState(false);
-  const sensitiveManualOverrideRef = React.useRef(false);
+  const [cwEnabled, setCwEnabled] = React.useState(
+    initialDraftBootstrap.cwEnabled,
+  );
+  const [contentWarning, setContentWarning] = React.useState(
+    initialDraftBootstrap.contentWarning,
+  );
+  const [isSensitive, setIsSensitive] = React.useState(
+    initialDraftBootstrap.isSensitive,
+  );
+  const sensitiveManualOverrideRef = React.useRef(
+    initialDraftBootstrap.restored,
+  );
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
     Map<string, MentionCandidateItem>
   >(() => createInitialMentionLookup());
@@ -318,15 +443,85 @@ export function PostComposer({
   const skipNextPersistRef = React.useRef(false);
   const saveTimerRef = React.useRef<number | null>(null);
   const draftStateRef = React.useRef({
+    userId,
+    isMultiDraftMode,
     draftKey,
+    activeDraftId,
     content,
     dismissedImageUrls,
+    pollEnabled,
+    pollOptions,
+    pollMultiple,
+    pollDurationSeconds,
+    cwEnabled,
+    contentWarning,
+    isSensitive,
+    replyPolicy,
   });
   draftStateRef.current = {
+    userId,
+    isMultiDraftMode,
     draftKey,
+    activeDraftId,
     content,
     dismissedImageUrls,
+    pollEnabled,
+    pollOptions,
+    pollMultiple,
+    pollDurationSeconds,
+    cwEnabled,
+    contentWarning,
+    isSensitive,
+    replyPolicy,
   };
+
+  const applyDraftFields = React.useCallback((draft: PostDraft | null) => {
+    if (!draft) {
+      sensitiveManualOverrideRef.current = false;
+      setContent('');
+      setDismissedImageUrls([]);
+      setPollEnabled(false);
+      setPollOptions(createInitialPollOptions());
+      setPollMultiple(false);
+      setPollDurationSeconds(86400);
+      setCwEnabled(false);
+      setContentWarning('');
+      setIsSensitive(false);
+      setReplyPolicy('everyone');
+      return;
+    }
+    sensitiveManualOverrideRef.current = true;
+    setContent(draft.content);
+    setDismissedImageUrls(draft.dismissedImageUrls);
+    setPollEnabled(Boolean(draft.poll?.enabled));
+    setPollOptions(createPollOptionsFromDraft(draft));
+    setPollMultiple(Boolean(draft.poll?.multiple));
+    setPollDurationSeconds(draft.poll?.durationSeconds ?? 86400);
+    setCwEnabled(Boolean(draft.cwEnabled));
+    setContentWarning(draft.contentWarning ?? '');
+    setIsSensitive(Boolean(draft.isSensitive));
+    setReplyPolicy(draft.replyPolicy ?? 'everyone');
+  }, []);
+
+  const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
+    const s = draftStateRef.current;
+    return {
+      content: s.content,
+      dismissedImageUrls: s.dismissedImageUrls,
+      poll: s.pollEnabled
+        ? {
+            enabled: true,
+            options: s.pollOptions.map((o) => o.label),
+            multiple: s.pollMultiple,
+            durationSeconds: s.pollDurationSeconds,
+          }
+        : undefined,
+      cwEnabled: s.cwEnabled,
+      contentWarning: s.cwEnabled ? s.contentWarning : '',
+      isSensitive: s.isSensitive,
+      replyPolicy: s.replyPolicy,
+    };
+  }, []);
 
   const cancelPendingDraftSave = React.useCallback(() => {
     if (saveTimerRef.current !== null) {
@@ -335,36 +530,84 @@ export function PostComposer({
     }
   }, []);
 
-  const flushPendingDraftSave = React.useCallback(() => {
-    if (saveTimerRef.current === null) return;
-    window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = null;
+  const persistDraftNow = React.useCallback(
+    (forceEvenWithoutTimer = false): boolean => {
+      if (!forceEvenWithoutTimer && saveTimerRef.current === null) {
+        return true;
+      }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
 
-    const {
-      draftKey: key,
-      content: latestContent,
-      dismissedImageUrls: latestDismissed,
-    } = draftStateRef.current;
-    if (!key) return;
-    if (
-      autoPrefilledTextRef.current &&
-      latestContent === autoPrefilledTextRef.current
-    ) {
-      return;
-    }
-    if (latestContent.trim().length === 0) {
-      clearPostDraft(key, instanceId);
-      return;
-    }
-    writePostDraft(
-      key,
-      {
-        content: latestContent,
-        dismissedImageUrls: latestDismissed,
-      },
-      instanceId,
-    );
-  }, [instanceId]);
+      const s = draftStateRef.current;
+      const payload = buildDraftPayloadFromRef();
+      const hasExtraConfig =
+        s.pollEnabled ||
+        s.cwEnabled ||
+        s.contentWarning.trim().length > 0 ||
+        s.isSensitive ||
+        s.replyPolicy !== 'everyone';
+
+      if (
+        autoPrefilledTextRef.current !== null &&
+        s.content === autoPrefilledTextRef.current &&
+        !hasExtraConfig
+      ) {
+        return true;
+      }
+
+      if (!s.draftKey) {
+        return !hasPostDraftContent(payload);
+      }
+
+      if (!hasPostDraftContent(payload)) {
+        if (s.isMultiDraftMode && s.userId) {
+          if (s.activeDraftId) {
+            const res = deletePostDraftFromList(
+              s.userId,
+              s.activeDraftId,
+              instanceId,
+            );
+            draftStateRef.current.activeDraftId = null;
+            setActiveDraftId(null);
+            setSavedDrafts(res.store.drafts);
+            setDraftSaveFailed(false);
+            return res.ok;
+          }
+          clearPostDraft(s.draftKey, instanceId);
+          setDraftSaveFailed(false);
+          return true;
+        }
+        const cleared = clearPostDraft(s.draftKey, instanceId);
+        setDraftSaveFailed(false);
+        return cleared;
+      }
+
+      if (s.isMultiDraftMode && s.userId) {
+        const res = savePostDraftToList(s.userId, payload, {
+          draftId: s.activeDraftId,
+          sourceId: instanceId,
+        });
+        if (res.draft) {
+          draftStateRef.current.activeDraftId = res.draft.id;
+          setActiveDraftId(res.draft.id);
+        }
+        setSavedDrafts(res.store.drafts);
+        setDraftSaveFailed(!res.ok);
+        return res.ok;
+      }
+
+      const ok = writePostDraft(s.draftKey, payload, instanceId);
+      setDraftSaveFailed(!ok);
+      return ok;
+    },
+    [instanceId, buildDraftPayloadFromRef],
+  );
+
+  const flushPendingDraftSave = React.useCallback(() => {
+    void persistDraftNow(false);
+  }, [persistDraftNow]);
 
   imagesRef.current = images;
 
@@ -407,40 +650,70 @@ export function PostComposer({
     flushPendingDraftSave();
     prevDraftKeyRef.current = draftKey;
     skipNextPersistRef.current = true;
+    setDraftsPanelOpen(false);
+    setDraftSaveFailed(false);
+    setDraftActionNotice(null);
 
-    const saved = readPostDraft(draftKey);
+    let saved: PostDraft | null = null;
+    if (isMultiDraftMode && userId) {
+      const store = readPostDraftList(userId);
+      setSavedDrafts(store.drafts);
+      const active = store.activeDraftId
+        ? (store.drafts.find((d) => d.id === store.activeDraftId) ?? null)
+        : null;
+      saved = active;
+      setActiveDraftId(active?.id ?? null);
+    } else {
+      setSavedDrafts([]);
+      setActiveDraftId(null);
+      saved = readPostDraft(draftKey);
+    }
+
     if (saved) {
       autoPrefilledTextRef.current = null;
-      setContent(saved.content);
-      setDismissedImageUrls(saved.dismissedImageUrls);
+      applyDraftFields(saved);
       setRestoredDraft(true);
     } else if (draftKey && initialTagPrefix) {
       autoPrefilledTextRef.current = initialTagPrefix;
+      applyDraftFields(null);
       setContent(initialTagPrefix);
-      setDismissedImageUrls([]);
       setRestoredDraft(false);
       if (autoFocus) {
         pendingCaretRef.current = initialTagPrefix.length;
       }
     } else {
       autoPrefilledTextRef.current = null;
-      setContent('');
-      setDismissedImageUrls([]);
+      applyDraftFields(null);
       setRestoredDraft(false);
     }
     setFailedImageUrls([]);
     setError(null);
-  }, [draftKey, initialTagPrefix, autoFocus, flushPendingDraftSave]);
+  }, [
+    draftKey,
+    userId,
+    isMultiDraftMode,
+    initialTagPrefix,
+    autoFocus,
+    flushPendingDraftSave,
+    applyDraftFields,
+  ]);
 
   // Update auto-prefilled topic tag when active topic changes and user has not typed custom text
   React.useEffect(() => {
     if (prevInitialTagPrefixRef.current === initialTagPrefix) return;
     prevInitialTagPrefixRef.current = initialTagPrefix;
 
+    const hasExtraConfig =
+      pollEnabled ||
+      cwEnabled ||
+      contentWarning.trim().length > 0 ||
+      isSensitive ||
+      replyPolicy !== 'everyone';
     const isEmptyOrUnmodifiedPrefill =
-      content.trim().length === 0 ||
-      (autoPrefilledTextRef.current !== null &&
-        content === autoPrefilledTextRef.current);
+      !hasExtraConfig &&
+      (content.trim().length === 0 ||
+        (autoPrefilledTextRef.current !== null &&
+          content === autoPrefilledTextRef.current));
 
     if (!isEmptyOrUnmodifiedPrefill) return;
 
@@ -456,7 +729,17 @@ export function PostComposer({
     ) {
       pendingCaretRef.current = initialTagPrefix.length;
     }
-  }, [initialTagPrefix, content, autoFocus, cancelPendingDraftSave]);
+  }, [
+    initialTagPrefix,
+    content,
+    pollEnabled,
+    cwEnabled,
+    contentWarning,
+    isSensitive,
+    replyPolicy,
+    autoFocus,
+    cancelPendingDraftSave,
+  ]);
 
   // Debounced autosave to localStorage
   React.useEffect(() => {
@@ -470,33 +753,80 @@ export function PostComposer({
     }
     if (!draftKey) return;
 
+    const hasExtraConfig =
+      pollEnabled ||
+      cwEnabled ||
+      contentWarning.trim().length > 0 ||
+      isSensitive ||
+      replyPolicy !== 'everyone';
+
     if (
       autoPrefilledTextRef.current !== null &&
-      content === autoPrefilledTextRef.current
+      content === autoPrefilledTextRef.current &&
+      !hasExtraConfig
     ) {
       return;
     }
 
     autoPrefilledTextRef.current = null;
 
-    if (content.trim().length === 0) {
+    const currentPayload: PostDraftInput = {
+      content,
+      dismissedImageUrls,
+      poll: pollEnabled
+        ? {
+            enabled: true,
+            options: pollOptions.map((o) => o.label),
+            multiple: pollMultiple,
+            durationSeconds: pollDurationSeconds,
+          }
+        : undefined,
+      cwEnabled,
+      contentWarning: cwEnabled ? contentWarning : '',
+      isSensitive,
+      replyPolicy,
+    };
+
+    if (!hasPostDraftContent(currentPayload)) {
       cancelPendingDraftSave();
       setRestoredDraft(false);
-      clearPostDraft(draftKey, instanceId);
+      setDraftSaveFailed(false);
+      if (isMultiDraftMode && userId) {
+        if (activeDraftId) {
+          const res = deletePostDraftFromList(
+            userId,
+            activeDraftId,
+            instanceId,
+          );
+          setActiveDraftId(null);
+          setSavedDrafts(res.store.drafts);
+        } else {
+          clearPostDraft(draftKey, instanceId);
+        }
+      } else {
+        clearPostDraft(draftKey, instanceId);
+      }
       return;
     }
 
     cancelPendingDraftSave();
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      writePostDraft(
-        draftKey,
-        {
-          content,
-          dismissedImageUrls,
-        },
-        instanceId,
-      );
+      if (isMultiDraftMode && userId) {
+        const res = savePostDraftToList(userId, currentPayload, {
+          draftId: draftStateRef.current.activeDraftId,
+          sourceId: instanceId,
+        });
+        if (res.draft) {
+          draftStateRef.current.activeDraftId = res.draft.id;
+          setActiveDraftId(res.draft.id);
+        }
+        setSavedDrafts(res.store.drafts);
+        setDraftSaveFailed(!res.ok);
+      } else {
+        const ok = writePostDraft(draftKey, currentPayload, instanceId);
+        setDraftSaveFailed(!ok);
+      }
     }, DRAFT_SAVE_DEBOUNCE_MS);
 
     return () => {
@@ -504,8 +834,19 @@ export function PostComposer({
     };
   }, [
     draftKey,
+    userId,
+    isMultiDraftMode,
+    activeDraftId,
     content,
     dismissedImageUrls,
+    pollEnabled,
+    pollOptions,
+    pollMultiple,
+    pollDurationSeconds,
+    cwEnabled,
+    contentWarning,
+    isSensitive,
+    replyPolicy,
     instanceId,
     cancelPendingDraftSave,
   ]);
@@ -538,28 +879,51 @@ export function PostComposer({
       cancelPendingDraftSave();
       skipNextPersistRef.current = true;
       autoPrefilledTextRef.current = null;
+      if (Array.isArray(detail.drafts)) {
+        setSavedDrafts(detail.drafts);
+      }
+      if (detail.draftId !== undefined) {
+        draftStateRef.current.activeDraftId = detail.draftId;
+        setActiveDraftId(detail.draftId);
+      }
       if (!detail.draft) {
-        setContent('');
-        setDismissedImageUrls([]);
+        applyDraftFields(null);
         setFailedImageUrls([]);
         setRestoredDraft(false);
+        setDraftSaveFailed(false);
       } else {
-        setContent(detail.draft.content);
-        setDismissedImageUrls(detail.draft.dismissedImageUrls);
+        applyDraftFields(detail.draft);
       }
     };
     window.addEventListener(POST_DRAFT_SYNC_EVENT, handleDraftSync);
     return () => {
       window.removeEventListener(POST_DRAFT_SYNC_EVENT, handleDraftSync);
     };
-  }, [draftKey, instanceId, cancelPendingDraftSave]);
+  }, [draftKey, instanceId, cancelPendingDraftSave, applyDraftFields]);
 
-  // Warn before unloading tab when an unsaved local image is attached or compressing
+  // Compute dirty state for close guard and beforeunload protection
   const hasLocalImage = images.length > 0;
   const cropOpen = Boolean(cropTargetId);
   const hasUnsavedLocalMedia = Boolean(hasLocalImage || compressingImage);
+  const isUnmodifiedTopicPrefill =
+    autoPrefilledTextRef.current !== null &&
+    content === autoPrefilledTextRef.current;
+  const hasTextContent = content.trim().length > 0 && !isUnmodifiedTopicPrefill;
+  const hasPollConfig = pollEnabled;
+  const hasContentWarning = cwEnabled || contentWarning.trim().length > 0;
+  const hasSensitiveFlag = isSensitive;
+  const hasNonDefaultReplyPolicy = replyPolicy !== 'everyone';
+  const hasDraftChanges =
+    hasTextContent ||
+    hasPollConfig ||
+    hasContentWarning ||
+    hasSensitiveFlag ||
+    hasNonDefaultReplyPolicy;
+
+  const shouldGuardUnload =
+    hasUnsavedLocalMedia || (draftSaveFailed && hasDraftChanges);
   React.useEffect(() => {
-    if (!hasUnsavedLocalMedia) return;
+    if (!shouldGuardUnload) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
@@ -568,16 +932,35 @@ export function PostComposer({
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [hasUnsavedLocalMedia]);
+  }, [shouldGuardUnload]);
 
-  // Notify parent dialog about unsaved local media state for close-interception guard
+  // Notify parent dialog about unsaved media & draft state for close-interception guard
   React.useEffect(() => {
     onUnsavedMediaChange?.({
       hasLocalImage,
       compressingImage,
       cropOpen,
+      hasDraftChanges,
+      hasTextContent,
+      hasPollConfig,
+      hasContentWarning,
+      hasSensitiveFlag,
+      hasNonDefaultReplyPolicy,
+      draftSaveFailed,
     });
-  }, [onUnsavedMediaChange, hasLocalImage, compressingImage, cropOpen]);
+  }, [
+    onUnsavedMediaChange,
+    hasLocalImage,
+    compressingImage,
+    cropOpen,
+    hasDraftChanges,
+    hasTextContent,
+    hasPollConfig,
+    hasContentWarning,
+    hasSensitiveFlag,
+    hasNonDefaultReplyPolicy,
+    draftSaveFailed,
+  ]);
 
   React.useEffect(() => {
     return () => {
@@ -585,6 +968,13 @@ export function PostComposer({
         hasLocalImage: false,
         compressingImage: false,
         cropOpen: false,
+        hasDraftChanges: false,
+        hasTextContent: false,
+        hasPollConfig: false,
+        hasContentWarning: false,
+        hasSensitiveFlag: false,
+        hasNonDefaultReplyPolicy: false,
+        draftSaveFailed: false,
       });
     };
   }, [onUnsavedMediaChange]);
@@ -794,47 +1184,184 @@ export function PostComposer({
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
     compressionSeqRef.current += 1;
-    setContent('');
-    setCwEnabled(false);
-    setContentWarning('');
-    setIsSensitive(false);
-    sensitiveManualOverrideRef.current = false;
+    applyDraftFields(null);
     setRestoredDraft(false);
+    setDraftSaveFailed(false);
+    setDraftActionNotice(null);
+    setDraftsPanelOpen(false);
     for (const item of imagesRef.current) {
       revokeTrackedObjectUrl(item.previewUrl);
     }
     setImages([]);
-    setPollEnabled(false);
-    setPollOptions(createInitialPollOptions());
-    setPollMultiple(false);
-    setPollDurationSeconds(86400);
     setAutoImageAlt('');
     setEditingAltId(null);
     setCompressingImage(false);
     setImageNotice(null);
-    setDismissedImageUrls([]);
     setFailedImageUrls([]);
     setCropTargetId(null);
-    setReplyPolicy('everyone');
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
     resetMentionState();
-    clearPostDraft(draftKey, instanceId);
+    if (isMultiDraftMode && userId) {
+      const currentActiveId = draftStateRef.current.activeDraftId;
+      if (currentActiveId) {
+        const res = deletePostDraftFromList(
+          userId,
+          currentActiveId,
+          instanceId,
+        );
+        setActiveDraftId(null);
+        setSavedDrafts(res.store.drafts);
+      } else {
+        clearPostDraft(draftKey, instanceId);
+      }
+    } else {
+      clearPostDraft(draftKey, instanceId);
+    }
   };
 
-  const handleClearDraft = () => {
+  const handleClearDraft = React.useCallback(() => {
     cancelPendingDraftSave();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
-    setContent('');
+    applyDraftFields(null);
     setRestoredDraft(false);
-    setDismissedImageUrls([]);
+    setDraftSaveFailed(false);
+    setDraftActionNotice(null);
     setFailedImageUrls([]);
     setError(null);
     resetMentionState();
-    clearPostDraft(draftKey, instanceId);
+    if (isMultiDraftMode && userId) {
+      const currentActiveId = draftStateRef.current.activeDraftId;
+      if (currentActiveId) {
+        const res = deletePostDraftFromList(
+          userId,
+          currentActiveId,
+          instanceId,
+        );
+        setActiveDraftId(null);
+        setSavedDrafts(res.store.drafts);
+      } else {
+        clearPostDraft(draftKey, instanceId);
+      }
+    } else {
+      clearPostDraft(draftKey, instanceId);
+    }
     textareaRef.current?.focus();
+  }, [
+    cancelPendingDraftSave,
+    applyDraftFields,
+    resetMentionState,
+    isMultiDraftMode,
+    userId,
+    instanceId,
+    draftKey,
+  ]);
+
+  // Expose imperative flush/discard actions to parent ComposeDialog
+  React.useEffect(() => {
+    if (!draftActionsRef) return;
+    draftActionsRef.current = {
+      flushDraft: () => persistDraftNow(true),
+      discardDraft: () => handleClearDraft(),
+    };
+    return () => {
+      draftActionsRef.current = null;
+    };
+  }, [draftActionsRef, persistDraftNow, handleClearDraft]);
+
+  const handleSaveAsNewDraft = () => {
+    if (!isMultiDraftMode || !userId || !hasDraftChanges) return;
+    cancelPendingDraftSave();
+    const payload = buildDraftPayloadFromRef();
+    const res = savePostDraftToList(userId, payload, {
+      createNew: true,
+      sourceId: instanceId,
+    });
+    if (res.draft) {
+      draftStateRef.current.activeDraftId = res.draft.id;
+      setActiveDraftId(res.draft.id);
+    }
+    setSavedDrafts(res.store.drafts);
+    setDraftSaveFailed(!res.ok);
+    setRestoredDraft(false);
+    setDraftActionNotice(
+      res.ok ? '已另存为新草稿' : '保存失败：当前浏览器存储受限',
+    );
+  };
+
+  const handleSelectSavedDraft = (targetId: string) => {
+    if (!isMultiDraftMode || !userId) return;
+    if (targetId === activeDraftId) {
+      setDraftsPanelOpen(false);
+      return;
+    }
+    // Flush current draft before switching
+    if (hasDraftChanges) {
+      persistDraftNow(true);
+    } else {
+      cancelPendingDraftSave();
+    }
+    const res = switchActivePostDraft(userId, targetId, instanceId);
+    skipNextPersistRef.current = true;
+    autoPrefilledTextRef.current = null;
+    draftStateRef.current.activeDraftId = res.draft?.id ?? null;
+    setActiveDraftId(res.draft?.id ?? null);
+    setSavedDrafts(res.store.drafts);
+    applyDraftFields(res.draft);
+    setFailedImageUrls([]);
+    setError(null);
+    setRestoredDraft(Boolean(res.draft));
+    setDraftSaveFailed(!res.ok);
+    setDraftActionNotice(null);
+    setDraftsPanelOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleCreateBlankDraft = () => {
+    if (!isMultiDraftMode || !userId) return;
+    if (hasDraftChanges) {
+      persistDraftNow(true);
+    } else {
+      cancelPendingDraftSave();
+    }
+    const res = switchActivePostDraft(userId, null, instanceId);
+    skipNextPersistRef.current = true;
+    autoPrefilledTextRef.current = null;
+    draftStateRef.current.activeDraftId = null;
+    setActiveDraftId(null);
+    setSavedDrafts(res.store.drafts);
+    applyDraftFields(null);
+    setFailedImageUrls([]);
+    setError(null);
+    setRestoredDraft(false);
+    setDraftSaveFailed(!res.ok);
+    setDraftActionNotice(null);
+    setDraftsPanelOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const handleDeleteSavedDraft = (targetId: string) => {
+    if (!isMultiDraftMode || !userId) return;
+    const isTargetActive = targetId === activeDraftId;
+    if (isTargetActive) {
+      cancelPendingDraftSave();
+      skipNextPersistRef.current = true;
+      autoPrefilledTextRef.current = null;
+    }
+    const res = deletePostDraftFromList(userId, targetId, instanceId);
+    setSavedDrafts(res.store.drafts);
+    setDraftSaveFailed(!res.ok);
+    if (res.deletedActive || isTargetActive) {
+      setActiveDraftId(null);
+      applyDraftFields(null);
+      setFailedImageUrls([]);
+      setRestoredDraft(false);
+    }
+    if (res.store.drafts.length === 0) {
+      setDraftsPanelOpen(false);
+    }
   };
 
   const handleInsertInitialTag = () => {
@@ -1364,57 +1891,220 @@ export function PostComposer({
           )}
 
           <div className="min-w-0 flex-1 space-y-2.5">
-            {(restoredDraft || showTopicInsertHint) && (
-              <div
-                data-testid={
-                  restoredDraft
-                    ? 'composer-draft-banner'
-                    : 'composer-topic-hint-banner'
-                }
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/90 px-3 py-1.5 text-xs"
-              >
-                <div className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
-                  {restoredDraft ? (
-                    <>
-                      <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      <span className="truncate font-medium">
-                        已恢复未发布草稿
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                      <span className="truncate font-medium">
-                        当前专题 #{normalizedInitialTag}（已保留原有草稿）
-                      </span>
-                    </>
-                  )}
+            {(restoredDraft ||
+              showTopicInsertHint ||
+              (isMultiDraftMode &&
+                (savedDrafts.length > 0 || hasDraftChanges)) ||
+              (draftSaveFailed && hasDraftChanges)) && (
+              <div className="space-y-1.5">
+                <div
+                  data-testid={
+                    restoredDraft
+                      ? 'composer-draft-banner'
+                      : showTopicInsertHint
+                        ? 'composer-topic-hint-banner'
+                        : 'composer-drafts-bar'
+                  }
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/90 px-3 py-1.5 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
+                    {restoredDraft ? (
+                      <>
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <span className="truncate font-medium">
+                          已恢复未发布草稿
+                        </span>
+                      </>
+                    ) : showTopicInsertHint ? (
+                      <>
+                        <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <span className="truncate font-medium">
+                          当前专题 #{normalizedInitialTag}（已保留原有草稿）
+                        </span>
+                      </>
+                    ) : draftSaveFailed && hasDraftChanges ? (
+                      <>
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warning-fg" />
+                        <span
+                          data-testid="composer-draft-save-failed-notice"
+                          className="truncate font-medium text-warning-fg"
+                        >
+                          本地存储受限，草稿未自动保存
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <span className="truncate font-medium">
+                          {draftActionNotice || '草稿已自动保存'}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {showTopicInsertHint && (
+                      <button
+                        type="button"
+                        data-testid="composer-insert-topic-btn"
+                        onClick={handleInsertInitialTag}
+                        className="inline-flex items-center gap-0.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
+                      >
+                        <Hash className="h-2.5 w-2.5" />
+                        <span>插入 {normalizedInitialTag}</span>
+                      </button>
+                    )}
+                    {isMultiDraftMode && hasDraftChanges && (
+                      <button
+                        type="button"
+                        data-testid="composer-save-as-new-draft-btn"
+                        onClick={handleSaveAsNewDraft}
+                        disabled={submitting}
+                        className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text disabled:opacity-50"
+                      >
+                        <Save className="h-3 w-3" />
+                        <span>存为新草稿</span>
+                      </button>
+                    )}
+                    {isMultiDraftMode && savedDrafts.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="composer-drafts-toggle-btn"
+                        aria-expanded={draftsPanelOpen}
+                        onClick={() => setDraftsPanelOpen((prev) => !prev)}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition',
+                          draftsPanelOpen
+                            ? 'border-accent bg-accent-soft text-accent-text'
+                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-muted',
+                        )}
+                      >
+                        <FolderOpen className="h-3 w-3" />
+                        <span>草稿箱 ({savedDrafts.length})</span>
+                        <ChevronDown
+                          className={cn(
+                            'h-3 w-3 transition-transform',
+                            draftsPanelOpen && 'rotate-180',
+                          )}
+                        />
+                      </button>
+                    )}
+                    {restoredDraft && (
+                      <button
+                        type="button"
+                        data-testid="composer-clear-draft-btn"
+                        onClick={handleClearDraft}
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-surface-muted hover:text-danger-fg"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>清空草稿</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5">
-                  {showTopicInsertHint && (
-                    <button
-                      type="button"
-                      data-testid="composer-insert-topic-btn"
-                      onClick={handleInsertInitialTag}
-                      className="inline-flex items-center gap-0.5 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
+                {isMultiDraftMode &&
+                  draftsPanelOpen &&
+                  savedDrafts.length > 0 && (
+                    <div
+                      data-testid="composer-drafts-panel"
+                      className="rounded-xl border border-line-subtle bg-surface p-2.5 shadow-sm space-y-2"
                     >
-                      <Hash className="h-2.5 w-2.5" />
-                      <span>插入 {normalizedInitialTag}</span>
-                    </button>
+                      <div className="flex items-center justify-between gap-2 px-1">
+                        <span className="text-[11px] font-semibold text-ink-muted">
+                          已保存草稿 ({savedDrafts.length}/{MAX_SAVED_DRAFTS})
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="composer-new-draft-btn"
+                          onClick={handleCreateBlankDraft}
+                          className="inline-flex items-center gap-1 rounded-full border border-accent/30 bg-accent-soft px-2.5 py-0.5 text-[11px] font-semibold text-accent-text transition hover:bg-accent hover:text-accent-foreground"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>新建空白草稿</span>
+                        </button>
+                      </div>
+
+                      <div className="max-h-52 space-y-1.5 overflow-y-auto pr-0.5">
+                        {savedDrafts.map((item) => {
+                          const isCurrent = item.id === activeDraftId;
+                          const preview = item.content.trim();
+                          const policyBadge =
+                            item.replyPolicy && item.replyPolicy !== 'everyone'
+                              ? getReplyPolicyOption(item.replyPolicy)
+                                  .badgeLabel
+                              : null;
+
+                          return (
+                            <div
+                              key={item.id}
+                              data-testid="composer-draft-item"
+                              data-draft-id={item.id}
+                              data-draft-active={isCurrent ? 'true' : 'false'}
+                              className={cn(
+                                'flex items-start justify-between gap-2 rounded-xl border px-2.5 py-2 transition',
+                                isCurrent
+                                  ? 'border-accent/50 bg-accent-soft/50'
+                                  : 'border-line-subtle bg-surface-subtle/50 hover:border-line-strong hover:bg-surface-subtle',
+                              )}
+                            >
+                              <button
+                                type="button"
+                                data-testid="composer-draft-select-btn"
+                                onClick={() => handleSelectSavedDraft(item.id)}
+                                className="min-w-0 flex-1 text-left space-y-1"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  {isCurrent && (
+                                    <span className="shrink-0 rounded-full bg-accent px-1.5 py-0.2 text-[10px] font-semibold text-accent-foreground">
+                                      当前
+                                    </span>
+                                  )}
+                                  <span className="truncate text-xs font-medium text-ink-primary">
+                                    {preview || '（无正文内容）'}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-ink-muted">
+                                  <span>
+                                    {formatDraftTimestamp(item.updatedAt)}
+                                  </span>
+                                  {item.poll?.enabled && (
+                                    <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">
+                                      投票 · {item.poll.options.length}项
+                                    </span>
+                                  )}
+                                  {item.cwEnabled && (
+                                    <span className="rounded-full bg-warning-bg px-1.5 py-0.5 font-medium text-warning-fg">
+                                      内容警告
+                                    </span>
+                                  )}
+                                  {item.isSensitive && (
+                                    <span className="rounded-full bg-danger-bg px-1.5 py-0.5 font-medium text-danger-fg">
+                                      敏感图
+                                    </span>
+                                  )}
+                                  {policyBadge && (
+                                    <span className="rounded-full bg-surface-muted px-1.5 py-0.5 font-medium text-ink-secondary">
+                                      {policyBadge}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                data-testid="composer-draft-delete-btn"
+                                aria-label="删除草稿"
+                                onClick={() => handleDeleteSavedDraft(item.id)}
+                                className="mt-0.5 shrink-0 rounded-full p-1 text-ink-muted transition hover:bg-danger-bg hover:text-danger-fg"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
-                  {restoredDraft && (
-                    <button
-                      type="button"
-                      data-testid="composer-clear-draft-btn"
-                      onClick={handleClearDraft}
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-muted transition hover:bg-surface-muted hover:text-danger-fg"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>清空草稿</span>
-                    </button>
-                  )}
-                </div>
               </div>
             )}
 

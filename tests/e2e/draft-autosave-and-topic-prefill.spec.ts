@@ -288,4 +288,250 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(inlineTextarea).toHaveValue('');
     await expect(page.getByTestId('composer-draft-banner')).toBeHidden();
   });
+
+  test('Full-state draft persistence: restores poll, CW, replyPolicy, and sensitive external image across reload', async ({
+    page,
+  }) => {
+    await loginUser(
+      page.request,
+      makeEmail('draft-fullstate'),
+      '全状态草稿作者',
+    );
+    await page.goto('/');
+
+    const inlineTextarea = page.locator('#inline-post-content');
+    await expect(inlineTextarea).toBeVisible();
+
+    // 1. Configure CW, Poll (3 options, multiple, 3 days), and replyPolicy without text first
+    await page.getByTestId('composer-cw-toggle-button').click();
+    await page.getByTestId('composer-cw-input').fill('剧透与长日志警告');
+    await page.getByTestId('composer-poll-toggle-button').click();
+    await page.getByTestId('composer-poll-option-0').fill('方案 A：边缘缓存');
+    await page.getByTestId('composer-poll-option-1').fill('方案 B：读写分离');
+    await page.getByTestId('composer-poll-add-option-button').click();
+    await page.getByTestId('composer-poll-option-2').fill('方案 C：消息队列');
+    await page.getByTestId('composer-poll-multiple-toggle').click();
+    await page
+      .getByTestId('composer-poll-duration-select')
+      .selectOption('259200');
+    await page
+      .getByTestId('composer-reply-policy-select')
+      .selectOption('following');
+
+    // Wait for debounced autosave (even with empty content, non-default config must persist)
+    await expect(page.getByTestId('composer-drafts-toggle-btn')).toBeVisible();
+
+    // Reload and verify all non-text configurations are restored intact
+    await page.reload();
+    await expect(page.getByTestId('composer-draft-banner')).toBeVisible();
+    await expect(page.getByTestId('composer-cw-input')).toHaveValue(
+      '剧透与长日志警告',
+    );
+    await expect(page.getByTestId('composer-poll-panel')).toBeVisible();
+    await expect(page.getByTestId('composer-poll-option-0')).toHaveValue(
+      '方案 A：边缘缓存',
+    );
+    await expect(page.getByTestId('composer-poll-option-1')).toHaveValue(
+      '方案 B：读写分离',
+    );
+    await expect(page.getByTestId('composer-poll-option-2')).toHaveValue(
+      '方案 C：消息队列',
+    );
+    await expect(
+      page.getByTestId('composer-poll-multiple-toggle'),
+    ).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('composer-poll-duration-select')).toHaveValue(
+      '259200',
+    );
+    await expect(page.getByTestId('composer-reply-policy-select')).toHaveValue(
+      'following',
+    );
+
+    // 2. Clear draft -> resets all settings
+    await page.getByTestId('composer-clear-draft-btn').click();
+    await expect(page.getByTestId('composer-poll-panel')).toBeHidden();
+    await expect(page.getByTestId('composer-cw-panel')).toBeHidden();
+    await expect(page.getByTestId('composer-reply-policy-select')).toHaveValue(
+      'everyone',
+    );
+
+    // 3. Test sensitive flag with external image URL survives reload without being reset
+    await page.route('https://example.com/demo.png', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: Buffer.from(TINY_PNG_BASE64, 'base64'),
+      }),
+    );
+    await inlineTextarea.fill('外链图片测试 https://example.com/demo.png');
+    const sensitiveCheckbox = page.getByTestId('composer-sensitive-checkbox');
+    await expect(sensitiveCheckbox).toBeVisible();
+    await sensitiveCheckbox.check();
+    await expect(sensitiveCheckbox).toBeChecked();
+    await inlineTextarea.blur();
+    await expect(page.getByTestId('composer-drafts-toggle-btn')).toBeVisible();
+
+    await page.reload();
+    await expect(page.getByTestId('composer-sensitive-checkbox')).toBeChecked();
+  });
+
+  test('Multi-draft workflow: save multiple drafts, switch, delete, and publish only active draft', async ({
+    page,
+  }) => {
+    await loginUser(page.request, makeEmail('draft-multi'), '多草稿创作者');
+    await page.goto('/');
+
+    const inlineTextarea = page.locator('#inline-post-content');
+    await expect(inlineTextarea).toBeVisible();
+
+    // Draft 1 with poll & replyPolicy
+    const draft1Text = `第一份架构提案草稿 ${Date.now()}`;
+    await inlineTextarea.fill(draft1Text);
+    await page.getByTestId('composer-poll-toggle-button').click();
+    await page.getByTestId('composer-poll-option-0').fill('Rust');
+    await page.getByTestId('composer-poll-option-1').fill('Go');
+    await page
+      .getByTestId('composer-reply-policy-select')
+      .selectOption('mentioned');
+    await inlineTextarea.blur();
+
+    const draftsToggleBtn = page.getByTestId('composer-drafts-toggle-btn');
+    await expect(draftsToggleBtn).toContainText('草稿箱 (1)');
+
+    // Open drafts panel and create a blank draft
+    await draftsToggleBtn.click();
+    await expect(page.getByTestId('composer-drafts-panel')).toBeVisible();
+    await page.getByTestId('composer-new-draft-btn').click();
+
+    await expect(inlineTextarea).toHaveValue('');
+    await expect(page.getByTestId('composer-poll-panel')).toBeHidden();
+
+    // Draft 2 with CW
+    const draft2Text = `第二份发布日志草稿 ${Date.now()}`;
+    await inlineTextarea.fill(draft2Text);
+    await page.getByTestId('composer-cw-toggle-button').click();
+    await page.getByTestId('composer-cw-input').fill('含性能压测截图');
+    await inlineTextarea.blur();
+
+    await expect(draftsToggleBtn).toContainText('草稿箱 (2)');
+
+    // Open drafts panel and verify both drafts + badges are displayed
+    await draftsToggleBtn.click();
+    const panel = page.getByTestId('composer-drafts-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByTestId('composer-draft-item')).toHaveCount(2);
+    await expect(panel).toContainText('投票 · 2项');
+    await expect(panel).toContainText('内容警告');
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/multi-drafts-panel.png',
+        fullPage: false,
+      });
+    }
+
+    // Switch back to Draft 1 and verify full state restored
+    await panel
+      .getByTestId('composer-draft-select-btn')
+      .filter({ hasText: draft1Text })
+      .click();
+    await expect(inlineTextarea).toHaveValue(draft1Text);
+    await expect(page.getByTestId('composer-poll-option-0')).toHaveValue(
+      'Rust',
+    );
+    await expect(page.getByTestId('composer-reply-policy-select')).toHaveValue(
+      'mentioned',
+    );
+
+    // Switch to Draft 2 and publish it -> only Draft 2 is removed, Draft 1 remains!
+    await draftsToggleBtn.click();
+    await page
+      .getByTestId('composer-draft-select-btn')
+      .filter({ hasText: draft2Text })
+      .click();
+    await expect(inlineTextarea).toHaveValue(draft2Text);
+
+    const inlineForm = page.locator('form[data-testid="post-composer-form"]');
+    await inlineForm.getByRole('button', { name: '发布' }).click();
+
+    await expect(inlineTextarea).toHaveValue('');
+    await expect(draftsToggleBtn).toContainText('草稿箱 (1)');
+
+    // Delete remaining Draft 1 from panel
+    await draftsToggleBtn.click();
+    await page
+      .getByTestId('composer-drafts-panel')
+      .getByTestId('composer-draft-delete-btn')
+      .first()
+      .click();
+    await expect(draftsToggleBtn).toBeHidden();
+  });
+
+  test('ComposeDialog close guard: warns when storage is blocked and user configures poll/CW/replyPolicy', async ({
+    page,
+  }) => {
+    await loginUser(
+      page.request,
+      makeEmail('draft-guard-blocked'),
+      '受限存储创作者',
+    );
+
+    // Block localStorage writes to simulate private mode / quota failure
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Storage disabled', 'SecurityError');
+        },
+      });
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: '发布动态' }).first().click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+
+    // Configure poll, CW, and replyPolicy inside ComposeDialog (no local image)
+    await dialog.getByTestId('composer-cw-toggle-button').click();
+    await dialog.getByTestId('composer-cw-input').fill('受限存储测试警告');
+    await dialog.getByTestId('composer-poll-toggle-button').click();
+    await dialog.getByTestId('composer-poll-option-0').fill('选项一');
+    await dialog.getByTestId('composer-poll-option-1').fill('选项二');
+    await dialog
+      .getByTestId('composer-reply-policy-select')
+      .selectOption('none');
+
+    // Press Escape -> should trigger ConfirmDialog instead of silently losing settings
+    await page.keyboard.press('Escape');
+    const confirmDialog = page.getByTestId('compose-discard-media-dialog');
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText('投票配置');
+    await expect(confirmDialog).toContainText('内容警告');
+    await expect(confirmDialog).toContainText('评论权限设置');
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/close-guard-draft-failure.png',
+        fullPage: false,
+      });
+    }
+
+    // Click "继续编辑" -> dialog stays open with all configs intact
+    await confirmDialog.getByRole('button', { name: '继续编辑' }).click();
+    await expect(confirmDialog).toBeHidden();
+    await expect(dialog.getByTestId('composer-poll-option-0')).toHaveValue(
+      '选项一',
+    );
+    await expect(dialog.getByTestId('composer-cw-input')).toHaveValue(
+      '受限存储测试警告',
+    );
+
+    // Trigger close via 取消 and confirm discard
+    await dialog.getByRole('button', { name: '取消' }).click();
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole('button', { name: '放弃内容并关闭' }).click();
+    await expect(confirmDialog).toBeHidden();
+    await expect(dialog).toBeHidden();
+  });
 });
