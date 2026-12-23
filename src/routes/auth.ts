@@ -222,6 +222,49 @@ export async function getSessionUserForFeed(
   };
 }
 
+export async function getSessionUserForNotifications(
+  c: Context<AppEnv>,
+  nowIso: string = new Date().toISOString(),
+): Promise<{
+  user: AuthUser | null;
+  hasNotificationMutedWords: boolean;
+}> {
+  const token = getCookie(c, USER_SESSION_COOKIE);
+  if (!token) {
+    return { user: null, hasNotificationMutedWords: false };
+  }
+  const tokenHash = await sha256Hex(token);
+
+  const row = await c.env.DB.prepare(
+    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+              EXISTS (
+                SELECT 1
+                FROM user_muted_words mw
+                WHERE mw.user_id = u.id
+                  AND mw.mute_notifications = 1
+                  AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+              ) AS has_notification_muted_words
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE s.token_hash = ? AND s.expires_at > ?
+       LIMIT 1`,
+  )
+    .bind(nowIso, tokenHash, nowIso)
+    .first<UserRow & { has_notification_muted_words?: number }>();
+
+  if (!row) {
+    return { user: null, hasNotificationMutedWords: false };
+  }
+  return {
+    user: mapUserRow(row),
+    hasNotificationMutedWords: Boolean(row.has_notification_muted_words),
+  };
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')

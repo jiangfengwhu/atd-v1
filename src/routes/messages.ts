@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
 import {
@@ -13,11 +16,11 @@ import { escapeSqlLike, makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
-export async function getMessagesUnreadCount(
+export function buildMessagesUnreadCountStatement(
   db: D1Database,
   userId: string,
-): Promise<number> {
-  const row = await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT COUNT(*) AS cnt
        FROM direct_messages
@@ -27,8 +30,16 @@ export async function getMessagesUnreadCount(
            WHERE ub.blocker_id = ? AND ub.blocked_id = direct_messages.sender_id
          )`,
     )
-    .bind(userId, userId)
-    .first<{ cnt: number }>();
+    .bind(userId, userId);
+}
+
+export async function getMessagesUnreadCount(
+  db: D1Database,
+  userId: string,
+): Promise<number> {
+  const row = await buildMessagesUnreadCountStatement(db, userId).first<{
+    cnt: number;
+  }>();
   return Number(row?.cnt ?? 0);
 }
 
