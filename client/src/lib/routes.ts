@@ -10,6 +10,10 @@ export interface RouteState {
   profileUserId: string | null;
   detailPostId: string | null;
   activeTag: string;
+  query: string;
+  author: string;
+  since: string;
+  until: string;
   sort: FeedSort;
   page: number;
 }
@@ -37,10 +41,21 @@ function parseFeedSort(raw: string | null): FeedSort {
   return 'latest';
 }
 
+const EMPTY_SEARCH_FILTERS = {
+  query: '',
+  author: '',
+  since: '',
+  until: '',
+};
+
 export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const params = new URLSearchParams(search);
   const sort = parseFeedSort(params.get('sort'));
   const page = parsePositivePage(params.get('page'));
+  const query = params.get('q')?.trim() ?? '';
+  const author = params.get('author')?.trim() ?? '';
+  const since = params.get('since')?.trim() ?? '';
+  const until = params.get('until')?.trim() ?? '';
 
   if (pathname === '/bookmarks') {
     return {
@@ -48,6 +63,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       profileUserId: null,
       detailPostId: null,
       activeTag: '',
+      ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
     };
@@ -58,6 +74,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       profileUserId: null,
       detailPostId: null,
       activeTag: '',
+      ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
     };
@@ -68,6 +85,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       profileUserId: null,
       detailPostId: null,
       activeTag: '',
+      ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
     };
@@ -78,6 +96,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       profileUserId: 'me',
       detailPostId: null,
       activeTag: '',
+      ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
     };
@@ -91,6 +110,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         profileUserId: decoded,
         detailPostId: null,
         activeTag: '',
+        ...EMPTY_SEARCH_FILTERS,
         sort: 'latest',
         page: 1,
       };
@@ -105,6 +125,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         profileUserId: null,
         detailPostId: decoded,
         activeTag: '',
+        ...EMPTY_SEARCH_FILTERS,
         sort: 'latest',
         page: 1,
       };
@@ -119,6 +140,10 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         profileUserId: null,
         detailPostId: null,
         activeTag: decoded,
+        query,
+        author,
+        since,
+        until,
         sort,
         page,
       };
@@ -128,6 +153,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
       profileUserId: null,
       detailPostId: null,
       activeTag: '',
+      ...EMPTY_SEARCH_FILTERS,
       sort: 'latest',
       page: 1,
     };
@@ -139,24 +165,50 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     profileUserId: null,
     detailPostId: null,
     activeTag: legacyTag,
+    query,
+    author,
+    since,
+    until,
     sort,
     page,
   };
 }
 
-export function buildFeedHref(options?: {
+export interface FeedHrefOptions {
   tag?: string;
   sort?: FeedSort;
   page?: number;
-}): string {
+  q?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+}
+
+export function buildFeedHref(options?: FeedHrefOptions): string {
   const tag = options?.tag?.trim() ?? '';
   const sort = options?.sort ?? 'latest';
   const page = options?.page ?? 1;
+  const q = options?.q?.trim() ?? '';
+  const author = options?.author?.trim() ?? '';
+  const since = options?.since?.trim() ?? '';
+  const until = options?.until?.trim() ?? '';
 
   const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
   const params = new URLSearchParams();
   if (sort === 'hot') {
     params.set('sort', 'hot');
+  }
+  if (q) {
+    params.set('q', q);
+  }
+  if (author) {
+    params.set('author', author);
+  }
+  if (since) {
+    params.set('since', since);
+  }
+  if (until) {
+    params.set('until', until);
   }
   if (Number.isInteger(page) && page > 1) {
     params.set('page', String(page));
@@ -167,12 +219,16 @@ export function buildFeedHref(options?: {
 
 export function buildTopicHref(
   tag: string,
-  options?: { sort?: FeedSort; page?: number },
+  options?: Omit<FeedHrefOptions, 'tag'>,
 ): string {
   return buildFeedHref({
     tag,
     sort: options?.sort,
     page: options?.page,
+    q: options?.q,
+    author: options?.author,
+    since: options?.since,
+    until: options?.until,
   });
 }
 

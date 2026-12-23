@@ -1,0 +1,314 @@
+import { MAX_HASHTAG_LENGTH } from '../../shared/hashtags';
+
+export interface RawPostSearchParams {
+  q?: string | null;
+  author?: string | null;
+  since?: string | null;
+  until?: string | null;
+  tag?: string | null;
+}
+
+export interface ParsedPostSearchQuery {
+  ok: true;
+  keywords: string[];
+  authors: string[];
+  requireCurrentUser: boolean;
+  sinceIso: string | null;
+  untilIso: string | null;
+  explicitTag: string;
+  inlineTags: string[];
+  hasFilters: boolean;
+}
+
+export interface InvalidPostSearchQuery {
+  ok: false;
+  error: string;
+}
+
+export type PostSearchParseResult =
+  ParsedPostSearchQuery | InvalidPostSearchQuery;
+
+const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_UTC_REGEX =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/i;
+const INLINE_TAG_REGEX = /^#([\u4e00-\u9fa5a-zA-Z0-9_-]+)$/;
+
+interface SearchToken {
+  value: string;
+  quoted: boolean;
+}
+
+function isValidCalendarDate(
+  year: number,
+  month: number,
+  day: number,
+): boolean {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() + 1 === month &&
+    date.getUTCDate() === day
+  );
+}
+
+/**
+ * Parse a `YYYY-MM-DD` or ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS(.sss)?Z`)
+ * into a normalized ISO-8601 UTC string (`YYYY-MM-DDTHH:MM:SS.sssZ`).
+ * Date-only `until` bounds normalize to end-of-day (`23:59:59.999Z`).
+ */
+export function parseSearchDateBound(
+  raw: string,
+  bound: 'since' | 'until',
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const dateOnlyMatch = trimmed.match(DATE_ONLY_REGEX);
+  if (dateOnlyMatch) {
+    const year = Number.parseInt(dateOnlyMatch[1], 10);
+    const month = Number.parseInt(dateOnlyMatch[2], 10);
+    const day = Number.parseInt(dateOnlyMatch[3], 10);
+    if (!isValidCalendarDate(year, month, day)) return null;
+    const suffix = bound === 'until' ? 'T23:59:59.999Z' : 'T00:00:00.000Z';
+    return `${dateOnlyMatch[1]}-${dateOnlyMatch[2]}-${dateOnlyMatch[3]}${suffix}`;
+  }
+
+  const isoMatch = trimmed.match(ISO_UTC_REGEX);
+  if (isoMatch) {
+    const year = Number.parseInt(isoMatch[1], 10);
+    const month = Number.parseInt(isoMatch[2], 10);
+    const day = Number.parseInt(isoMatch[3], 10);
+    const hour = Number.parseInt(isoMatch[4], 10);
+    const minute = Number.parseInt(isoMatch[5], 10);
+    const second = Number.parseInt(isoMatch[6], 10);
+    const msRaw = isoMatch[7] ? isoMatch[7].padEnd(3, '0') : '000';
+    const millisecond = Number.parseInt(msRaw, 10);
+
+    if (
+      !isValidCalendarDate(year, month, day) ||
+      hour > 23 ||
+      minute > 59 ||
+      second > 59
+    ) {
+      return null;
+    }
+
+    const ms = Date.UTC(
+      year,
+      month - 1,
+      day,
+      hour,
+      minute,
+      second,
+      millisecond,
+    );
+    return new Date(ms).toISOString();
+  }
+
+  return null;
+}
+
+function tokenizeSearchInput(input: string): SearchToken[] {
+  const tokens: SearchToken[] = [];
+  let i = 0;
+  const len = input.length;
+
+  while (i < len) {
+    while (i < len && /\s/.test(input[i])) {
+      i += 1;
+    }
+    if (i >= len) break;
+
+    if (input[i] === '"') {
+      i += 1;
+      let phrase = '';
+      while (i < len && input[i] !== '"') {
+        phrase += input[i];
+        i += 1;
+      }
+      if (i < len && input[i] === '"') {
+        i += 1;
+      }
+      const trimmed = phrase.trim();
+      if (trimmed) {
+        tokens.push({ value: trimmed, quoted: true });
+      }
+      continue;
+    }
+
+    let token = '';
+    while (i < len && !/\s/.test(input[i])) {
+      if (input[i] === '"' && token.endsWith(':')) {
+        // Support operator with quoted value like from:"Alice Chen"
+        i += 1;
+        while (i < len && input[i] !== '"') {
+          token += input[i];
+          i += 1;
+        }
+        if (i < len && input[i] === '"') {
+          i += 1;
+        }
+        break;
+      }
+      token += input[i];
+      i += 1;
+    }
+
+    const trimmed = token.trim();
+    if (trimmed) {
+      tokens.push({ value: trimmed, quoted: false });
+    }
+  }
+
+  return tokens;
+}
+
+export function parsePostSearchQuery(
+  params: RawPostSearchParams,
+): PostSearchParseResult {
+  const explicitTag = (params.tag ?? '')
+    .trim()
+    .replace(/^#+/, '')
+    .slice(0, MAX_HASHTAG_LENGTH);
+  const explicitAuthor = (params.author ?? '').trim();
+  const explicitSince = (params.since ?? '').trim();
+  const explicitUntil = (params.until ?? '').trim();
+  const rawQ = (params.q ?? '').trim();
+
+  const keywords: string[] = [];
+  const keywordSeen = new Set<string>();
+  const authors: string[] = [];
+  const authorSeen = new Set<string>();
+  let requireCurrentUser = false;
+  const inlineTags: string[] = [];
+  const inlineTagSeen = new Set<string>();
+  if (explicitTag) {
+    inlineTagSeen.add(explicitTag);
+  }
+
+  const sinceCandidates: string[] = [];
+  const untilCandidates: string[] = [];
+
+  const addAuthor = (val: string) => {
+    const clean = val.trim();
+    if (!clean) return;
+    const lower = clean.toLowerCase();
+    if (lower === 'me') {
+      requireCurrentUser = true;
+      return;
+    }
+    if (!authorSeen.has(lower)) {
+      authorSeen.add(lower);
+      authors.push(clean);
+    }
+  };
+
+  const addKeyword = (val: string) => {
+    const clean = val.trim();
+    if (!clean) return;
+    if (!keywordSeen.has(clean)) {
+      keywordSeen.add(clean);
+      keywords.push(clean);
+    }
+  };
+
+  if (explicitAuthor) {
+    addAuthor(explicitAuthor);
+  }
+  if (explicitSince) {
+    sinceCandidates.push(explicitSince);
+  }
+  if (explicitUntil) {
+    untilCandidates.push(explicitUntil);
+  }
+
+  const tokens = rawQ ? tokenizeSearchInput(rawQ) : [];
+  for (const token of tokens) {
+    if (token.quoted) {
+      addKeyword(token.value);
+      continue;
+    }
+
+    const opMatch = token.value.match(/^(from|since|until):(.*)$/i);
+    if (opMatch) {
+      const opName = opMatch[1].toLowerCase();
+      const opVal = opMatch[2].trim();
+      if (!opVal) {
+        addKeyword(token.value);
+        continue;
+      }
+      if (opName === 'from') {
+        addAuthor(opVal);
+      } else if (opName === 'since') {
+        sinceCandidates.push(opVal);
+      } else if (opName === 'until') {
+        untilCandidates.push(opVal);
+      }
+      continue;
+    }
+
+    const tagMatch = token.value.match(INLINE_TAG_REGEX);
+    if (tagMatch) {
+      const cleanTag = tagMatch[1].trim().slice(0, MAX_HASHTAG_LENGTH);
+      if (cleanTag && !inlineTagSeen.has(cleanTag)) {
+        inlineTagSeen.add(cleanTag);
+        inlineTags.push(cleanTag);
+      }
+      continue;
+    }
+
+    addKeyword(token.value);
+  }
+
+  let sinceIso: string | null = null;
+  for (const rawSince of sinceCandidates) {
+    const parsed = parseSearchDateBound(rawSince, 'since');
+    if (!parsed) {
+      return {
+        ok: false,
+        error:
+          'since 日期格式无效，请使用 YYYY-MM-DD 或 ISO-8601 UTC 时间戳（例如 2026-05-01 或 2026-05-01T00:00:00Z）',
+      };
+    }
+    if (!sinceIso || parsed > sinceIso) {
+      sinceIso = parsed;
+    }
+  }
+
+  let untilIso: string | null = null;
+  for (const rawUntil of untilCandidates) {
+    const parsed = parseSearchDateBound(rawUntil, 'until');
+    if (!parsed) {
+      return {
+        ok: false,
+        error:
+          'until 日期格式无效，请使用 YYYY-MM-DD 或 ISO-8601 UTC 时间戳（例如 2026-05-31 或 2026-05-31T23:59:59Z）',
+      };
+    }
+    if (!untilIso || parsed < untilIso) {
+      untilIso = parsed;
+    }
+  }
+
+  const hasFilters = Boolean(
+    keywords.length > 0 ||
+      authors.length > 0 ||
+      requireCurrentUser ||
+      sinceIso !== null ||
+      untilIso !== null ||
+      inlineTags.length > 0,
+  );
+
+  return {
+    ok: true,
+    keywords,
+    authors,
+    requireCurrentUser,
+    sinceIso,
+    untilIso,
+    explicitTag,
+    inlineTags,
+    hasFilters,
+  };
+}
