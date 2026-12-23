@@ -1,24 +1,9 @@
-import type {
-  Element as CfElement,
-  HTMLRewriter as CfHTMLRewriter,
-  Request as CfRequest,
-  Response as CfResponse,
-  D1Database,
-} from '@cloudflare/workers-types';
+import type { D1Database } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import type { AppEnv } from '../types';
 import { parsePostImages } from './posts-query';
 import { isValidImageUrl, makeContentPreview } from './validation';
-
-type HTMLRewriterConstructor = new () => CfHTMLRewriter;
-
-function createHtmlRewriter(): CfHTMLRewriter {
-  const ctor = (
-    globalThis as unknown as { HTMLRewriter: HTMLRewriterConstructor }
-  ).HTMLRewriter;
-  return new ctor();
-}
 
 const DEFAULT_SITE_NAME = 'dev社区';
 const PUBLIC_CACHE_CONTROL =
@@ -1726,13 +1711,13 @@ export interface ApplySeoRewriterOptions {
 }
 
 export function applySeoRewriter(
-  baseResponse: CfResponse,
+  baseResponse: Response,
   doc: SeoDocument,
   method: string,
   options?: ApplySeoRewriterOptions,
 ): Response {
   const injectFallbackHtml = options?.injectFallbackHtml ?? false;
-  const headers = new Headers(baseResponse.headers as unknown as HeadersInit);
+  const headers = new Headers(baseResponse.headers);
   headers.set('Content-Type', 'text/html; charset=utf-8');
   headers.set('Cache-Control', doc.cacheControl);
   if (options?.cacheStatus) {
@@ -1752,22 +1737,19 @@ export function applySeoRewriter(
   }
 
   const headTagsHtml = buildHeadTagsHtml(doc);
-  const responseWithStatus = new Response(
-    baseResponse.body as unknown as BodyInit | null,
-    {
-      status: doc.status,
-      headers,
-    },
-  );
+  const responseWithStatus = new Response(baseResponse.body, {
+    status: doc.status,
+    headers,
+  });
 
-  let rewriter = createHtmlRewriter()
+  let rewriter = new HTMLRewriter()
     .on('title', {
-      element(element: CfElement) {
+      element(element) {
         element.setInnerContent(doc.title);
       },
     })
     .on('head', {
-      element(element: CfElement) {
+      element(element) {
         element.append(headTagsHtml, { html: true });
       },
     });
@@ -1776,7 +1758,7 @@ export function applySeoRewriter(
     rewriter = rewriter.on(
       'link[rel="alternate"][type="application/rss+xml"]',
       {
-        element(element: CfElement) {
+        element(element) {
           element.remove();
         },
       },
@@ -1785,15 +1767,13 @@ export function applySeoRewriter(
 
   if (injectFallbackHtml && doc.fallbackHtml) {
     rewriter = rewriter.on('#root', {
-      element(element: CfElement) {
+      element(element) {
         element.setInnerContent(doc.fallbackHtml, { html: true });
       },
     });
   }
 
-  return rewriter.transform(
-    responseWithStatus as unknown as CfResponse,
-  ) as unknown as Response;
+  return rewriter.transform(responseWithStatus);
 }
 
 interface EdgeCache {
@@ -1911,7 +1891,7 @@ async function buildPublicSeoDocument(
 async function fetchBaseIndexHtml(
   assets: NonNullable<AppEnv['Bindings']['ASSETS']>,
   reqUrl: string,
-): Promise<CfResponse> {
+): Promise<Response> {
   const shellUrl = new URL('/', reqUrl);
   return await assets.fetch(
     new Request(shellUrl.toString(), {
@@ -1919,7 +1899,7 @@ async function fetchBaseIndexHtml(
       headers: {
         Accept: 'text/html',
       },
-    }) as unknown as CfRequest,
+    }),
   );
 }
 
@@ -1933,18 +1913,14 @@ export async function handleEdgeSeoRequest(
 
   const method = c.req.method.toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
-    return (await assets.fetch(
-      c.req.raw as unknown as CfRequest,
-    )) as unknown as Response;
+    return await assets.fetch(c.req.raw);
   }
 
   const reqUrl = new URL(c.req.url);
   const routeMatch = classifySeoRoute(reqUrl.pathname);
 
   if (routeMatch.kind === 'passthrough') {
-    return (await assets.fetch(
-      c.req.raw as unknown as CfRequest,
-    )) as unknown as Response;
+    return await assets.fetch(c.req.raw);
   }
 
   const injectFallbackHtml = isCrawlerUserAgent(c.req.header('user-agent'));
@@ -2015,7 +1991,7 @@ export async function handleEdgeSeoRequest(
 
   const contentType = baseResponse.headers.get('content-type') || '';
   if (!baseResponse.ok || !contentType.toLowerCase().includes('text/html')) {
-    return baseResponse as unknown as Response;
+    return baseResponse;
   }
 
   if (!docResult.ok) {
@@ -2023,9 +1999,7 @@ export async function handleEdgeSeoRequest(
       'Edge SEO D1 query failed, falling back to raw index.html:',
       docResult.err,
     );
-    const fallbackHeaders = new Headers(
-      baseResponse.headers as unknown as HeadersInit,
-    );
+    const fallbackHeaders = new Headers(baseResponse.headers);
     fallbackHeaders.set('Cache-Control', 'no-store');
     fallbackHeaders.set('X-Edge-Seo-Cache', 'BYPASS');
     if (method === 'HEAD') {
@@ -2034,7 +2008,7 @@ export async function handleEdgeSeoRequest(
         headers: fallbackHeaders,
       });
     }
-    return new Response(baseResponse.body as unknown as BodyInit | null, {
+    return new Response(baseResponse.body, {
       status: baseResponse.status,
       headers: fallbackHeaders,
     });
