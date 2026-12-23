@@ -766,13 +766,15 @@ export function CommunityPage() {
         setNotificationsUnread(event.unreadCount);
       } else if (event.type === 'dm:new' || event.type === 'dm:read') {
         setMessagesUnread(event.totalUnread);
+      } else if (event.type === 'connected' && event.reconnected) {
+        void loadUnreadSummary(userRef.current);
       }
     });
     return () => {
       unsubscribe();
       realtimeClient.disconnect();
     };
-  }, [user?.id]);
+  }, [user?.id, loadUnreadSummary]);
 
   React.useEffect(() => {
     return () => {
