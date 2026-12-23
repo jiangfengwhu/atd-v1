@@ -1,7 +1,13 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import {
+  checkDmPermission,
+  evaluateDmPermission,
+  isValidDmPolicy,
+  normalizeDmPolicy,
+} from '../lib/dm-privacy';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
-import { getBlockStateBetween, hasBlockBetween } from '../lib/safety';
+import { getBlockStateBetween } from '../lib/safety';
 import { escapeSqlLike, makeContentPreview } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -31,6 +37,7 @@ interface PeerRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  dm_policy?: string | null;
   is_official?: number;
   official_badge?: string;
 }
@@ -41,6 +48,7 @@ interface ShareRecipientRow {
   avatar_seed: string;
   avatar_url: string;
   bio: string;
+  dm_policy: string | null;
   is_official: number;
   official_badge: string;
   is_following: number;
@@ -199,6 +207,7 @@ export const SHARE_RECIPIENTS_QUERIES = {
     u.avatar_seed,
     COALESCE(up.avatar_url, '') AS avatar_url,
     COALESCE(up.bio, '') AS bio,
+    COALESCE(up.dm_policy, 'everyone') AS dm_policy,
     CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
     COALESCE(oa.badge_label, '') AS official_badge,
     CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
@@ -239,6 +248,7 @@ export const SHARE_RECIPIENTS_QUERIES = {
     u.avatar_seed,
     COALESCE(up.avatar_url, '') AS avatar_url,
     COALESCE(up.bio, '') AS bio,
+    COALESCE(up.dm_policy, 'everyone') AS dm_policy,
     CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
     COALESCE(oa.badge_label, '') AS official_badge,
     CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
@@ -263,6 +273,56 @@ export const SHARE_RECIPIENTS_QUERIES = {
 } as const;
 
 export const messageRoutes = new Hono<AppEnv>();
+
+messageRoutes.get('/privacy', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const row = await c.env.DB.prepare(
+    'SELECT dm_policy FROM user_profiles WHERE user_id = ? LIMIT 1',
+  )
+    .bind(user.id)
+    .first<{ dm_policy?: string | null }>();
+
+  return c.json({
+    dmPolicy: normalizeDmPolicy(row?.dm_policy),
+  });
+});
+
+messageRoutes.put('/privacy', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<{ dmPolicy?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || !isValidDmPolicy(body.dmPolicy)) {
+    return c.json(
+      { error: '私信接收权限参数无效，仅支持 everyone、following 或 none' },
+      400,
+    );
+  }
+
+  const nextPolicy = body.dmPolicy;
+  const nowIso = new Date().toISOString();
+
+  await c.env.DB.prepare(
+    `INSERT INTO user_profiles (user_id, avatar_url, bio, dm_policy, updated_at)
+     VALUES (?, '', '', ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       dm_policy = excluded.dm_policy,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(user.id, nextPolicy, nowIso)
+    .run();
+
+  return c.json({
+    ok: true,
+    dmPolicy: nextPolicy,
+  });
+});
 
 messageRoutes.get('/share-recipients', async (c) => {
   const user = await getSessionUser(c);
@@ -305,11 +365,37 @@ messageRoutes.get('/share-recipients', async (c) => {
         )
         .all<ShareRecipientRow>();
 
+  const recipientRows = rows.results ?? [];
+  const blockedIds = new Set<string>();
+  if (recipientRows.length > 0) {
+    const candidateIds = recipientRows.map((r) => r.id);
+    const placeholders = candidateIds.map(() => '?').join(', ');
+    const blockRows = await c.env.DB.prepare(
+      `SELECT blocker_id, blocked_id FROM user_blocks
+       WHERE (blocker_id = ? AND blocked_id IN (${placeholders}))
+          OR (blocked_id = ? AND blocker_id IN (${placeholders}))`,
+    )
+      .bind(user.id, ...candidateIds, user.id, ...candidateIds)
+      .all<{ blocker_id: string; blocked_id: string }>();
+    for (const row of blockRows.results ?? []) {
+      if (row.blocker_id === user.id) {
+        blockedIds.add(row.blocked_id);
+      } else if (row.blocked_id === user.id) {
+        blockedIds.add(row.blocker_id);
+      }
+    }
+  }
+
   return c.json({
-    recipients: (rows.results ?? []).map((r) => {
+    recipients: recipientRows.map((r) => {
       const isOfficial = Boolean(r.is_official);
       const isFollowing = Boolean(r.is_following);
       const isFollower = Boolean(r.is_follower);
+      const permission = evaluateDmPermission({
+        dmPolicy: normalizeDmPolicy(r.dm_policy),
+        recipientFollowsSender: isFollower,
+        isBlocked: blockedIds.has(r.id),
+      });
       return {
         id: r.id,
         nickname: r.nickname,
@@ -322,6 +408,8 @@ messageRoutes.get('/share-recipients', async (c) => {
         isFollower,
         isMutualFollow: isFollowing && isFollower,
         hasConversation: Boolean(r.last_dm_at),
+        canMessage: permission.canMessage,
+        dmBlockedReason: permission.reason,
       };
     }),
   });
@@ -390,11 +478,12 @@ messageRoutes.get('/with/:peerId', async (c) => {
     return c.json({ error: '分页参数无效' }, 400);
   }
 
-  const [peer, blockState] = await Promise.all([
+  const [peer, blockState, peerFollowsMeRow] = await Promise.all([
     c.env.DB.prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
+              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge
        FROM users u
@@ -406,6 +495,11 @@ messageRoutes.get('/with/:peerId', async (c) => {
       .bind(peerId)
       .first<PeerRow>(),
     getBlockStateBetween(c.env.DB, user.id, peerId),
+    c.env.DB.prepare(
+      'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+    )
+      .bind(peerId, user.id)
+      .first<{ ok: number }>(),
   ]);
 
   if (!peer) {
@@ -468,6 +562,11 @@ messageRoutes.get('/with/:peerId', async (c) => {
   const hasMore = offset + fetchedRows.length < total;
 
   const peerIsOfficial = Boolean(peer.is_official);
+  const dmPermission = evaluateDmPermission({
+    dmPolicy: normalizeDmPolicy(peer.dm_policy),
+    recipientFollowsSender: Boolean(peerFollowsMeRow?.ok),
+    isBlocked: blockState.isBlockedByMe || blockState.hasBlockedMe,
+  });
   return c.json({
     peer: {
       id: peer.id,
@@ -481,6 +580,9 @@ messageRoutes.get('/with/:peerId', async (c) => {
         : {}),
     },
     blockState,
+    canMessage: dmPermission.canMessage,
+    dmBlockedReason: dmPermission.reason,
+    peerDmPolicy: dmPermission.dmPolicy,
     messages: chronologicalRows.map((m) => ({
       id: m.id,
       senderId: m.sender_id,
@@ -552,9 +654,13 @@ messageRoutes.post('/with/:peerId', async (c) => {
     return c.json({ error: '接收用户不存在' }, 404);
   }
 
-  if (await hasBlockBetween(c.env.DB, user.id, peerId)) {
+  const permission = await checkDmPermission(c.env.DB, user.id, peerId);
+  if (!permission.canMessage) {
     return c.json(
-      { error: '由于隐私或安全限制，暂时无法向该用户发送私信' },
+      {
+        error:
+          permission.reason ?? '由于隐私或安全限制，暂时无法向该用户发送私信',
+      },
       403,
     );
   }
