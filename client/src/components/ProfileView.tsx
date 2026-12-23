@@ -5,6 +5,7 @@ import {
   Bookmark,
   Camera,
   CornerDownRight,
+  Download,
   Edit3,
   FileText,
   Heart,
@@ -220,6 +221,7 @@ interface ProfileViewProps {
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
   onOpenSafetyLists?: () => void;
+  onOpenDataExport?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
   onStartMessage: (peerId: string) => void;
@@ -254,6 +256,7 @@ export function ProfileView({
   onRequireAuth,
   onOpenEditProfile,
   onOpenSafetyLists,
+  onOpenDataExport,
   onOpenPost,
   onOpenUserProfile,
   onStartMessage,
@@ -1230,6 +1233,17 @@ export function ProfileView({
                   >
                     <Shield className="h-3.5 w-3.5" />
                     隐私与安全
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="profile-data-export-btn"
+                    onClick={() => onOpenDataExport?.()}
+                    className="h-9 px-3.5"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    数据导出
                   </Button>
                 </>
               ) : (
