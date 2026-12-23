@@ -135,6 +135,7 @@ class RealtimeClient {
     };
 
     socket.onmessage = (event) => {
+      if (this.ws !== socket) return;
       if (typeof event.data !== 'string' || event.data === 'pong') {
         return;
       }

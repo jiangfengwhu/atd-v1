@@ -94,6 +94,12 @@ export function usePaginatedList<T>({
   const defaultErrorRef = React.useRef(defaultErrorMessage);
   defaultErrorRef.current = defaultErrorMessage;
 
+  React.useEffect(() => {
+    return () => {
+      requestSeqRef.current += 1;
+    };
+  }, []);
+
   const setItems: React.Dispatch<React.SetStateAction<T[]>> = React.useCallback(
     (updater) => {
       setItemsState((prev) => {

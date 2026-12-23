@@ -383,8 +383,11 @@ export function CommunityPage() {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
+  const unreadSummarySeqRef = React.useRef(0);
+
   const loadUnreadSummary = React.useCallback(
     async (loggedInUser: UserProfile | null) => {
+      const seq = ++unreadSummarySeqRef.current;
       if (!loggedInUser) {
         setMessagesUnread(0);
         setNotificationsUnread(0);
@@ -392,6 +395,7 @@ export function CommunityPage() {
       }
       try {
         const res = await api.getUnreadCount();
+        if (seq !== unreadSummarySeqRef.current) return;
         setNotificationsUnread(res.notificationsUnread);
         setMessagesUnread(res.messagesUnread);
       } catch {
@@ -1015,12 +1019,20 @@ export function CommunityPage() {
 
   const applyAccountTransition = (
     nextUser: UserProfile | null,
-    nextAccounts: AccountSummary[],
+    nextAccounts?: AccountSummary[],
     previousUserId?: string,
   ) => {
     setUser(nextUser);
-    setAccounts(nextAccounts);
+    if (nextAccounts !== undefined) {
+      setAccounts(nextAccounts);
+    } else {
+      refreshAccounts();
+    }
     setMessagePeerId(null);
+    if (nextUser?.id !== previousUserId) {
+      setMessagesUnread(0);
+      setNotificationsUnread(0);
+    }
     loadUnreadSummary(nextUser);
     setAuthRevision((r) => r + 1);
     setDiscoverRefreshKey((k) => k + 1);
@@ -2056,6 +2068,7 @@ export function CommunityPage() {
                   {user ? (
                     <React.Suspense fallback={<ViewFallback />}>
                       <NotificationsView
+                        key={user.id}
                         onUnreadUpdated={setNotificationsUnread}
                         onOpenPost={openPostDetail}
                         onOpenUserProfile={goUserProfile}
@@ -2087,6 +2100,7 @@ export function CommunityPage() {
                   {user ? (
                     <React.Suspense fallback={<ViewFallback />}>
                       <MessagesView
+                        key={user.id}
                         currentUser={user}
                         initialPeerId={messagePeerId}
                         onOpenPost={openPostDetail}
@@ -2313,20 +2327,7 @@ export function CommunityPage() {
             onSuccess={(loggedUser) => {
               const previousUserId = user?.id;
               realtimeClient.disconnect();
-              setUser(loggedUser);
-              refreshAccounts();
-              loadUnreadSummary(loggedUser);
-              setAuthRevision((r) => r + 1);
-              setDiscoverRefreshKey((k) => k + 1);
-              setProfileRefreshKey((k) => k + 1);
-              setBookmarksRefreshKey((k) => k + 1);
-              if (
-                activeNav === 'profile' &&
-                (viewingUserId === 'me' || viewingUserId === previousUserId)
-              ) {
-                setViewingUserId(loggedUser.id);
-                syncUrl('/profile');
-              }
+              applyAccountTransition(loggedUser, undefined, previousUserId);
               if (pendingAction) {
                 const act = pendingAction;
                 setPendingAction(null);
