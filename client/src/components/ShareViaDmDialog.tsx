@@ -1,4 +1,4 @@
-import { Check, Loader2, Search, Send, Users, X } from 'lucide-react';
+import { Check, Loader2, Lock, Search, Send, Users, X } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -97,6 +97,9 @@ export function ShareViaDmDialog({
 
   const toggleRecipient = (candidate: ShareRecipientItem) => {
     setSubmitError(null);
+    if (candidate.canMessage === false) {
+      return;
+    }
     if (selectedIds.has(candidate.id)) {
       setSelectedUsers((prev) => prev.filter((u) => u.id !== candidate.id));
       return;
@@ -270,17 +273,21 @@ export function ShareViaDmDialog({
                 <ul className="divide-y divide-line-subtle">
                   {recipients.map((candidate) => {
                     const isSelected = selectedIds.has(candidate.id);
+                    const canMessage = candidate.canMessage !== false;
                     const relTag = getRelationshipTag(candidate);
                     return (
                       <li key={candidate.id}>
                         <button
                           type="button"
+                          disabled={!canMessage}
                           onClick={() => toggleRecipient(candidate)}
                           className={cn(
                             'flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition',
-                            isSelected
-                              ? 'bg-accent-soft/70'
-                              : 'hover:bg-surface-muted/60',
+                            !canMessage
+                              ? 'cursor-not-allowed bg-surface-subtle/60 opacity-65'
+                              : isSelected
+                                ? 'bg-accent-soft/70'
+                                : 'hover:bg-surface-muted/60',
                           )}
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
@@ -305,22 +312,35 @@ export function ShareViaDmDialog({
                                     {relTag}
                                   </span>
                                 )}
+                                {!canMessage && (
+                                  <span className="inline-flex items-center gap-0.5 rounded-full border border-warning-border/70 bg-warning-bg px-2 py-0.5 text-[10px] font-medium text-warning-fg">
+                                    <Lock className="h-2.5 w-2.5" />
+                                    暂不接收私信
+                                  </span>
+                                )}
                               </div>
                               <p className="truncate text-[11px] text-ink-muted">
-                                {candidate.bio || '点击选择该用户'}
+                                {!canMessage
+                                  ? candidate.dmBlockedReason ||
+                                    '对方暂不接收私信'
+                                  : candidate.bio || '点击选择该用户'}
                               </p>
                             </div>
                           </div>
-                          <span
-                            className={cn(
-                              'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition',
-                              isSelected
-                                ? 'border-accent bg-accent text-accent-foreground'
-                                : 'border-line-strong bg-surface',
-                            )}
-                          >
-                            {isSelected && <Check className="h-3 w-3" />}
-                          </span>
+                          {canMessage ? (
+                            <span
+                              className={cn(
+                                'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition',
+                                isSelected
+                                  ? 'border-accent bg-accent text-accent-foreground'
+                                  : 'border-line-strong bg-surface',
+                              )}
+                            >
+                              {isSelected && <Check className="h-3 w-3" />}
+                            </span>
+                          ) : (
+                            <Lock className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+                          )}
                         </button>
                       </li>
                     );

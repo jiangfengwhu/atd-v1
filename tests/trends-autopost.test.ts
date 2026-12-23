@@ -12,6 +12,7 @@ import {
   isOfficialUserId,
   isReservedOfficialNickname,
   OFFICIAL_FEEDBACK_USER_ID,
+  OFFICIAL_TRENDS_AVATAR_URL,
   OFFICIAL_TRENDS_EMAIL,
   OFFICIAL_TRENDS_NICKNAME,
   OFFICIAL_TRENDS_USER_ID,
@@ -182,8 +183,9 @@ describe('Google Trends RSS cron & auto-post loop', () => {
   it('1. Official trends account is seeded with is_feedback_account = 0 and protected without breaking @官方反馈', async () => {
     const row = await db
       .prepare(
-        `SELECT u.id, u.email, u.nickname, oa.handle, oa.badge_label, oa.is_feedback_account
+        `SELECT u.id, u.email, u.nickname, COALESCE(up.avatar_url, '') AS avatar_url, oa.handle, oa.badge_label, oa.is_feedback_account
          FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
          JOIN official_accounts oa ON oa.user_id = u.id
          WHERE u.id = ?`,
       )
@@ -192,6 +194,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         id: string;
         email: string;
         nickname: string;
+        avatar_url: string;
         handle: string;
         badge_label: string;
         is_feedback_account: number;
@@ -200,8 +203,25 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.ok(row, 'official_trends account should exist from migration 0011');
     assert.equal(row.nickname, OFFICIAL_TRENDS_NICKNAME);
     assert.equal(row.email, OFFICIAL_TRENDS_EMAIL);
+    assert.equal(row.avatar_url, OFFICIAL_TRENDS_AVATAR_URL);
     assert.equal(row.badge_label, '官方');
     assert.equal(row.is_feedback_account, 0);
+
+    const avatarAssetPath = path.resolve(
+      process.cwd(),
+      'client/public',
+      OFFICIAL_TRENDS_AVATAR_URL.replace(/^\/+/, ''),
+    );
+    assert.equal(
+      fs.existsSync(avatarAssetPath),
+      true,
+      `Static avatar asset must exist at ${avatarAssetPath}`,
+    );
+    const avatarSvg = fs.readFileSync(avatarAssetPath, 'utf8');
+    assert.ok(
+      avatarSvg.includes('<svg') && avatarSvg.includes('</svg>'),
+      'official_trends avatar asset must be a valid SVG document',
+    );
 
     assert.equal(isReservedOfficialNickname('热点观察'), true);
     assert.equal(isReservedOfficialNickname('official_trends'), true);

@@ -217,6 +217,49 @@ export function buildFeedHref(options?: FeedHrefOptions): string {
   return query ? `${basePath}?${query}` : basePath;
 }
 
+export interface FeedBrowserUrlOptions {
+  tag?: string;
+  sort?: FeedSort;
+  query?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+  page?: number;
+}
+
+export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
+  const tag = options?.tag?.trim() ?? '';
+  const sort = options?.sort ?? 'latest';
+  const query = options?.query?.trim() ?? '';
+  const author = options?.author?.trim() ?? '';
+  const since = options?.since?.trim() ?? '';
+  const until = options?.until?.trim() ?? '';
+  const page = options?.page ?? 1;
+
+  const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
+  const params = new URLSearchParams();
+  if (sort === 'hot' || sort === 'following') {
+    params.set('sort', sort);
+  }
+  if (query) {
+    params.set('q', query);
+  }
+  if (author) {
+    params.set('author', author);
+  }
+  if (since) {
+    params.set('since', since);
+  }
+  if (until) {
+    params.set('until', until);
+  }
+  if (Number.isInteger(page) && page > 1) {
+    params.set('page', String(page));
+  }
+  const search = params.toString();
+  return search ? `${basePath}?${search}` : basePath;
+}
+
 export function buildTopicHref(
   tag: string,
   options?: Omit<FeedHrefOptions, 'tag'>,

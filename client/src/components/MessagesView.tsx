@@ -1,16 +1,21 @@
 import {
   AlertCircle,
+  Check,
   ChevronLeft,
   ExternalLink,
   Flag,
   Loader2,
+  Lock,
   MessageSquare,
+  MessageSquarePlus,
   RefreshCw,
   Send,
+  Shield,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { NewDmDialog } from '@/components/NewDmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
@@ -21,6 +26,7 @@ import {
   api,
   type ConversationItem,
   type DirectMessageItem,
+  type DmPolicy,
   type MessageBlockState,
   type UserProfile,
 } from '@/lib/api';
@@ -44,6 +50,28 @@ interface MessagesViewProps {
   onOpenUserProfile: (userId: string) => void;
   onUnreadUpdated: (totalUnread: number) => void;
 }
+
+const DM_PRIVACY_OPTIONS: Array<{
+  value: DmPolicy;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'everyone',
+    label: '所有人',
+    description: '允许所有社区成员向你发起私信或分享动态',
+  },
+  {
+    value: 'following',
+    label: '仅我关注的人',
+    description: '仅允许你已关注的用户向你发送私信或分享动态',
+  },
+  {
+    value: 'none',
+    label: '不允许任何人',
+    description: '暂停接收所有新的私信与动态分享，历史记录保留可读',
+  },
+];
 
 function formatConversationPreview(
   lastMessage: ConversationItem['lastMessage'],
@@ -88,6 +116,20 @@ export function MessagesView({
     isBlockedByMe: false,
     hasBlockedMe: false,
   });
+  const [canMessagePeer, setCanMessagePeer] = React.useState(true);
+  const [dmBlockedReason, setDmBlockedReason] = React.useState<string | null>(
+    null,
+  );
+  const [newDmOpen, setNewDmOpen] = React.useState(false);
+  const [privacyOpen, setPrivacyOpen] = React.useState(false);
+  const [dmPolicy, setDmPolicy] = React.useState<DmPolicy>(
+    currentUser.dmPolicy ?? 'everyone',
+  );
+  const [privacyLoading, setPrivacyLoading] = React.useState(false);
+  const [privacySaving, setPrivacySaving] = React.useState(false);
+  const [privacyStatus, setPrivacyStatus] = React.useState<string | null>(null);
+  const [privacyError, setPrivacyError] = React.useState<string | null>(null);
+  const privacyMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
@@ -110,6 +152,68 @@ export function MessagesView({
       setActivePeerId(initialPeerId);
     }
   }, [initialPeerId]);
+
+  React.useEffect(() => {
+    void currentUser.id;
+    let active = true;
+    setPrivacyLoading(true);
+    api
+      .getDmPrivacy()
+      .then((res) => {
+        if (active) setDmPolicy(res.dmPolicy);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setPrivacyLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser.id]);
+
+  React.useEffect(() => {
+    if (!privacyOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        privacyMenuRef.current &&
+        !privacyMenuRef.current.contains(event.target as Node)
+      ) {
+        setPrivacyOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPrivacyOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [privacyOpen]);
+
+  const handleSelectDmPolicy = async (nextPolicy: DmPolicy) => {
+    if (privacySaving || nextPolicy === dmPolicy) return;
+    const previousPolicy = dmPolicy;
+    setDmPolicy(nextPolicy);
+    setPrivacySaving(true);
+    setPrivacyError(null);
+    setPrivacyStatus(null);
+    try {
+      const res = await api.updateDmPrivacy(nextPolicy);
+      setDmPolicy(res.dmPolicy);
+      setPrivacyStatus('已保存');
+    } catch (err) {
+      setDmPolicy(previousPolicy);
+      setPrivacyError(
+        err instanceof ApiError ? err.message : '保存隐私设置失败，请重试',
+      );
+    } finally {
+      setPrivacySaving(false);
+    }
+  };
 
   const loadConversations = React.useCallback(
     async (silent = false) => {
@@ -153,6 +257,8 @@ export function MessagesView({
         setBlockState(
           res.blockState ?? { isBlockedByMe: false, hasBlockedMe: false },
         );
+        setCanMessagePeer(res.canMessage !== false);
+        setDmBlockedReason(res.dmBlockedReason ?? null);
         scrollActionRef.current = 'bottom-instant';
         setMessages(res.messages);
         setTotalMessages(res.total);
@@ -251,6 +357,8 @@ export function MessagesView({
       setHasMoreMessages(false);
       setLoadingOlder(false);
       setLoadOlderError(null);
+      setCanMessagePeer(true);
+      setDmBlockedReason(null);
       return;
     }
     loadThread(activePeerId, false);
@@ -401,7 +509,13 @@ export function MessagesView({
       setDraft('');
       loadConversations(true);
     } catch (err) {
-      setThreadError(err instanceof ApiError ? err.message : '发送失败');
+      if (err instanceof ApiError && err.status === 403) {
+        setCanMessagePeer(false);
+        setDmBlockedReason(err.message);
+        setThreadError(null);
+      } else {
+        setThreadError(err instanceof ApiError ? err.message : '发送失败');
+      }
     } finally {
       setSending(false);
     }
@@ -431,28 +545,152 @@ export function MessagesView({
     <div className={cn('space-y-4', hasActivePeer && 'space-y-0 md:space-y-4')}>
       <div
         className={cn(
-          'flex items-center justify-between',
+          'flex items-center justify-between gap-2',
           hasActivePeer && 'hidden md:flex',
         )}
       >
-        <div>
-          <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
+        <div className="min-w-0">
+          <h1 className="truncate text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
             站内私信
           </h1>
-          <p className="text-xs text-ink-secondary">
+          <p className="hidden text-xs text-ink-secondary sm:block">
             与社区创作者一对一交流灵感与故事
           </p>
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => loadConversations(false)}
-          className="h-8 text-xs"
+        <div
+          ref={privacyMenuRef}
+          className="relative flex shrink-0 items-center gap-1.5 sm:gap-2"
         >
-          <RefreshCw className="h-3.5 w-3.5" />
-          刷新
-        </Button>
+          <Button
+            type="button"
+            variant="gradient"
+            size="sm"
+            data-testid="messages-new-dm-button"
+            onClick={() => setNewDmOpen(true)}
+            className="h-8 gap-1 px-2.5 text-xs sm:px-3"
+          >
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
+            <span>发起私信</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="messages-privacy-button"
+            aria-expanded={privacyOpen}
+            aria-haspopup="dialog"
+            onClick={() => {
+              setPrivacyOpen((prev) => !prev);
+              setPrivacyError(null);
+              setPrivacyStatus(null);
+            }}
+            className={cn(
+              'h-8 gap-1 px-2.5 text-xs sm:px-3',
+              privacyOpen && 'border-accent bg-accent-soft/60 text-accent-text',
+            )}
+          >
+            <Shield className="h-3.5 w-3.5 shrink-0" />
+            <span>隐私设置</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label="刷新私信列表"
+            onClick={() => loadConversations(false)}
+            className="h-8 gap-1 px-2 text-xs sm:px-3"
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden sm:inline">刷新</span>
+          </Button>
+
+          {privacyOpen && (
+            <div
+              role="dialog"
+              aria-label="私信隐私设置"
+              data-testid="dm-privacy-popover"
+              className="absolute right-0 top-full z-40 mt-2 w-[min(320px,calc(100vw-2rem))] rounded-2xl border border-line-subtle bg-surface p-3.5 shadow-xl"
+            >
+              <div className="flex items-center justify-between gap-2 pb-2">
+                <div>
+                  <p className="text-xs font-bold text-ink-primary">
+                    谁可以给我发私信
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-ink-muted">
+                    同时适用于新私信与动态私信分享
+                  </p>
+                </div>
+                {privacySaving ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    保存中
+                  </span>
+                ) : privacyStatus ? (
+                  <span
+                    data-testid="dm-privacy-saved-status"
+                    className="inline-flex items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-semibold text-accent-text"
+                  >
+                    <Check className="h-3 w-3" />
+                    {privacyStatus}
+                  </span>
+                ) : null}
+              </div>
+
+              {privacyLoading ? (
+                <div className="flex h-28 items-center justify-center">
+                  <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {DM_PRIVACY_OPTIONS.map((option) => {
+                    const selected = dmPolicy === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        data-testid={`dm-privacy-option-${option.value}`}
+                        aria-pressed={selected}
+                        disabled={privacySaving}
+                        onClick={() => void handleSelectDmPolicy(option.value)}
+                        className={cn(
+                          'flex w-full items-start justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition',
+                          selected
+                            ? 'border-accent bg-accent-soft/60'
+                            : 'border-line-subtle bg-surface-subtle/50 hover:border-line-strong hover:bg-surface-muted/60',
+                        )}
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-ink-primary">
+                            {option.label}
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
+                            {option.description}
+                          </p>
+                        </div>
+                        <span
+                          className={cn(
+                            'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition',
+                            selected
+                              ? 'border-accent bg-accent text-accent-foreground'
+                              : 'border-line-strong bg-surface',
+                          )}
+                        >
+                          {selected && <Check className="h-2.5 w-2.5" />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {privacyError && (
+                <p className="mt-2 rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger-fg">
+                  {privacyError}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       <div
@@ -490,8 +728,19 @@ export function MessagesView({
                 还没有私信会话
               </p>
               <p className="mt-1 text-xs text-ink-muted">
-                去动态流点击感兴趣的用户头像进入主页，即可发起私信
+                搜索社区成员昵称，直接发起第一条私信对话
               </p>
+              <Button
+                type="button"
+                variant="gradient"
+                size="sm"
+                data-testid="messages-empty-new-dm-button"
+                onClick={() => setNewDmOpen(true)}
+                className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                发起私信
+              </Button>
             </div>
           ) : (
             <ul className="max-h-[calc(100dvh-14.5rem)] divide-y divide-line-subtle overflow-y-auto md:max-h-[490px]">
@@ -555,6 +804,20 @@ export function MessagesView({
               <p className="mt-3 text-sm font-medium text-ink-secondary">
                 选择一个会话开始聊天
               </p>
+              <p className="mt-1 text-xs text-ink-muted">
+                或者直接搜索站内成员，开启新的私信对话
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="messages-placeholder-new-dm-button"
+                onClick={() => setNewDmOpen(true)}
+                className="mt-4 h-8 gap-1.5 px-3.5 text-xs"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                发起私信
+              </Button>
             </div>
           ) : loadingThread && !activePeer ? (
             <div className="flex flex-1 flex-col">
@@ -892,6 +1155,21 @@ export function MessagesView({
                 </div>
               )}
 
+              {!blockState.isBlockedByMe &&
+                !blockState.hasBlockedMe &&
+                !canMessagePeer && (
+                  <div
+                    data-testid="dm-policy-blocked-banner"
+                    className="flex items-center gap-2 border-t border-warning-border bg-warning-bg px-4 py-2.5 text-xs text-warning-fg"
+                  >
+                    <Lock className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {dmBlockedReason ||
+                        '对方暂不接收私信，无法继续发送消息。'}
+                    </span>
+                  </div>
+                )}
+
               <form
                 onSubmit={handleSend}
                 className="flex items-center gap-2 border-t border-line-subtle bg-surface p-3.5"
@@ -904,13 +1182,16 @@ export function MessagesView({
                       ? '已拉黑对方，无法发送私信'
                       : blockState.hasBlockedMe
                         ? '暂时无法向该用户发送私信'
-                        : '输入私信内容，按回车发送...'
+                        : !canMessagePeer
+                          ? dmBlockedReason || '对方暂不接收私信'
+                          : '输入私信内容，按回车发送...'
                   }
                   maxLength={2000}
                   disabled={
                     sending ||
                     blockState.isBlockedByMe ||
-                    blockState.hasBlockedMe
+                    blockState.hasBlockedMe ||
+                    !canMessagePeer
                   }
                 />
                 <Button
@@ -920,7 +1201,8 @@ export function MessagesView({
                     sending ||
                     !draft.trim() ||
                     blockState.isBlockedByMe ||
-                    blockState.hasBlockedMe
+                    blockState.hasBlockedMe ||
+                    !canMessagePeer
                   }
                   className="shrink-0 rounded-xl px-4"
                 >
@@ -936,6 +1218,14 @@ export function MessagesView({
           )}
         </div>
       </div>
+
+      <NewDmDialog
+        open={newDmOpen}
+        onOpenChange={setNewDmOpen}
+        onSelectUser={(userId) => {
+          setActivePeerId(userId);
+        }}
+      />
 
       <ConfirmDialog
         open={confirmBlockOpen}
