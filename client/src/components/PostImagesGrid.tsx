@@ -1,5 +1,6 @@
 import { Eye, EyeOff, ImageOff, RotateCw, X, ZoomIn } from 'lucide-react';
 import * as React from 'react';
+import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import type { PostImageItem } from '@/lib/api';
 import { buildRetryImageUrl } from '@/lib/media';
 import { cn } from '@/lib/utils';
@@ -67,6 +68,7 @@ export function PostImagesGrid({
   const activeTriggerRef = React.useRef<HTMLElement | null>(null);
   const wasLightboxOpenRef = React.useRef(false);
   const altPopoverRef = React.useRef<HTMLDivElement | null>(null);
+  const altTriggerRef = React.useRef<HTMLButtonElement | null>(null);
   const onAllImagesErrorRef = React.useRef(onAllImagesError);
   onAllImagesErrorRef.current = onAllImagesError;
 
@@ -95,29 +97,16 @@ export function PostImagesGrid({
     }
   }, [images.length, failedIndices.size]);
 
-  React.useEffect(() => {
-    if (activeAltIndex === null) return;
-    const handleClickOutside = (event: MouseEvent) => {
-      if (
-        altPopoverRef.current &&
-        event.target instanceof Node &&
-        !altPopoverRef.current.contains(event.target)
-      ) {
-        setActiveAltIndex(null);
-      }
-    };
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setActiveAltIndex(null);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleEscape);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleEscape);
-    };
-  }, [activeAltIndex]);
+  const closeAltPopover = React.useCallback(() => {
+    setActiveAltIndex(null);
+  }, []);
+
+  useDismissOnOutsideClickOrEscape({
+    open: activeAltIndex !== null,
+    onClose: closeAltPopover,
+    containerRef: altPopoverRef,
+    triggerRef: altTriggerRef,
+  });
 
   React.useEffect(() => {
     if (wasLightboxOpenRef.current && !lightboxOpen) {
@@ -322,6 +311,7 @@ export function PostImagesGrid({
                   aria-expanded={isAltOpen}
                   onClick={(e) => {
                     e.stopPropagation();
+                    altTriggerRef.current = e.currentTarget;
                     setActiveAltIndex((prev) =>
                       prev === index ? null : index,
                     );
