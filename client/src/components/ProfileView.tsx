@@ -41,6 +41,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { ShowToastFn } from '@/components/ui/toast';
+import { useFollowToggle } from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   type PostSyncState,
@@ -273,10 +274,11 @@ export function ProfileView({
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
   const [loadedTab, setLoadedTab] = React.useState<ActivityTab>('posts');
 
-  const [followPendingIds, setFollowPendingIds] = React.useState<Set<string>>(
-    () => new Set(),
-  );
-  const followInFlightRef = React.useRef<Set<string>>(new Set());
+  const { isFollowPending, toggleFollow } = useFollowToggle({
+    currentUser,
+    onRequireAuth,
+    onToast,
+  });
   const optimisticLikeDeltaRef = React.useRef<Map<string, number>>(new Map());
   const optimisticBookmarkDeltaRef = React.useRef<Map<string, number>>(
     new Map(),
@@ -449,7 +451,7 @@ export function ProfileView({
     loadActivity(activeTab);
   }, [activeTab, loadActivity, refreshKey]);
 
-  const followPending = profile ? followPendingIds.has(profile.id) : false;
+  const followPending = profile ? isFollowPending(profile.id) : false;
 
   const handleUnblockProfile = React.useCallback(async () => {
     if (!currentUser || !profile || safetyBusy) return;
@@ -513,14 +515,7 @@ export function ProfileView({
 
   const handleToggleFollow = async () => {
     if (!profile) return;
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
     const targetId = profile.id;
-    if (followInFlightRef.current.has(targetId)) {
-      return;
-    }
     const prevFollowing = profile.isFollowing;
     const prevFollowersCount = profile.followersCount;
     const nextFollowing = !prevFollowing;
@@ -529,59 +524,42 @@ export function ProfileView({
       prevFollowersCount + (nextFollowing ? 1 : -1),
     );
 
-    followInFlightRef.current.add(targetId);
-    setFollowPendingIds((prev) => {
-      const next = new Set(prev);
-      next.add(targetId);
-      return next;
+    await toggleFollow({
+      targetId,
+      onOptimistic: () => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: nextFollowing,
+                followersCount: nextFollowersCount,
+              }
+            : prev,
+        );
+      },
+      onSuccess: (res) => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: res.following,
+                followersCount: res.followersCount,
+              }
+            : prev,
+        );
+      },
+      onRollback: () => {
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? {
+                ...prev,
+                isFollowing: prevFollowing,
+                followersCount: prevFollowersCount,
+              }
+            : prev,
+        );
+      },
     });
-    setProfile((prev) =>
-      prev && prev.id === targetId
-        ? {
-            ...prev,
-            isFollowing: nextFollowing,
-            followersCount: nextFollowersCount,
-          }
-        : prev,
-    );
-
-    try {
-      const res = await api.toggleFollow(targetId);
-      setProfile((prev) =>
-        prev && prev.id === targetId
-          ? {
-              ...prev,
-              isFollowing: res.following,
-              followersCount: res.followersCount,
-            }
-          : prev,
-      );
-    } catch (err) {
-      setProfile((prev) =>
-        prev && prev.id === targetId
-          ? {
-              ...prev,
-              isFollowing: prevFollowing,
-              followersCount: prevFollowersCount,
-            }
-          : prev,
-      );
-      if (err instanceof ApiError && err.kind === 'unauthorized') {
-        return;
-      }
-      onToast?.(
-        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        'error',
-      );
-    } finally {
-      followInFlightRef.current.delete(targetId);
-      setFollowPendingIds((prev) => {
-        if (!prev.has(targetId)) return prev;
-        const next = new Set(prev);
-        next.delete(targetId);
-        return next;
-      });
-    }
   };
 
   const handleToggleModalFollow = async (
@@ -589,100 +567,81 @@ export function ProfileView({
     e: React.MouseEvent,
   ) => {
     e.stopPropagation();
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
     const targetId = targetUser.id;
-    if (followInFlightRef.current.has(targetId)) {
-      return;
-    }
-
     const prevFollowing = targetUser.isFollowing;
     const nextFollowing = !prevFollowing;
     const isSelfProfile = Boolean(profile?.isSelf);
     const optimisticDelta = nextFollowing ? 1 : -1;
 
-    followInFlightRef.current.add(targetId);
-    setFollowPendingIds((prev) => {
-      const next = new Set(prev);
-      next.add(targetId);
-      return next;
+    await toggleFollow({
+      targetId,
+      onOptimistic: () => {
+        follows.setItems((prev) =>
+          prev.map((item) =>
+            item.id === targetId
+              ? { ...item, isFollowing: nextFollowing }
+              : item,
+          ),
+        );
+        if (isSelfProfile) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  followingCount: Math.max(
+                    0,
+                    prev.followingCount + optimisticDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      },
+      onSuccess: (res) => {
+        follows.setItems((prev) =>
+          prev.map((item) =>
+            item.id === targetId
+              ? { ...item, isFollowing: res.following }
+              : item,
+          ),
+        );
+        if (isSelfProfile && res.following !== nextFollowing) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  followingCount: Math.max(
+                    0,
+                    prev.followingCount - optimisticDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      },
+      onRollback: () => {
+        follows.setItems((prev) =>
+          prev.map((item) =>
+            item.id === targetId
+              ? { ...item, isFollowing: prevFollowing }
+              : item,
+          ),
+        );
+        if (isSelfProfile) {
+          setProfile((prev) =>
+            prev?.isSelf
+              ? {
+                  ...prev,
+                  followingCount: Math.max(
+                    0,
+                    prev.followingCount - optimisticDelta,
+                  ),
+                }
+              : prev,
+          );
+        }
+      },
     });
-    follows.setItems((prev) =>
-      prev.map((item) =>
-        item.id === targetId ? { ...item, isFollowing: nextFollowing } : item,
-      ),
-    );
-    if (isSelfProfile) {
-      setProfile((prev) =>
-        prev?.isSelf
-          ? {
-              ...prev,
-              followingCount: Math.max(
-                0,
-                prev.followingCount + optimisticDelta,
-              ),
-            }
-          : prev,
-      );
-    }
-
-    try {
-      const res = await api.toggleFollow(targetId);
-      follows.setItems((prev) =>
-        prev.map((item) =>
-          item.id === targetId ? { ...item, isFollowing: res.following } : item,
-        ),
-      );
-      if (isSelfProfile && res.following !== nextFollowing) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                followingCount: Math.max(
-                  0,
-                  prev.followingCount - optimisticDelta,
-                ),
-              }
-            : prev,
-        );
-      }
-    } catch (err) {
-      follows.setItems((prev) =>
-        prev.map((item) =>
-          item.id === targetId ? { ...item, isFollowing: prevFollowing } : item,
-        ),
-      );
-      if (isSelfProfile) {
-        setProfile((prev) =>
-          prev?.isSelf
-            ? {
-                ...prev,
-                followingCount: Math.max(
-                  0,
-                  prev.followingCount - optimisticDelta,
-                ),
-              }
-            : prev,
-        );
-      }
-      if (err instanceof ApiError && err.kind === 'unauthorized') {
-        return;
-      }
-      onToast?.(
-        err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-        'error',
-      );
-    } finally {
-      followInFlightRef.current.delete(targetId);
-      setFollowPendingIds((prev) => {
-        if (!prev.has(targetId)) return prev;
-        const next = new Set(prev);
-        next.delete(targetId);
-        return next;
-      });
-    }
   };
 
   const handleOpenFollows = async (type: 'following' | 'followers') => {
@@ -1766,7 +1725,7 @@ export function ProfileView({
               <ul className="space-y-2.5">
                 {follows.items.map((u) => {
                   const isSelfItem = currentUser?.id === u.id;
-                  const pending = followPendingIds.has(u.id);
+                  const pending = isFollowPending(u.id);
                   return (
                     // biome-ignore lint/a11y/useSemanticElements: Interactive user row contains a nested follow button
                     <li
