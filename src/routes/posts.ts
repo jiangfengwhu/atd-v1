@@ -642,7 +642,8 @@ postRoutes.get('/', async (c) => {
     user,
     hasSessionCookie,
     hasActiveMutedWords: viewerHasActiveMutedWords,
-  } = await getSessionUserForFeed(c, nowIso);
+    listRow,
+  } = await getSessionUserForFeed(c, nowIso, listId ? { listId } : undefined);
   if (listId && !user) {
     return c.json({ error: '请先登录后再查看自定义列表动态' }, 401);
   }
@@ -654,11 +655,6 @@ postRoutes.get('/', async (c) => {
   }
 
   if (listId && user) {
-    const listRow = await c.env.DB.prepare(
-      'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
-    )
-      .bind(listId)
-      .first<{ id: string; owner_id: string }>();
     if (!listRow) {
       return c.json({ error: '列表不存在' }, 404);
     }
@@ -856,14 +852,17 @@ postRoutes.get('/', async (c) => {
   const viewerSafety = user
     ? buildAuthorVisibilityFilter('p.author_id', user.id, nowIso)
     : null;
+  const viewerMutedWords =
+    user && viewerHasActiveMutedWords
+      ? buildPostMutedWordsFilter('p', user.id, nowIso)
+      : null;
   if (viewerSafety) {
     conditions.push(...viewerSafety.clauses);
     filterParams.push(...viewerSafety.params);
 
-    if (viewerHasActiveMutedWords) {
-      const mutedWords = buildPostMutedWordsFilter('p', user!.id, nowIso);
-      conditions.push(...mutedWords.clauses);
-      filterParams.push(...mutedWords.params);
+    if (viewerMutedWords) {
+      conditions.push(...viewerMutedWords.clauses);
+      filterParams.push(...viewerMutedWords.params);
     }
   }
 
@@ -876,6 +875,12 @@ postRoutes.get('/', async (c) => {
   let countBindings: (string | number)[] = [];
   let fallbackCountQuery: string | null = null;
   let fallbackCountBindings: (string | number)[] = [];
+  let boundedFallback: {
+    query: string;
+    bindings: (string | number)[];
+    postsBranchLimit: number;
+    repostsBranchLimit: number;
+  } | null = null;
   let cachePublicCountResult = false;
   let cachedCountValue: number | null = null;
   let listQuery: string;
@@ -887,7 +892,17 @@ postRoutes.get('/', async (c) => {
       user.id,
       nowIso,
     );
-    const listCte = `WITH list_events AS (
+    const canBoundListBranches =
+      !tag &&
+      !parsedSearch.hasFilters &&
+      !parsedSearch.requireCurrentUser &&
+      viewerSafety !== null;
+
+    const listFromSql = tag
+      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+
+    const unboundedListCte = `WITH list_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
       FROM posts p
       JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
@@ -909,39 +924,44 @@ postRoutes.get('/', async (c) => {
       WHERE rn = 1
     )`;
 
-    const listFromSql = tag
-      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
-      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-    if (useWindowCount) {
-      fallbackCountQuery = `${listCte}\nSELECT COUNT(*) AS total ${listFromSql} ${whereSql}`;
-      fallbackCountBindings = [
-        listId,
-        listId,
-        ...reposterSafety.params,
-        ...filterParams,
-      ];
-    }
+    const buildListSelectQuery = (
+      cte: string,
+      selectWhereClause: string,
+      includeBranchCounts: boolean,
+    ) =>
+      `${cte}\n${buildPostSelectQuery({
+        fromClause: listFromSql,
+        includeViewerState: true,
+        extraSelectSql: [
+          'de.repost_user_id AS reposted_by_id,',
+          'ru.nickname AS reposted_by_nickname,',
+          'ru.avatar_seed AS reposted_by_avatar_seed,',
+          "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
+          `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount || includeBranchCounts ? ',' : ''}`,
+          ...(includeBranchCounts
+            ? [
+                'bc.posts_branch_count AS posts_branch_count,',
+                `bc.reposts_branch_count AS reposts_branch_count${useWindowCount ? ',' : ''}`,
+              ]
+            : []),
+          ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
+        ].join('\n       '),
+        extraJoinSql: [
+          'LEFT JOIN users ru ON ru.id = de.repost_user_id',
+          'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+          ...(includeBranchCounts ? ['CROSS JOIN branch_counts bc'] : []),
+        ].join('\n'),
+        whereClause: selectWhereClause,
+        orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+        limitClause: 'LIMIT ? OFFSET ?',
+      })}`;
 
-    listQuery = `${listCte}\n${buildPostSelectQuery({
-      fromClause: listFromSql,
-      includeViewerState: true,
-      extraSelectSql: [
-        'de.repost_user_id AS reposted_by_id,',
-        'ru.nickname AS reposted_by_nickname,',
-        'ru.avatar_seed AS reposted_by_avatar_seed,',
-        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
-        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
-      ].join('\n       '),
-      extraJoinSql: [
-        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
-        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
-      ].join('\n'),
-      whereClause: whereSql,
-      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
-      limitClause: 'LIMIT ? OFFSET ?',
-    })}`;
-    listBindings = [
+    const unboundedListQuery = buildListSelectQuery(
+      unboundedListCte,
+      whereSql,
+      false,
+    );
+    const unboundedListBindings: (string | number)[] = [
       listId,
       listId,
       ...reposterSafety.params,
@@ -952,30 +972,36 @@ postRoutes.get('/', async (c) => {
       fetchLimit,
       offset,
     ];
-  } else if (sort === 'following' && user) {
-    const canBoundFollowingBranches =
-      !tag &&
-      !parsedSearch.hasFilters &&
-      !parsedSearch.requireCurrentUser &&
-      !viewerHasActiveMutedWords &&
-      viewerSafety !== null;
 
-    let followingCte: string;
-    let followingCteBindings: (string | number)[];
-    let followingWhereSql: string;
-    let followingOuterFilterParams: (string | number)[];
-
-    if (canBoundFollowingBranches) {
-      const safetyClauseSql = viewerSafety.clauses.join(' AND ');
-      const postsBranchLimit = offset + fetchLimit;
+    if (canBoundListBranches) {
+      const postBranchClauses = [
+        ...viewerSafety.clauses,
+        ...(viewerMutedWords ? viewerMutedWords.clauses : []),
+      ];
+      const postBranchParams = [
+        ...viewerSafety.params,
+        ...(viewerMutedWords ? viewerMutedWords.params : []),
+      ];
+      const repostBranchClauses = [
+        ...reposterSafety.clauses,
+        ...postBranchClauses,
+      ];
+      const repostBranchParams = [
+        ...reposterSafety.params,
+        ...postBranchParams,
+      ];
+      const postsBranchLimit = viewerHasActiveMutedWords
+        ? Math.max((offset + fetchLimit) * 2, 100)
+        : offset + fetchLimit;
       const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
-      followingCte = `WITH following_events AS (
+
+      const boundedListCte = `WITH list_events AS (
       SELECT post_id, event_at, repost_user_id, is_repost
       FROM (
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
-        FROM user_follows uf
-        JOIN posts p ON p.author_id = uf.following_id
-        WHERE uf.follower_id = ? AND ${safetyClauseSql}
+        FROM user_list_members ulm
+        JOIN posts p ON p.author_id = ulm.member_user_id
+        WHERE ulm.list_id = ? AND ${postBranchClauses.join(' AND ')}
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT ?
       )
@@ -983,36 +1009,76 @@ postRoutes.get('/', async (c) => {
       SELECT post_id, event_at, repost_user_id, is_repost
       FROM (
         SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
-        FROM user_follows uf
-        JOIN post_reposts pr ON pr.user_id = uf.following_id
+        FROM user_list_members ulm
+        JOIN post_reposts pr ON pr.user_id = ulm.member_user_id
         JOIN posts p ON p.id = pr.post_id
-        WHERE uf.follower_id = ? AND ${safetyClauseSql}
+        WHERE ulm.list_id = ? AND ${repostBranchClauses.join(' AND ')}
         ORDER BY pr.created_at DESC, pr.post_id DESC
         LIMIT ?
       )
     ),
+    branch_counts AS (
+      SELECT
+        COALESCE(SUM(CASE WHEN is_repost = 0 THEN 1 ELSE 0 END), 0) AS posts_branch_count,
+        COALESCE(SUM(CASE WHEN is_repost = 1 THEN 1 ELSE 0 END), 0) AS reposts_branch_count
+      FROM list_events
+    ),
     ranked_events AS (
       SELECT post_id, event_at, repost_user_id,
              ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
-      FROM following_events
+      FROM list_events
     ),
     deduped_events AS (
       SELECT post_id, event_at, repost_user_id
       FROM ranked_events
       WHERE rn = 1
     )`;
-      followingCteBindings = [
-        user.id,
-        ...viewerSafety.params,
+
+      listQuery = buildListSelectQuery(boundedListCte, '', true);
+      listBindings = [
+        listId,
+        ...postBranchParams,
         postsBranchLimit,
-        user.id,
-        ...viewerSafety.params,
+        listId,
+        ...repostBranchParams,
         repostsBranchLimit,
+        user.id,
+        user.id,
+        user.id,
+        fetchLimit,
+        offset,
       ];
-      followingWhereSql = '';
-      followingOuterFilterParams = [];
+      boundedFallback = {
+        query: unboundedListQuery,
+        bindings: unboundedListBindings,
+        postsBranchLimit,
+        repostsBranchLimit,
+      };
     } else {
-      followingCte = `WITH following_events AS (
+      if (useWindowCount) {
+        fallbackCountQuery = `${unboundedListCte}\nSELECT COUNT(*) AS total ${listFromSql} ${whereSql}`;
+        fallbackCountBindings = [
+          listId,
+          listId,
+          ...reposterSafety.params,
+          ...filterParams,
+        ];
+      }
+      listQuery = unboundedListQuery;
+      listBindings = unboundedListBindings;
+    }
+  } else if (sort === 'following' && user) {
+    const canBoundFollowingBranches =
+      !tag &&
+      !parsedSearch.hasFilters &&
+      !parsedSearch.requireCurrentUser &&
+      viewerSafety !== null;
+
+    const followingFromSql = tag
+      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+
+    const unboundedFollowingCte = `WITH following_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
       FROM user_follows uf
       JOIN posts p ON p.author_id = uf.following_id
@@ -1034,50 +1100,137 @@ postRoutes.get('/', async (c) => {
       FROM ranked_events
       WHERE rn = 1
     )`;
-      followingCteBindings = [user.id, user.id];
-      followingWhereSql = whereSql;
-      followingOuterFilterParams = filterParams;
-    }
 
-    const followingFromSql = tag
-      ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
-      : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-    if (useWindowCount) {
-      fallbackCountQuery = `${followingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${followingWhereSql}`;
-      fallbackCountBindings = [
-        ...followingCteBindings,
-        ...followingOuterFilterParams,
-      ];
-    }
+    const buildFollowingSelectQuery = (
+      cte: string,
+      selectWhereClause: string,
+      includeBranchCounts: boolean,
+    ) =>
+      `${cte}\n${buildPostSelectQuery({
+        fromClause: followingFromSql,
+        includeViewerState: true,
+        extraSelectSql: [
+          'de.repost_user_id AS reposted_by_id,',
+          'ru.nickname AS reposted_by_nickname,',
+          'ru.avatar_seed AS reposted_by_avatar_seed,',
+          "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
+          `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount || includeBranchCounts ? ',' : ''}`,
+          ...(includeBranchCounts
+            ? [
+                'bc.posts_branch_count AS posts_branch_count,',
+                `bc.reposts_branch_count AS reposts_branch_count${useWindowCount ? ',' : ''}`,
+              ]
+            : []),
+          ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
+        ].join('\n       '),
+        extraJoinSql: [
+          'LEFT JOIN users ru ON ru.id = de.repost_user_id',
+          'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
+          ...(includeBranchCounts ? ['CROSS JOIN branch_counts bc'] : []),
+        ].join('\n'),
+        whereClause: selectWhereClause,
+        orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
+        limitClause: 'LIMIT ? OFFSET ?',
+      })}`;
 
-    listQuery = `${followingCte}\n${buildPostSelectQuery({
-      fromClause: followingFromSql,
-      includeViewerState: true,
-      extraSelectSql: [
-        'de.repost_user_id AS reposted_by_id,',
-        'ru.nickname AS reposted_by_nickname,',
-        'ru.avatar_seed AS reposted_by_avatar_seed,',
-        "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-        `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount ? ',' : ''}`,
-        ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
-      ].join('\n       '),
-      extraJoinSql: [
-        'LEFT JOIN users ru ON ru.id = de.repost_user_id',
-        'LEFT JOIN user_profiles rup ON rup.user_id = ru.id',
-      ].join('\n'),
-      whereClause: followingWhereSql,
-      orderByClause: 'ORDER BY de.event_at DESC, p.id DESC',
-      limitClause: 'LIMIT ? OFFSET ?',
-    })}`;
-    listBindings = [
-      ...followingCteBindings,
+    const unboundedFollowingQuery = buildFollowingSelectQuery(
+      unboundedFollowingCte,
+      whereSql,
+      false,
+    );
+    const unboundedFollowingBindings: (string | number)[] = [
       user.id,
       user.id,
       user.id,
-      ...followingOuterFilterParams,
+      user.id,
+      user.id,
+      ...filterParams,
       fetchLimit,
       offset,
     ];
+
+    if (canBoundFollowingBranches) {
+      const branchClauses = [
+        ...viewerSafety.clauses,
+        ...(viewerMutedWords ? viewerMutedWords.clauses : []),
+      ];
+      const branchParams = [
+        ...viewerSafety.params,
+        ...(viewerMutedWords ? viewerMutedWords.params : []),
+      ];
+      const branchClauseSql = branchClauses.join(' AND ');
+      const postsBranchLimit = viewerHasActiveMutedWords
+        ? Math.max((offset + fetchLimit) * 2, 100)
+        : offset + fetchLimit;
+      const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
+
+      const boundedFollowingCte = `WITH following_events AS (
+      SELECT post_id, event_at, repost_user_id, is_repost
+      FROM (
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+        FROM user_follows uf
+        JOIN posts p ON p.author_id = uf.following_id
+        WHERE uf.follower_id = ? AND ${branchClauseSql}
+        ORDER BY p.created_at DESC, p.id DESC
+        LIMIT ?
+      )
+      UNION ALL
+      SELECT post_id, event_at, repost_user_id, is_repost
+      FROM (
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+        FROM user_follows uf
+        JOIN post_reposts pr ON pr.user_id = uf.following_id
+        JOIN posts p ON p.id = pr.post_id
+        WHERE uf.follower_id = ? AND ${branchClauseSql}
+        ORDER BY pr.created_at DESC, pr.post_id DESC
+        LIMIT ?
+      )
+    ),
+    branch_counts AS (
+      SELECT
+        COALESCE(SUM(CASE WHEN is_repost = 0 THEN 1 ELSE 0 END), 0) AS posts_branch_count,
+        COALESCE(SUM(CASE WHEN is_repost = 1 THEN 1 ELSE 0 END), 0) AS reposts_branch_count
+      FROM following_events
+    ),
+    ranked_events AS (
+      SELECT post_id, event_at, repost_user_id,
+             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+      FROM following_events
+    ),
+    deduped_events AS (
+      SELECT post_id, event_at, repost_user_id
+      FROM ranked_events
+      WHERE rn = 1
+    )`;
+
+      listQuery = buildFollowingSelectQuery(boundedFollowingCte, '', true);
+      listBindings = [
+        user.id,
+        ...branchParams,
+        postsBranchLimit,
+        user.id,
+        ...branchParams,
+        repostsBranchLimit,
+        user.id,
+        user.id,
+        user.id,
+        fetchLimit,
+        offset,
+      ];
+      boundedFallback = {
+        query: unboundedFollowingQuery,
+        bindings: unboundedFollowingBindings,
+        postsBranchLimit,
+        repostsBranchLimit,
+      };
+    } else {
+      if (useWindowCount) {
+        fallbackCountQuery = `${unboundedFollowingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${whereSql}`;
+        fallbackCountBindings = [user.id, user.id, ...filterParams];
+      }
+      listQuery = unboundedFollowingQuery;
+      listBindings = unboundedFollowingBindings;
+    }
   } else {
     const fromPostsSql = tag
       ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
@@ -1097,6 +1250,7 @@ postRoutes.get('/', async (c) => {
       !parsedSearch.requireCurrentUser &&
       offset === 0;
     const isTagOnlyFirstPage =
+      !user &&
       Boolean(tag) &&
       !parsedSearch.hasFilters &&
       !parsedSearch.requireCurrentUser &&
@@ -1135,7 +1289,11 @@ postRoutes.get('/', async (c) => {
       : [...filterParams, fetchLimit, offset];
   }
 
-  type PostRowWithTotal = PostRow & { total_count?: number };
+  type PostRowWithTotal = PostRow & {
+    total_count?: number;
+    posts_branch_count?: number;
+    reposts_branch_count?: number;
+  };
 
   const cachedSiteName = prefetchedSiteName;
   const batchStmts: D1PreparedStatement[] = [];
@@ -1175,8 +1333,29 @@ postRoutes.get('/', async (c) => {
     }
   }
 
-  const rawPostResults = (batchResults[listIdx]?.results ??
+  let rawPostResults = (batchResults[listIdx]?.results ??
     []) as PostRowWithTotal[];
+  if (boundedFallback && rawPostResults.length < fetchLimit) {
+    const firstRow = rawPostResults[0];
+    const postsBranchHitCap =
+      firstRow !== undefined &&
+      Number(firstRow.posts_branch_count ?? 0) >=
+        boundedFallback.postsBranchLimit;
+    const repostsBranchHitCap =
+      firstRow !== undefined &&
+      Number(firstRow.reposts_branch_count ?? 0) >=
+        boundedFallback.repostsBranchLimit;
+    if (
+      postsBranchHitCap ||
+      repostsBranchHitCap ||
+      (rawPostResults.length === 0 && offset > 0)
+    ) {
+      const fallbackRes = await c.env.DB.prepare(boundedFallback.query)
+        .bind(...boundedFallback.bindings)
+        .all<PostRowWithTotal>();
+      rawPostResults = fallbackRes.results ?? [];
+    }
+  }
   const hasMore = rawPostResults.length > limit;
   const postResults = hasMore ? rawPostResults.slice(0, limit) : rawPostResults;
 
