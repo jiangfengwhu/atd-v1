@@ -35,11 +35,6 @@ interface SitemapLastmodRow {
   latest_lastmod: string | null;
 }
 
-export interface EdgeCacheLike {
-  match(request: Request): Promise<Response | undefined>;
-  put(request: Request, response: Response): Promise<void>;
-}
-
 interface SitemapPostRow {
   id: string;
   content: string | null;
@@ -555,11 +550,11 @@ function sitemapNotFoundResponse(c: Context<AppEnv>): Response {
   });
 }
 
-function getDefaultEdgeCache(): EdgeCacheLike | null {
-  const cacheStorage = (
-    globalThis as unknown as { caches?: { default?: EdgeCacheLike } }
-  ).caches;
-  const defaultCache = cacheStorage?.default;
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === 'undefined') {
+    return null;
+  }
+  const defaultCache = caches?.default;
   if (
     defaultCache &&
     typeof defaultCache.match === 'function' &&
