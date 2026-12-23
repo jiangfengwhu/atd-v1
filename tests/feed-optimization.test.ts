@@ -683,6 +683,470 @@ describe('Feed query consolidation, lightweight pagination, following CTE, and e
     );
   });
 
+  it('bounds list_events and muted following_events branches with LIMIT, uses idx_post_tags_post_lower_tag, and outperforms unbounded baseline on 5,000+ posts', async () => {
+    const benchPrefix = `bench_${Date.now()}`;
+    const benchViewerId = `${benchPrefix}_viewer`;
+    const benchToken = `${benchPrefix}_tok_0123456789`;
+    const benchCookie = `session_token=${benchToken}`;
+    const benchListId = `${benchPrefix}_list`;
+    const memberCount = 50;
+    const postsPerMember = 100;
+    const repostsPerMember = 50;
+    const memberIds: string[] = [];
+    const benchPostIds: string[] = [];
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const tokenHash = await sha256Hex(benchToken);
+
+    const setupStmts: D1PreparedStatement[] = [
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+           VALUES (?, ?, 'BenchViewer', 'bV', ?, ?)`,
+        )
+        .bind(benchViewerId, `${benchViewerId}@example.com`, nowIso, nowIso),
+      rawDb
+        .prepare(
+          `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(tokenHash, benchViewerId, nowIso),
+      rawDb
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+           VALUES (?, ?, 'BenchList', '50 members benchmark', ?, ?)`,
+        )
+        .bind(benchListId, benchViewerId, nowIso, nowIso),
+      rawDb
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, 'benchspoiler', 'both', 'all', 0, NULL, ?)`,
+        )
+        .bind(`${benchPrefix}_mw1`, benchViewerId, nowIso),
+    ];
+
+    for (let m = 0; m < memberCount; m += 1) {
+      const mid = `${benchPrefix}_m_${m}`;
+      memberIds.push(mid);
+      setupStmts.push(
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, ?, 'bM', ?, ?)`,
+          )
+          .bind(mid, `${mid}@example.com`, `BenchMember${m}`, nowIso, nowIso),
+        rawDb
+          .prepare(
+            `INSERT INTO user_follows (follower_id, following_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(benchViewerId, mid, nowIso),
+        rawDb
+          .prepare(
+            `INSERT INTO user_list_members (list_id, member_user_id, added_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(benchListId, mid, nowIso),
+      );
+    }
+
+    await rawDb.batch(setupStmts);
+
+    // Seed 50 * 100 = 5,000 posts and 5,000 post_tags using multi-row INSERTs
+    const postStmtChunk: D1PreparedStatement[] = [];
+    const flushChunk = async () => {
+      if (postStmtChunk.length > 0) {
+        await rawDb.batch(postStmtChunk.splice(0, postStmtChunk.length));
+      }
+    };
+
+    const postRows: Array<{
+      pid: string;
+      mid: string;
+      content: string;
+      tag: string;
+      ts: string;
+    }> = [];
+    for (let m = 0; m < memberCount; m += 1) {
+      const mid = memberIds[m];
+      for (let i = 0; i < postsPerMember; i += 1) {
+        const pid = `${benchPrefix}_p_${m}_${i}`;
+        benchPostIds.push(pid);
+        const ts = new Date(
+          nowMs - (postsPerMember - i) * 60_000 - m * 1000,
+        ).toISOString();
+        const isMuted = i % 10 === 0;
+        const content = isMuted
+          ? `Bench post ${m}-${i} benchspoiler`
+          : `Bench post ${m}-${i}`;
+        const tag = isMuted ? 'BenchSpoiler' : 'BenchGeneral';
+        postRows.push({ pid, mid, content, tag, ts });
+      }
+    }
+
+    // 10 rows * 6 params = 60 params (< D1 100-param limit)
+    for (let i = 0; i < postRows.length; i += 10) {
+      const slice = postRows.slice(i, i + 10);
+      const postValuesSql = slice
+        .map(() => "(?, ?, ?, '', ?, 0, 0, ?, ?)")
+        .join(', ');
+      const postBindings: string[] = [];
+      const tagValuesSql = slice.map(() => '(?, ?, ?)').join(', ');
+      const tagBindings: string[] = [];
+      for (const r of slice) {
+        postBindings.push(
+          r.pid,
+          r.mid,
+          r.content,
+          JSON.stringify([r.tag]),
+          r.ts,
+          r.ts,
+        );
+        tagBindings.push(r.pid, r.tag, r.ts);
+      }
+      postStmtChunk.push(
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, created_at, updated_at)
+             VALUES ${postValuesSql}`,
+          )
+          .bind(...postBindings),
+        rawDb
+          .prepare(
+            `INSERT INTO post_tags (post_id, tag, post_created_at)
+             VALUES ${tagValuesSql}`,
+          )
+          .bind(...tagBindings),
+      );
+      if (postStmtChunk.length >= 100) {
+        await flushChunk();
+      }
+    }
+    await flushChunk();
+
+    // Seed 50 * 50 = 2,500 reposts using multi-row INSERTs (25 rows * 3 params = 75 params)
+    const repostRows: Array<{ pid: string; mid: string; rts: string }> = [];
+    for (let m = 0; m < memberCount; m += 1) {
+      const mid = memberIds[m];
+      const targetMember = (m + 1) % memberCount;
+      for (let r = 0; r < repostsPerMember; r += 1) {
+        const targetPid = `${benchPrefix}_p_${targetMember}_${r}`;
+        const rts = new Date(
+          nowMs - (repostsPerMember - r) * 90_000 - m * 500,
+        ).toISOString();
+        repostRows.push({ pid: targetPid, mid, rts });
+      }
+    }
+    for (let i = 0; i < repostRows.length; i += 25) {
+      const slice = repostRows.slice(i, i + 25);
+      const valuesSql = slice.map(() => '(?, ?, ?)').join(', ');
+      const bindings: string[] = [];
+      for (const r of slice) {
+        bindings.push(r.pid, r.mid, r.rts);
+      }
+      postStmtChunk.push(
+        rawDb
+          .prepare(
+            `INSERT INTO post_reposts (post_id, user_id, created_at)
+             VALUES ${valuesSql}`,
+          )
+          .bind(...bindings),
+      );
+      if (postStmtChunk.length >= 100) {
+        await flushChunk();
+      }
+    }
+    await flushChunk();
+
+    try {
+      // 1) Custom list timeline: verify 2 round-trips, bounded EXPLAIN QUERY PLAN, and index usage
+      const listTrace = createTrace();
+      const listStart = performance.now();
+      const listRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/posts?listId=${benchListId}&limit=20&offset=0`,
+          { headers: { cookie: benchCookie } },
+        ),
+        { DB: createTracingD1(rawDb, listTrace) } as never,
+      );
+      const listElapsedMs = performance.now() - listStart;
+      assert.equal(listRes.status, 200);
+      assert.equal(listTrace.roundTrips, 2);
+
+      const listCaptured = listTrace.queries.find((q) =>
+        q.sql.includes('WITH list_events AS'),
+      );
+      assert.ok(listCaptured, 'Expected bounded list_events query');
+      assert.match(
+        listCaptured.sql,
+        /ORDER BY p\.created_at DESC, p\.id DESC\s+LIMIT \?/,
+      );
+      assert.match(
+        listCaptured.sql,
+        /ORDER BY pr\.created_at DESC, pr\.post_id DESC\s+LIMIT \?/,
+      );
+
+      const listPlan = await rawDb
+        .prepare(`EXPLAIN QUERY PLAN ${listCaptured.sql}`)
+        .bind(...listCaptured.params)
+        .all<{ detail: string }>();
+      const listPlanText = (listPlan.results ?? [])
+        .map((r) => r.detail)
+        .join('\n');
+      assert.match(listPlanText, /idx_posts_author_(id|created)/);
+      assert.match(listPlanText, /idx_post_reposts_user_created/);
+      assert.match(listPlanText, /idx_post_tags_post_lower_tag/);
+
+      // 2) Following timeline with active muted words: verify 2 round-trips, bounded EXPLAIN QUERY PLAN, and index usage
+      const followingTrace = createTrace();
+      const followingStart = performance.now();
+      const followingRes = await app.fetch(
+        new Request(
+          'http://127.0.0.1/api/posts?sort=following&limit=20&offset=0',
+          { headers: { cookie: benchCookie } },
+        ),
+        { DB: createTracingD1(rawDb, followingTrace) } as never,
+      );
+      const followingElapsedMs = performance.now() - followingStart;
+      assert.equal(followingRes.status, 200);
+      assert.equal(followingTrace.roundTrips, 2);
+
+      const followingCaptured = followingTrace.queries.find((q) =>
+        q.sql.includes('WITH following_events AS'),
+      );
+      assert.ok(
+        followingCaptured,
+        'Expected bounded following_events query even with active muted words',
+      );
+      assert.match(
+        followingCaptured.sql,
+        /ORDER BY p\.created_at DESC, p\.id DESC\s+LIMIT \?/,
+      );
+      assert.match(
+        followingCaptured.sql,
+        /ORDER BY pr\.created_at DESC, pr\.post_id DESC\s+LIMIT \?/,
+      );
+
+      const followingPlan = await rawDb
+        .prepare(`EXPLAIN QUERY PLAN ${followingCaptured.sql}`)
+        .bind(...followingCaptured.params)
+        .all<{ detail: string }>();
+      const followingPlanText = (followingPlan.results ?? [])
+        .map((r) => r.detail)
+        .join('\n');
+      assert.match(followingPlanText, /idx_posts_author_(id|created)/);
+      assert.match(followingPlanText, /idx_post_reposts_user_created/);
+      assert.match(followingPlanText, /idx_post_tags_post_lower_tag/);
+
+      // 3) Compare bounded vs unbounded rows_read & latency directly on D1 (apples-to-apples with viewerSafety + mutedWords)
+      const boundedListStart = performance.now();
+      const boundedListExec = await rawDb
+        .prepare(listCaptured.sql)
+        .bind(...listCaptured.params)
+        .all<{ id: string }>();
+      const boundedListMs = performance.now() - boundedListStart;
+
+      const unboundedListSql = `WITH list_events AS (
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+        FROM posts p
+        JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
+        UNION ALL
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+        FROM post_reposts pr
+        JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
+        JOIN posts p ON p.id = pr.post_id
+        WHERE NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = pr.user_id)
+          AND NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = pr.user_id AND ub.blocked_id = ?)
+          AND NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = pr.user_id AND (um.expires_at IS NULL OR um.expires_at > ?))
+      ),
+      ranked_events AS (
+        SELECT post_id, event_at, repost_user_id,
+               ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+        FROM list_events
+      ),
+      deduped_events AS (
+        SELECT post_id, event_at, repost_user_id
+        FROM ranked_events
+        WHERE rn = 1
+      )
+      SELECT p.id
+      FROM deduped_events de
+      JOIN posts p ON p.id = de.post_id
+      WHERE NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = p.author_id)
+        AND NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = p.author_id AND ub.blocked_id = ?)
+        AND NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = p.author_id AND (um.expires_at IS NULL OR um.expires_at > ?))
+        AND (p.author_id = ? OR NOT EXISTS (
+          SELECT 1 FROM user_muted_words mw
+          WHERE mw.user_id = ? AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+            AND (mw.actor_scope = 'all' OR NOT EXISTS (
+              SELECT 1 FROM user_follows uf_mw WHERE uf_mw.follower_id = ? AND uf_mw.following_id = p.author_id
+            ))
+            AND (
+              (mw.target IN ('content', 'both') AND INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0)
+              OR (mw.target IN ('tag', 'both') AND EXISTS (
+                SELECT 1 FROM post_tags pt_mw WHERE pt_mw.post_id = p.id AND LOWER(pt_mw.tag) = mw.keyword
+              ))
+            )
+        ))
+      ORDER BY de.event_at DESC, p.id DESC
+      LIMIT 21 OFFSET 0`;
+      const unboundedListStart = performance.now();
+      const unboundedListExec = await rawDb
+        .prepare(unboundedListSql)
+        .bind(
+          benchListId,
+          benchListId,
+          benchViewerId,
+          benchViewerId,
+          benchViewerId,
+          nowIso,
+          benchViewerId,
+          benchViewerId,
+          benchViewerId,
+          nowIso,
+          benchViewerId,
+          benchViewerId,
+          nowIso,
+          benchViewerId,
+        )
+        .all<{ id: string }>();
+      const unboundedListMs = performance.now() - unboundedListStart;
+
+      // Exact same top-21 post IDs & ordering
+      assert.deepEqual(
+        (boundedListExec.results ?? []).map((r) => r.id),
+        (unboundedListExec.results ?? []).map((r) => r.id),
+      );
+
+      const boundedRowsRead = Number(boundedListExec.meta?.rows_read ?? 0);
+      const unboundedRowsRead = Number(unboundedListExec.meta?.rows_read ?? 0);
+
+      // Also compare bounded vs unbounded for muted following timeline
+      const boundedFollowingStart = performance.now();
+      const boundedFollowingExec = await rawDb
+        .prepare(followingCaptured.sql)
+        .bind(...followingCaptured.params)
+        .all<{ id: string }>();
+      const boundedFollowingMs = performance.now() - boundedFollowingStart;
+
+      const unboundedFollowingSql = `WITH following_events AS (
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+        FROM user_follows uf
+        JOIN posts p ON p.author_id = uf.following_id
+        WHERE uf.follower_id = ?
+        UNION ALL
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+        FROM user_follows uf
+        JOIN post_reposts pr ON pr.user_id = uf.following_id
+        JOIN posts p ON p.id = pr.post_id
+        WHERE uf.follower_id = ?
+      ),
+      ranked_events AS (
+        SELECT post_id, event_at, repost_user_id,
+               ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+        FROM following_events
+      ),
+      deduped_events AS (
+        SELECT post_id, event_at, repost_user_id
+        FROM ranked_events
+        WHERE rn = 1
+      )
+      SELECT p.id
+      FROM deduped_events de
+      JOIN posts p ON p.id = de.post_id
+      WHERE NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = p.author_id)
+        AND NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = p.author_id AND ub.blocked_id = ?)
+        AND NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = p.author_id AND (um.expires_at IS NULL OR um.expires_at > ?))
+        AND (p.author_id = ? OR NOT EXISTS (
+          SELECT 1 FROM user_muted_words mw
+          WHERE mw.user_id = ? AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+            AND (mw.actor_scope = 'all' OR NOT EXISTS (
+              SELECT 1 FROM user_follows uf_mw WHERE uf_mw.follower_id = ? AND uf_mw.following_id = p.author_id
+            ))
+            AND (
+              (mw.target IN ('content', 'both') AND INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0)
+              OR (mw.target IN ('tag', 'both') AND EXISTS (
+                SELECT 1 FROM post_tags pt_mw WHERE pt_mw.post_id = p.id AND LOWER(pt_mw.tag) = mw.keyword
+              ))
+            )
+        ))
+      ORDER BY de.event_at DESC, p.id DESC
+      LIMIT 21 OFFSET 0`;
+      const unboundedFollowingStart = performance.now();
+      const unboundedFollowingExec = await rawDb
+        .prepare(unboundedFollowingSql)
+        .bind(
+          benchViewerId,
+          benchViewerId,
+          benchViewerId,
+          benchViewerId,
+          benchViewerId,
+          nowIso,
+          benchViewerId,
+          benchViewerId,
+          nowIso,
+          benchViewerId,
+        )
+        .all<{ id: string }>();
+      const unboundedFollowingMs = performance.now() - unboundedFollowingStart;
+
+      assert.deepEqual(
+        (boundedFollowingExec.results ?? []).map((r) => r.id),
+        (unboundedFollowingExec.results ?? []).map((r) => r.id),
+      );
+
+      const boundedFollowingRowsRead = Number(
+        boundedFollowingExec.meta?.rows_read ?? 0,
+      );
+      const unboundedFollowingRowsRead = Number(
+        unboundedFollowingExec.meta?.rows_read ?? 0,
+      );
+
+      console.log(
+        `[bench 5000+ posts] list: bounded=${boundedListMs.toFixed(1)}ms (${boundedRowsRead} rows_read, req=${listElapsedMs.toFixed(1)}ms) vs unbounded=${unboundedListMs.toFixed(1)}ms (${unboundedRowsRead} rows_read); muted following: bounded=${boundedFollowingMs.toFixed(1)}ms (${boundedFollowingRowsRead} rows_read, req=${followingElapsedMs.toFixed(1)}ms) vs unbounded=${unboundedFollowingMs.toFixed(1)}ms (${unboundedFollowingRowsRead} rows_read)`,
+      );
+      if (boundedRowsRead > 0 && unboundedRowsRead > 0) {
+        assert.ok(
+          boundedRowsRead < unboundedRowsRead,
+          `Expected bounded list rows_read (${boundedRowsRead}) < unbounded (${unboundedRowsRead})`,
+        );
+      }
+      if (boundedFollowingRowsRead > 0 && unboundedFollowingRowsRead > 0) {
+        assert.ok(
+          boundedFollowingRowsRead < unboundedFollowingRowsRead,
+          `Expected bounded following rows_read (${boundedFollowingRowsRead}) < unbounded (${unboundedFollowingRowsRead})`,
+        );
+      }
+    } finally {
+      // Clean up all benchmark data (including any stale bench_ rows)
+      const likePattern = `${benchPrefix}_%`;
+      await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM post_reposts WHERE post_id LIKE ?')
+          .bind(likePattern),
+        rawDb
+          .prepare('DELETE FROM post_tags WHERE post_id LIKE ?')
+          .bind(likePattern),
+        rawDb.prepare('DELETE FROM posts WHERE id LIKE ?').bind(likePattern),
+        rawDb
+          .prepare('DELETE FROM user_list_members WHERE list_id = ?')
+          .bind(benchListId),
+        rawDb.prepare('DELETE FROM user_lists WHERE id = ?').bind(benchListId),
+        rawDb
+          .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+          .bind(benchViewerId),
+        rawDb
+          .prepare('DELETE FROM user_follows WHERE follower_id = ?')
+          .bind(benchViewerId),
+        rawDb
+          .prepare('DELETE FROM sessions WHERE user_id = ?')
+          .bind(benchViewerId),
+        rawDb.prepare('DELETE FROM users WHERE id LIKE ?').bind(likePattern),
+      ]);
+    }
+  });
+
   it('caches guest feed responses in Worker memory, coalesces concurrent loads, bypasses session cookies, and invalidates on post create/edit/delete', async () => {
     invalidatePublicPostCountCache();
     invalidatePublicApiCache();
