@@ -1,7 +1,5 @@
 import {
   AtSign,
-  Bell,
-  BellOff,
   Bookmark,
   Eye,
   EyeOff,
@@ -13,12 +11,9 @@ import {
   Lock,
   MessageCircle,
   MoreHorizontal,
-  Pencil,
   Pin,
-  PinOff,
   Repeat2,
   Share2,
-  Trash2,
   UserCheck,
   Users,
 } from 'lucide-react';
@@ -38,7 +33,6 @@ import type { SafetyActionMenuProps } from '@/components/SafetyActionMenu';
 import type { SharePostMenuProps } from '@/components/SharePostMenu';
 import { TicketStatusBadge } from '@/components/TicketStatusBadge';
 import type { ShowToastFn } from '@/components/ui/toast';
-import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import type {
   PollSummary,
   PostItem,
@@ -47,6 +41,7 @@ import type {
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
+import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
@@ -222,7 +217,7 @@ function LazyCardSafetyActionMenu(props: SafetyActionMenuProps) {
   );
 }
 
-interface PostCardProps {
+interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   post: PostItem;
   currentUserId?: string | null;
   onOpen: (postId: string) => void;
@@ -249,15 +244,6 @@ interface PostCardProps {
   onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
-  onAddAuthorToList?: (author: PostItem['author']) => void;
-  onToggleMuteThread?: (post: PostItem) => void;
-  onMuteAuthor?: (author: PostItem['author']) => void;
-  onBlockAuthor?: (author: PostItem['author']) => void;
-  onReportPost?: (post: PostItem) => void;
-  onEditPost?: (post: PostItem) => void;
-  onDeletePost?: (post: PostItem) => void;
-  onTogglePin?: (post: PostItem) => void;
-  onViewHistory?: (post: PostItem) => void;
   onRequireAuth?: () => void;
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
 }
@@ -313,11 +299,7 @@ export const PostCard = React.memo(function PostCard({
     setFailedImagesKey(imagesKey);
   }, [imagesKey]);
   const allImagesFailed = Boolean(imagesKey && failedImagesKey === imagesKey);
-  const [menuOpen, setMenuOpen] = React.useState(false);
   const [cwExpandedKey, setCwExpandedKey] = React.useState<string | null>(null);
-  const menuContainerRef = React.useRef<HTMLDivElement | null>(null);
-  const menuRef = React.useRef<HTMLDivElement | null>(null);
-  const menuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
 
   const contentWarning = (post.contentWarning ?? '').trim();
   const hasContentWarning = contentWarning.length > 0;
@@ -329,18 +311,27 @@ export const PostCard = React.memo(function PostCard({
   const hasAuthorActions =
     isAuthor &&
     Boolean(onEditPost || onDeletePost || canTogglePin || onToggleMuteThread);
+  const hasOtherActions =
+    !isAuthor &&
+    Boolean(
+      (Boolean(currentUserId) && Boolean(onAddAuthorToList)) ||
+        (Boolean(currentUserId) && Boolean(onToggleMuteThread)) ||
+        onMuteAuthor ||
+        onBlockAuthor ||
+        onReportPost,
+    );
+  const hasOverflowMenu = hasAuthorActions || hasOtherActions;
 
-  const closeMenu = React.useCallback(() => {
-    setMenuOpen(false);
-  }, []);
-
-  const { handleMenuKeyDown } = useMenuKeyboard({
-    open: menuOpen,
-    onClose: closeMenu,
-    containerRef: menuContainerRef,
-    menuRef,
-    triggerRef: menuTriggerRef,
-  });
+  const hasVisibilityBadge = Boolean(
+    post.visibility && post.visibility !== 'public',
+  );
+  const hasReplyPolicyBadge = Boolean(
+    post.replyPolicy && post.replyPolicy !== 'everyone',
+  );
+  const hasMetaBar =
+    hasVisibilityBadge ||
+    hasReplyPolicyBadge ||
+    Boolean(onManageBookmarkCollections);
 
   const handleSelectMention = React.useCallback(
     (mention: PostMentionItem) => {
@@ -559,117 +550,67 @@ export const PostCard = React.memo(function PostCard({
               {post.feedbackTicket && (
                 <TicketStatusBadge status={post.feedbackTicket.status} />
               )}
-              {hasAuthorActions && (
-                <div ref={menuContainerRef} className="relative">
-                  <button
-                    ref={menuTriggerRef}
-                    type="button"
-                    data-testid="post-card-more-menu"
-                    aria-label="更多操作"
-                    aria-haspopup="menu"
-                    aria-expanded={menuOpen}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setMenuOpen((prev) => !prev);
-                    }}
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink-primary"
-                  >
-                    <MoreHorizontal className="h-4 w-4" />
-                  </button>
-                  {menuOpen && (
-                    <div
-                      ref={menuRef}
-                      role="menu"
-                      data-testid="post-card-more-dropdown"
-                      onClick={(e) => e.stopPropagation()}
-                      onKeyDown={handleMenuKeyDown}
-                      className="absolute right-0 top-full z-20 mt-1 w-36 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
-                    >
-                      {onToggleMuteThread && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          data-testid="post-card-mute-thread-action"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMenuOpen(false);
-                            onToggleMuteThread(post);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted"
-                        >
-                          {post.isThreadMuted ? (
-                            <>
-                              <Bell className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                              <span>取消静音对话</span>
-                            </>
-                          ) : (
-                            <>
-                              <BellOff className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                              <span>静音此对话</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                      {canTogglePin && onTogglePin && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          data-testid="post-card-pin-action"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMenuOpen(false);
-                            onTogglePin(post);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted"
-                        >
-                          {post.isPinned ? (
-                            <>
-                              <PinOff className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                              <span>取消置顶</span>
-                            </>
-                          ) : (
-                            <>
-                              <Pin className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                              <span>置顶到主页</span>
-                            </>
-                          )}
-                        </button>
-                      )}
-                      {onEditPost && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          data-testid="post-card-edit-action"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMenuOpen(false);
-                            onEditPost(post);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted"
-                        >
-                          <Pencil className="h-3.5 w-3.5 text-ink-secondary" />
-                          <span>编辑</span>
-                        </button>
-                      )}
-                      {onDeletePost && (
-                        <button
-                          type="button"
-                          role="menuitem"
-                          data-testid="post-card-delete-action"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setMenuOpen(false);
-                            onDeletePost(post);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-danger-fg transition-colors hover:bg-danger-bg"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span>删除</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
+              {hasOverflowMenu && (
+                <LazyCardSafetyActionMenu
+                  ariaLabel={isAuthor ? '更多操作' : '更多动态操作'}
+                  triggerTestId={
+                    isAuthor
+                      ? 'post-card-more-menu'
+                      : `post-more-menu-${post.id}`
+                  }
+                  menuTestId={isAuthor ? 'post-card-more-dropdown' : undefined}
+                  threadMuteTestId={
+                    isAuthor ? 'post-card-mute-thread-action' : undefined
+                  }
+                  triggerClassName="h-7 w-7 p-0"
+                  isThreadMuted={Boolean(post.isThreadMuted)}
+                  isPinned={Boolean(post.isPinned)}
+                  hideBlock={Boolean(post.author.isOfficial)}
+                  reportLabel="举报动态"
+                  onMuteThread={
+                    (isAuthor || currentUserId) && onToggleMuteThread
+                      ? () => onToggleMuteThread(post)
+                      : undefined
+                  }
+                  onUnmuteThread={
+                    (isAuthor || currentUserId) && onToggleMuteThread
+                      ? () => onToggleMuteThread(post)
+                      : undefined
+                  }
+                  onTogglePin={
+                    canTogglePin && onTogglePin
+                      ? () => onTogglePin(post)
+                      : undefined
+                  }
+                  onEdit={
+                    isAuthor && onEditPost ? () => onEditPost(post) : undefined
+                  }
+                  onDelete={
+                    isAuthor && onDeletePost
+                      ? () => onDeletePost(post)
+                      : undefined
+                  }
+                  onAddToList={
+                    !isAuthor && currentUserId && onAddAuthorToList
+                      ? () => onAddAuthorToList(post.author)
+                      : undefined
+                  }
+                  onMute={
+                    !isAuthor && onMuteAuthor
+                      ? () => onMuteAuthor(post.author)
+                      : undefined
+                  }
+                  onBlock={
+                    !isAuthor && onBlockAuthor
+                      ? () => onBlockAuthor(post.author)
+                      : undefined
+                  }
+                  onReport={
+                    !isAuthor && onReportPost
+                      ? () => onReportPost(post)
+                      : undefined
+                  }
+                />
               )}
             </div>
           </div>
@@ -786,22 +727,12 @@ export const PostCard = React.memo(function PostCard({
             </div>
           )}
 
-          {/* X.com Style Bottom Action Bar */}
-          <div className="flex items-center justify-between pt-0.5 text-xs text-ink-muted">
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onOpen(post.id);
-                }}
-                aria-label="评论"
-                className="relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
-              >
-                <MessageCircle className="h-4 w-4" />
-                <span className="tabular-nums">{post.commentsCount}</span>
-              </button>
-              {post.visibility && post.visibility !== 'public' && (
+          {hasMetaBar && (
+            <div
+              data-testid="post-card-meta-bar"
+              className="flex flex-wrap items-center gap-1.5 pt-0.5"
+            >
+              {hasVisibilityBadge && post.visibility && (
                 <span
                   data-testid="post-visibility-badge"
                   title={getPostVisibilityOption(post.visibility).description}
@@ -822,14 +753,14 @@ export const PostCard = React.memo(function PostCard({
                   </span>
                 </span>
               )}
-              {post.replyPolicy && post.replyPolicy !== 'everyone' && (
+              {hasReplyPolicyBadge && post.replyPolicy && (
                 <span
                   data-testid="post-reply-policy-badge"
                   title={
                     getReplyPolicyOption(post.replyPolicy).disabledReason ??
                     getReplyPolicyOption(post.replyPolicy).badgeLabel
                   }
-                  className="relative z-[1] inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  className="relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
                 >
                   {post.replyPolicy === 'following' ? (
                     <UserCheck className="h-3 w-3 shrink-0" />
@@ -838,12 +769,60 @@ export const PostCard = React.memo(function PostCard({
                   ) : (
                     <Lock className="h-3 w-3 shrink-0" />
                   )}
-                  <span className="hidden sm:inline">
+                  <span>
                     {getReplyPolicyOption(post.replyPolicy).badgeLabel}
                   </span>
                 </span>
               )}
+              {onManageBookmarkCollections && (
+                <button
+                  type="button"
+                  data-testid={`post-bookmark-collections-${post.id}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onManageBookmarkCollections(post, e);
+                  }}
+                  aria-label="管理收藏夹"
+                  title="加入或移出收藏夹"
+                  className={cn(
+                    'relative z-[1] inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    bookmarkCollectionNames &&
+                      bookmarkCollectionNames.length > 0
+                      ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                      : 'bg-surface-muted text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                  )}
+                >
+                  <FolderPlus className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {bookmarkCollectionNames &&
+                    bookmarkCollectionNames.length > 0
+                      ? bookmarkCollectionNames.length === 1
+                        ? bookmarkCollectionNames[0]
+                        : `${bookmarkCollectionNames.length} 个收藏夹`
+                      : '收藏夹'}
+                  </span>
+                </button>
+              )}
             </div>
+          )}
+
+          {/* X.com Style Bottom Action Bar */}
+          <div
+            data-testid="post-card-action-bar"
+            className="flex items-center justify-between gap-1 pt-0.5 text-xs text-ink-muted"
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpen(post.id);
+              }}
+              aria-label="评论"
+              className="relative z-[1] inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
+            >
+              <MessageCircle className="h-4 w-4" />
+              <span className="tabular-nums">{post.commentsCount}</span>
+            </button>
 
             <LazyCardRepostMenu
               post={post}
@@ -860,7 +839,7 @@ export const PostCard = React.memo(function PostCard({
               aria-pressed={post.likedByMe}
               aria-label={post.likedByMe ? '取消点赞' : '点赞'}
               className={cn(
-                'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+                'relative z-[1] inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.likedByMe
                   ? 'bg-danger-bg font-semibold text-danger-fg'
                   : 'hover:bg-danger-bg hover:text-danger-fg',
@@ -881,7 +860,7 @@ export const PostCard = React.memo(function PostCard({
               }}
               aria-label={post.bookmarkedByMe ? '取消收藏' : '收藏'}
               className={cn(
-                'relative z-[1] inline-flex items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
+                'relative z-[1] inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-1 transition-colors',
                 post.bookmarkedByMe
                   ? 'bg-warning-bg font-semibold text-warning-fg'
                   : 'hover:bg-warning-bg hover:text-warning-fg',
@@ -893,97 +872,27 @@ export const PostCard = React.memo(function PostCard({
               <span className="tabular-nums">{post.bookmarksCount ?? 0}</span>
             </button>
 
-            {onManageBookmarkCollections && (
-              <button
-                type="button"
-                data-testid={`post-bookmark-collections-${post.id}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onManageBookmarkCollections(post, e);
-                }}
-                aria-label="管理收藏夹"
-                title="加入或移出收藏夹"
-                className={cn(
-                  'relative z-[1] inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors',
-                  bookmarkCollectionNames && bookmarkCollectionNames.length > 0
-                    ? 'bg-accent-soft font-medium text-accent-text'
-                    : 'hover:bg-accent-soft hover:text-accent-text',
-                )}
-              >
-                <FolderPlus className="h-4 w-4" />
-                <span className="hidden text-xs sm:inline">
-                  {bookmarkCollectionNames && bookmarkCollectionNames.length > 0
-                    ? bookmarkCollectionNames.length === 1
-                      ? bookmarkCollectionNames[0]
-                      : `${bookmarkCollectionNames.length} 个收藏夹`
-                    : '收藏夹'}
-                </span>
-              </button>
-            )}
-
             <span
               role="status"
               title="浏览数"
               aria-label={`浏览 ${post.viewsCount ?? 0}`}
-              className="relative z-[1] inline-flex items-center gap-1.5 px-2 py-1 text-ink-muted"
+              className="relative z-[1] hidden shrink-0 items-center gap-1.5 px-2 py-1 text-ink-muted sm:inline-flex"
             >
               <Eye className="h-4 w-4" />
               <span className="tabular-nums">{post.viewsCount ?? 0}</span>
             </span>
 
-            <div className="relative flex items-center gap-1">
-              <LazyCardSharePostMenu
-                post={post}
-                placement="down"
-                align="right"
-                triggerVariant="card"
-                onShareViaDm={(targetPost) => onShareViaDm?.(targetPost)}
-                onShareSuccess={(postId, sharesCount, channel) =>
-                  onPostShared?.(postId, sharesCount, channel)
-                }
-                onToast={onToast}
-              />
-              {currentUserId !== post.author.id &&
-                ((Boolean(currentUserId) && Boolean(onAddAuthorToList)) ||
-                  (Boolean(currentUserId) && Boolean(onToggleMuteThread)) ||
-                  onMuteAuthor ||
-                  onBlockAuthor ||
-                  onReportPost) && (
-                  <LazyCardSafetyActionMenu
-                    ariaLabel="更多动态操作"
-                    triggerTestId={`post-more-menu-${post.id}`}
-                    isThreadMuted={Boolean(post.isThreadMuted)}
-                    hideBlock={Boolean(post.author.isOfficial)}
-                    reportLabel="举报动态"
-                    onMuteThread={
-                      currentUserId && onToggleMuteThread
-                        ? () => onToggleMuteThread(post)
-                        : undefined
-                    }
-                    onUnmuteThread={
-                      currentUserId && onToggleMuteThread
-                        ? () => onToggleMuteThread(post)
-                        : undefined
-                    }
-                    onAddToList={
-                      currentUserId && onAddAuthorToList
-                        ? () => onAddAuthorToList(post.author)
-                        : undefined
-                    }
-                    onMute={
-                      onMuteAuthor ? () => onMuteAuthor(post.author) : undefined
-                    }
-                    onBlock={
-                      onBlockAuthor
-                        ? () => onBlockAuthor(post.author)
-                        : undefined
-                    }
-                    onReport={
-                      onReportPost ? () => onReportPost(post) : undefined
-                    }
-                  />
-                )}
-            </div>
+            <LazyCardSharePostMenu
+              post={post}
+              placement="down"
+              align="right"
+              triggerVariant="card"
+              onShareViaDm={(targetPost) => onShareViaDm?.(targetPost)}
+              onShareSuccess={(postId, sharesCount, channel) =>
+                onPostShared?.(postId, sharesCount, channel)
+              }
+              onToast={onToast}
+            />
           </div>
         </div>
       </div>

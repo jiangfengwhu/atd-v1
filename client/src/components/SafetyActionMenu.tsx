@@ -5,6 +5,10 @@ import {
   Flag,
   ListPlus,
   MoreHorizontal,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash2,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -15,17 +19,23 @@ import { cn } from '@/lib/utils';
 export interface SafetyActionMenuProps {
   ariaLabel?: string;
   triggerTestId?: string;
+  menuTestId?: string;
+  threadMuteTestId?: string;
   triggerClassName?: string;
   align?: 'left' | 'right';
   defaultOpen?: boolean;
   isMuted?: boolean;
   isBlocked?: boolean;
   isThreadMuted?: boolean;
+  isPinned?: boolean;
   hideBlock?: boolean;
   reportLabel?: string;
   onAddToList?: () => void;
   onMuteThread?: () => void;
   onUnmuteThread?: () => void;
+  onTogglePin?: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
   onMute?: () => void;
   onUnmute?: () => void;
   onBlock?: () => void;
@@ -36,17 +46,23 @@ export interface SafetyActionMenuProps {
 export function SafetyActionMenu({
   ariaLabel = '更多操作',
   triggerTestId,
+  menuTestId,
+  threadMuteTestId,
   triggerClassName,
   align = 'right',
   defaultOpen = false,
   isMuted = false,
   isBlocked = false,
   isThreadMuted = false,
+  isPinned = false,
   hideBlock = false,
   reportLabel = '举报',
   onAddToList,
   onMuteThread,
   onUnmuteThread,
+  onTogglePin,
+  onEdit,
+  onDelete,
   onMute,
   onUnmute,
   onBlock,
@@ -79,6 +95,9 @@ export function SafetyActionMenu({
   const hasAnyAction =
     Boolean(onAddToList) ||
     hasThreadMuteAction ||
+    Boolean(onTogglePin) ||
+    Boolean(onEdit) ||
+    Boolean(onDelete) ||
     hasMuteAction ||
     hasBlockAction ||
     Boolean(onReport);
@@ -110,6 +129,7 @@ export function SafetyActionMenu({
         <div
           ref={menuRef}
           role="menu"
+          data-testid={menuTestId}
           aria-label={ariaLabel}
           onClick={(e) => e.stopPropagation()}
           onKeyDown={handleMenuKeyDown}
@@ -123,9 +143,10 @@ export function SafetyActionMenu({
               type="button"
               role="menuitem"
               data-testid={
-                isThreadMuted
+                threadMuteTestId ??
+                (isThreadMuted
                   ? 'safety-menu-unmute-thread'
-                  : 'safety-menu-mute-thread'
+                  : 'safety-menu-mute-thread')
               }
               onClick={(e) => {
                 e.stopPropagation();
@@ -154,6 +175,66 @@ export function SafetyActionMenu({
                   <span>静音此对话</span>
                 </>
               )}
+            </button>
+          )}
+
+          {onTogglePin && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="post-card-pin-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onTogglePin();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              {isPinned ? (
+                <>
+                  <PinOff className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                  <span>取消置顶</span>
+                </>
+              ) : (
+                <>
+                  <Pin className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>置顶到主页</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {onEdit && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="post-card-edit-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onEdit();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            >
+              <Pencil className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+              <span>编辑</span>
+            </button>
+          )}
+
+          {onDelete && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="post-card-delete-action"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onDelete();
+              }}
+              className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-danger-fg transition hover:bg-danger-bg"
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>删除</span>
             </button>
           )}
 

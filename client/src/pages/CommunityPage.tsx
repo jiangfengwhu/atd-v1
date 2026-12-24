@@ -1857,6 +1857,43 @@ export function CommunityPage() {
     [setPosts, emitPostSync],
   );
 
+  const pinningPostRef = React.useRef(false);
+  const handleTogglePin = React.useCallback(
+    async (targetPost: PostItem) => {
+      const activeUser = userRef.current;
+      if (
+        !activeUser ||
+        activeUser.id !== targetPost.author.id ||
+        pinningPostRef.current
+      ) {
+        return;
+      }
+      const nextPinned = !targetPost.isPinned;
+      pinningPostRef.current = true;
+      try {
+        if (nextPinned) {
+          await api.pinMyPost(targetPost.id);
+        } else {
+          await api.unpinMyPost();
+        }
+        handleProfilePinChanged(
+          targetPost.id,
+          nextPinned,
+          targetPost.author.id,
+        );
+        showToast(nextPinned ? '已置顶到个人主页' : '已取消置顶');
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : '置顶操作失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        pinningPostRef.current = false;
+      }
+    },
+    [handleProfilePinChanged, showToast],
+  );
+
   const handleToggleMuteThread = React.useCallback(
     (post: PostItem) => {
       const runToggle = async () => {
@@ -3758,6 +3795,7 @@ export function CommunityPage() {
                         onReportPost={handleReportPost}
                         onEditPost={handleEditPost}
                         onDeletePost={handleDeletePost}
+                        onTogglePin={handleTogglePin}
                         onViewHistory={handleViewHistory}
                       />
                     )}
@@ -3845,6 +3883,14 @@ export function CommunityPage() {
                           onBookmarkChanged={handlePostBookmarkChanged}
                           onLikeChanged={handlePostLikeChanged}
                           onPollUpdated={handlePollUpdated}
+                          onAddAuthorToList={handleAddAuthorToList}
+                          onMuteAuthor={handleMuteAuthor}
+                          onBlockAuthor={handleBlockAuthor}
+                          onReportPost={handleReportPost}
+                          onEditPost={handleEditPost}
+                          onDeletePost={handleDeletePost}
+                          onTogglePin={handleTogglePin}
+                          onViewHistory={handleViewHistory}
                         />
                       </React.Suspense>
                     ) : authLoaded ? (
@@ -3942,12 +3988,20 @@ export function CommunityPage() {
                           onOpenDataExport={() => setDataExportOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
+                          onSelectTag={handleSelectTagFromAnyView}
                           onStartMessage={(peerId) => goMessages(peerId)}
                           onQuotePost={handleRequestQuotePost}
                           onDetachQuote={handleDetachQuote}
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
+                          onAddAuthorToList={handleAddAuthorToList}
+                          onMuteAuthor={handleMuteAuthor}
+                          onBlockAuthor={handleBlockAuthor}
+                          onReportPost={handleReportPost}
+                          onEditPost={handleEditPost}
+                          onDeletePost={handleDeletePost}
+                          onViewHistory={handleViewHistory}
                           onUserListsChanged={() => {
                             void loadUserLists();
                             if (activeListIdRef.current) {
