@@ -53,6 +53,7 @@ interface SitemapUserRow {
   id: string;
   updated_at: string | null;
   created_at: string | null;
+  latest_post_at?: string | null;
 }
 
 interface SitemapTopicRow {
@@ -709,10 +710,17 @@ async function handleUsersShard(
   return await handleSitemapShard<SitemapUserRow>(c, {
     page,
     label: 'users',
-    sql: `SELECT id, updated_at, created_at
-          FROM users
-          WHERE posts_count > 0
-          ORDER BY created_at DESC, id DESC
+    sql: `SELECT u.id,
+                 u.updated_at,
+                 u.created_at,
+                 (
+                   SELECT MAX(p.created_at)
+                   FROM posts p
+                   WHERE p.author_id = u.id AND p.visibility = 'public'
+                 ) AS latest_post_at
+          FROM users u
+          WHERE u.posts_count > 0
+          ORDER BY u.created_at DESC, u.id DESC
           LIMIT ? OFFSET ?`,
     mapRow(user, origin) {
       if (!user.id) {
@@ -720,9 +728,11 @@ async function handleUsersShard(
       }
       return {
         loc: `${origin}/users/${encodeURIComponent(user.id)}`,
-        lastmod:
-          normalizeIsoDate(user.updated_at) ??
+        lastmod: maxIsoDate(
+          normalizeIsoDate(user.updated_at),
           normalizeIsoDate(user.created_at),
+          normalizeIsoDate(user.latest_post_at),
+        ),
       };
     },
   });
@@ -840,6 +850,7 @@ function reduceSitemapLastmodResults(
   const usersLastmod = maxIsoDate(
     extractLastmodValue(usersMaxUpdatedResult),
     extractLastmodValue(usersMaxCreatedResult),
+    postsLastmod,
   );
   const topicsLastmod = extractLastmodValue(topicsMaxUpdatedResult);
   const latestTimestamp = maxIsoDate(postsLastmod, usersLastmod, topicsLastmod);

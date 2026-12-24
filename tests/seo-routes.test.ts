@@ -67,6 +67,7 @@ interface MockUserRow {
   posts_count?: number;
   updated_at: string | null;
   created_at: string | null;
+  latest_post_at?: string | null;
 }
 
 interface MockTopicRow {
@@ -198,11 +199,11 @@ function createMockD1(options: {
     const limit = typeof params[0] === 'number' ? params[0] : SITEMAP_PAGE_SIZE;
     const offset = typeof params[1] === 'number' ? params[1] : 0;
 
-    if (sql.includes('FROM posts')) {
-      return posts.slice(offset, offset + limit);
-    }
     if (sql.includes('FROM users')) {
       return filterUsersForSql(sql).slice(offset, offset + limit);
+    }
+    if (sql.includes('FROM posts')) {
+      return posts.slice(offset, offset + limit);
     }
     return [];
   };
@@ -2228,6 +2229,147 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?)')
           .bind(singleTopicTag, twoPostTopicTag),
         rawDb.prepare('DELETE FROM users WHERE id = ?').bind(zeroPostUserId),
+      ]);
+    }
+  });
+
+  it('computes dynamic user sitemap lastmod from users.updated_at, users.created_at, and latest public post created_at across shard and index', async () => {
+    // 1. Mock D1: sitemap.xml merges postsLastmod into usersLastmod without extra queries,
+    // and sitemap-users-1.xml picks max(updated_at, created_at, latest_post_at) with null fallback
+    const { db, batchCalls } = createMockD1({
+      posts: [
+        {
+          id: 'post-fresh-1',
+          updated_at: '2026-12-24T10:00:00Z',
+          created_at: '2026-12-24T10:00:00Z',
+        },
+      ],
+      users: [
+        {
+          id: 'user-active-poster',
+          posts_count: 400,
+          updated_at: '2025-01-02T00:00:00Z',
+          created_at: '2025-01-01T00:00:00Z',
+          latest_post_at: '2026-12-24T10:00:00Z',
+        },
+        {
+          id: 'user-only-private-posts',
+          posts_count: 2,
+          updated_at: '2026-06-15T08:00:00Z',
+          created_at: '2026-01-01T00:00:00Z',
+          latest_post_at: null,
+        },
+      ],
+      topics: [],
+    });
+
+    const indexRes = await app.fetch(
+      new Request('https://lastmod.example.com/sitemap.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(indexRes.status, 200);
+    assert.equal(batchCalls(), 1);
+    const indexXml = await indexRes.text();
+    assert.match(
+      indexXml,
+      /<loc>https:\/\/lastmod\.example\.com\/sitemap-users-1\.xml<\/loc>\s*<lastmod>2026-12-24T10:00:00\.000Z<\/lastmod>/,
+    );
+
+    const shardRes = await app.fetch(
+      new Request('https://lastmod.example.com/sitemap-users-1.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(shardRes.status, 200);
+    const shardXml = await shardRes.text();
+    assert.match(
+      shardXml,
+      /<loc>https:\/\/lastmod\.example\.com\/users\/user-active-poster<\/loc>\s*<lastmod>2026-12-24T10:00:00\.000Z<\/lastmod>/,
+    );
+    assert.match(
+      shardXml,
+      /<loc>https:\/\/lastmod\.example\.com\/users\/user-only-private-posts<\/loc>\s*<lastmod>2026-06-15T08:00:00\.000Z<\/lastmod>/,
+    );
+
+    // 2. Local D1 integration: public post updates user lastmod while non-public post does not
+    const activeAuthorId = `${prefix}_active_author`;
+    const privateAuthorId = `${prefix}_private_author`;
+    const publicPostId = `${prefix}_public_post_fresh`;
+    const unlistedPostId = `${prefix}_unlisted_post_fresh`;
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'DailyPoster', 'seedDaily', 1, ?, ?)`,
+        )
+        .bind(
+          activeAuthorId,
+          `${activeAuthorId}@example.com`,
+          '2025-01-01T00:00:00.000Z',
+          '2025-01-02T00:00:00.000Z',
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'UnlistedPoster', 'seedUnlisted', 1, ?, ?)`,
+        )
+        .bind(
+          privateAuthorId,
+          `${privateAuthorId}@example.com`,
+          '2025-01-01T00:00:00.000Z',
+          '2025-03-04T00:00:00.000Z',
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '公开动态最新帖', '', '[]', 'public', 0, 0, ?, ?)`,
+        )
+        .bind(
+          publicPostId,
+          activeAuthorId,
+          '2026-12-24T11:30:00.000Z',
+          '2026-12-24T11:30:00.000Z',
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '非公开动态最新帖', '', '[]', 'unlisted', 0, 0, ?, ?)`,
+        )
+        .bind(
+          unlistedPostId,
+          privateAuthorId,
+          '2026-12-24T11:45:00.000Z',
+          '2026-12-24T11:45:00.000Z',
+        ),
+    ]);
+
+    try {
+      const d1UsersRes = await app.fetch(
+        new Request('https://community.example.com/sitemap-users-1.xml'),
+        { DB: rawDb } as never,
+      );
+      assert.equal(d1UsersRes.status, 200);
+      const d1UsersXml = await d1UsersRes.text();
+      assert.match(
+        d1UsersXml,
+        new RegExp(
+          `<loc>https://community\\.example\\.com/users/${activeAuthorId}</loc>\\s*<lastmod>2026-12-24T11:30:00\\.000Z</lastmod>`,
+        ),
+      );
+      assert.match(
+        d1UsersXml,
+        new RegExp(
+          `<loc>https://community\\.example\\.com/users/${privateAuthorId}</loc>\\s*<lastmod>2025-03-04T00:00:00\\.000Z</lastmod>`,
+        ),
+      );
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM posts WHERE id IN (?, ?)')
+          .bind(publicPostId, unlistedPostId),
+        rawDb
+          .prepare('DELETE FROM users WHERE id IN (?, ?)')
+          .bind(activeAuthorId, privateAuthorId),
       ]);
     }
   });

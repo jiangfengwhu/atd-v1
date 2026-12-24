@@ -322,7 +322,8 @@ export function resolveCanonicalPath(
       options.author?.trim() ||
       options.since?.trim() ||
       options.until?.trim() ||
-      options.sort === 'following',
+      options.sort === 'following' ||
+      options.sort === 'hot',
   );
 
   if (hasNonIndexableFilter) {
@@ -331,7 +332,7 @@ export function resolveCanonicalPath(
 
   return buildFeedHref({
     tag: trimmedTag,
-    sort: options.sort === 'hot' ? 'hot' : 'latest',
+    sort: 'latest',
     page: options.page,
   });
 }
