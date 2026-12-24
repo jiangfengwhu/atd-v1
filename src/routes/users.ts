@@ -7,11 +7,14 @@ import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
 import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
 import {
+  buildNotificationsUnreadByTypeStatement,
   clearUnreadFollowNotification,
   clearUnreadFollowRequestNotification,
   createOrUpdateNotification,
   getNotificationsUnreadByType,
+  mapUnreadByTypeRows,
   sumUnreadByType,
+  type UnreadByTypeRow,
 } from '../lib/notifications';
 import { isOfficialUserId } from '../lib/official';
 import { normalizePostVisibility } from '../lib/post-visibility';
@@ -40,7 +43,38 @@ import {
 import { parsePostSearchQuery } from '../lib/search-query';
 import { escapeSqlLike, parseProfileLinksJson } from '../lib/validation';
 import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
+import { getSessionUser, getSessionUserForNotifications } from './auth';
+
+// Force SQLite to drive follow_requests queries from idx_follow_requests_target_created
+// via CROSS JOIN users, and split bidirectional user_blocks checks into two covering
+// index NOT EXISTS probes instead of a MULTI-INDEX OR subquery.
+const ACTIVE_FOLLOW_REQUESTS_FROM_CLAUSE = `FROM follow_requests fr
+CROSS JOIN users u ON u.id = fr.requester_id`;
+
+const ACTIVE_FOLLOW_REQUESTS_WHERE_CLAUSE = `WHERE fr.target_id = ?
+  AND u.status = 'active'
+  AND NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE ub.blocker_id = ? AND ub.blocked_id = fr.requester_id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE ub.blocker_id = fr.requester_id AND ub.blocked_id = ?
+  )`;
+
+function buildPendingFollowRequestsCountStatement(
+  db: D1Database,
+  targetId: string,
+  countAlias: 'cnt' | 'total' = 'cnt',
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS ${countAlias}
+       ${ACTIVE_FOLLOW_REQUESTS_FROM_CLAUSE}
+       ${ACTIVE_FOLLOW_REQUESTS_WHERE_CLAUSE}`,
+    )
+    .bind(targetId, targetId, targetId);
+}
 
 const MATCHED_REPLIES_CTE = `WITH matched_replies AS (
   SELECT cr.id
@@ -1157,15 +1191,8 @@ userRoutes.put('/me/privacy', async (c) => {
   if (!body.isPrivate && pendingAction === 'approve_all') {
     const pendingRes = await c.env.DB.prepare(
       `SELECT fr.requester_id
-       FROM follow_requests fr
-       JOIN users u ON u.id = fr.requester_id
-       WHERE fr.target_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
-              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
-         )`,
+       ${ACTIVE_FOLLOW_REQUESTS_FROM_CLAUSE}
+       ${ACTIVE_FOLLOW_REQUESTS_WHERE_CLAUSE}`,
     )
       .bind(sessionUser.id, sessionUser.id, sessionUser.id)
       .all<{ requester_id: string }>();
@@ -1185,16 +1212,17 @@ userRoutes.put('/me/privacy', async (c) => {
           newlyApprovedRequesterIds.push(requesterIds[i]);
         }
       }
-      if (newlyApprovedRequesterIds.length > 0) {
-        await c.env.DB.prepare(
-          'UPDATE users SET followers_count = followers_count + ? WHERE id = ?',
-        )
-          .bind(newlyApprovedRequesterIds.length, sessionUser.id)
-          .run();
-      }
     }
 
-    await c.env.DB.batch([
+    const cleanupStatements: D1PreparedStatement[] = [];
+    if (newlyApprovedRequesterIds.length > 0) {
+      cleanupStatements.push(
+        c.env.DB.prepare(
+          'UPDATE users SET followers_count = followers_count + ? WHERE id = ?',
+        ).bind(newlyApprovedRequesterIds.length, sessionUser.id),
+      );
+    }
+    cleanupStatements.push(
       c.env.DB.prepare('DELETE FROM follow_requests WHERE target_id = ?').bind(
         sessionUser.id,
       ),
@@ -1203,7 +1231,8 @@ userRoutes.put('/me/privacy', async (c) => {
          SET is_read = 1
          WHERE recipient_id = ? AND type = 'follow_request' AND is_read = 0`,
       ).bind(sessionUser.id),
-    ]);
+    );
+    await c.env.DB.batch(cleanupStatements);
 
     const notifyIds = [...newlyApprovedRequesterIds];
     runInBackground(
@@ -1240,18 +1269,7 @@ userRoutes.put('/me/privacy', async (c) => {
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
     ).bind(sessionUser.id),
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM follow_requests fr
-       JOIN users u ON u.id = fr.requester_id
-       WHERE fr.target_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
-              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
-         )`,
-    ).bind(sessionUser.id, sessionUser.id, sessionUser.id),
+    buildPendingFollowRequestsCountStatement(c.env.DB, sessionUser.id),
   ]);
 
   const followersRow = followersRes.results?.[0] as { cnt: number } | undefined;
@@ -1292,18 +1310,7 @@ userRoutes.get('/me/follow-requests', async (c) => {
   }
 
   const [countRes, rowsRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS total
-       FROM follow_requests fr
-       JOIN users u ON u.id = fr.requester_id
-       WHERE fr.target_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
-              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
-         )`,
-    ).bind(sessionUser.id, sessionUser.id, sessionUser.id),
+    buildPendingFollowRequestsCountStatement(c.env.DB, sessionUser.id, 'total'),
     c.env.DB.prepare(
       `SELECT fr.requester_id, fr.created_at,
               u.nickname, u.avatar_seed,
@@ -1311,17 +1318,10 @@ userRoutes.get('/me/follow-requests', async (c) => {
               COALESCE(up.bio, '') AS bio,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge
-       FROM follow_requests fr
-       JOIN users u ON u.id = fr.requester_id
+       ${ACTIVE_FOLLOW_REQUESTS_FROM_CLAUSE}
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE fr.target_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
-              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
-         )
+       ${ACTIVE_FOLLOW_REQUESTS_WHERE_CLAUSE}
        ORDER BY fr.created_at DESC
        LIMIT ? OFFSET ?`,
     ).bind(sessionUser.id, sessionUser.id, sessionUser.id, limit, offset),
@@ -1360,7 +1360,9 @@ userRoutes.get('/me/follow-requests', async (c) => {
 });
 
 userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
-  const sessionUser = await getSessionUser(c);
+  const nowIso = new Date().toISOString();
+  const { user: sessionUser, hasNotificationMutedWords } =
+    await getSessionUserForNotifications(c, nowIso);
   if (!sessionUser) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -1370,20 +1372,25 @@ userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
     return c.json({ error: '无效的关注申请用户' }, 400);
   }
 
-  if (await hasBlockBetween(c.env.DB, sessionUser.id, requesterId)) {
-    await c.env.DB.prepare(
+  // Batch bidirectional block check and pending request deletion together:
+  // both blocked and non-blocked paths delete the pending follow_request row.
+  const [blockRes, delRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT 1 AS blocked
+       WHERE EXISTS (
+         SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+       ) OR EXISTS (
+         SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+       )`,
+    ).bind(sessionUser.id, requesterId, requesterId, sessionUser.id),
+    c.env.DB.prepare(
       'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
-    )
-      .bind(requesterId, sessionUser.id)
-      .run();
+    ).bind(requesterId, sessionUser.id),
+  ]);
+
+  if ((blockRes.results?.length ?? 0) > 0) {
     return c.json({ error: '由于拉黑限制，无法批准该关注申请' }, 403);
   }
-
-  const delRes = await c.env.DB.prepare(
-    'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
-  )
-    .bind(requesterId, sessionUser.id)
-    .run();
 
   const requestExisted = Boolean(
     delRes.meta.changes && delRes.meta.changes > 0,
@@ -1394,49 +1401,57 @@ userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
     const insRes = await c.env.DB.prepare(
       'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
     )
-      .bind(requesterId, sessionUser.id, new Date().toISOString())
+      .bind(requesterId, sessionUser.id, nowIso)
       .run();
 
     if (insRes.meta.changes && insRes.meta.changes > 0) {
       newlyFollowed = true;
-      await c.env.DB.prepare(
-        'UPDATE users SET followers_count = followers_count + 1 WHERE id = ?',
-      )
-        .bind(sessionUser.id)
-        .run();
     }
   }
 
-  await c.env.DB.prepare(
-    `UPDATE notifications
-     SET is_read = 1
-     WHERE recipient_id = ? AND actor_id = ? AND type = 'follow_request' AND is_read = 0`,
-  )
-    .bind(sessionUser.id, requesterId)
-    .run();
-
-  const [followersRes, pendingRes, unreadByType] = await Promise.all([
+  const finalizeStatements: D1PreparedStatement[] = [];
+  if (newlyFollowed) {
+    finalizeStatements.push(
+      c.env.DB.prepare(
+        'UPDATE users SET followers_count = followers_count + 1 WHERE id = ?',
+      ).bind(sessionUser.id),
+    );
+  }
+  finalizeStatements.push(
+    c.env.DB.prepare(
+      `UPDATE notifications
+       SET is_read = 1
+       WHERE recipient_id = ? AND actor_id = ? AND type = 'follow_request' AND is_read = 0`,
+    ).bind(sessionUser.id, requesterId),
+  );
+  const followersIdx = finalizeStatements.length;
+  finalizeStatements.push(
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
-    )
-      .bind(sessionUser.id)
-      .first<{ cnt: number }>(),
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM follow_requests fr
-       JOIN users u ON u.id = fr.requester_id
-       WHERE fr.target_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
-              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
-         )`,
-    )
-      .bind(sessionUser.id, sessionUser.id, sessionUser.id)
-      .first<{ cnt: number }>(),
-    getNotificationsUnreadByType(c.env.DB, sessionUser.id),
-  ]);
+    ).bind(sessionUser.id),
+  );
+  const pendingIdx = finalizeStatements.length;
+  finalizeStatements.push(
+    buildPendingFollowRequestsCountStatement(c.env.DB, sessionUser.id),
+  );
+  const unreadIdx = finalizeStatements.length;
+  finalizeStatements.push(
+    buildNotificationsUnreadByTypeStatement(c.env.DB, sessionUser.id, {
+      nowIso,
+      hasMutedWordRules: hasNotificationMutedWords,
+    }),
+  );
+
+  const finalizeResults = await c.env.DB.batch(finalizeStatements);
+  const followersRes = finalizeResults[followersIdx]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const pendingRes = finalizeResults[pendingIdx]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const unreadByType = mapUnreadByTypeRows(
+    finalizeResults[unreadIdx]?.results as UnreadByTypeRow[] | undefined,
+  );
 
   const unreadCount = sumUnreadByType(unreadByType);
 
@@ -1478,7 +1493,9 @@ userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
 });
 
 userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
-  const sessionUser = await getSessionUser(c);
+  const nowIso = new Date().toISOString();
+  const { user: sessionUser, hasNotificationMutedWords } =
+    await getSessionUserForNotifications(c, nowIso);
   if (!sessionUser) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -1488,7 +1505,7 @@ userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
     return c.json({ error: '无效的关注申请用户' }, 400);
   }
 
-  const [delRes] = await c.env.DB.batch([
+  const [delRes, , pendingCountRes, unreadRes] = await c.env.DB.batch([
     c.env.DB.prepare(
       'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
     ).bind(requesterId, sessionUser.id),
@@ -1497,29 +1514,22 @@ userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
        SET is_read = 1
        WHERE recipient_id = ? AND actor_id = ? AND type = 'follow_request' AND is_read = 0`,
     ).bind(sessionUser.id, requesterId),
+    buildPendingFollowRequestsCountStatement(c.env.DB, sessionUser.id),
+    buildNotificationsUnreadByTypeStatement(c.env.DB, sessionUser.id, {
+      nowIso,
+      hasMutedWordRules: hasNotificationMutedWords,
+    }),
   ]);
 
   const requestExisted = Boolean(
     delRes.meta.changes && delRes.meta.changes > 0,
   );
-
-  const [pendingRes, unreadByType] = await Promise.all([
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM follow_requests fr
-       JOIN users u ON u.id = fr.requester_id
-       WHERE fr.target_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
-              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
-         )`,
-    )
-      .bind(sessionUser.id, sessionUser.id, sessionUser.id)
-      .first<{ cnt: number }>(),
-    getNotificationsUnreadByType(c.env.DB, sessionUser.id),
-  ]);
+  const pendingRes = pendingCountRes.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const unreadByType = mapUnreadByTypeRows(
+    unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
 
   const unreadCount = sumUnreadByType(unreadByType);
 
@@ -1662,18 +1672,7 @@ userRoutes.get('/:id', async (c) => {
     );
     pendingFollowRequestsIdx = statements.length;
     statements.push(
-      c.env.DB.prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM follow_requests fr
-         JOIN users u ON u.id = fr.requester_id
-         WHERE fr.target_id = ?
-           AND u.status = 'active'
-           AND NOT EXISTS (
-             SELECT 1 FROM user_blocks ub
-             WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
-                OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
-           )`,
-      ).bind(targetId, targetId, targetId),
+      buildPendingFollowRequestsCountStatement(c.env.DB, targetId),
     );
   }
 

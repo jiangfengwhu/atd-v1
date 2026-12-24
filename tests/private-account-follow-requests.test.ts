@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
@@ -24,6 +28,108 @@ app.route('/api/auth', authRoutes);
 app.route('/api/users', userRoutes);
 app.route('/api/posts', postRoutes);
 app.route('/api/notifications', notificationRoutes);
+
+interface CapturedStatement {
+  sql: string;
+  params: unknown[];
+}
+
+interface TraceCall {
+  kind: 'single' | 'batch';
+  statements: CapturedStatement[];
+}
+
+interface QueryTrace {
+  roundTrips: number;
+  statements: CapturedStatement[];
+  calls: TraceCall[];
+}
+
+function createTrace(): QueryTrace {
+  return { roundTrips: 0, statements: [], calls: [] };
+}
+
+function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStmt(target.bind(...values), sql, values);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            trace.roundTrips += 1;
+            const captured = { sql, params };
+            trace.statements.push(captured);
+            trace.calls.push({ kind: 'single', statements: [captured] });
+            return (target[prop] as (...a: unknown[]) => unknown)(...args);
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          trace.roundTrips += 1;
+          const batchStatements: CapturedStatement[] = [];
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            const captured = {
+              sql: wrapped.__sql ?? '',
+              params: wrapped.__params ?? [],
+            };
+            trace.statements.push(captured);
+            batchStatements.push(captured);
+            return wrapped.__rawStmt ?? s;
+          });
+          trace.calls.push({ kind: 'batch', statements: batchStatements });
+          return target.batch<T>(rawStatements);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
+
+async function explainPlanDetails(
+  db: D1Database,
+  sql: string,
+  params: unknown[],
+): Promise<string[]> {
+  const res = await db
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .bind(...params)
+    .all<{ detail: string }>();
+  return (res.results ?? []).map((row) => row.detail);
+}
 
 describe('follow_request notification pure helpers', () => {
   it('always allows follow_request notifications regardless of preferences', () => {
@@ -66,6 +172,8 @@ describe('Private account & follow requests end-to-end API integration', () => {
   const reqCId = `priv_reqC_${runSuffix}`;
   const pubUserId = `priv_pub_${runSuffix}`;
   const blockedUserId = `priv_blk_${runSuffix}`;
+  const deactivatedUserId = `priv_deact_${runSuffix}`;
+  const reverseBlockedUserId = `priv_rblk_${runSuffix}`;
 
   const ownerCookie = `tok_owner_${runSuffix}`;
   const reqACookie = `tok_reqA_${runSuffix}`;
@@ -73,6 +181,8 @@ describe('Private account & follow requests end-to-end API integration', () => {
   const reqCCookie = `tok_reqC_${runSuffix}`;
   const pubUserCookie = `tok_pub_${runSuffix}`;
   const blockedCookie = `tok_blk_${runSuffix}`;
+  const deactivatedCookie = `tok_deact_${runSuffix}`;
+  const reverseBlockedCookie = `tok_rblk_${runSuffix}`;
 
   const allUserIds = [
     ownerId,
@@ -81,6 +191,8 @@ describe('Private account & follow requests end-to-end API integration', () => {
     reqCId,
     pubUserId,
     blockedUserId,
+    deactivatedUserId,
+    reverseBlockedUserId,
   ];
   const createdPostIds: string[] = [];
 
@@ -129,6 +241,7 @@ describe('Private account & follow requests end-to-end API integration', () => {
       method?: string;
       cookie?: string;
       body?: Record<string, unknown>;
+      envOverride?: AppEnv['Bindings'];
     },
   ) {
     const headers: Record<string, string> = {};
@@ -145,7 +258,7 @@ describe('Private account & follow requests end-to-end API integration', () => {
         headers,
         body: options?.body ? JSON.stringify(options.body) : undefined,
       },
-      env,
+      options?.envOverride ?? env,
     );
     const data = (await res.json().catch(() => null)) as Record<
       string,
@@ -173,6 +286,22 @@ describe('Private account & follow requests end-to-end API integration', () => {
       blockedCookie,
       '被拉黑用户',
     );
+    await seedUser(
+      deactivatedUserId,
+      `停用者_${runSuffix}`,
+      deactivatedCookie,
+      '已停用用户',
+    );
+    await seedUser(
+      reverseBlockedUserId,
+      `反向拉黑者_${runSuffix}`,
+      reverseBlockedCookie,
+      '拉黑主人的用户',
+    );
+    await db
+      .prepare("UPDATE users SET status = 'deactivated' WHERE id = ?")
+      .bind(deactivatedUserId)
+      .run();
   });
 
   after(async () => {
@@ -560,5 +689,274 @@ describe('Private account & follow requests end-to-end API integration', () => {
       .bind(reqCId, ownerId)
       .first();
     assert.ok(reqCFollow);
+  });
+
+  it('drives follow_requests queries from idx_follow_requests_target_created without idx_users_status or MULTI-INDEX OR, and bounds approve/reject D1 round-trips', async () => {
+    const nowIso = new Date().toISOString();
+    // Put owner back in private mode and clean up prior follow/block state for pubUserId, deactivatedUserId, reverseBlockedUserId
+    await db.batch([
+      db.prepare('UPDATE users SET is_private = 1 WHERE id = ?').bind(ownerId),
+      db
+        .prepare('DELETE FROM follow_requests WHERE target_id = ?')
+        .bind(ownerId),
+      db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id IN (?, ?, ?) AND following_id = ?',
+        )
+        .bind(pubUserId, deactivatedUserId, reverseBlockedUserId, ownerId),
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(reverseBlockedUserId, ownerId, nowIso),
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(pubUserId, ownerId, nowIso),
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(deactivatedUserId, ownerId, nowIso),
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(blockedUserId, ownerId, nowIso),
+      db
+        .prepare(
+          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(reverseBlockedUserId, ownerId, nowIso),
+    ]);
+
+    const assertDrivenByFollowRequestsIndex = async (
+      label: string,
+      stmt: CapturedStatement,
+    ) => {
+      const details = await explainPlanDetails(db, stmt.sql, stmt.params);
+      const planText = details.join('\n');
+      assert.ok(
+        details[0]?.includes('idx_follow_requests_target_created'),
+        `${label}: expected first plan step to use idx_follow_requests_target_created, got:\n${planText}`,
+      );
+      assert.ok(
+        !planText.includes('idx_users_status'),
+        `${label}: must not scan idx_users_status, got:\n${planText}`,
+      );
+      assert.ok(
+        !planText.includes('MULTI-INDEX OR'),
+        `${label}: must not trigger MULTI-INDEX OR on user_blocks, got:\n${planText}`,
+      );
+    };
+
+    // 1. GET /api/users/me: pending count excludes deactivated + both block directions, uses idx_follow_requests_target_created
+    const meTrace = createTrace();
+    const meRes = await requestJson('/api/users/me', {
+      cookie: ownerCookie,
+      envOverride: { ...env, DB: createTracingD1(db, meTrace) },
+    });
+    assert.equal(meRes.status, 200);
+    const meUser = meRes.data?.user as Record<string, unknown>;
+    assert.equal(meUser.pendingFollowRequestsCount, 1);
+
+    const meFollowReqQuery = meTrace.statements.find((s) =>
+      /\bFROM\s+follow_requests\s+fr\b/i.test(s.sql),
+    );
+    assert.ok(
+      meFollowReqQuery,
+      'GET /api/users/me should query follow_requests',
+    );
+    await assertDrivenByFollowRequestsIndex(
+      'GET /api/users/me count',
+      meFollowReqQuery,
+    );
+
+    // 2. GET /api/users/me/follow-requests: both total count and list queries driven by idx_follow_requests_target_created
+    const listTrace = createTrace();
+    const listRes = await requestJson('/api/users/me/follow-requests', {
+      cookie: ownerCookie,
+      envOverride: { ...env, DB: createTracingD1(db, listTrace) },
+    });
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.data?.total, 1);
+    const listedRequests = listRes.data?.requests as Array<{
+      requesterId: string;
+    }>;
+    assert.deepEqual(
+      listedRequests.map((r) => r.requesterId),
+      [pubUserId],
+    );
+
+    const listFollowReqQueries = listTrace.statements.filter((s) =>
+      /\bFROM\s+follow_requests\s+fr\b/i.test(s.sql),
+    );
+    assert.equal(listFollowReqQueries.length, 2);
+    for (const q of listFollowReqQueries) {
+      await assertDrivenByFollowRequestsIndex(
+        'GET /api/users/me/follow-requests',
+        q,
+      );
+    }
+
+    // 3. Direct approve on a blocked requester (both directions) deletes pending request and returns 403
+    const approveBlockedTrace = createTrace();
+    const approveBlockedRes = await requestJson(
+      `/api/users/me/follow-requests/${reverseBlockedUserId}/approve`,
+      {
+        method: 'POST',
+        cookie: ownerCookie,
+        envOverride: { ...env, DB: createTracingD1(db, approveBlockedTrace) },
+      },
+    );
+    assert.equal(approveBlockedRes.status, 403);
+    assert.ok(
+      approveBlockedTrace.roundTrips <= 2,
+      `Blocked approve should take <= 2 D1 round-trips, got ${approveBlockedTrace.roundTrips}`,
+    );
+    const remainingReverseBlocked = await db
+      .prepare(
+        'SELECT 1 AS ok FROM follow_requests WHERE requester_id = ? AND target_id = ?',
+      )
+      .bind(reverseBlockedUserId, ownerId)
+      .first();
+    assert.equal(remainingReverseBlocked, null);
+
+    // 4. Fresh approve takes <= 4 foreground D1 round-trips; repeat approve takes <= 3 and stays idempotent
+    const beforeFollowersRow = await db
+      .prepare('SELECT followers_count FROM users WHERE id = ?')
+      .bind(ownerId)
+      .first<{ followers_count: number }>();
+    const followersBefore = Number(beforeFollowersRow?.followers_count ?? 0);
+
+    const approveTrace = createTrace();
+    const approveRes = await requestJson(
+      `/api/users/me/follow-requests/${pubUserId}/approve`,
+      {
+        method: 'POST',
+        cookie: ownerCookie,
+        envOverride: { ...env, DB: createTracingD1(db, approveTrace) },
+      },
+    );
+    assert.equal(approveRes.status, 200);
+    assert.equal(approveRes.data?.approved, true);
+    assert.equal(approveRes.data?.alreadyHandled, false);
+    assert.equal(approveRes.data?.pendingFollowRequestsCount, 0);
+
+    const approveFinalBatchIdx = approveTrace.calls.findIndex(
+      (call) =>
+        call.kind === 'batch' &&
+        call.statements.some((s) =>
+          /\bFROM\s+follow_requests\s+fr\b/i.test(s.sql),
+        ),
+    );
+    assert.ok(
+      approveFinalBatchIdx >= 0,
+      'Fresh approve should finalize counts in a D1 batch',
+    );
+    const approveForegroundRoundTrips = approveFinalBatchIdx + 1;
+    assert.ok(
+      approveForegroundRoundTrips <= 4,
+      `Fresh approve should take <= 4 foreground D1 round-trips, got ${approveForegroundRoundTrips}`,
+    );
+
+    const approveFollowReqQuery = approveTrace.statements.find((s) =>
+      /\bFROM\s+follow_requests\s+fr\b/i.test(s.sql),
+    );
+    assert.ok(approveFollowReqQuery);
+    await assertDrivenByFollowRequestsIndex(
+      'POST approve count',
+      approveFollowReqQuery,
+    );
+
+    const repeatApproveTrace = createTrace();
+    const repeatApproveRes = await requestJson(
+      `/api/users/me/follow-requests/${pubUserId}/approve`,
+      {
+        method: 'POST',
+        cookie: ownerCookie,
+        envOverride: { ...env, DB: createTracingD1(db, repeatApproveTrace) },
+      },
+    );
+    assert.equal(repeatApproveRes.status, 200);
+    assert.equal(repeatApproveRes.data?.approved, false);
+    assert.equal(repeatApproveRes.data?.alreadyHandled, true);
+    assert.ok(
+      repeatApproveTrace.roundTrips <= 3,
+      `Idempotent repeat approve should take <= 3 D1 round-trips, got ${repeatApproveTrace.roundTrips}`,
+    );
+
+    const afterFollowersRow = await db
+      .prepare('SELECT followers_count FROM users WHERE id = ?')
+      .bind(ownerId)
+      .first<{ followers_count: number }>();
+    assert.equal(
+      Number(afterFollowersRow?.followers_count ?? 0),
+      followersBefore + 1,
+    );
+
+    // 5. Reject takes <= 2 D1 round-trips and uses idx_follow_requests_target_created
+    const rejectTrace = createTrace();
+    const rejectRes = await requestJson(
+      `/api/users/me/follow-requests/${pubUserId}/reject`,
+      {
+        method: 'POST',
+        cookie: ownerCookie,
+        envOverride: { ...env, DB: createTracingD1(db, rejectTrace) },
+      },
+    );
+    assert.equal(rejectRes.status, 200);
+    assert.ok(
+      rejectTrace.roundTrips <= 2,
+      `Reject should take <= 2 D1 round-trips, got ${rejectTrace.roundTrips}`,
+    );
+    const rejectFollowReqQuery = rejectTrace.statements.find((s) =>
+      /\bFROM\s+follow_requests\s+fr\b/i.test(s.sql),
+    );
+    assert.ok(rejectFollowReqQuery);
+    await assertDrivenByFollowRequestsIndex(
+      'POST reject count',
+      rejectFollowReqQuery,
+    );
+
+    // 6. PUT /api/users/me/privacy with approve_all excludes deactivated + blocked users and uses idx_follow_requests_target_created
+    const approveAllTrace = createTrace();
+    const approveAllRes = await requestJson('/api/users/me/privacy', {
+      method: 'PUT',
+      cookie: ownerCookie,
+      body: { isPrivate: false, pendingAction: 'approve_all' },
+      envOverride: { ...env, DB: createTracingD1(db, approveAllTrace) },
+    });
+    assert.equal(approveAllRes.status, 200);
+    assert.equal(approveAllRes.data?.approvedCount, 0);
+    assert.equal(approveAllRes.data?.pendingFollowRequestsCount, 0);
+
+    const approveAllQueries = approveAllTrace.statements.filter((s) =>
+      /\bFROM\s+follow_requests\s+fr\b/i.test(s.sql),
+    );
+    assert.equal(approveAllQueries.length, 2);
+    for (const q of approveAllQueries) {
+      await assertDrivenByFollowRequestsIndex(
+        'PUT /api/users/me/privacy approve_all',
+        q,
+      );
+    }
+
+    const deactivatedFollow = await db
+      .prepare(
+        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ?',
+      )
+      .bind(deactivatedUserId, ownerId)
+      .first();
+    assert.equal(deactivatedFollow, null);
+
+    const blockedFollow = await db
+      .prepare(
+        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ?',
+      )
+      .bind(blockedUserId, ownerId)
+      .first();
+    assert.equal(blockedFollow, null);
   });
 });
