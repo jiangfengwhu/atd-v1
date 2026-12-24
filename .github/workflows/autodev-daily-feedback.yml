@@ -6,6 +6,8 @@ on:
     - cron: '0 1 * * *'
   workflow_dispatch:
 
+permissions: {}
+
 concurrency:
   group: autodev-daily-feedback-triage
   cancel-in-progress: false
@@ -13,6 +15,7 @@ concurrency:
 jobs:
   trigger-daily-triage:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: github.event_name == 'schedule' || github.actor == 'jiangfengwhu'
     steps:
       - name: Trigger AutoDev Studio Daily Feedback Triage
