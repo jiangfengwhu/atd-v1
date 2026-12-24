@@ -1279,7 +1279,7 @@ export async function buildPostSeoDocument(
     const imageHtml = postImages
       .map(
         (img, index) =>
-          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" referrerpolicy="no-referrer"${index === 0 ? ' fetchpriority="high"' : ''} /></figure>`,
+          `<figure><img src="${escapeHtml(img.url)}" alt="${escapeHtml(img.alt || headline)}" referrerpolicy="no-referrer" decoding="async"${index === 0 ? ' fetchpriority="high"' : ' loading="lazy"'} /></figure>`,
       )
       .join('');
 

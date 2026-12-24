@@ -194,12 +194,17 @@ test.describe
       const topicsBar = page.getByTestId('mobile-topics-bar');
       await expect(topicsBar).toBeVisible({ timeout: 15_000 });
 
-      // Error state and retry button replace default placeholder text
+      // Error state and retry button replace default placeholder text, while /topics link remains visible
       const errorText = topicsBar.getByTestId('mobile-topics-error');
       const retryBtn = topicsBar.getByTestId('mobile-topics-retry');
+      const errorTopicsDirLink = topicsBar.getByTestId(
+        'mobile-topics-directory-link',
+      );
       await expect(errorText).toBeVisible({ timeout: 10_000 });
       await expect(errorText).toContainText('热门话题服务暂不可用');
       await expect(retryBtn).toBeVisible();
+      await expect(errorTopicsDirLink).toBeVisible();
+      await expect(errorTopicsDirLink).toHaveAttribute('href', '/topics');
       await expect(topicsBar.getByText('探索热门话题与推荐创作者')).toHaveCount(
         0,
       );
@@ -225,6 +230,50 @@ test.describe
       await expect(siteRssLink).toContainText('全站 RSS');
 
       await page.screenshot({ path: '/tmp/mobile-discover-drawer-rss.png' });
+      expect(pageErrors).toEqual([]);
+    });
+
+    test('3. Mobile 375px viewport renders clickable /topics directory link without overflow or button wrapping', async ({
+      page,
+    }) => {
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto('/');
+
+      const topicsBar = page.getByTestId('mobile-topics-bar');
+      await expect(topicsBar).toBeVisible({ timeout: 15_000 });
+
+      const directoryLink = topicsBar.getByTestId(
+        'mobile-topics-directory-link',
+      );
+      const discoverTrigger = topicsBar.getByTestId('mobile-discover-trigger');
+      await expect(directoryLink).toBeVisible();
+      await expect(directoryLink).toHaveAttribute('href', '/topics');
+      await expect(directoryLink).toContainText('全部话题');
+      await expect(discoverTrigger).toBeVisible();
+
+      // Verify neither control wraps onto two lines and page has zero horizontal overflow at 375px
+      const dirBox = await directoryLink.boundingBox();
+      const triggerBox = await discoverTrigger.boundingBox();
+      expect(dirBox).not.toBeNull();
+      expect(triggerBox).not.toBeNull();
+      expect(dirBox?.height ?? 999).toBeLessThanOrEqual(36);
+      expect(triggerBox?.height ?? 999).toBeLessThanOrEqual(36);
+
+      const hasOverflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth >
+          document.documentElement.clientWidth,
+      );
+      expect(hasOverflow).toBe(false);
+
+      await page.screenshot({ path: '/tmp/mobile-topics-bar-375.png' });
+
+      // Clicking "全部话题" performs client-side navigation to /topics
+      await directoryLink.click();
+      await expect(page).toHaveURL(/\/topics$/);
       expect(pageErrors).toEqual([]);
     });
   });

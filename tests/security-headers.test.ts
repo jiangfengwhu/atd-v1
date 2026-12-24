@@ -233,7 +233,26 @@ describe('Static _headers and externalized theme-init.js configuration', () => {
     assert.doesNotMatch(headersFile, /unsafe-eval/);
   });
 
-  it('externalizes theme initialization script from client/index.html to client/public/theme-init.js', () => {
+  it('defines tiered static asset Cache-Control rules in client/public/_headers', () => {
+    const headersFile = fs.readFileSync(
+      path.join(repoRoot, 'client', 'public', '_headers'),
+      'utf8',
+    );
+    assert.match(
+      headersFile,
+      /^\/assets\/\*\r?\n\s+Cache-Control:\s*public,\s*max-age=31536000,\s*immutable\s*$/m,
+    );
+    assert.match(
+      headersFile,
+      /^\/avatars\/\*\r?\n\s+Cache-Control:\s*public,\s*max-age=604800,\s*stale-while-revalidate=86400\s*$/m,
+    );
+    assert.match(
+      headersFile,
+      /^\/theme-init\.js\r?\n\s+Cache-Control:\s*public,\s*max-age=3600,\s*stale-while-revalidate=86400\s*$/m,
+    );
+  });
+
+  it('externalizes theme initialization script from client/index.html to client/public/theme-init.js without blocking Google Fonts', () => {
     const indexHtml = fs.readFileSync(
       path.join(repoRoot, 'client', 'index.html'),
       'utf8',
@@ -246,6 +265,9 @@ describe('Static _headers and externalized theme-init.js configuration', () => {
     assert.match(indexHtml, /<script\s+src="\/theme-init\.js"><\/script>/);
     // No inline <script> without src attribute
     assert.doesNotMatch(indexHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
+    // No render-blocking external Google Fonts preconnect or stylesheet links
+    assert.doesNotMatch(indexHtml, /fonts\.googleapis\.com/i);
+    assert.doesNotMatch(indexHtml, /fonts\.gstatic\.com/i);
     assert.match(themeInitJs, /dev-community-theme/);
   });
 });
