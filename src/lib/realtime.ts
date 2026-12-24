@@ -48,6 +48,7 @@ export type RealtimeServerEvent =
       unreadCount: number;
       unreadByType?: RealtimeUnreadByType;
       ids?: string[];
+      groupKey?: string;
       all?: boolean;
       category?:
         | 'comment'

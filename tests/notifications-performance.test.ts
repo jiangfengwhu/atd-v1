@@ -754,7 +754,7 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
       unreadCount: number;
       unreadByType: UnreadByType;
     };
-    assert.equal(listBody.total, 8); // 7 visible unread + 1 visible read
+    assert.equal(listBody.total, 6); // 3 likes on postNormalId grouped into 1 + 5 other visible notifications
     assert.equal(listBody.unreadCount, 7);
     assert.deepEqual(listBody.unreadByType, {
       like: 2,
@@ -765,6 +765,14 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
       repost: 1,
       quote: 1,
     });
+
+    // Verify grouped=false preserves raw ungrouped total (7 visible unread + 1 visible read = 8)
+    const rawListRes = await req('/api/notifications?grouped=false', db, {
+      token: viewerToken,
+    });
+    assert.equal(rawListRes.status, 200);
+    const rawListBody = (await rawListRes.json()) as { total: number };
+    assert.equal(rawListBody.total, 8);
 
     // Unread-count endpoint
     const ucTrace = createTrace();
@@ -852,7 +860,8 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
       unreadByType: UnreadByType;
     };
     // Stranger spoiler mention & stranger muted-tag repost are hidden; followed quote remains visible
-    assert.equal(listBody.total, 6);
+    // 3 likes on postNormalId grouped into 1 + comment + follow + quote = 4 groups
+    assert.equal(listBody.total, 4);
     assert.equal(listBody.unreadCount, 5);
     assert.deepEqual(listBody.unreadByType, {
       like: 2,

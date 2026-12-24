@@ -1,0 +1,780 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  DurableObjectNamespace,
+} from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import { getPlatformProxy } from 'wrangler';
+import {
+  applyNotificationReadEvent,
+  formatGroupedActorsHeadline,
+  mergeIncomingNotification,
+  type NotificationItemLike,
+} from '../client/src/lib/notificationGrouping';
+import { USER_SESSION_COOKIE } from '../src/lib/cookies';
+import { sha256Hex } from '../src/lib/crypto';
+import {
+  buildNotificationGroupKey,
+  FOLLOW_REQUEST_APPROVED_PREVIEW,
+  parseNotificationGroupKey,
+  type UnreadByType,
+} from '../src/lib/notifications';
+import { notificationRoutes } from '../src/routes/notifications';
+import type { AppEnv } from '../src/types';
+
+const app = new Hono<AppEnv>();
+app.route('/api/notifications', notificationRoutes);
+
+function createMockRealtimeTracker() {
+  const pushedEvents: Array<{ userId: string; payload: unknown }> = [];
+  const namespace = {
+    idFromName(name: string) {
+      return { name } as unknown as ReturnType<
+        DurableObjectNamespace['idFromName']
+      >;
+    },
+    get(id: ReturnType<DurableObjectNamespace['idFromName']>) {
+      const userId = (id as unknown as { name: string }).name;
+      return {
+        async fetch(_input: RequestInfo | URL, init?: RequestInit) {
+          const bodyText =
+            typeof init?.body === 'string' ? init.body : undefined;
+          pushedEvents.push({
+            userId,
+            payload: bodyText ? JSON.parse(bodyText) : null,
+          });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      } as unknown as ReturnType<DurableObjectNamespace['get']>;
+    },
+  } as unknown as DurableObjectNamespace;
+
+  return {
+    namespace,
+    pushedEvents,
+    clear() {
+      pushedEvents.length = 0;
+    },
+  };
+}
+
+interface GroupedNotifResponseItem {
+  id: string;
+  groupKey: string;
+  type: string;
+  isRead: boolean;
+  contentPreview: string;
+  createdAt: string;
+  latestCreatedAt?: string;
+  actorCount?: number;
+  notificationCount?: number;
+  actors?: Array<{
+    id: string;
+    nickname: string;
+    avatarSeed: string;
+    avatarUrl: string;
+  }>;
+  notificationIds?: string[];
+  hasMoreActors?: boolean;
+  actor: {
+    id: string;
+    nickname: string;
+    avatarSeed: string;
+    avatarUrl: string;
+  };
+  post: { id: string; contentPreview: string; imageUrl: string } | null;
+}
+
+describe('Grouped notifications API, actor expansion, groupKey mark-read, and client merging', () => {
+  let disposeProxy: () => Promise<void>;
+  let db: D1Database;
+  const realtime = createMockRealtimeTracker();
+
+  const prefix = `ngrp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const recipientId = `${prefix}_rec`;
+  const recipientToken = `${prefix}_rec_tok`;
+  const blockedActorId = `${prefix}_blocked`;
+  const mutedActorId = `${prefix}_muted`;
+  const actorIds = Array.from({ length: 120 }, (_, i) => `${prefix}_act_${i}`);
+  const allUserIds = [recipientId, blockedActorId, mutedActorId, ...actorIds];
+
+  const hotPostId = `${prefix}_post_hot`;
+  const mutedThreadPostId = `${prefix}_post_muted_thread`;
+  const deletedPostId = `${prefix}_post_deleted`;
+  const allPostIds = [hotPostId, mutedThreadPostId];
+
+  const baseNow = '2026-07-10T10:00:00.000Z';
+  const futureExp = '2099-01-01T00:00:00.000Z';
+
+  async function req(
+    pathname: string,
+    options: { method?: string; body?: unknown } = {},
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Cookie: `${USER_SESSION_COOKIE}=${recipientToken}`,
+    };
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return app.fetch(
+      new Request(`http://localhost${pathname}`, {
+        method: options.method ?? 'GET',
+        headers,
+        body:
+          options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      }),
+      { DB: db, USER_REALTIME: realtime.namespace } as never,
+    );
+  }
+
+  async function clearRecipientNotifications() {
+    await db
+      .prepare('DELETE FROM notifications WHERE recipient_id = ?')
+      .bind(recipientId)
+      .run();
+  }
+
+  before(async () => {
+    const proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+    });
+    db = proxy.env.DB;
+    disposeProxy = proxy.dispose;
+
+    const tokenHash = await sha256Hex(recipientToken);
+
+    // Seed users in batches of 40
+    for (let i = 0; i < allUserIds.length; i += 40) {
+      const slice = allUserIds.slice(i, i + 40);
+      await db.batch(
+        slice.map((uid) =>
+          db
+            .prepare(
+              `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              uid,
+              `${uid}@example.com`,
+              `Nick_${uid.slice(-6)}`,
+              `nick_${uid.slice(-6)}`.toLowerCase(),
+              `seed_${uid}`,
+              baseNow,
+              baseNow,
+            ),
+        ),
+      );
+    }
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(crypto.randomUUID(), recipientId, tokenHash, futureExp, baseNow),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+           VALUES (?, ?, '热门测试动态正文', '', '[]', ?, ?)`,
+        )
+        .bind(hotPostId, recipientId, baseNow, baseNow),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+           VALUES (?, ?, '已静音对话动态正文', '', '[]', ?, ?)`,
+        )
+        .bind(mutedThreadPostId, recipientId, baseNow, baseNow),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(recipientId, blockedActorId, baseNow),
+      db
+        .prepare(
+          'INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at) VALUES (?, ?, 1, NULL, ?)',
+        )
+        .bind(recipientId, mutedActorId, baseNow),
+      db
+        .prepare(
+          'INSERT INTO user_muted_threads (user_id, root_post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(recipientId, mutedThreadPostId, baseNow),
+    ]);
+  });
+
+  after(async () => {
+    try {
+      await db
+        .prepare('DELETE FROM notifications WHERE recipient_id = ?')
+        .bind(recipientId)
+        .run();
+      await db
+        .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+        .bind(recipientId)
+        .run();
+      await db
+        .prepare('DELETE FROM user_blocks WHERE blocker_id = ?')
+        .bind(recipientId)
+        .run();
+      await db
+        .prepare('DELETE FROM user_mutes WHERE muter_id = ?')
+        .bind(recipientId)
+        .run();
+      await db
+        .prepare('DELETE FROM sessions WHERE user_id = ?')
+        .bind(recipientId)
+        .run();
+      for (const pid of allPostIds) {
+        await db.prepare('DELETE FROM posts WHERE id = ?').bind(pid).run();
+      }
+      for (let i = 0; i < allUserIds.length; i += 40) {
+        const slice = allUserIds.slice(i, i + 40);
+        const ph = slice.map(() => '?').join(', ');
+        await db
+          .prepare(`DELETE FROM users WHERE id IN (${ph})`)
+          .bind(...slice)
+          .run();
+      }
+    } finally {
+      await disposeProxy();
+    }
+  });
+
+  it('validates groupKey builder and parser edge cases', () => {
+    assert.equal(
+      buildNotificationGroupKey({
+        id: 'n1',
+        type: 'like',
+        postId: 'post:123',
+        createdAt: '2026-07-10T10:00:00.000Z',
+      }),
+      'like:post:123',
+    );
+    assert.deepEqual(parseNotificationGroupKey('like:post:123'), {
+      kind: 'post',
+      type: 'like',
+      postId: 'post:123',
+    });
+    assert.equal(
+      buildNotificationGroupKey({
+        id: 'n2',
+        type: 'follow',
+        contentPreview: '关注了你',
+        createdAt: '2026-07-10T23:59:59.000Z',
+      }),
+      'follow:2026-07-10',
+    );
+    assert.equal(
+      buildNotificationGroupKey({
+        id: 'n3',
+        type: 'follow',
+        contentPreview: FOLLOW_REQUEST_APPROVED_PREVIEW,
+        createdAt: '2026-07-10T23:59:59.000Z',
+      }),
+      'single:n3',
+    );
+    assert.deepEqual(parseNotificationGroupKey('follow:2026-12-31'), {
+      kind: 'follow_window',
+      type: 'follow',
+      day: '2026-12-31',
+      windowStart: '2026-12-31T00:00:00.000Z',
+      windowEnd: '2027-01-01T00:00:00.000Z',
+    });
+    assert.equal(parseNotificationGroupKey('follow:2026-02-30'), null);
+    assert.equal(parseNotificationGroupKey('invalid'), null);
+    assert.equal(parseNotificationGroupKey('comment:abc'), null);
+  });
+
+  it('groups 30+ likes and reposts on the same post without splitting across pagination, keeps comments standalone, and enforces safety filters', async () => {
+    await clearRecipientNotifications();
+
+    const stmts: D1PreparedStatement[] = [];
+    // 32 visible likes on hotPostId
+    for (let i = 0; i < 32; i++) {
+      const ts = new Date(Date.UTC(2026, 6, 10, 12, 0, i)).toISOString();
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'like', ?, NULL, '赞了你的动态', 0, ?)`,
+          )
+          .bind(`${prefix}_like_${i}`, recipientId, actorIds[i], hotPostId, ts),
+      );
+    }
+    // 2 hidden likes (blocked + muted) on hotPostId -> must be excluded from count & actors
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'like', ?, NULL, '赞了你的动态', 0, ?)`,
+        )
+        .bind(
+          `${prefix}_like_blocked`,
+          recipientId,
+          blockedActorId,
+          hotPostId,
+          '2026-07-10T12:05:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'like', ?, NULL, '赞了你的动态', 0, ?)`,
+        )
+        .bind(
+          `${prefix}_like_muted`,
+          recipientId,
+          mutedActorId,
+          hotPostId,
+          '2026-07-10T12:05:01.000Z',
+        ),
+      // Muted thread like -> must be completely excluded
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'like', ?, NULL, '赞了静音对话', 0, ?)`,
+        )
+        .bind(
+          `${prefix}_like_muted_thread`,
+          recipientId,
+          actorIds[0],
+          mutedThreadPostId,
+          '2026-07-10T12:06:00.000Z',
+        ),
+    );
+
+    // 4 reposts on hotPostId
+    for (let i = 0; i < 4; i++) {
+      const ts = new Date(Date.UTC(2026, 6, 10, 11, 0, i)).toISOString();
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+             VALUES (?, ?, ?, 'repost', ?, NULL, '转发了你的动态', 0, ?)`,
+          )
+          .bind(
+            `${prefix}_repost_${i}`,
+            recipientId,
+            actorIds[i],
+            hotPostId,
+            ts,
+          ),
+      );
+    }
+
+    // 2 comments on hotPostId (interleaved, must stay standalone)
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'comment', ?, 'c1', '第一条评论', 0, ?)`,
+        )
+        .bind(
+          `${prefix}_comment_1`,
+          recipientId,
+          actorIds[0],
+          hotPostId,
+          '2026-07-10T12:00:15.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'comment', ?, 'c2', '第二条评论', 0, ?)`,
+        )
+        .bind(
+          `${prefix}_comment_2`,
+          recipientId,
+          actorIds[1],
+          hotPostId,
+          '2026-07-10T11:30:00.000Z',
+        ),
+    );
+
+    await db.batch(stmts);
+
+    // Page 1 (limit=2) and Page 2 (limit=2, offset=2): total must be 4 groups (1 like + 2 comments + 1 repost)
+    const p1Res = await req('/api/notifications?limit=2&offset=0');
+    assert.equal(p1Res.status, 200);
+    const p1 = (await p1Res.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(p1.total, 4);
+    assert.equal(p1.unreadCount, 32 + 4 + 2);
+    assert.equal(p1.unreadByType.like, 32);
+    assert.equal(p1.unreadByType.repost, 4);
+    assert.equal(p1.unreadByType.comment, 2);
+    assert.equal(p1.notifications.length, 2);
+
+    const p2Res = await req('/api/notifications?limit=2&offset=2');
+    assert.equal(p2Res.status, 200);
+    const p2 = (await p2Res.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+    };
+    assert.equal(p2.total, 4);
+    assert.equal(p2.notifications.length, 2);
+
+    const allGroups = [...p1.notifications, ...p2.notifications];
+    const groupKeys = allGroups.map((g) => g.groupKey);
+    assert.equal(new Set(groupKeys).size, 4);
+
+    const likeGroup = allGroups.find((g) => g.groupKey === `like:${hotPostId}`);
+    assert.ok(likeGroup);
+    assert.equal(likeGroup.actorCount, 32);
+    assert.equal(likeGroup.actors?.length, 5);
+    assert.equal(likeGroup.hasMoreActors, true);
+    assert.equal(likeGroup.actors?.[0]?.id, actorIds[31]); // newest first
+    assert.ok(
+      !likeGroup.actors?.some(
+        (a) => a.id === blockedActorId || a.id === mutedActorId,
+      ),
+    );
+
+    // Verify grouped=false returns all 38 raw visible rows
+    const rawRes = await req('/api/notifications?grouped=false&limit=50');
+    assert.equal(rawRes.status, 200);
+    const rawData = (await rawRes.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+    };
+    assert.equal(rawData.total, 38);
+    assert.equal(rawData.notifications.length, 38);
+
+    // Verify invalid grouped parameter returns 400
+    const badGroupedRes = await req('/api/notifications?grouped=maybe');
+    assert.equal(badGroupedRes.status, 400);
+
+    // Verify actor expansion endpoint paginates all 32 visible actors and excludes blocked/muted
+    const actorsP1Res = await req(
+      `/api/notifications/groups/${encodeURIComponent(`like:${hotPostId}`)}/actors?limit=20&offset=0`,
+    );
+    assert.equal(actorsP1Res.status, 200);
+    const actorsP1 = (await actorsP1Res.json()) as {
+      actors: Array<{ id: string }>;
+      total: number;
+      hasMore: boolean;
+    };
+    assert.equal(actorsP1.total, 32);
+    assert.equal(actorsP1.actors.length, 20);
+    assert.equal(actorsP1.hasMore, true);
+    assert.equal(actorsP1.actors[0]?.id, actorIds[31]);
+
+    const actorsP2Res = await req(
+      `/api/notifications/groups/${encodeURIComponent(`like:${hotPostId}`)}/actors?limit=20&offset=20`,
+    );
+    assert.equal(actorsP2Res.status, 200);
+    const actorsP2 = (await actorsP2Res.json()) as {
+      actors: Array<{ id: string }>;
+      total: number;
+      hasMore: boolean;
+    };
+    assert.equal(actorsP2.total, 32);
+    assert.equal(actorsP2.actors.length, 12);
+    assert.equal(actorsP2.hasMore, false);
+    const expandedActorIds = new Set([
+      ...actorsP1.actors.map((a) => a.id),
+      ...actorsP2.actors.map((a) => a.id),
+    ]);
+    assert.equal(expandedActorIds.size, 32);
+    assert.equal(expandedActorIds.has(blockedActorId), false);
+    assert.equal(expandedActorIds.has(mutedActorId), false);
+
+    // Muted thread group actors must return 0
+    const mutedActorsRes = await req(
+      `/api/notifications/groups/${encodeURIComponent(`like:${mutedThreadPostId}`)}/actors`,
+    );
+    assert.equal(mutedActorsRes.status, 200);
+    const mutedActors = (await mutedActorsRes.json()) as {
+      actors: unknown[];
+      total: number;
+    };
+    assert.equal(mutedActors.total, 0);
+    assert.equal(mutedActors.actors.length, 0);
+  });
+
+  it('groups normal follows by UTC day while keeping follow_request and follow-request-approved standalone', async () => {
+    await clearRecipientNotifications();
+
+    await db.batch([
+      // 3 normal follows on 2026-07-10
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'follow', NULL, NULL, '关注了你', 0, '2026-07-10T08:00:00.000Z')`,
+        )
+        .bind(`${prefix}_f1`, recipientId, actorIds[0]),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'follow', NULL, NULL, '关注了你', 0, '2026-07-10T09:00:00.000Z')`,
+        )
+        .bind(`${prefix}_f2`, recipientId, actorIds[1]),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'follow', NULL, NULL, '关注了你', 0, '2026-07-10T10:00:00.000Z')`,
+        )
+        .bind(`${prefix}_f3`, recipientId, actorIds[2]),
+      // 1 normal follow on previous day 2026-07-09 -> separate bucket
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'follow', NULL, NULL, '关注了你', 0, '2026-07-09T23:00:00.000Z')`,
+        )
+        .bind(`${prefix}_f_prev`, recipientId, actorIds[3]),
+      // Follow-request-approved notice on same day -> MUST stay standalone
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'follow', NULL, NULL, ?, 0, '2026-07-10T10:30:00.000Z')`,
+        )
+        .bind(
+          `${prefix}_f_approved`,
+          recipientId,
+          actorIds[4],
+          FOLLOW_REQUEST_APPROVED_PREVIEW,
+        ),
+      // Pending follow_request -> MUST stay standalone
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'follow_request', NULL, NULL, '申请关注你', 0, '2026-07-10T10:40:00.000Z')`,
+        )
+        .bind(`${prefix}_fr_1`, recipientId, actorIds[5]),
+    ]);
+
+    const res = await req('/api/notifications?limit=20');
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+
+    // 4 items: follow_request + follow-approved + follow:2026-07-10 (3 actors) + follow:2026-07-09 (1 actor)
+    assert.equal(data.total, 4);
+    assert.equal(data.unreadCount, 6);
+    assert.equal(data.unreadByType.follow, 5);
+    assert.equal(data.unreadByType.follow_request, 1);
+
+    const todayFollow = data.notifications.find(
+      (n) => n.groupKey === 'follow:2026-07-10',
+    );
+    assert.ok(todayFollow);
+    assert.equal(todayFollow.actorCount, 3);
+    assert.equal(todayFollow.actors?.length, 3);
+
+    const approvedFollow = data.notifications.find(
+      (n) => n.id === `${prefix}_f_approved`,
+    );
+    assert.ok(approvedFollow);
+    assert.equal(approvedFollow.groupKey, `single:${prefix}_f_approved`);
+    assert.equal(approvedFollow.actorCount, 1);
+
+    const followReq = data.notifications.find((n) => n.id === `${prefix}_fr_1`);
+    assert.ok(followReq);
+    assert.equal(followReq.groupKey, `single:${prefix}_fr_1`);
+
+    // Marking follow:2026-07-10 read MUST NOT mark follow-approved or 2026-07-09 follow read
+    const readRes = await req('/api/notifications/read', {
+      method: 'POST',
+      body: { groupKey: 'follow:2026-07-10' },
+    });
+    assert.equal(readRes.status, 200);
+    const readData = (await readRes.json()) as {
+      ok: boolean;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(readData.ok, true);
+    assert.equal(readData.unreadCount, 3); // approved + prev day + follow_request
+    assert.equal(readData.unreadByType.follow, 2);
+    assert.equal(readData.unreadByType.follow_request, 1);
+  });
+
+  it('marks >100 notifications in a single group as read via groupKey and broadcasts notification:read with groupKey', async () => {
+    await clearRecipientNotifications();
+    realtime.clear();
+
+    // Insert 115 unread likes on hotPostId + 2 unread likes on deletedPostId
+    for (let i = 0; i < 115; i += 30) {
+      const batch: D1PreparedStatement[] = [];
+      for (let j = i; j < Math.min(i + 30, 115); j++) {
+        const ts = new Date(Date.UTC(2026, 6, 11, 0, 0, j)).toISOString();
+        batch.push(
+          db
+            .prepare(
+              `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+               VALUES (?, ?, ?, 'like', ?, NULL, '赞了你的动态', 0, ?)`,
+            )
+            .bind(
+              `${prefix}_big_${j}`,
+              recipientId,
+              actorIds[j],
+              hotPostId,
+              ts,
+            ),
+        );
+      }
+      await db.batch(batch);
+    }
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'like', ?, NULL, '赞了已删除动态', 0, '2026-07-11T01:00:00.000Z')`,
+        )
+        .bind(`${prefix}_del_1`, recipientId, actorIds[0], deletedPostId),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
+           VALUES (?, ?, ?, 'like', ?, NULL, '赞了已删除动态', 0, '2026-07-11T01:01:00.000Z')`,
+        )
+        .bind(`${prefix}_del_2`, recipientId, actorIds[1], deletedPostId),
+    ]);
+
+    const readRes = await req('/api/notifications/read', {
+      method: 'POST',
+      body: { groupKey: `like:${hotPostId}` },
+    });
+    assert.equal(readRes.status, 200);
+    const readData = (await readRes.json()) as {
+      ok: boolean;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(readData.ok, true);
+    assert.equal(readData.unreadCount, 2); // only the 2 deleted-post likes remain unread
+    assert.equal(readData.unreadByType.like, 2);
+
+    // Verify realtime event broadcast
+    const push = realtime.pushedEvents.find(
+      (e) =>
+        e.userId === recipientId &&
+        (e.payload as { type?: string }).type === 'notification:read',
+    );
+    assert.ok(push);
+    assert.equal(
+      (push.payload as { groupKey?: string }).groupKey,
+      `like:${hotPostId}`,
+    );
+    assert.equal((push.payload as { unreadCount?: number }).unreadCount, 2);
+
+    // Also test `{ type, postId }` payload for deleted-post group
+    const readDelRes = await req('/api/notifications/read', {
+      method: 'POST',
+      body: { type: 'like', postId: deletedPostId },
+    });
+    assert.equal(readDelRes.status, 200);
+    const readDelData = (await readDelRes.json()) as {
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(readDelData.unreadCount, 0);
+    assert.equal(readDelData.unreadByType.like, 0);
+  });
+
+  it('uses composite index idx_notifications_recipient_type_post_created for group-level queries', async () => {
+    const planRes = await db
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT id FROM notifications
+         WHERE recipient_id = ? AND type = 'like' AND post_id = ?
+         ORDER BY created_at DESC`,
+      )
+      .bind(recipientId, hotPostId)
+      .all<{ detail: string }>();
+    const planText = (planRes.results ?? []).map((r) => r.detail).join('\n');
+    assert.match(
+      planText,
+      /idx_notifications_recipient_type_post_created/,
+      `Expected composite index idx_notifications_recipient_type_post_created:\n${planText}`,
+    );
+  });
+
+  it('merges incoming realtime notifications in-place and applies groupKey read events on client', () => {
+    const baseItem: NotificationItemLike = {
+      id: 'n1',
+      groupKey: 'like:p1',
+      type: 'like',
+      isRead: true,
+      contentPreview: '测试动态',
+      createdAt: '2026-07-10T10:00:00.000Z',
+      latestCreatedAt: '2026-07-10T10:00:00.000Z',
+      actorCount: 2,
+      notificationCount: 2,
+      actor: { id: 'u2', nickname: '用户B', avatarSeed: 's2', avatarUrl: '' },
+      actors: [
+        { id: 'u2', nickname: '用户B', avatarSeed: 's2', avatarUrl: '' },
+        { id: 'u1', nickname: '用户A', avatarSeed: 's1', avatarUrl: '' },
+      ],
+      notificationIds: ['n1', 'n0'],
+      hasMoreActors: false,
+      post: { id: 'p1' },
+    };
+
+    const otherComment: NotificationItemLike = {
+      id: 'c1',
+      groupKey: 'single:c1',
+      type: 'comment',
+      isRead: false,
+      contentPreview: '好帖',
+      createdAt: '2026-07-10T10:05:00.000Z',
+      actor: { id: 'u9', nickname: '评论者', avatarSeed: 's9', avatarUrl: '' },
+      post: { id: 'p1' },
+    };
+
+    const incomingLike: NotificationItemLike = {
+      id: 'n2',
+      groupKey: 'like:p1',
+      type: 'like',
+      isRead: false,
+      contentPreview: '测试动态',
+      createdAt: '2026-07-10T10:10:00.000Z',
+      actor: { id: 'u3', nickname: '用户C', avatarSeed: 's3', avatarUrl: '' },
+      post: { id: 'p1' },
+    };
+
+    // Merging incomingLike into [otherComment, baseItem] must move like:p1 to top, bump actorCount to 3, mark unread
+    const merged = mergeIncomingNotification(
+      [otherComment, baseItem],
+      incomingLike,
+    );
+    assert.equal(merged.mergedIntoExisting, true);
+    assert.equal(merged.items.length, 2);
+    assert.equal(merged.items[0]?.groupKey, 'like:p1');
+    assert.equal(merged.items[0]?.actorCount, 3);
+    assert.equal(merged.items[0]?.isRead, false);
+    assert.equal(merged.items[0]?.actors?.[0]?.id, 'u3');
+    assert.equal(
+      formatGroupedActorsHeadline(
+        merged.items[0]?.actors ?? [],
+        merged.items[0]?.actorCount ?? 1,
+      ),
+      '用户C、用户B 等 3 人',
+    );
+
+    // Duplicate actor from same user must NOT double-increment actorCount
+    const dup = mergeIncomingNotification(merged.items, {
+      ...incomingLike,
+      id: 'n3',
+      createdAt: '2026-07-10T10:11:00.000Z',
+    });
+    assert.equal(dup.items[0]?.actorCount, 3);
+
+    // Applying notification:read with groupKey marks only that group read
+    const afterRead = applyNotificationReadEvent(dup.items, {
+      groupKey: 'like:p1',
+    });
+    assert.equal(afterRead[0]?.isRead, true);
+    assert.equal(afterRead[1]?.isRead, false);
+  });
+});
