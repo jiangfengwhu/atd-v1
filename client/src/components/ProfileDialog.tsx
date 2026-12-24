@@ -23,10 +23,11 @@ import { AvatarBadge } from '@/components/AvatarBadge';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  SettingsDialogBody,
+  SettingsDialogContent,
 } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
 import { ApiError, api, type UserProfile } from '@/lib/api';
@@ -243,8 +244,11 @@ export function ProfileDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
+        <SettingsDialogContent
+          data-testid="profile-dialog"
+          className="sm:max-w-lg"
+        >
+          <DialogHeader className="shrink-0 pr-8">
             <div className="mb-1 inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
               <UserCheck className="h-5 w-5" />
             </div>
@@ -268,260 +272,262 @@ export function ProfileDialog({
             </DialogDescription>
           </DialogHeader>
 
-          <form onSubmit={handleSave} className="mt-4 space-y-4">
-            {/* Banner Preview & Controls */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-ink-secondary">
-                  主页封面（3:1）
-                </span>
-                <div className="flex items-center gap-2">
-                  <label
-                    data-testid="profile-dialog-banner-upload"
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-semibold text-ink-secondary shadow-sm transition hover:bg-surface-muted hover:text-ink-primary"
-                  >
-                    {uploadingBanner ? (
+          <SettingsDialogBody className="mt-4">
+            <form onSubmit={handleSave} className="space-y-4">
+              {/* Banner Preview & Controls */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-ink-secondary">
+                    主页封面（3:1）
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <label
+                      data-testid="profile-dialog-banner-upload"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-semibold text-ink-secondary shadow-sm transition hover:bg-surface-muted hover:text-ink-primary"
+                    >
+                      {uploadingBanner ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ImagePlus className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {uploadingBanner
+                          ? '上传中...'
+                          : bannerUrl
+                            ? '更换封面'
+                            : '上传封面'}
+                      </span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={(e) => handleSelectImageFile('banner', e)}
+                        disabled={uploadingBanner}
+                        className="sr-only"
+                      />
+                    </label>
+                    {bannerUrl && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        data-testid="profile-dialog-banner-remove"
+                        onClick={() => {
+                          setBannerUrl('');
+                          setBannerLoadFailed(false);
+                        }}
+                        disabled={uploadingBanner}
+                        className="h-7 px-2.5 text-xs text-danger-fg hover:text-danger-fg"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        移除封面
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div className="relative aspect-[3/1] w-full overflow-hidden rounded-xl border border-line-subtle bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted">
+                  {bannerUrl && !bannerLoadFailed ? (
+                    <img
+                      src={bannerUrl}
+                      alt="主页封面预览"
+                      className="h-full w-full object-cover"
+                      onError={() => setBannerLoadFailed(true)}
+                    />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-xs text-ink-muted">
+                      默认渐变封面 · 建议 1500×500（3:1），不超过 2MB
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-4">
+                <AvatarBadge
+                  nickname={nickname || user?.nickname || 'U'}
+                  seed={user?.avatarSeed || 'seed'}
+                  avatarUrl={avatarUrl}
+                  size="xl"
+                />
+                <div className="space-y-1.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 py-1.5 text-xs font-semibold text-ink-secondary shadow-sm transition hover:bg-surface-muted hover:text-ink-primary">
+                    {uploadingAvatar ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
-                      <ImagePlus className="h-3.5 w-3.5" />
+                      <Camera className="h-3.5 w-3.5" />
                     )}
-                    <span>
-                      {uploadingBanner
-                        ? '上传中...'
-                        : bannerUrl
-                          ? '更换封面'
-                          : '上传封面'}
-                    </span>
+                    <span>{uploadingAvatar ? '上传中...' : '更换头像'}</span>
                     <input
                       type="file"
                       accept="image/png,image/jpeg,image/webp,image/gif"
-                      onChange={(e) => handleSelectImageFile('banner', e)}
-                      disabled={uploadingBanner}
+                      onChange={(e) => handleSelectImageFile('avatar', e)}
+                      disabled={uploadingAvatar}
                       className="sr-only"
                     />
                   </label>
-                  {bannerUrl && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      data-testid="profile-dialog-banner-remove"
-                      onClick={() => {
-                        setBannerUrl('');
-                        setBannerLoadFailed(false);
-                      }}
-                      disabled={uploadingBanner}
-                      className="h-7 px-2.5 text-xs text-danger-fg hover:text-danger-fg"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      移除封面
-                    </Button>
-                  )}
+                  <p className="text-[11px] text-ink-muted">
+                    支持裁剪为圆形头像，大小不超过 2MB
+                  </p>
                 </div>
               </div>
-              <div className="relative aspect-[3/1] w-full overflow-hidden rounded-xl border border-line-subtle bg-gradient-to-r from-surface-muted via-accent-soft to-surface-muted">
-                {bannerUrl && !bannerLoadFailed ? (
-                  <img
-                    src={bannerUrl}
-                    alt="主页封面预览"
-                    className="h-full w-full object-cover"
-                    onError={() => setBannerLoadFailed(true)}
-                  />
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="profile-nickname"
+                  className="text-xs font-semibold text-ink-secondary"
+                >
+                  展示昵称
+                </label>
+                <Input
+                  id="profile-nickname"
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  maxLength={30}
+                  placeholder="输入新昵称"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="profile-bio"
+                  className="text-xs font-semibold text-ink-secondary"
+                >
+                  个人简介
+                </label>
+                <Textarea
+                  id="profile-bio"
+                  value={bio}
+                  onChange={(e) => setBio(e.target.value)}
+                  maxLength={200}
+                  rows={3}
+                  placeholder="写一句自我介绍、兴趣爱好或生活签名..."
+                  className="min-h-[84px]"
+                />
+                <p className="text-right text-[11px] text-ink-muted">
+                  {bio.trim().length}/200
+                </p>
+              </div>
+
+              {/* Structured External Links */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Link2 className="h-3.5 w-3.5 text-ink-muted" />
+                    <span className="text-xs font-semibold text-ink-secondary">
+                      外部链接
+                    </span>
+                    <span className="text-[11px] text-ink-muted tabular-nums">
+                      {links.length}/{MAX_PROFILE_LINKS}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="profile-dialog-add-link"
+                    onClick={handleAddLink}
+                    disabled={links.length >= MAX_PROFILE_LINKS}
+                    className="h-7 gap-1 px-2.5 text-xs"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    添加链接
+                  </Button>
+                </div>
+
+                {links.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-line-subtle bg-surface-subtle px-3 py-2.5 text-xs text-ink-muted">
+                    可添加最多 {MAX_PROFILE_LINKS}{' '}
+                    个常用外链（如博客、GitHub、作品集），按顺序展示在个人主页。
+                  </p>
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center text-xs text-ink-muted">
-                    默认渐变封面 · 建议 1500×500（3:1），不超过 2MB
+                  <div className="space-y-2" data-testid="profile-dialog-links">
+                    {links.map((row, index) => (
+                      <div
+                        key={row.key}
+                        className="rounded-xl border border-line-subtle bg-surface-subtle p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center gap-2">
+                          <Input
+                            value={row.label}
+                            onChange={(e) =>
+                              handleUpdateLink(row.key, 'label', e.target.value)
+                            }
+                            maxLength={MAX_PROFILE_LINK_LABEL_LENGTH}
+                            placeholder="名称（如 GitHub、个人博客）"
+                            aria-label={`外部链接 ${index + 1} 名称`}
+                            className="h-8 flex-1 text-xs"
+                          />
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`上移链接 ${index + 1}`}
+                              disabled={index === 0}
+                              onClick={() => handleMoveLink(index, -1)}
+                              className="h-7 w-7 text-ink-muted hover:text-ink-primary"
+                            >
+                              <ArrowUp className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`下移链接 ${index + 1}`}
+                              disabled={index === links.length - 1}
+                              onClick={() => handleMoveLink(index, 1)}
+                              className="h-7 w-7 text-ink-muted hover:text-ink-primary"
+                            >
+                              <ArrowDown className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              aria-label={`删除链接 ${index + 1}`}
+                              onClick={() => handleRemoveLink(row.key)}
+                              className="h-7 w-7 text-ink-muted hover:text-danger-fg"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                        <Input
+                          value={row.url}
+                          onChange={(e) =>
+                            handleUpdateLink(row.key, 'url', e.target.value)
+                          }
+                          maxLength={MAX_PROFILE_LINK_URL_LENGTH}
+                          placeholder="https://example.com"
+                          aria-label={`外部链接 ${index + 1} 地址`}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
-            </div>
 
-            <div className="flex items-center gap-4">
-              <AvatarBadge
-                nickname={nickname || user?.nickname || 'U'}
-                seed={user?.avatarSeed || 'seed'}
-                avatarUrl={avatarUrl}
-                size="xl"
-              />
-              <div className="space-y-1.5">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 py-1.5 text-xs font-semibold text-ink-secondary shadow-sm transition hover:bg-surface-muted hover:text-ink-primary">
-                  {uploadingAvatar ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Camera className="h-3.5 w-3.5" />
-                  )}
-                  <span>{uploadingAvatar ? '上传中...' : '更换头像'}</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    onChange={(e) => handleSelectImageFile('avatar', e)}
-                    disabled={uploadingAvatar}
-                    className="sr-only"
-                  />
-                </label>
-                <p className="text-[11px] text-ink-muted">
-                  支持裁剪为圆形头像，大小不超过 2MB
+              {error && (
+                <p className="text-xs text-danger-fg" role="alert">
+                  {error}
                 </p>
-              </div>
-            </div>
+              )}
 
-            <div className="space-y-1.5">
-              <label
-                htmlFor="profile-nickname"
-                className="text-xs font-semibold text-ink-secondary"
-              >
-                展示昵称
-              </label>
-              <Input
-                id="profile-nickname"
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                maxLength={30}
-                placeholder="输入新昵称"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label
-                htmlFor="profile-bio"
-                className="text-xs font-semibold text-ink-secondary"
-              >
-                个人简介
-              </label>
-              <Textarea
-                id="profile-bio"
-                value={bio}
-                onChange={(e) => setBio(e.target.value)}
-                maxLength={200}
-                rows={3}
-                placeholder="写一句自我介绍、兴趣爱好或生活签名..."
-                className="min-h-[84px]"
-              />
-              <p className="text-right text-[11px] text-ink-muted">
-                {bio.trim().length}/200
-              </p>
-            </div>
-
-            {/* Structured External Links */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5">
-                  <Link2 className="h-3.5 w-3.5 text-ink-muted" />
-                  <span className="text-xs font-semibold text-ink-secondary">
-                    外部链接
-                  </span>
-                  <span className="text-[11px] text-ink-muted tabular-nums">
-                    {links.length}/{MAX_PROFILE_LINKS}
-                  </span>
-                </div>
+              <div className="flex justify-end gap-2 pt-1">
                 <Button
                   type="button"
-                  size="sm"
-                  variant="outline"
-                  data-testid="profile-dialog-add-link"
-                  onClick={handleAddLink}
-                  disabled={links.length >= MAX_PROFILE_LINKS}
-                  className="h-7 gap-1 px-2.5 text-xs"
+                  variant="ghost"
+                  onClick={() => onOpenChange(false)}
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  添加链接
+                  取消
+                </Button>
+                <Button type="submit" disabled={busy}>
+                  {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+                  保存资料
                 </Button>
               </div>
-
-              {links.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-line-subtle bg-surface-subtle px-3 py-2.5 text-xs text-ink-muted">
-                  可添加最多 {MAX_PROFILE_LINKS}{' '}
-                  个常用外链（如博客、GitHub、作品集），按顺序展示在个人主页。
-                </p>
-              ) : (
-                <div className="space-y-2" data-testid="profile-dialog-links">
-                  {links.map((row, index) => (
-                    <div
-                      key={row.key}
-                      className="rounded-xl border border-line-subtle bg-surface-subtle p-2.5 space-y-2"
-                    >
-                      <div className="flex items-center gap-2">
-                        <Input
-                          value={row.label}
-                          onChange={(e) =>
-                            handleUpdateLink(row.key, 'label', e.target.value)
-                          }
-                          maxLength={MAX_PROFILE_LINK_LABEL_LENGTH}
-                          placeholder="名称（如 GitHub、个人博客）"
-                          aria-label={`外部链接 ${index + 1} 名称`}
-                          className="h-8 flex-1 text-xs"
-                        />
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            aria-label={`上移链接 ${index + 1}`}
-                            disabled={index === 0}
-                            onClick={() => handleMoveLink(index, -1)}
-                            className="h-7 w-7 text-ink-muted hover:text-ink-primary"
-                          >
-                            <ArrowUp className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            aria-label={`下移链接 ${index + 1}`}
-                            disabled={index === links.length - 1}
-                            onClick={() => handleMoveLink(index, 1)}
-                            className="h-7 w-7 text-ink-muted hover:text-ink-primary"
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            aria-label={`删除链接 ${index + 1}`}
-                            onClick={() => handleRemoveLink(row.key)}
-                            className="h-7 w-7 text-ink-muted hover:text-danger-fg"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </div>
-                      <Input
-                        value={row.url}
-                        onChange={(e) =>
-                          handleUpdateLink(row.key, 'url', e.target.value)
-                        }
-                        maxLength={MAX_PROFILE_LINK_URL_LENGTH}
-                        placeholder="https://example.com"
-                        aria-label={`外部链接 ${index + 1} 地址`}
-                        className="h-8 text-xs"
-                      />
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {error && (
-              <p className="text-xs text-danger-fg" role="alert">
-                {error}
-              </p>
-            )}
-
-            <div className="flex justify-end gap-2 pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => onOpenChange(false)}
-              >
-                取消
-              </Button>
-              <Button type="submit" disabled={busy}>
-                {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-                保存资料
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
+            </form>
+          </SettingsDialogBody>
+        </SettingsDialogContent>
       </Dialog>
 
       {Boolean(cropSrc) && (
