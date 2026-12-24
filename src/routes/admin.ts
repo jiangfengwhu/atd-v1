@@ -54,6 +54,30 @@ import type { AppEnv } from '../types';
 const ADMIN_SESSION_TTL_SECONDS = 24 * 60 * 60;
 const MAX_FAILED_LOGIN_ATTEMPTS = 8;
 const LOCK_DURATION_MS = 5 * 60 * 1000;
+const STALE_LOGIN_ATTEMPT_TTL_MS = 24 * 60 * 60 * 1000;
+const LOCAL_DEV_IP_KEY = 'local-dev';
+const UNKNOWN_IP_KEY = 'unknown';
+
+export function getAdminLoginIpKey(c: Context<AppEnv>): string {
+  const cfConnectingIp = c.req.header('cf-connecting-ip')?.trim();
+  if (cfConnectingIp) {
+    return cfConnectingIp.toLowerCase().slice(0, 128);
+  }
+  try {
+    const { hostname } = new URL(c.req.url);
+    if (
+      hostname === '127.0.0.1' ||
+      hostname === 'localhost' ||
+      hostname === '::1' ||
+      hostname === '[::1]'
+    ) {
+      return LOCAL_DEV_IP_KEY;
+    }
+  } catch {
+    // Ignore malformed URL and fall through to deterministic fallback
+  }
+  return UNKNOWN_IP_KEY;
+}
 
 export async function isValidAdminSession(
   c: Context<AppEnv>,
@@ -163,33 +187,82 @@ adminRoutes.post('/login', async (c) => {
       503,
     );
   }
+  const ipKey = getAdminLoginIpKey(c);
+  const checkNowMs = Date.now();
+  const attemptRow = await c.env.DB.prepare(
+    'SELECT failed_attempts, locked_until FROM admin_login_attempts WHERE ip_key = ?',
+  )
+    .bind(ipKey)
+    .first<{ failed_attempts: number; locked_until: string | null }>();
   if (
-    config.locked_until &&
-    new Date(config.locked_until).getTime() > Date.now()
+    attemptRow?.locked_until &&
+    new Date(attemptRow.locked_until).getTime() > checkNowMs
   ) {
     return c.json({ error: '密码错误次数过多，请稍后再试' }, 429);
   }
 
   const ok = await verifyPasswordPBKDF2(password, config.password_hash);
   if (!ok) {
-    const nextFailed = (config.failed_attempts || 0) + 1;
-    const lockedUntil =
-      nextFailed >= MAX_FAILED_LOGIN_ATTEMPTS
-        ? new Date(Date.now() + LOCK_DURATION_MS).toISOString()
-        : null;
-    await c.env.DB.prepare(
-      'UPDATE admin_config SET failed_attempts = ?, locked_until = ?, updated_at = ? WHERE id = 1',
-    )
-      .bind(nextFailed, lockedUntil, new Date().toISOString())
-      .run();
+    const failNowMs = Date.now();
+    const failNowIso = new Date(failNowMs).toISOString();
+    const lockUntilIso = new Date(failNowMs + LOCK_DURATION_MS).toISOString();
+    const staleCutoffIso = new Date(
+      failNowMs - STALE_LOGIN_ATTEMPT_TTL_MS,
+    ).toISOString();
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `INSERT INTO admin_login_attempts (ip_key, failed_attempts, locked_until, updated_at)
+         VALUES (?, 1, CASE WHEN 1 >= ? THEN ? ELSE NULL END, ?)
+         ON CONFLICT(ip_key) DO UPDATE SET
+           failed_attempts = CASE
+             WHEN admin_login_attempts.locked_until IS NOT NULL
+               AND julianday(admin_login_attempts.locked_until) <= julianday(excluded.updated_at)
+             THEN 1
+             ELSE admin_login_attempts.failed_attempts + 1
+           END,
+           locked_until = CASE
+             WHEN admin_login_attempts.locked_until IS NOT NULL
+               AND julianday(admin_login_attempts.locked_until) <= julianday(excluded.updated_at)
+             THEN CASE WHEN 1 >= ? THEN ? ELSE NULL END
+             WHEN admin_login_attempts.failed_attempts + 1 >= ?
+             THEN ?
+             ELSE NULL
+           END,
+           updated_at = excluded.updated_at`,
+      ).bind(
+        ipKey,
+        MAX_FAILED_LOGIN_ATTEMPTS,
+        lockUntilIso,
+        failNowIso,
+        MAX_FAILED_LOGIN_ATTEMPTS,
+        lockUntilIso,
+        MAX_FAILED_LOGIN_ATTEMPTS,
+        lockUntilIso,
+      ),
+      c.env.DB.prepare(
+        `DELETE FROM admin_login_attempts
+         WHERE ip_key != ?
+           AND (
+             (locked_until IS NOT NULL AND julianday(locked_until) <= julianday(?))
+             OR updated_at < ?
+           )`,
+      ).bind(ipKey, failNowIso, staleCutoffIso),
+    ]);
     return c.json({ error: '管理员密码错误' }, 401);
   }
 
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const staleCutoffIso = new Date(
+    nowMs - STALE_LOGIN_ATTEMPT_TTL_MS,
+  ).toISOString();
   await c.env.DB.prepare(
-    'UPDATE admin_config SET failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1',
+    `DELETE FROM admin_login_attempts
+     WHERE ip_key = ?
+        OR (locked_until IS NOT NULL AND julianday(locked_until) <= julianday(?))
+        OR updated_at < ?`,
   )
-    .bind(nowIso)
+    .bind(ipKey, nowIso, staleCutoffIso)
     .run();
 
   await createAdminSession(c, nowIso);
