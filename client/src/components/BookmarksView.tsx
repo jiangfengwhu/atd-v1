@@ -37,15 +37,21 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import {
+  buildPostCardAuthorAndSafetyProps,
+  type PostCardAuthorAndSafetyCallbacks,
+} from '@/lib/postCardActions';
+import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
+  filterPostsExcludingSafetyUser,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
+  shouldHidePostForSafetyUser,
   useSafetySync,
 } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
-interface BookmarksViewProps {
+interface BookmarksViewProps extends PostCardAuthorAndSafetyCallbacks {
   hidden?: boolean;
   currentUser: UserProfile;
   refreshKey?: number;
@@ -98,6 +104,14 @@ export const BookmarksView = React.memo(function BookmarksView({
   onLikeChanged,
   onPollUpdated,
   onGoFeed,
+  onAddAuthorToList,
+  onMuteAuthor,
+  onBlockAuthor,
+  onReportPost,
+  onEditPost,
+  onDeletePost,
+  onTogglePin,
+  onViewHistory,
 }: BookmarksViewProps) {
   const [collections, setCollections] = React.useState<
     BookmarkCollectionItem[]
@@ -113,6 +127,12 @@ export const BookmarksView = React.memo(function BookmarksView({
 
   const [managerOpen, setManagerOpen] = React.useState(false);
   const [pickerPost, setPickerPost] = React.useState<PostItem | null>(null);
+  const hiddenSafetyUserIdsRef = React.useRef<Set<string>>(new Set());
+
+  React.useEffect(() => {
+    void currentUser.id;
+    hiddenSafetyUserIdsRef.current.clear();
+  }, [currentUser.id]);
 
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -157,6 +177,7 @@ export const BookmarksView = React.memo(function BookmarksView({
     refreshSilent: refreshBookmarksSilent,
     loadMore: loadMoreBookmarks,
     setItems,
+    setTotal,
     removeItem,
   } = usePaginatedList<PostItem>({
     pageSize: 24,
@@ -183,9 +204,20 @@ export const BookmarksView = React.memo(function BookmarksView({
       } else if (offset === 0) {
         setCollectionIdsByPost({});
       }
+      const hiddenIds = hiddenSafetyUserIdsRef.current;
+      const filteredItems =
+        hiddenIds.size > 0
+          ? res.items.filter(
+              (post) =>
+                !Array.from(hiddenIds).some((uid) =>
+                  shouldHidePostForSafetyUser(post, uid),
+                ),
+            )
+          : res.items;
+      const hiddenCount = res.items.length - filteredItems.length;
       return {
-        items: res.items,
-        total: res.total,
+        items: filteredItems,
+        total: Math.max(filteredItems.length, res.total - hiddenCount),
       };
     },
   });
@@ -262,6 +294,41 @@ export const BookmarksView = React.memo(function BookmarksView({
         lastLoadedBookmarksKeyRef.current = null;
         return;
       }
+      void refreshBookmarksSilent();
+      return;
+    }
+
+    if (event.action === 'block' || event.action === 'mute') {
+      if (!event.userId) return;
+      hiddenSafetyUserIdsRef.current.add(event.userId);
+      setItems((prev) => {
+        const next = filterPostsExcludingSafetyUser(prev, event.userId);
+        const removedCount = prev.length - next.length;
+        if (removedCount > 0) {
+          setTotal((prevTotal) =>
+            Math.max(next.length, prevTotal - removedCount),
+          );
+        }
+        return next;
+      });
+      if (!hidden) {
+        void loadCollections();
+      } else {
+        lastLoadedCollectionsKeyRef.current = null;
+      }
+      return;
+    }
+
+    if (event.action === 'unblock' || event.action === 'unmute') {
+      if (event.userId) {
+        hiddenSafetyUserIdsRef.current.delete(event.userId);
+      }
+      if (hidden) {
+        lastLoadedBookmarksKeyRef.current = null;
+        lastLoadedCollectionsKeyRef.current = null;
+        return;
+      }
+      void loadCollections();
       void refreshBookmarksSilent();
     }
   });
@@ -455,6 +522,18 @@ export const BookmarksView = React.memo(function BookmarksView({
     },
     [activeCollectionId, loadCollections],
   );
+
+  const postCardAuthorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
+    onAddAuthorToList,
+    onToggleMuteThread: handleToggleMuteThread,
+    onMuteAuthor,
+    onBlockAuthor,
+    onReportPost,
+    onEditPost,
+    onDeletePost,
+    onTogglePin,
+    onViewHistory,
+  });
 
   const hasActiveFilters = Boolean(searchInput.trim() || activeCollectionId);
 
@@ -720,7 +799,6 @@ export const BookmarksView = React.memo(function BookmarksView({
                 onManageBookmarkCollections={handleManageBookmarkCollections}
                 bookmarkCollectionNames={assignedNames}
                 onToggleRepost={handleToggleRepost}
-                onToggleMuteThread={handleToggleMuteThread}
                 onQuotePost={onQuotePost}
                 onDetachQuote={onDetachQuote}
                 onShareViaDm={onShareViaDm}
@@ -730,6 +808,7 @@ export const BookmarksView = React.memo(function BookmarksView({
                 onToast={onToast}
                 onOpenAuthor={onOpenAuthor}
                 onSelectTag={onSelectTag}
+                {...postCardAuthorAndSafetyProps}
               />
             );
           })}

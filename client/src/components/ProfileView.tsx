@@ -81,10 +81,15 @@ import {
   getProfileDmActionState,
 } from '@/lib/dm-state';
 import { getKnownFollowersSummaryParts } from '@/lib/known-followers';
+import {
+  buildPostCardAuthorAndSafetyProps,
+  type PostCardAuthorAndSafetyCallbacks,
+} from '@/lib/postCardActions';
 import { resolveProfileMediaTile } from '@/lib/profile-media';
 import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
+  filterPostsExcludingSafetyUser,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
@@ -132,7 +137,7 @@ function ActivityLoadMoreFooter({
   );
 }
 
-interface ProfilePostListTabProps {
+interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
   value: 'posts' | 'likes' | 'bookmarks';
   emptyText: string;
   posts: PostItem[];
@@ -145,7 +150,6 @@ interface ProfilePostListTabProps {
     currentlyReposted: boolean,
     e?: React.MouseEvent,
   ) => void;
-  onTogglePin?: (post: PostItem) => void;
   onQuotePost?: (post: PostItem) => void;
   onDetachQuote?: (
     quotedPostId: string,
@@ -161,6 +165,7 @@ interface ProfilePostListTabProps {
   onRequireAuth: () => void;
   onToast?: ShowToastFn;
   onOpenAuthor: (userId: string) => void;
+  onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   pagination: ActivityPaginationState;
 }
 
@@ -173,7 +178,15 @@ function ProfilePostListTab({
   onToggleLike,
   onToggleBookmark,
   onToggleRepost,
+  onAddAuthorToList,
+  onToggleMuteThread,
+  onMuteAuthor,
+  onBlockAuthor,
+  onReportPost,
+  onEditPost,
+  onDeletePost,
   onTogglePin,
+  onViewHistory,
   onQuotePost,
   onDetachQuote,
   onShareViaDm,
@@ -182,8 +195,21 @@ function ProfilePostListTab({
   onRequireAuth,
   onToast,
   onOpenAuthor,
+  onSelectTag,
   pagination,
 }: ProfilePostListTabProps) {
+  const authorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
+    onAddAuthorToList,
+    onToggleMuteThread,
+    onMuteAuthor,
+    onBlockAuthor,
+    onReportPost,
+    onEditPost,
+    onDeletePost,
+    onTogglePin,
+    onViewHistory,
+  });
+
   return (
     <Tabs.Content value={value}>
       {posts.length === 0 ? (
@@ -201,7 +227,6 @@ function ProfilePostListTab({
               onToggleLike={onToggleLike}
               onToggleBookmark={onToggleBookmark}
               onToggleRepost={onToggleRepost}
-              onTogglePin={onTogglePin}
               onQuotePost={onQuotePost}
               onDetachQuote={onDetachQuote}
               onShareViaDm={onShareViaDm}
@@ -210,6 +235,8 @@ function ProfilePostListTab({
               onRequireAuth={onRequireAuth}
               onToast={onToast}
               onOpenAuthor={onOpenAuthor}
+              onSelectTag={onSelectTag}
+              {...authorAndSafetyProps}
             />
           ))}
           <ActivityLoadMoreFooter pagination={pagination} />
@@ -455,7 +482,7 @@ function KeyboardActivatableActivityItem({
   );
 }
 
-interface ProfileViewProps {
+interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   hidden?: boolean;
   userId: string;
   currentUser: UserProfile | null;
@@ -471,6 +498,7 @@ interface ProfileViewProps {
   onOpenDataExport?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
+  onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   onStartMessage: (peerId: string) => void;
   onQuotePost?: (post: PostItem) => void;
   onDetachQuote?: (
@@ -514,6 +542,7 @@ export function ProfileView({
   onOpenDataExport,
   onOpenPost,
   onOpenUserProfile,
+  onSelectTag,
   onStartMessage,
   onQuotePost,
   onDetachQuote,
@@ -524,6 +553,13 @@ export function ProfileView({
   onBookmarkChanged,
   onPollUpdated,
   onPinChanged,
+  onAddAuthorToList,
+  onMuteAuthor,
+  onBlockAuthor,
+  onReportPost,
+  onEditPost,
+  onDeletePost,
+  onViewHistory,
   onCurrentUserUpdated,
   onUserListsChanged,
   onProfileLoaded,
@@ -634,6 +670,19 @@ export function ProfileView({
         };
       });
       return;
+    }
+
+    if (event.action === 'block' || event.action === 'mute') {
+      if (
+        event.userId &&
+        (loadedTab === 'posts' ||
+          loadedTab === 'likes' ||
+          loadedTab === 'bookmarks')
+      ) {
+        activity.setItems((prev) =>
+          filterPostsExcludingSafetyUser(prev as PostItem[], event.userId),
+        );
+      }
     }
 
     setProfile((prev) => {
@@ -1517,7 +1566,6 @@ export function ProfileView({
     onToggleLike: handleTogglePostLike,
     onToggleBookmark: handleTogglePostBookmark,
     onToggleRepost: handleTogglePostRepost,
-    onToggleMuteThread: handleToggleMuteThreadLocal,
     onQuotePost,
     onDetachQuote,
     onShareViaDm,
@@ -1526,6 +1574,17 @@ export function ProfileView({
     onRequireAuth,
     onToast,
     onOpenAuthor: onOpenUserProfile,
+    onSelectTag,
+    ...buildPostCardAuthorAndSafetyProps({
+      onAddAuthorToList,
+      onToggleMuteThread: handleToggleMuteThreadLocal,
+      onMuteAuthor,
+      onBlockAuthor,
+      onReportPost,
+      onEditPost,
+      onDeletePost,
+      onViewHistory,
+    }),
   };
 
   return (
@@ -2187,9 +2246,9 @@ export function ProfileView({
               value="posts"
               emptyText="还没有发布过图文动态"
               posts={activity.items as PostItem[]}
-              onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
               pagination={activityPagination}
               {...sharedPostCardProps}
+              onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
             />
 
             <ProfileMediaGridTab

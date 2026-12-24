@@ -3,8 +3,12 @@ import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { PostCard } from '@/components/PostCard';
 import type { ShowToastFn } from '@/components/ui/toast';
 import type { PollSummary, PostItem, ShareChannel } from '@/lib/api';
+import {
+  buildPostCardAuthorAndSafetyProps,
+  type PostCardAuthorAndSafetyCallbacks,
+} from '@/lib/postCardActions';
 
-export interface FeedPostListProps {
+export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
   posts: PostItem[];
   currentUserId: string | null;
   hidden?: boolean;
@@ -39,14 +43,6 @@ export interface FeedPostListProps {
   onToast: ShowToastFn;
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string, e: React.MouseEvent) => void;
-  onAddAuthorToList?: (author: PostItem['author']) => void;
-  onToggleMuteThread?: (post: PostItem) => void;
-  onMuteAuthor: (author: PostItem['author']) => void;
-  onBlockAuthor: (author: PostItem['author']) => void;
-  onReportPost: (post: PostItem) => void;
-  onEditPost: (post: PostItem) => void;
-  onDeletePost: (post: PostItem) => void;
-  onViewHistory: (post: PostItem) => void;
 }
 
 function areFeedPostListPropsEqual(
@@ -90,6 +86,7 @@ function areFeedPostListPropsEqual(
     prev.onReportPost === next.onReportPost &&
     prev.onEditPost === next.onEditPost &&
     prev.onDeletePost === next.onDeletePost &&
+    prev.onTogglePin === next.onTogglePin &&
     prev.onViewHistory === next.onViewHistory
   );
 }
@@ -124,8 +121,21 @@ export const FeedPostList = React.memo(function FeedPostList({
   onReportPost,
   onEditPost,
   onDeletePost,
+  onTogglePin,
   onViewHistory,
 }: FeedPostListProps) {
+  const authorAndSafetyProps = buildPostCardAuthorAndSafetyProps({
+    onAddAuthorToList,
+    onToggleMuteThread,
+    onMuteAuthor,
+    onBlockAuthor,
+    onReportPost,
+    onEditPost,
+    onDeletePost,
+    onTogglePin,
+    onViewHistory,
+  });
+
   return (
     <div className="space-y-2.5">
       {posts.map((post) => (
@@ -146,14 +156,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           onToast={onToast}
           onOpenAuthor={onOpenAuthor}
           onSelectTag={onSelectTag}
-          onAddAuthorToList={onAddAuthorToList}
-          onToggleMuteThread={onToggleMuteThread}
-          onMuteAuthor={onMuteAuthor}
-          onBlockAuthor={onBlockAuthor}
-          onReportPost={onReportPost}
-          onEditPost={onEditPost}
-          onDeletePost={onDeletePost}
-          onViewHistory={onViewHistory}
+          {...authorAndSafetyProps}
         />
       ))}
       <LoadMoreFooter
