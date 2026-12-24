@@ -179,6 +179,7 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
                 src={firstImageUrl}
                 alt={thumbnailAlt}
                 loading="lazy"
+                referrerPolicy="no-referrer"
                 onError={() => setImgError(true)}
                 className={cn(
                   'h-full w-full object-cover',

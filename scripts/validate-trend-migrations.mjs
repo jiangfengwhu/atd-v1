@@ -8,6 +8,16 @@ const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 
 export const LEGACY_BASELINE_PREFIX = 37;
 export const MAX_POST_IMAGES = 4;
+export const MIN_COVER_WIDTH = 1200;
+export const DEFAULT_LIVE_COVER_TIMEOUT_MS = 10_000;
+export const DEFAULT_LIVE_COVER_CONCURRENCY = 4;
+export const DEFAULT_LIVE_COVER_RETRIES = 2;
+export const DEFAULT_PROD_REFERER = 'https://atd.jiangfengwhu.workers.dev/';
+
+const LIVE_COVER_RANGE_BYTES = 65_535;
+const LIVE_COVER_FALLBACK_MAX_BYTES = 2 * 1024 * 1024;
+const TRANSIENT_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+const WIDTH_QUERY_PARAM_KEYS = new Set(['w', 'width', 'resize']);
 
 /**
  * Frozen historical migration files (<= 0037).
@@ -107,6 +117,21 @@ export const LEGACY_DUPLICATE_IMAGE_ALLOWLIST = new Map([
   ],
 ]);
 
+/**
+ * Frozen historical narrow-width query-param cover URLs already merged in 0040/0041.
+ * Any new migration using narrow width query params (< 1200px) will be rejected.
+ */
+export const LEGACY_NARROW_COVER_ALLOWLIST = new Map([
+  [
+    'https://techcrunch.com/wp-content/uploads/2026/12/00_08_NYC_Subway_TwoSheet_Walking_Silhouett.webp?w=1000',
+    new Set(['0040_seed_trends_20261223_1800.sql']),
+  ],
+  [
+    'https://techcrunch.com/wp-content/uploads/2026/11/GettyImages-2305723022.jpg?w=594',
+    new Set(['0041_seed_trends_20261224_0000.sql']),
+  ],
+]);
+
 const MIGRATION_PREFIX_RE = /^(\d{4})_.+\.sql$/;
 const TREND_MIGRATION_RE = /seed_trends/i;
 const TRACKING_PARAM_RE =
@@ -174,19 +199,79 @@ export function isValidHttpsUrl(rawUrl) {
 }
 
 /**
+ * Extract the smallest explicit width integer from URL query params (w, width, resize).
+ * Returns null if no explicit width parameter is present.
+ */
+export function extractExplicitWidthParam(rawUrlOrParsed) {
+  let parsed;
+  if (rawUrlOrParsed instanceof URL) {
+    parsed = rawUrlOrParsed;
+  } else if (isValidHttpsUrl(rawUrlOrParsed)) {
+    parsed = new URL(rawUrlOrParsed.trim());
+  } else {
+    return null;
+  }
+
+  let minWidth = null;
+  for (const [key, rawValue] of parsed.searchParams.entries()) {
+    const lowerKey = key.toLowerCase();
+    if (!WIDTH_QUERY_PARAM_KEYS.has(lowerKey)) continue;
+    const trimmedValue = rawValue.trim();
+    if (!trimmedValue) continue;
+
+    let match = null;
+    if (lowerKey === 'resize') {
+      match = /^(\d+)(?:\s*[,x×]\s*\d*)?$/i.exec(trimmedValue);
+    } else {
+      match = /^(\d+)(?:px)?$/i.exec(trimmedValue);
+    }
+    if (!match) continue;
+
+    const width = Number.parseInt(match[1], 10);
+    if (Number.isFinite(width) && width > 0) {
+      if (minWidth === null || width < minWidth) {
+        minWidth = width;
+      }
+    }
+  }
+  return minWidth;
+}
+
+function hasLowQualityHostOrPath(parsed) {
+  return (
+    LOW_QUALITY_HOST_RE.test(parsed.hostname) ||
+    LOW_QUALITY_PATH_RE.test(parsed.pathname)
+  );
+}
+
+/**
  * Check whether an image URL matches low-quality cover patterns
- * (thumb, thumbnail, thumbs, logo, favicon, encrypted-tbn) at host/path/filename boundaries.
+ * (thumb, thumbnail, thumbs, logo, favicon, encrypted-tbn) at host/path/filename boundaries,
+ * or explicitly requests a narrow thumbnail width (< 1200px) via query params (w, width, resize).
  */
 export function isLowQualityCoverUrl(rawUrl) {
   if (!isValidHttpsUrl(rawUrl)) return true;
   const parsed = new URL(rawUrl.trim());
-  if (LOW_QUALITY_HOST_RE.test(parsed.hostname)) {
+  if (hasLowQualityHostOrPath(parsed)) {
     return true;
   }
-  if (LOW_QUALITY_PATH_RE.test(parsed.pathname)) {
+  const explicitWidth = extractExplicitWidthParam(parsed);
+  if (explicitWidth !== null && explicitWidth < MIN_COVER_WIDTH) {
     return true;
   }
   return false;
+}
+
+function isLegacyNarrowCoverAllowed(
+  rawUrl,
+  originFile,
+  legacyNarrowCoverAllowlist,
+) {
+  if (!legacyNarrowCoverAllowlist || !isValidHttpsUrl(rawUrl)) return false;
+  const parsed = new URL(rawUrl.trim());
+  if (hasLowQualityHostOrPath(parsed)) return false;
+  const allowedFiles = legacyNarrowCoverAllowlist.get(normalizeUrl(rawUrl));
+  return Boolean(allowedFiles?.has(originFile));
 }
 
 /**
@@ -298,6 +383,12 @@ function tableExists(db, tableName) {
   return Boolean(row);
 }
 
+function tableHasColumn(db, tableName, columnName) {
+  if (!tableExists(db, tableName)) return false;
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  return cols.some((col) => col.name === columnName);
+}
+
 function readIdempotencyCounts(db) {
   const posts = tableExists(db, 'posts')
     ? Number(db.prepare('SELECT COUNT(*) AS c FROM posts').get().c)
@@ -369,7 +460,13 @@ function checkCrossBatchDuplicates(urlMap, allowlist, rule, label) {
   return errors;
 }
 
-function validatePostImagesJson(file, postId, imagesJson, allowedCoverUrls) {
+function validatePostImagesJson(
+  file,
+  postId,
+  imagesJson,
+  allowedCoverUrls,
+  legacyNarrowCoverAllowlist = LEGACY_NARROW_COVER_ALLOWLIST,
+) {
   const errors = [];
   if (typeof imagesJson !== 'string' || !imagesJson.trim()) {
     errors.push({
@@ -438,7 +535,8 @@ function validatePostImagesJson(file, postId, imagesJson, allowedCoverUrls) {
     } else if (
       isLowQualityCoverUrl(url) &&
       !allowedCoverUrls.has(url) &&
-      !allowedCoverUrls.has(normalizeUrl(url))
+      !allowedCoverUrls.has(normalizeUrl(url)) &&
+      !isLegacyNarrowCoverAllowed(url, file, legacyNarrowCoverAllowlist)
     ) {
       errors.push({
         rule: 'cover-quality',
@@ -473,6 +571,7 @@ export function validateTrendMigrations(options = {}) {
     legacyConflictPrefixes = LEGACY_CONFLICT_PREFIXES,
     legacyDuplicateRefAllowlist = LEGACY_DUPLICATE_REF_ALLOWLIST,
     legacyDuplicateImageAllowlist = LEGACY_DUPLICATE_IMAGE_ALLOWLIST,
+    legacyNarrowCoverAllowlist = LEGACY_NARROW_COVER_ALLOWLIST,
   } = options;
 
   const errors = [];
@@ -518,12 +617,14 @@ export function validateTrendMigrations(options = {}) {
   const db = new DatabaseSync(':memory:');
   const postToFile = new Map();
   const topicToFile = new Map();
+  const clearedCoverPostIds = new Set();
   let pass1Failed = false;
 
   try {
     // Pass 1: Execute all migrations in filename order
     for (const file of files) {
-      const beforePosts = tableExists(db, 'posts')
+      const hasPostsTableBefore = tableExists(db, 'posts');
+      const beforePosts = hasPostsTableBefore
         ? new Set(
             db
               .prepare('SELECT id FROM posts')
@@ -531,6 +632,17 @@ export function validateTrendMigrations(options = {}) {
               .map((r) => r.id),
           )
         : new Set();
+      const beforeNonEmptyCoverIds =
+        hasPostsTableBefore && !TREND_MIGRATION_RE.test(file)
+          ? new Set(
+              db
+                .prepare(
+                  "SELECT id FROM posts WHERE trim(COALESCE(image_url, '')) != ''",
+                )
+                .all()
+                .map((r) => r.id),
+            )
+          : new Set();
       const beforeTopics = tableExists(db, 'trend_topics')
         ? new Set(
             db
@@ -556,6 +668,33 @@ export function validateTrendMigrations(options = {}) {
         for (const row of db.prepare('SELECT id FROM posts').all()) {
           if (!beforePosts.has(row.id)) {
             postToFile.set(row.id, file);
+          }
+        }
+        if (!TREND_MIGRATION_RE.test(file)) {
+          const hasImagesJson = tableHasColumn(db, 'posts', 'images_json');
+          const postRows = db
+            .prepare(
+              hasImagesJson
+                ? 'SELECT id, image_url, images_json FROM posts'
+                : "SELECT id, image_url, '[]' AS images_json FROM posts",
+            )
+            .all();
+          for (const row of postRows) {
+            const imgUrl =
+              typeof row.image_url === 'string' ? row.image_url.trim() : '';
+            const imgsJson =
+              typeof row.images_json === 'string'
+                ? row.images_json.trim()
+                : '[]';
+            if (
+              beforeNonEmptyCoverIds.has(row.id) &&
+              imgUrl === '' &&
+              imgsJson === '[]'
+            ) {
+              clearedCoverPostIds.add(row.id);
+            } else if (imgUrl !== '') {
+              clearedCoverPostIds.delete(row.id);
+            }
           }
         }
       }
@@ -678,34 +817,49 @@ export function validateTrendMigrations(options = {}) {
       if (isNewBatch) {
         const coverUrl =
           typeof post.image_url === 'string' ? post.image_url.trim() : '';
-        if (!isValidHttpsUrl(coverUrl)) {
-          errors.push({
-            rule: 'cover-quality',
-            file: originFile,
-            postId: post.id,
-            message: `Post "${post.id}" in ${originFile} must use a valid https:// cover image_url (got "${coverUrl}").`,
-          });
-        } else if (
-          isLowQualityCoverUrl(coverUrl) &&
-          !allowedCoverUrls.has(coverUrl) &&
-          !allowedCoverUrls.has(normalizeUrl(coverUrl))
-        ) {
-          errors.push({
-            rule: 'cover-quality',
-            file: originFile,
-            postId: post.id,
-            message: `Post "${post.id}" in ${originFile} uses a low-quality cover image_url: "${coverUrl}".`,
-          });
-        }
+        const trimmedImagesJson =
+          typeof post.images_json === 'string' ? post.images_json.trim() : '';
+        const isClearedByFixMigration =
+          clearedCoverPostIds.has(post.id) &&
+          coverUrl === '' &&
+          trimmedImagesJson === '[]';
 
-        errors.push(
-          ...validatePostImagesJson(
-            originFile,
-            post.id,
-            post.images_json,
-            allowedCoverUrls,
-          ),
-        );
+        if (!isClearedByFixMigration) {
+          if (!isValidHttpsUrl(coverUrl)) {
+            errors.push({
+              rule: 'cover-quality',
+              file: originFile,
+              postId: post.id,
+              message: `Post "${post.id}" in ${originFile} must use a valid https:// cover image_url (got "${coverUrl}").`,
+            });
+          } else if (
+            isLowQualityCoverUrl(coverUrl) &&
+            !allowedCoverUrls.has(coverUrl) &&
+            !allowedCoverUrls.has(normalizeUrl(coverUrl)) &&
+            !isLegacyNarrowCoverAllowed(
+              coverUrl,
+              originFile,
+              legacyNarrowCoverAllowlist,
+            )
+          ) {
+            errors.push({
+              rule: 'cover-quality',
+              file: originFile,
+              postId: post.id,
+              message: `Post "${post.id}" in ${originFile} uses a low-quality cover image_url: "${coverUrl}".`,
+            });
+          }
+
+          errors.push(
+            ...validatePostImagesJson(
+              originFile,
+              post.id,
+              post.images_json,
+              allowedCoverUrls,
+              legacyNarrowCoverAllowlist,
+            ),
+          );
+        }
       }
     }
 
@@ -776,7 +930,851 @@ export function validateTrendMigrations(options = {}) {
   }
 }
 
-function runCli() {
+function readUint16BE(bytes, offset) {
+  return (bytes[offset] << 8) | bytes[offset + 1];
+}
+
+function readUint16LE(bytes, offset) {
+  return bytes[offset] | (bytes[offset + 1] << 8);
+}
+
+function readUint24LE(bytes, offset) {
+  return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16);
+}
+
+function readUint32BE(bytes, offset) {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+function readUint32LE(bytes, offset) {
+  return (
+    (bytes[offset] |
+      (bytes[offset + 1] << 8) |
+      (bytes[offset + 2] << 16) |
+      (bytes[offset + 3] << 24)) >>>
+    0
+  );
+}
+
+function readAscii(bytes, offset, length) {
+  let out = '';
+  for (let i = 0; i < length && offset + i < bytes.length; i += 1) {
+    out += String.fromCharCode(bytes[offset + i]);
+  }
+  return out;
+}
+
+function parsePngDimensions(bytes) {
+  if (bytes.length < 24) return null;
+  if (
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d ||
+    bytes[5] !== 0x0a ||
+    bytes[6] !== 0x1a ||
+    bytes[7] !== 0x0a
+  ) {
+    return null;
+  }
+  if (readAscii(bytes, 12, 4) !== 'IHDR') return null;
+  const width = readUint32BE(bytes, 16);
+  const height = readUint32BE(bytes, 20);
+  if (!width || !height) return null;
+  return { width, height, format: 'png' };
+}
+
+function parseJpegDimensions(bytes) {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    return null;
+  }
+  let offset = 2;
+  while (offset + 1 < bytes.length) {
+    while (offset < bytes.length && bytes[offset] !== 0xff) {
+      offset += 1;
+    }
+    while (offset < bytes.length && bytes[offset] === 0xff) {
+      offset += 1;
+    }
+    if (offset >= bytes.length) break;
+
+    const marker = bytes[offset];
+    offset += 1;
+
+    if (marker === 0xd9 || marker === 0xda) {
+      // EOI or SOS (image scan data begins)
+      break;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
+      continue;
+    }
+
+    if (offset + 2 > bytes.length) break;
+    const segLen = readUint16BE(bytes, offset);
+    if (segLen < 2) break;
+
+    const isSof =
+      (marker >= 0xc0 && marker <= 0xc3) ||
+      (marker >= 0xc5 && marker <= 0xc7) ||
+      (marker >= 0xc9 && marker <= 0xcb) ||
+      (marker >= 0xcd && marker <= 0xcf);
+
+    if (isSof) {
+      if (offset + 7 > bytes.length) return null;
+      const height = readUint16BE(bytes, offset + 3);
+      const width = readUint16BE(bytes, offset + 5);
+      if (width > 0 && height > 0) {
+        return { width, height, format: 'jpeg' };
+      }
+      return null;
+    }
+
+    offset += segLen;
+  }
+  return null;
+}
+
+function parseWebpDimensions(bytes) {
+  if (bytes.length < 30) return null;
+  if (readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') {
+    return null;
+  }
+  const chunkType = readAscii(bytes, 12, 4);
+  if (chunkType === 'VP8X') {
+    const width = readUint24LE(bytes, 24) + 1;
+    const height = readUint24LE(bytes, 27) + 1;
+    if (width > 0 && height > 0) {
+      return { width, height, format: 'webp' };
+    }
+    return null;
+  }
+  if (chunkType === 'VP8 ') {
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) {
+      return null;
+    }
+    const width = readUint16LE(bytes, 26) & 0x3fff;
+    const height = readUint16LE(bytes, 28) & 0x3fff;
+    if (width > 0 && height > 0) {
+      return { width, height, format: 'webp' };
+    }
+    return null;
+  }
+  if (chunkType === 'VP8L') {
+    if (bytes[20] !== 0x2f) return null;
+    const bits = readUint32LE(bytes, 21);
+    const width = (bits & 0x3fff) + 1;
+    const height = ((bits >> 14) & 0x3fff) + 1;
+    if (width > 0 && height > 0) {
+      return { width, height, format: 'webp' };
+    }
+    return null;
+  }
+  return null;
+}
+
+function parseAvifDimensions(bytes) {
+  if (bytes.length < 16 || readAscii(bytes, 4, 4) !== 'ftyp') {
+    return null;
+  }
+  const ftypSize = readUint32BE(bytes, 0);
+  if (ftypSize < 12 || ftypSize > bytes.length) return null;
+  const brands = readAscii(bytes, 8, Math.min(ftypSize - 8, 64));
+  if (!/(avif|avis|mif1|heic|heix)/i.test(brands)) {
+    return null;
+  }
+
+  let best = null;
+  const containerBoxes = new Set(['meta', 'iprp', 'ipco']);
+
+  function scanBoxes(start, end) {
+    let offset = start;
+    while (offset + 8 <= end) {
+      let boxSize = readUint32BE(bytes, offset);
+      const boxType = readAscii(bytes, offset + 4, 4);
+      let headerSize = 8;
+
+      if (boxSize === 1) {
+        if (offset + 16 > end) break;
+        const hi = readUint32BE(bytes, offset + 8);
+        const lo = readUint32BE(bytes, offset + 12);
+        boxSize = hi * 2 ** 32 + lo;
+        headerSize = 16;
+      } else if (boxSize === 0) {
+        boxSize = end - offset;
+      }
+
+      if (boxSize < headerSize || offset + boxSize > end) {
+        // Still try descending into truncated container boxes (e.g. from Range fetch)
+        if (containerBoxes.has(boxType)) {
+          const childStart =
+            boxType === 'meta' ? offset + headerSize + 4 : offset + headerSize;
+          if (childStart < end) {
+            scanBoxes(childStart, end);
+          }
+        }
+        break;
+      }
+
+      const payloadStart = offset + headerSize;
+      const boxEnd = offset + boxSize;
+
+      if (boxType === 'ispe' && payloadStart + 12 <= boxEnd) {
+        const width = readUint32BE(bytes, payloadStart + 4);
+        const height = readUint32BE(bytes, payloadStart + 8);
+        if (width > 0 && height > 0 && (!best || width > best.width)) {
+          best = { width, height, format: 'avif' };
+        }
+      } else if (containerBoxes.has(boxType)) {
+        const childStart = boxType === 'meta' ? payloadStart + 4 : payloadStart;
+        if (childStart < boxEnd) {
+          scanBoxes(childStart, boxEnd);
+        }
+      }
+
+      offset = boxEnd;
+    }
+  }
+
+  scanBoxes(0, bytes.length);
+  return best;
+}
+
+/**
+ * Parse real pixel dimensions (width, height) from binary image bytes.
+ * Supports PNG, JPEG, WebP (VP8/VP8L/VP8X), and AVIF.
+ */
+export function parseImageDimensions(input) {
+  if (!input) return null;
+  const bytes =
+    input instanceof Uint8Array
+      ? input
+      : input instanceof ArrayBuffer
+        ? new Uint8Array(input)
+        : ArrayBuffer.isView(input)
+          ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+          : null;
+  if (!bytes || bytes.length < 4) return null;
+
+  return (
+    parsePngDimensions(bytes) ||
+    parseJpegDimensions(bytes) ||
+    parseWebpDimensions(bytes) ||
+    parseAvifDimensions(bytes)
+  );
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function readResponseBytesCapped(response, maxBytes) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const ab = await response.arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    return bytes.byteLength > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
+  }
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        const remaining = maxBytes - total;
+        const slice =
+          value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        chunks.push(slice);
+        total += slice.byteLength;
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore stream cancel errors
+    }
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+async function fetchWithRetry(url, init, options) {
+  const {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = DEFAULT_LIVE_COVER_TIMEOUT_MS,
+    maxRetries = DEFAULT_LIVE_COVER_RETRIES,
+    retryDelayMs = 300,
+  } = options;
+
+  let lastError = null;
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetchImpl(url, {
+        ...init,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (TRANSIENT_HTTP_STATUSES.has(res.status) && attempt < maxRetries) {
+        try {
+          await res.body?.cancel?.();
+        } catch {
+          // Ignore cancel error
+        }
+        if (retryDelayMs > 0) {
+          await sleep(retryDelayMs * (attempt + 1));
+        }
+        continue;
+      }
+
+      return { response: res, transientError: null };
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      if (attempt < maxRetries && retryDelayMs > 0) {
+        await sleep(retryDelayMs * (attempt + 1));
+      }
+    }
+  }
+
+  return {
+    response: null,
+    transientError:
+      lastError instanceof Error ? lastError.message : String(lastError),
+  };
+}
+
+/**
+ * Probe a single live cover URL for reachability, image/* Content-Type,
+ * hotlink Referer behavior, and real pixel width >= minWidth.
+ */
+export async function probeLiveCoverUrl(url, options = {}) {
+  const {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = DEFAULT_LIVE_COVER_TIMEOUT_MS,
+    maxRetries = DEFAULT_LIVE_COVER_RETRIES,
+    retryDelayMs = 300,
+    minWidth = MIN_COVER_WIDTH,
+    prodReferer = DEFAULT_PROD_REFERER,
+    checkReferer = true,
+  } = options;
+
+  const warnings = [];
+  const baseHeaders = {
+    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    'User-Agent': 'Mozilla/5.0 (compatible; ATD-TrendCoverValidator/1.0)',
+  };
+
+  // Primary probe: no Referer, ranged request to minimize bandwidth
+  let primary = await fetchWithRetry(
+    url,
+    {
+      method: 'GET',
+      headers: {
+        ...baseHeaders,
+        Range: `bytes=0-${LIVE_COVER_RANGE_BYTES}`,
+      },
+      referrerPolicy: 'no-referrer',
+    },
+    { fetchImpl, timeoutMs, maxRetries, retryDelayMs },
+  );
+
+  // If server rejects Range with 416, retry once without Range header
+  if (primary.response && primary.response.status === 416) {
+    try {
+      await primary.response.body?.cancel?.();
+    } catch {
+      // Ignore
+    }
+    primary = await fetchWithRetry(
+      url,
+      {
+        method: 'GET',
+        headers: baseHeaders,
+        referrerPolicy: 'no-referrer',
+      },
+      { fetchImpl, timeoutMs, maxRetries, retryDelayMs },
+    );
+  }
+
+  if (primary.transientError || !primary.response) {
+    warnings.push({
+      rule: 'live-cover-transient',
+      message: `Transient network/timeout error probing "${url}" after ${maxRetries + 1} attempts: ${primary.transientError || 'unknown error'}`,
+    });
+    return { ok: true, transient: true, warnings, error: null };
+  }
+
+  const res = primary.response;
+  if (TRANSIENT_HTTP_STATUSES.has(res.status)) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Ignore
+    }
+    warnings.push({
+      rule: 'live-cover-transient',
+      message: `Transient HTTP ${res.status} probing "${url}" after ${maxRetries + 1} attempts; skipping hard failure.`,
+    });
+    return {
+      ok: true,
+      transient: true,
+      status: res.status,
+      warnings,
+      error: null,
+    };
+  }
+
+  if (res.status !== 200 && res.status !== 206) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Ignore
+    }
+    return {
+      ok: false,
+      status: res.status,
+      warnings,
+      error: {
+        rule: 'live-cover-unreachable',
+        message: `Live cover URL "${url}" returned HTTP ${res.status} without Referer.`,
+      },
+    };
+  }
+
+  const contentType = (res.headers.get('content-type') || '').trim();
+  if (!/^image\//i.test(contentType)) {
+    try {
+      await res.body?.cancel?.();
+    } catch {
+      // Ignore
+    }
+    return {
+      ok: false,
+      status: res.status,
+      contentType,
+      warnings,
+      error: {
+        rule: 'live-cover-content-type',
+        message: `Live cover URL "${url}" returned non-image Content-Type "${contentType || '(empty)'}".`,
+      },
+    };
+  }
+
+  let bytes = await readResponseBytesCapped(res, LIVE_COVER_FALLBACK_MAX_BYTES);
+  let dims = parseImageDimensions(bytes);
+
+  // If initial 206 Range response lacked dimension headers (e.g. large EXIF before SOF), retry full GET
+  if (!dims && res.status === 206) {
+    const fullProbe = await fetchWithRetry(
+      url,
+      {
+        method: 'GET',
+        headers: baseHeaders,
+        referrerPolicy: 'no-referrer',
+      },
+      { fetchImpl, timeoutMs, maxRetries: 1, retryDelayMs },
+    );
+    if (fullProbe.response && fullProbe.response.status === 200) {
+      bytes = await readResponseBytesCapped(
+        fullProbe.response,
+        LIVE_COVER_FALLBACK_MAX_BYTES,
+      );
+      dims = parseImageDimensions(bytes);
+    }
+  }
+
+  if (dims) {
+    if (dims.width < minWidth) {
+      return {
+        ok: false,
+        status: res.status,
+        contentType,
+        width: dims.width,
+        height: dims.height,
+        format: dims.format,
+        warnings,
+        error: {
+          rule: 'live-cover-width',
+          message: `Live cover URL "${url}" width is ${dims.width}px (${dims.width}x${dims.height} ${dims.format}), below required ${minWidth}px minimum.`,
+        },
+      };
+    }
+  } else {
+    warnings.push({
+      rule: 'live-cover-dimensions-unknown',
+      message: `Could not parse pixel dimensions for "${url}" (Content-Type: ${contentType}); allowing without hard failure.`,
+    });
+  }
+
+  // Secondary probe: check anti-hotlink behavior when sending production Referer
+  let refererBlocked = false;
+  if (checkReferer && prodReferer) {
+    let refProbe = await fetchWithRetry(
+      url,
+      {
+        method: 'HEAD',
+        headers: {
+          ...baseHeaders,
+          Referer: prodReferer,
+        },
+      },
+      { fetchImpl, timeoutMs, maxRetries: 0, retryDelayMs: 0 },
+    );
+    if (
+      refProbe.response &&
+      (refProbe.response.status === 405 || refProbe.response.status === 501)
+    ) {
+      refProbe = await fetchWithRetry(
+        url,
+        {
+          method: 'GET',
+          headers: {
+            ...baseHeaders,
+            Referer: prodReferer,
+            Range: 'bytes=0-1023',
+          },
+        },
+        { fetchImpl, timeoutMs, maxRetries: 0, retryDelayMs: 0 },
+      );
+    }
+    if (refProbe.response) {
+      const refStatus = refProbe.response.status;
+      const refCt = (
+        refProbe.response.headers.get('content-type') || ''
+      ).trim();
+      try {
+        await refProbe.response.body?.cancel?.();
+      } catch {
+        // Ignore
+      }
+      if (
+        (refStatus !== 200 &&
+          refStatus !== 206 &&
+          !TRANSIENT_HTTP_STATUSES.has(refStatus)) ||
+        ((refStatus === 200 || refStatus === 206) &&
+          refCt &&
+          !/^image\//i.test(refCt))
+      ) {
+        refererBlocked = true;
+        warnings.push({
+          rule: 'live-cover-hotlink-referer',
+          message: `Cover URL "${url}" succeeds without Referer but fails with Referer "${prodReferer}" (HTTP ${refStatus}, Content-Type: "${refCt || '(empty)'}"); ensure no-referrer is preserved.`,
+        });
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    status: res.status,
+    contentType,
+    width: dims?.width ?? null,
+    height: dims?.height ?? null,
+    format: dims?.format ?? null,
+    refererBlocked,
+    warnings,
+    error: null,
+  };
+}
+
+async function runWithConcurrencyPool(items, concurrency, worker) {
+  const limit = Math.max(1, concurrency);
+  let cursor = 0;
+  async function runner() {
+    while (cursor < items.length) {
+      const idx = cursor;
+      cursor += 1;
+      await worker(items[idx], idx);
+    }
+  }
+  const workers = Array.from({ length: Math.min(limit, items.length) }, () =>
+    runner(),
+  );
+  await Promise.all(workers);
+}
+
+/**
+ * Validate live cover URLs (HTTP 200/206, image/* MIME, Referer hotlink check, real pixel width >= 1200)
+ * for specified (or all new) *seed_trends*.sql migrations.
+ */
+export async function validateLiveTrendCovers(options = {}) {
+  const {
+    migrationsDir = DEFAULT_MIGRATIONS_DIR,
+    files: targetFiles = null,
+    fetchImpl = globalThis.fetch,
+    timeoutMs = DEFAULT_LIVE_COVER_TIMEOUT_MS,
+    concurrency = DEFAULT_LIVE_COVER_CONCURRENCY,
+    maxRetries = DEFAULT_LIVE_COVER_RETRIES,
+    retryDelayMs = 300,
+    minWidth = MIN_COVER_WIDTH,
+    prodReferer = DEFAULT_PROD_REFERER,
+    checkReferer = true,
+  } = options;
+
+  if (!fs.existsSync(migrationsDir)) {
+    return {
+      ok: false,
+      checkedUrls: 0,
+      allowlistedUrls: 0,
+      warnings: [],
+      errors: [
+        {
+          rule: 'setup',
+          file: migrationsDir,
+          message: `Migrations directory not found: ${migrationsDir}`,
+        },
+      ],
+    };
+  }
+
+  const allFiles = fs
+    .readdirSync(migrationsDir)
+    .filter((name) => name.endsWith('.sql'))
+    .sort();
+
+  const normalizedTargets = Array.isArray(targetFiles)
+    ? new Set(
+        targetFiles
+          .map((f) => path.basename(String(f).trim()))
+          .filter((f) => f && TREND_MIGRATION_RE.test(f)),
+      )
+    : null;
+
+  if (normalizedTargets && normalizedTargets.size === 0) {
+    return {
+      ok: true,
+      checkedUrls: 0,
+      allowlistedUrls: 0,
+      warnings: [],
+      errors: [],
+    };
+  }
+
+  const sqlByFile = new Map();
+  const allowedCoverUrlsByFile = new Map();
+  for (const file of allFiles) {
+    const sql = fs.readFileSync(path.join(migrationsDir, file), 'utf8');
+    sqlByFile.set(file, sql);
+    allowedCoverUrlsByFile.set(file, extractAllowedCoverUrls(sql));
+  }
+
+  const db = new DatabaseSync(':memory:');
+  const postToFile = new Map();
+  const urlTargets = new Map(); // url -> Array<{ file, postId, field }>
+  let allowlistedUrls = 0;
+
+  try {
+    for (const file of allFiles) {
+      const beforePosts = tableExists(db, 'posts')
+        ? new Set(
+            db
+              .prepare('SELECT id FROM posts')
+              .all()
+              .map((r) => r.id),
+          )
+        : new Set();
+      db.exec(sqlByFile.get(file));
+      if (tableExists(db, 'posts')) {
+        for (const row of db.prepare('SELECT id FROM posts').all()) {
+          if (!beforePosts.has(row.id)) {
+            postToFile.set(row.id, file);
+          }
+        }
+      }
+    }
+
+    const posts = tableExists(db, 'posts')
+      ? db.prepare('SELECT id, image_url, images_json FROM posts').all()
+      : [];
+
+    for (const post of posts) {
+      const originFile = postToFile.get(post.id);
+      if (!originFile || !TREND_MIGRATION_RE.test(originFile)) continue;
+      if (normalizedTargets && !normalizedTargets.has(originFile)) continue;
+
+      const allowedCoverUrls =
+        allowedCoverUrlsByFile.get(originFile) ?? new Set();
+
+      const candidateEntries = [];
+      if (typeof post.image_url === 'string' && post.image_url.trim()) {
+        candidateEntries.push({
+          field: 'image_url',
+          url: post.image_url.trim(),
+        });
+      }
+      if (typeof post.images_json === 'string' && post.images_json.trim()) {
+        try {
+          const parsedImages = JSON.parse(post.images_json);
+          if (Array.isArray(parsedImages)) {
+            for (let i = 0; i < parsedImages.length; i += 1) {
+              const item = parsedImages[i];
+              if (
+                item &&
+                typeof item === 'object' &&
+                !Array.isArray(item) &&
+                typeof item.url === 'string' &&
+                item.url.trim()
+              ) {
+                candidateEntries.push({
+                  field: `images_json[${i}]`,
+                  url: item.url.trim(),
+                });
+              }
+            }
+          }
+        } catch {
+          // Malformed JSON is handled by offline validation
+        }
+      }
+
+      const seenForPost = new Set();
+      for (const entry of candidateEntries) {
+        if (!isValidHttpsUrl(entry.url)) continue;
+        if (seenForPost.has(entry.url)) continue;
+        seenForPost.add(entry.url);
+
+        if (
+          allowedCoverUrls.has(entry.url) ||
+          allowedCoverUrls.has(normalizeUrl(entry.url))
+        ) {
+          allowlistedUrls += 1;
+          continue;
+        }
+
+        if (!urlTargets.has(entry.url)) {
+          urlTargets.set(entry.url, []);
+        }
+        urlTargets.get(entry.url).push({
+          file: originFile,
+          postId: post.id,
+          field: entry.field,
+        });
+      }
+    }
+  } finally {
+    db.close();
+  }
+
+  const uniqueUrls = [...urlTargets.keys()];
+  const errors = [];
+  const warnings = [];
+
+  await runWithConcurrencyPool(uniqueUrls, concurrency, async (url) => {
+    const result = await probeLiveCoverUrl(url, {
+      fetchImpl,
+      timeoutMs,
+      maxRetries,
+      retryDelayMs,
+      minWidth,
+      prodReferer,
+      checkReferer,
+    });
+    const refs = urlTargets.get(url) ?? [];
+    for (const warn of result.warnings ?? []) {
+      for (const ref of refs) {
+        warnings.push({
+          rule: warn.rule,
+          file: ref.file,
+          postId: ref.postId,
+          url,
+          message: warn.message,
+        });
+      }
+    }
+    if (!result.ok && result.error) {
+      for (const ref of refs) {
+        errors.push({
+          rule: result.error.rule,
+          file: ref.file,
+          postId: ref.postId,
+          url,
+          message: result.error.message,
+        });
+      }
+    }
+  });
+
+  return {
+    ok: errors.length === 0,
+    checkedUrls: uniqueUrls.length,
+    allowlistedUrls,
+    warnings,
+    errors,
+  };
+}
+
+export function parseCliArgs(argv) {
+  const args = {
+    checkLiveCovers: false,
+    files: null,
+    timeoutMs: DEFAULT_LIVE_COVER_TIMEOUT_MS,
+    concurrency: DEFAULT_LIVE_COVER_CONCURRENCY,
+    maxRetries: DEFAULT_LIVE_COVER_RETRIES,
+  };
+
+  const collectedFiles = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--check-live-covers') {
+      args.checkLiveCovers = true;
+    } else if (token === '--files') {
+      const next = argv[i + 1];
+      if (next && !next.startsWith('--')) {
+        i += 1;
+        for (const part of next.split(',')) {
+          const trimmed = part.trim();
+          if (trimmed) collectedFiles.push(trimmed);
+        }
+      }
+    } else if (token.startsWith('--files=')) {
+      const val = token.slice('--files='.length);
+      for (const part of val.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed) collectedFiles.push(trimmed);
+      }
+    } else if (token === '--timeout-ms' && argv[i + 1]) {
+      const n = Number.parseInt(argv[i + 1], 10);
+      if (Number.isFinite(n) && n > 0) args.timeoutMs = n;
+      i += 1;
+    } else if (token === '--concurrency' && argv[i + 1]) {
+      const n = Number.parseInt(argv[i + 1], 10);
+      if (Number.isFinite(n) && n > 0) args.concurrency = n;
+      i += 1;
+    } else if (token === '--retries' && argv[i + 1]) {
+      const n = Number.parseInt(argv[i + 1], 10);
+      if (Number.isFinite(n) && n >= 0) args.maxRetries = n;
+      i += 1;
+    }
+  }
+
+  if (collectedFiles.length > 0) {
+    args.files = collectedFiles;
+  }
+
+  return args;
+}
+
+async function runCli() {
+  const cliArgs = parseCliArgs(process.argv.slice(2));
   const result = validateTrendMigrations();
   if (!result.ok) {
     console.error(
@@ -799,6 +1797,39 @@ function runCli() {
     `  idempotency baseline: posts=${baselineCounts.posts}, post_tags=${baselineCounts.post_tags}, topic_stats=${baselineCounts.topic_stats}, official_trends.posts_count=${baselineCounts.official_trends_posts_count}`,
   );
   console.log(`  validated trend posts: ${totalPosts}`);
+
+  if (cliArgs.checkLiveCovers) {
+    const liveResult = await validateLiveTrendCovers({
+      files: cliArgs.files,
+      timeoutMs: cliArgs.timeoutMs,
+      concurrency: cliArgs.concurrency,
+      maxRetries: cliArgs.maxRetries,
+    });
+
+    for (const warn of liveResult.warnings) {
+      const postTag = warn.postId ? ` [post=${warn.postId}]` : '';
+      console.warn(
+        `  [WARN][${warn.rule}] ${warn.file}${postTag}: ${warn.message}`,
+      );
+    }
+
+    if (!liveResult.ok) {
+      console.error(
+        `[validate-trend-migrations] LIVE COVER CHECK FAILED with ${liveResult.errors.length} violation(s):`,
+      );
+      for (const err of liveResult.errors) {
+        const postTag = err.postId ? ` [post=${err.postId}]` : '';
+        console.error(
+          `  - [${err.rule}] ${err.file}${postTag}: ${err.message}`,
+        );
+      }
+      process.exit(1);
+    }
+
+    console.log(
+      `[validate-trend-migrations] LIVE COVER CHECK PASSED (checked=${liveResult.checkedUrls}, allowlisted=${liveResult.allowlistedUrls}, warnings=${liveResult.warnings.length})`,
+    );
+  }
 }
 
 const isMainModule =
@@ -806,5 +1837,5 @@ const isMainModule =
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 
 if (isMainModule) {
-  runCli();
+  await runCli();
 }

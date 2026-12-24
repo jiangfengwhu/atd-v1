@@ -814,9 +814,15 @@ export async function resolveTrendCoverImage(
 ): Promise<{ imageUrl: string; isHdCover: boolean }> {
   const buildFallback = () => {
     const fallback = resolveTrendImageUrl(item);
+    if (!fallback || isLowResTrendThumbnailUrl(fallback)) {
+      return {
+        imageUrl: '',
+        isHdCover: false,
+      };
+    }
     return {
       imageUrl: fallback,
-      isHdCover: Boolean(fallback && !isLowResTrendThumbnailUrl(fallback)),
+      isHdCover: true,
     };
   };
 
