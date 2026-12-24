@@ -1,4 +1,8 @@
 import {
+  formatLanguageLabel,
+  formatLanguageShortLabel,
+} from '@shared/languages';
+import {
   ArrowLeft,
   AtSign,
   Ban,
@@ -9,6 +13,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  Globe,
   Hash,
   Heart,
   History,
@@ -2333,6 +2338,16 @@ export function PostDetailView({
                 <h2>评论 ({post.commentsCount})</h2>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {post.language && (
+                  <span
+                    data-testid="detail-language-badge"
+                    title={`动态语言：${formatLanguageLabel(post.language)}`}
+                    className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  >
+                    <Globe className="h-3 w-3 shrink-0" />
+                    <span>{formatLanguageShortLabel(post.language)}</span>
+                  </span>
+                )}
                 {post.visibility && post.visibility !== 'public' && (
                   <span
                     data-testid="detail-visibility-badge"

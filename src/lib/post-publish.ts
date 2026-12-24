@@ -3,6 +3,10 @@ import type {
   D1PreparedStatement,
   ExecutionContext,
 } from '@cloudflare/workers-types';
+import {
+  type PostLanguageCode,
+  sanitizePostLanguage,
+} from '../../shared/languages';
 import { tryPushToAutoDevStudio } from '../routes/signals';
 import type { Bindings } from '../types';
 import { type BackgroundContext, runInBackground } from './background';
@@ -122,6 +126,7 @@ export interface PostContentPayloadInput {
   isSensitive?: unknown;
   quotedPostId?: unknown;
   poll?: unknown;
+  language?: unknown;
 }
 
 export interface ValidatePostContentOptions {
@@ -140,6 +145,7 @@ export interface ValidatedPostContentPayload {
   isSensitive: boolean;
   quotedPostId: string | null;
   poll: SanitizedPollInput | null;
+  language: PostLanguageCode | null;
 }
 
 export type ValidatePostContentResult =
@@ -245,6 +251,17 @@ export function validatePostContentPayload(
     quotedPostId = input.quotedPostId.trim();
   }
 
+  const languageResult = sanitizePostLanguage(input.language);
+  if (!languageResult.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}：${languageResult.error}`
+        : languageResult.error,
+    };
+  }
+
   const tags = mergePostTags(content, extraTags);
 
   return {
@@ -258,6 +275,7 @@ export function validatePostContentPayload(
       isSensitive: sensitiveResult.value,
       quotedPostId,
       poll,
+      language: languageResult.value,
     },
   };
 }

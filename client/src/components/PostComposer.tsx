@@ -1,4 +1,10 @@
 import {
+  formatLanguageLabel,
+  formatLanguageShortLabel,
+  type PostLanguageCode,
+  SUPPORTED_LANGUAGES,
+} from '@shared/languages';
+import {
   AlertCircle,
   AlertTriangle,
   ArrowUpRight,
@@ -91,6 +97,11 @@ import {
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import type { ComposerInitialHandoff } from '@/lib/inlineComposerDraftCheck';
+import {
+  resolveInitialComposerLanguage,
+  setLastPostLanguage,
+  useDefaultPostLanguagePreference,
+} from '@/lib/languagePreferences';
 import {
   type InitialMediaImage,
   isSupportedImageFile,
@@ -758,6 +769,19 @@ export function PostComposer({
   const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
     initialDraftBootstrap.quotePolicy,
   );
+  const defaultPostLanguage = useDefaultPostLanguagePreference(currentUser);
+  const [language, setLanguage] = React.useState<PostLanguageCode | ''>(() =>
+    resolveInitialComposerLanguage(currentUser),
+  );
+  React.useEffect(() => {
+    if (editingScheduledId) return;
+    setLanguage(
+      resolveInitialComposerLanguage({
+        id: userId,
+        defaultPostLanguage,
+      }),
+    );
+  }, [defaultPostLanguage, editingScheduledId, userId]);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [publishSettingsOpen, setPublishSettingsOpen] = React.useState(false);
@@ -1021,6 +1045,7 @@ export function PostComposer({
       setVisibility(item.visibility);
       setReplyPolicy(item.replyPolicy);
       setQuotePolicy(item.quotePolicy ?? 'everyone');
+      setLanguage(item.language ?? '');
       setEditingScheduledId(item.id);
       setScheduleEnabled(true);
       setSuspendedSchedule(null);
@@ -1814,6 +1839,12 @@ export function PostComposer({
       quotedPost?.visibility === 'followers'
         ? 'followers'
         : getDefaultPostVisibility(userId),
+    );
+    setLanguage(
+      resolveInitialComposerLanguage({
+        id: userId,
+        defaultPostLanguage,
+      }),
     );
     setRestoredQuotedPost(null);
     setScheduleEnabled(false);
@@ -2644,6 +2675,7 @@ export function PostComposer({
             visibility: effectiveVisibility,
             replyPolicy,
             quotePolicy,
+            language: language || null,
             quotedPostId: singlePayload.quotedPostId ?? null,
             poll: singlePayload.poll ?? null,
           });
@@ -2659,6 +2691,7 @@ export function PostComposer({
             visibility: effectiveVisibility,
             replyPolicy,
             quotePolicy,
+            language: language || null,
           });
           resetForm();
           setScheduleSuccessNotice(
@@ -2672,6 +2705,7 @@ export function PostComposer({
           visibility: effectiveVisibility,
           replyPolicy,
           quotePolicy,
+          language: language || null,
         });
         resetForm();
         setScheduleSuccessNotice(null);
@@ -2682,6 +2716,7 @@ export function PostComposer({
           visibility: effectiveVisibility,
           replyPolicy,
           quotePolicy,
+          language: language || null,
         });
         resetForm();
         setScheduleSuccessNotice(null);
@@ -4127,6 +4162,58 @@ export function PostComposer({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                      <div
+                        title={
+                          language
+                            ? `动态语言：${formatLanguageLabel(language)}`
+                            : '标记动态语言，用于语言筛选与按语言搜索'
+                        }
+                        className={cn(
+                          'relative inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition focus-within:ring-2 focus-within:ring-accent/40 sm:px-2.5',
+                          submitting && 'pointer-events-none opacity-50',
+                          language
+                            ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
+                            : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                        )}
+                      >
+                        <Globe
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0"
+                        />
+                        <span
+                          className={cn(
+                            'whitespace-nowrap',
+                            language
+                              ? 'text-[11px] font-semibold'
+                              : 'sr-only sm:not-sr-only',
+                          )}
+                        >
+                          {language
+                            ? formatLanguageShortLabel(language)
+                            : '语言'}
+                        </span>
+                        <select
+                          aria-label="动态语言"
+                          data-testid="composer-language-select"
+                          value={language}
+                          disabled={submitting}
+                          onChange={(e) => {
+                            const nextLang = e.target.value as
+                              | PostLanguageCode
+                              | '';
+                            setLanguage(nextLang);
+                            setLastPostLanguage(nextLang, userId);
+                          }}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                        >
+                          <option value="">不标记语言</option>
+                          {SUPPORTED_LANGUAGES.map((item) => (
+                            <option key={item.code} value={item.code}>
+                              {item.label} ({item.nativeLabel})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
                       <button
                         ref={publishSettingsTriggerRef}
                         type="button"

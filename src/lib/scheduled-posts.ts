@@ -3,6 +3,10 @@ import type {
   D1PreparedStatement,
   ExecutionContext,
 } from '@cloudflare/workers-types';
+import {
+  normalizeLanguageCode,
+  type PostLanguageCode,
+} from '../../shared/languages';
 import type { Bindings } from '../types';
 import {
   buildResolveMentionCandidateStatements,
@@ -70,6 +74,7 @@ export interface ScheduledPostRow {
   reply_policy: string;
   quote_policy?: string | null;
   visibility: string;
+  language?: string | null;
   poll_json: string | null;
   scheduled_at: string;
   status: ScheduledPostStatus;
@@ -95,6 +100,7 @@ export interface SerializedScheduledPost {
   replyPolicy: ReplyPolicy;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
+  language: PostLanguageCode | null;
   poll: SanitizedPollInput | null;
   scheduledAt: string;
   status: ScheduledPostStatus;
@@ -156,6 +162,7 @@ export interface ScheduledPostPayloadInput {
   replyPolicy?: unknown;
   quotePolicy?: unknown;
   visibility?: unknown;
+  language?: unknown;
   poll?: unknown;
 }
 
@@ -171,6 +178,7 @@ export interface ValidatedScheduledPostPayload {
   replyPolicy: ReplyPolicy;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
+  language: PostLanguageCode | null;
   poll: SanitizedPollInput | null;
 }
 
@@ -202,6 +210,7 @@ export async function validateScheduledPostPayload(
     isSensitive,
     quotedPostId,
     poll,
+    language,
   } = contentResult.value;
 
   let quotedPostSummary: QuotedPostSummary | null = null;
@@ -231,6 +240,7 @@ export async function validateScheduledPostPayload(
       replyPolicy,
       quotePolicy,
       visibility,
+      language,
       poll,
     },
   };
@@ -277,6 +287,7 @@ export function serializeScheduledPost(
     replyPolicy: normalizeReplyPolicy(row.reply_policy),
     quotePolicy: normalizeQuotePolicy(row.quote_policy),
     visibility: normalizePostVisibility(row.visibility),
+    language: normalizeLanguageCode(row.language),
     poll: parseStoredPoll(row.poll_json),
     scheduledAt: row.scheduled_at,
     status: row.status,
@@ -397,6 +408,7 @@ export async function publishScheduledPostRecord(
     const visibility = normalizePostVisibility(row.visibility);
     const replyPolicy = normalizeReplyPolicy(row.reply_policy);
     const quotePolicy = normalizeQuotePolicy(row.quote_policy);
+    const language = normalizeLanguageCode(row.language);
     const images = parsePostImages(row.images_json, row.image_url);
     const imageUrl = images[0]?.url || row.image_url || '';
     const storedTags = parseStoredTags(row.tags_json);
@@ -441,8 +453,8 @@ export async function publishScheduledPostRecord(
     const statements: D1PreparedStatement[] = [
       db
         .prepare(
-          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, likes_count, comments_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
         )
         .bind(
           postId,
@@ -457,6 +469,7 @@ export async function publishScheduledPostRecord(
           replyPolicy,
           quotePolicy,
           visibility,
+          language,
           nowIso,
           nowIso,
         ),

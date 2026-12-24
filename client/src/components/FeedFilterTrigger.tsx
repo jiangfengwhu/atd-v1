@@ -5,6 +5,7 @@ export interface StructuredFilterValues {
   author: string;
   since: string;
   until: string;
+  lang: string;
 }
 
 export interface FeedFilterTriggerProps {

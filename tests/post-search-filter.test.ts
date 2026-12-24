@@ -69,6 +69,7 @@ function makeParsedSearch(
     ok: true,
     keywords: [],
     authors: [],
+    languages: [],
     requireCurrentUser: false,
     inBookmarks: false,
     sinceIso: null,
@@ -350,5 +351,40 @@ describe('post-search-filter appendPostSearchConditions', () => {
       'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
     ]);
     assert.deepEqual(filterParams, ['dev', 'ts']);
+  });
+
+  it('applies exact language filter when explicit languages are present and overrides preferredLanguages', () => {
+    const conditions: string[] = [];
+    const filterParams: (string | number)[] = [];
+
+    appendPostSearchConditions(conditions, filterParams, {
+      parsedSearch: makeParsedSearch({
+        languages: ['en', 'ja'],
+        hasFilters: true,
+      }),
+      resolvedAuthorIds: null,
+      explicitTagMode: 'exists',
+      preferredLanguages: ['zh'],
+    });
+
+    assert.deepEqual(conditions, ['p.language IN (?, ?)']);
+    assert.deepEqual(filterParams, ['en', 'ja']);
+  });
+
+  it('applies preferredLanguages with NULL fallback when no explicit language filter is present', () => {
+    const conditions: string[] = [];
+    const filterParams: (string | number)[] = [];
+
+    appendPostSearchConditions(conditions, filterParams, {
+      parsedSearch: makeParsedSearch(),
+      resolvedAuthorIds: null,
+      explicitTagMode: 'exists',
+      preferredLanguages: ['zh', 'en'],
+    });
+
+    assert.deepEqual(conditions, [
+      '(p.language IN (?, ?) OR p.language IS NULL)',
+    ]);
+    assert.deepEqual(filterParams, ['zh', 'en']);
   });
 });

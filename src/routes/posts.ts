@@ -7,6 +7,11 @@ import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
 import {
+  normalizeLanguageCode,
+  type PostLanguageCode,
+  sanitizePostLanguage,
+} from '../../shared/languages';
+import {
   ensureAdminConfig,
   getCachedSiteName,
   setCachedSiteName,
@@ -73,6 +78,7 @@ import {
   buildAuthorLookupBatchPlan,
   buildAuthorLookupByIdSql,
   buildAuthorLookupByNicknameLowerSql,
+  buildPreferredLanguagesClause,
   resolveAuthorIntersectionFromBatch,
 } from '../lib/post-search-filter';
 import {
@@ -767,6 +773,7 @@ interface DedupedFeedQueryPlanOptions {
   };
   viewerSafety: DedupedFeedFilterFragment | null;
   viewerMutedWords: DedupedFeedFilterFragment | null;
+  viewerLanguageFilter?: DedupedFeedFilterFragment | null;
   viewerHasActiveMutedWords: boolean;
   whereSql: string;
   filterParams: (string | number)[];
@@ -801,6 +808,7 @@ function buildDedupedFeedQueryPlan(
     parsedSearch,
     viewerSafety,
     viewerMutedWords,
+    viewerLanguageFilter = null,
     viewerHasActiveMutedWords,
     whereSql,
     filterParams,
@@ -844,14 +852,17 @@ function buildDedupedFeedQueryPlan(
       'p.parent_post_id IS NULL',
       ...viewerSafety.clauses,
       ...(viewerMutedWords ? viewerMutedWords.clauses : []),
+      ...(viewerLanguageFilter ? viewerLanguageFilter.clauses : []),
     ];
     const commonPostBranchParams = [
       ...viewerSafety.params,
       ...(viewerMutedWords ? viewerMutedWords.params : []),
+      ...(viewerLanguageFilter ? viewerLanguageFilter.params : []),
     ];
-    const postsBranchLimit = viewerHasActiveMutedWords
-      ? Math.max((offset + fetchLimit) * 2, 100)
-      : offset + fetchLimit;
+    const postsBranchLimit =
+      viewerHasActiveMutedWords || viewerLanguageFilter !== null
+        ? Math.max((offset + fetchLimit) * 2, 100)
+        : offset + fetchLimit;
     const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
     const topicsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
 
@@ -1034,6 +1045,7 @@ postRoutes.get('/', async (c) => {
   const authorRaw = c.req.query('author') || '';
   const sinceRaw = c.req.query('since') || '';
   const untilRaw = c.req.query('until') || '';
+  const langRaw = c.req.query('lang') || '';
   const listId = (c.req.query('listId') || '').trim();
   const sort = c.req.query('sort') || 'latest';
   const limitRaw = c.req.query('limit');
@@ -1059,6 +1071,7 @@ postRoutes.get('/', async (c) => {
     author: authorRaw,
     since: sinceRaw,
     until: untilRaw,
+    lang: langRaw,
   });
   if (!parsedSearch.ok) {
     return c.json({ error: parsedSearch.error }, 400);
@@ -1183,9 +1196,26 @@ postRoutes.get('/', async (c) => {
     const tag = parsedSearch.explicitTag;
     const conditions: string[] = ['p.parent_post_id IS NULL'];
     const filterParams: (string | number)[] = [];
+    const activePreferredLanguages =
+      user &&
+      parsedSearch.languages.length === 0 &&
+      (user.preferredLanguages?.length ?? 0) > 0
+        ? user.preferredLanguages
+        : null;
+    const preferredLanguageClause = buildPreferredLanguagesClause(
+      activePreferredLanguages,
+    );
+    const viewerLanguageFilter: DedupedFeedFilterFragment | null =
+      preferredLanguageClause
+        ? {
+            clauses: [preferredLanguageClause.clause],
+            params: preferredLanguageClause.params,
+          }
+        : null;
 
     appendPostSearchConditions(conditions, filterParams, {
       parsedSearch,
+      preferredLanguages: activePreferredLanguages,
       resolvedAuthorIds,
       currentUserId: user?.id ?? null,
       explicitTagMode: 'join-alias',
@@ -1243,6 +1273,7 @@ postRoutes.get('/', async (c) => {
         parsedSearch,
         viewerSafety,
         viewerMutedWords,
+        viewerLanguageFilter,
         viewerHasActiveMutedWords,
         whereSql,
         filterParams,
@@ -1368,6 +1399,7 @@ postRoutes.get('/', async (c) => {
         parsedSearch,
         viewerSafety,
         viewerMutedWords,
+        viewerLanguageFilter,
         viewerHasActiveMutedWords,
         whereSql,
         filterParams,
@@ -1745,6 +1777,7 @@ postRoutes.post('/', async (c) => {
       replyPolicy?: unknown;
       quotePolicy?: unknown;
       visibility?: unknown;
+      language?: unknown;
       poll?: unknown;
     }>()
     .catch(() => null);
@@ -1771,6 +1804,7 @@ postRoutes.post('/', async (c) => {
     isSensitive,
     quotedPostId,
     poll: pollInput,
+    language,
   } = contentResult.value;
 
   let quotedPostRow: QuotedPostRow | null = null;
@@ -1805,8 +1839,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, language, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -1820,6 +1854,7 @@ postRoutes.post('/', async (c) => {
       replyPolicy,
       quotePolicy,
       visibility,
+      language,
       nowIso,
       nowIso,
     ),
@@ -1918,6 +1953,7 @@ postRoutes.post('/', async (c) => {
         replyPolicy,
         quotePolicy,
         visibility,
+        language,
         canReply: true,
         replyDisabledReason: null,
         canQuote: true,
@@ -1957,6 +1993,7 @@ postRoutes.post('/threads', async (c) => {
       replyPolicy?: unknown;
       quotePolicy?: unknown;
       visibility?: unknown;
+      language?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -1968,6 +2005,12 @@ postRoutes.post('/threads', async (c) => {
     return c.json({ error: policiesResult.error }, policiesResult.status);
   }
   const { replyPolicy, quotePolicy, visibility } = policiesResult.value;
+
+  const threadLanguageResult = sanitizePostLanguage(body.language);
+  if (!threadLanguageResult.ok) {
+    return c.json({ error: threadLanguageResult.error }, 400);
+  }
+  const threadDefaultLanguage = threadLanguageResult.value;
 
   if (
     !Array.isArray(body.posts) ||
@@ -1991,6 +2034,7 @@ postRoutes.post('/threads', async (c) => {
     isSensitive: boolean;
     quotedPostId: string | null;
     pollInput: SanitizedPollInput | null;
+    language: PostLanguageCode | null;
     mentionTokens: string[];
   };
 
@@ -2009,12 +2053,20 @@ postRoutes.post('/threads', async (c) => {
       isSensitive?: unknown;
       quotedPostId?: unknown;
       poll?: unknown;
+      language?: unknown;
     };
 
-    const itemResult = validatePostContentPayload(item, {
-      itemNumber: i + 1,
-      allowQuote: i === 0,
-    });
+    const itemResult = validatePostContentPayload(
+      {
+        ...item,
+        language:
+          item.language !== undefined ? item.language : threadDefaultLanguage,
+      },
+      {
+        itemNumber: i + 1,
+        allowQuote: i === 0,
+      },
+    );
     if (!itemResult.ok) {
       return c.json({ error: itemResult.error }, itemResult.status);
     }
@@ -2028,6 +2080,7 @@ postRoutes.post('/threads', async (c) => {
       isSensitive,
       quotedPostId,
       poll: pollInput,
+      language,
     } = itemResult.value;
     const mentionTokens = extractMentionTokens(content);
 
@@ -2040,6 +2093,7 @@ postRoutes.post('/threads', async (c) => {
       isSensitive,
       quotedPostId,
       pollInput,
+      language,
       mentionTokens,
     });
   }
@@ -2102,8 +2156,8 @@ postRoutes.post('/threads', async (c) => {
 
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, language, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
       ).bind(
         postId,
         user.id,
@@ -2117,6 +2171,7 @@ postRoutes.post('/threads', async (c) => {
         replyPolicy,
         quotePolicy,
         visibility,
+        item.language,
         rootId,
         parentPostId,
         i,
@@ -2213,6 +2268,7 @@ postRoutes.post('/threads', async (c) => {
       replyPolicy,
       quotePolicy,
       visibility,
+      language: item.language,
       canReply: true,
       replyDisabledReason: null,
       canQuote: true,
@@ -2828,7 +2884,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, quote_policy, visibility, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, quote_policy, visibility, language, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -2846,6 +2902,7 @@ postRoutes.patch('/:id', async (c) => {
       reply_policy?: string | null;
       quote_policy?: string | null;
       visibility?: string | null;
+      language?: string | null;
       created_at: string;
       updated_at: string;
       edited_at: string | null;
@@ -2868,6 +2925,7 @@ postRoutes.patch('/:id', async (c) => {
       isSensitive?: unknown;
       replyPolicy?: unknown;
       quotePolicy?: unknown;
+      language?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -2876,7 +2934,9 @@ postRoutes.patch('/:id', async (c) => {
 
   const isPolicyOnlyPayload =
     body.content === undefined &&
-    (body.replyPolicy !== undefined || body.quotePolicy !== undefined);
+    (body.replyPolicy !== undefined ||
+      body.quotePolicy !== undefined ||
+      body.language !== undefined);
   const content =
     typeof body.content === 'string'
       ? body.content.trim()
@@ -2982,6 +3042,16 @@ postRoutes.patch('/:id', async (c) => {
     quotePolicy = body.quotePolicy;
   }
 
+  const existingLanguage = normalizeLanguageCode(existing.language);
+  let language: PostLanguageCode | null = existingLanguage;
+  if (body.language !== undefined) {
+    const languageResult = sanitizePostLanguage(body.language);
+    if (!languageResult.ok) {
+      return c.json({ error: languageResult.error }, 400);
+    }
+    language = languageResult.value;
+  }
+
   const nextTags = mergePostTags(content, extraTags);
   let previousTags: string[] = [];
   try {
@@ -3005,6 +3075,7 @@ postRoutes.patch('/:id', async (c) => {
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
   const hasReplyPolicyChanged = replyPolicy !== existingReplyPolicy;
   const hasQuotePolicyChanged = quotePolicy !== existingQuotePolicy;
+  const hasLanguageChanged = language !== existingLanguage;
 
   if (hasContentChanged) {
     const mentionTokens = extractMentionTokens(content);
@@ -3052,7 +3123,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, reply_policy = ?, quote_policy = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, reply_policy = ?, quote_policy = ?, language = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -3063,6 +3134,7 @@ postRoutes.patch('/:id', async (c) => {
         isSensitive ? 1 : 0,
         replyPolicy,
         quotePolicy,
+        language,
         updatedAtIso,
         updatedAtIso,
         postId,
@@ -3122,7 +3194,11 @@ postRoutes.patch('/:id', async (c) => {
         'post-edit-mention-notifications',
       );
     }
-  } else if (hasReplyPolicyChanged || hasQuotePolicyChanged) {
+  } else if (
+    hasReplyPolicyChanged ||
+    hasQuotePolicyChanged ||
+    hasLanguageChanged
+  ) {
     const createdAtMs = Date.parse(existing.created_at);
     const nowMs = Date.now();
     const updatedAtIso = Number.isFinite(createdAtMs)
@@ -3131,10 +3207,10 @@ postRoutes.patch('/:id', async (c) => {
 
     await c.env.DB.prepare(
       `UPDATE posts
-       SET reply_policy = ?, quote_policy = ?, updated_at = ?
+       SET reply_policy = ?, quote_policy = ?, language = ?, updated_at = ?
        WHERE id = ?`,
     )
-      .bind(replyPolicy, quotePolicy, updatedAtIso, postId)
+      .bind(replyPolicy, quotePolicy, language, updatedAtIso, postId)
       .run();
   }
 

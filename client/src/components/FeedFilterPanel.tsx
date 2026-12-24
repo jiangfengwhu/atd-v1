@@ -1,4 +1,5 @@
-import { Calendar, User as UserIcon } from 'lucide-react';
+import { SUPPORTED_LANGUAGES } from '@shared/languages';
+import { Calendar, Globe, User as UserIcon } from 'lucide-react';
 import * as React from 'react';
 import {
   FeedFilterTrigger,
@@ -60,6 +61,7 @@ interface FeedFilterPanelProps {
   authorFilter: string;
   sinceFilter: string;
   untilFilter: string;
+  langFilter: string;
   onApply: (values: StructuredFilterValues) => void;
   onClose?: () => void;
 }
@@ -71,6 +73,7 @@ export function FeedFilterPanel({
   authorFilter,
   sinceFilter,
   untilFilter,
+  langFilter,
   onApply,
   onClose,
 }: FeedFilterPanelProps) {
@@ -81,6 +84,7 @@ export function FeedFilterPanel({
   const [untilDraft, setUntilDraft] = React.useState(() =>
     toDateInputValue(untilFilter),
   );
+  const [langDraft, setLangDraft] = React.useState(langFilter);
   const [validationError, setValidationError] = React.useState<string | null>(
     null,
   );
@@ -89,8 +93,9 @@ export function FeedFilterPanel({
     setAuthorDraft(authorFilter);
     setSinceDraft(toDateInputValue(sinceFilter));
     setUntilDraft(toDateInputValue(untilFilter));
+    setLangDraft(langFilter);
     setValidationError(null);
-  }, [authorFilter, sinceFilter, untilFilter]);
+  }, [authorFilter, sinceFilter, untilFilter, langFilter]);
 
   if (!open) return null;
 
@@ -113,6 +118,7 @@ export function FeedFilterPanel({
       author: authorDraft.trim(),
       since: sinceDraft.trim(),
       until: untilDraft.trim(),
+      lang: langDraft.trim().toLowerCase(),
     });
     onClose?.();
   };
@@ -121,15 +127,17 @@ export function FeedFilterPanel({
     setAuthorDraft('');
     setSinceDraft('');
     setUntilDraft('');
+    setLangDraft('');
     setValidationError(null);
-    if (authorFilter || sinceFilter || untilFilter) {
-      onApply({ author: '', since: '', until: '' });
+    if (authorFilter || sinceFilter || untilFilter || langFilter) {
+      onApply({ author: '', since: '', until: '', lang: '' });
     }
   };
 
   const authorId = `${variant}-filter-author`;
   const sinceId = `${variant}-filter-since`;
   const untilId = `${variant}-filter-until`;
+  const langId = `${variant}-filter-lang`;
 
   return (
     <form
@@ -223,6 +231,33 @@ export function FeedFilterPanel({
             />
           </div>
         </div>
+
+        <div>
+          <label
+            htmlFor={langId}
+            className="mb-1 flex items-center gap-1 text-[11px] font-semibold text-ink-secondary"
+          >
+            <Globe className="h-3 w-3" />
+            语言
+          </label>
+          <select
+            id={langId}
+            data-testid={`${variant}-filter-lang`}
+            value={langDraft}
+            onChange={(e) => {
+              setLangDraft(e.target.value);
+              if (validationError) setValidationError(null);
+            }}
+            className="flex h-8 w-full rounded-xl border border-line-subtle bg-surface px-2.5 text-xs text-ink-primary transition focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+          >
+            <option value="">全部语言（按默认偏好）</option>
+            {SUPPORTED_LANGUAGES.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.label}（{item.nativeLabel} · {item.code}）
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {validationError && (
@@ -264,6 +299,10 @@ export function FeedFilterPanel({
         支持{' '}
         <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           from:作者
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          lang:en
         </code>
         、
         <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">

@@ -452,6 +452,17 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                             : prev,
                         );
                       }}
+                      onLanguagePreferencesUpdated={(prefs) => {
+                        setUser((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                preferredLanguages: prefs.preferredLanguages,
+                                defaultPostLanguage: prefs.defaultPostLanguage,
+                              }
+                            : prev,
+                        );
+                      }}
                       onChanged={(msg, tone = 'info') => showToast(msg, tone)}
                     />
                   )}

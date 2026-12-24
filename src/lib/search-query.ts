@@ -1,4 +1,8 @@
 import { MAX_HASHTAG_LENGTH } from '../../shared/hashtags';
+import {
+  normalizeLanguageCode,
+  type PostLanguageCode,
+} from '../../shared/languages';
 
 export interface RawPostSearchParams {
   q?: string | null;
@@ -6,6 +10,7 @@ export interface RawPostSearchParams {
   since?: string | null;
   until?: string | null;
   tag?: string | null;
+  lang?: string | null;
 }
 
 export const MAX_SEARCH_KEYWORDS = 8;
@@ -14,6 +19,7 @@ export interface ParsedPostSearchQuery {
   ok: true;
   keywords: string[];
   authors: string[];
+  languages: PostLanguageCode[];
   requireCurrentUser: boolean;
   inBookmarks: boolean;
   sinceIso: string | null;
@@ -177,12 +183,16 @@ export function parsePostSearchQuery(
   const explicitAuthor = (params.author ?? '').trim();
   const explicitSince = (params.since ?? '').trim();
   const explicitUntil = (params.until ?? '').trim();
+  const explicitLang = (params.lang ?? '').trim();
   const rawQ = (params.q ?? '').trim();
 
   const keywords: string[] = [];
   const keywordSeen = new Set<string>();
   const authors: string[] = [];
   const authorSeen = new Set<string>();
+  const languages: PostLanguageCode[] = [];
+  const languageSeen = new Set<PostLanguageCode>();
+  let invalidLanguageError: string | null = null;
   let requireCurrentUser = false;
   let inBookmarks = false;
   const inlineTags: string[] = [];
@@ -217,6 +227,26 @@ export function parsePostSearchQuery(
     }
   };
 
+  const addLanguages = (rawVal: string) => {
+    const parts = rawVal
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    for (const part of parts) {
+      const normalized = normalizeLanguageCode(part);
+      if (!normalized) {
+        if (!invalidLanguageError) {
+          invalidLanguageError = `不支持的语言代码「${part}」，请使用受支持的语言代码（如 zh、en、ja、ko）`;
+        }
+        return;
+      }
+      if (!languageSeen.has(normalized)) {
+        languageSeen.add(normalized);
+        languages.push(normalized);
+      }
+    }
+  };
+
   if (explicitAuthor) {
     addAuthor(explicitAuthor);
   }
@@ -226,6 +256,9 @@ export function parsePostSearchQuery(
   if (explicitUntil) {
     untilCandidates.push(explicitUntil);
   }
+  if (explicitLang) {
+    addLanguages(explicitLang);
+  }
 
   const tokens = rawQ ? tokenizeSearchInput(rawQ) : [];
   for (const token of tokens) {
@@ -234,7 +267,7 @@ export function parsePostSearchQuery(
       continue;
     }
 
-    const opMatch = token.value.match(/^(from|since|until|in):(.*)$/i);
+    const opMatch = token.value.match(/^(from|since|until|in|lang):(.*)$/i);
     if (opMatch) {
       const opName = opMatch[1].toLowerCase();
       const opVal = opMatch[2].trim();
@@ -248,6 +281,8 @@ export function parsePostSearchQuery(
         sinceCandidates.push(opVal);
       } else if (opName === 'until') {
         untilCandidates.push(opVal);
+      } else if (opName === 'lang') {
+        addLanguages(opVal);
       } else if (opName === 'in') {
         const scope = opVal.toLowerCase();
         if (scope === 'bookmarks' || scope === 'library') {
@@ -270,6 +305,13 @@ export function parsePostSearchQuery(
     }
 
     addKeyword(token.value);
+  }
+
+  if (invalidLanguageError) {
+    return {
+      ok: false,
+      error: invalidLanguageError,
+    };
   }
 
   let sinceIso: string | null = null;
@@ -310,6 +352,7 @@ export function parsePostSearchQuery(
   const hasFilters = Boolean(
     keywords.length > 0 ||
       authors.length > 0 ||
+      languages.length > 0 ||
       requireCurrentUser ||
       inBookmarks ||
       sinceIso !== null ||
@@ -321,6 +364,7 @@ export function parsePostSearchQuery(
     ok: true,
     keywords,
     authors,
+    languages,
     requireCurrentUser,
     inBookmarks,
     sinceIso,

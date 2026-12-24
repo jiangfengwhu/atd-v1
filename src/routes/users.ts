@@ -3,6 +3,10 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import {
+  sanitizePostLanguage,
+  sanitizePreferredLanguages,
+} from '../../shared/languages';
 import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
 import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
@@ -1645,6 +1649,65 @@ userRoutes.put('/me/accessibility', async (c) => {
   });
 });
 
+userRoutes.put('/me/language-preferences', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      preferredLanguages?: unknown;
+      defaultPostLanguage?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const hasPreferred = body.preferredLanguages !== undefined;
+  const hasDefault = body.defaultPostLanguage !== undefined;
+  if (!hasPreferred && !hasDefault) {
+    return c.json(
+      { error: '请至少提供 preferredLanguages 或 defaultPostLanguage 参数' },
+      400,
+    );
+  }
+
+  let nextPreferred = sessionUser.preferredLanguages ?? [];
+  if (hasPreferred) {
+    const preferredRes = sanitizePreferredLanguages(body.preferredLanguages);
+    if (!preferredRes.ok) {
+      return c.json({ error: preferredRes.error }, 400);
+    }
+    nextPreferred = preferredRes.value;
+  }
+
+  let nextDefault = sessionUser.defaultPostLanguage ?? null;
+  if (hasDefault) {
+    const defaultRes = sanitizePostLanguage(body.defaultPostLanguage);
+    if (!defaultRes.ok) {
+      return c.json({ error: defaultRes.error }, 400);
+    }
+    nextDefault = defaultRes.value;
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET preferred_languages_json = ?, default_post_language = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(JSON.stringify(nextPreferred), nextDefault, nowIso, sessionUser.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    preferredLanguages: nextPreferred,
+    defaultPostLanguage: nextDefault,
+  });
+});
+
 userRoutes.get('/me/follow-requests', async (c) => {
   const sessionUser = await getSessionUser(c);
   if (!sessionUser) {
@@ -3049,6 +3112,7 @@ userRoutes.get('/:id/activity', async (c) => {
     const authorRaw = (c.req.query('author') || '').trim();
     const sinceRaw = (c.req.query('since') || '').trim();
     const untilRaw = (c.req.query('until') || '').trim();
+    const langRaw = (c.req.query('lang') || '').trim();
 
     const parsedSearch = parsePostSearchQuery({
       q,
@@ -3056,6 +3120,7 @@ userRoutes.get('/:id/activity', async (c) => {
       author: authorRaw,
       since: sinceRaw,
       until: untilRaw,
+      lang: langRaw,
     });
     if (!parsedSearch.ok) {
       return c.json({ error: parsedSearch.error }, 400);

@@ -1,6 +1,8 @@
+import { type PostLanguageCode, SUPPORTED_LANGUAGES } from '@shared/languages';
 import {
   AlertTriangle,
   BarChart3,
+  Globe,
   Hash,
   ImagePlus,
   Link2,
@@ -104,6 +106,9 @@ export function PostEditorForm({
   const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
     post.quotePolicy ?? 'everyone',
   );
+  const [language, setLanguage] = React.useState<PostLanguageCode | ''>(
+    post.language ?? '',
+  );
   const mediaQueue = useMediaUploadQueue({
     initialImages: toInitialMediaImages(post),
     maxImages: MAX_POST_IMAGES,
@@ -148,6 +153,7 @@ export function PostEditorForm({
     setIsSensitive(Boolean(post.isSensitive));
     setReplyPolicy(post.replyPolicy ?? 'everyone');
     setQuotePolicy(post.quotePolicy ?? 'everyone');
+    setLanguage(post.language ?? '');
     resetMediaQueue(toInitialMediaImages(post));
     setImageUrlInput('');
     setEditingAltId(null);
@@ -374,6 +380,7 @@ export function PostEditorForm({
         isSensitive: hasPoll ? false : isSensitive,
         replyPolicy,
         quotePolicy,
+        language: language || null,
       });
       onSaved(res.post);
     } catch (err) {
@@ -661,6 +668,40 @@ export function PostEditorForm({
             disabled={saving}
             testId="edit-quote-policy-select"
           />
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/60 pt-2.5">
+          <div className="space-y-0.5">
+            <span className="block text-xs font-semibold text-ink-secondary">
+              动态语言
+            </span>
+            <span className="block text-[11px] text-ink-muted">
+              用于语言筛选与按语言搜索，仅调整语言不会生成编辑历史
+            </span>
+          </div>
+          <label className="relative inline-flex items-center">
+            <Globe
+              aria-hidden="true"
+              className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
+            />
+            <select
+              aria-label="动态语言"
+              data-testid="edit-post-language-select"
+              value={language}
+              disabled={saving}
+              onChange={(e) =>
+                setLanguage(e.target.value as PostLanguageCode | '')
+              }
+              className="h-7 rounded-full border border-line-subtle bg-surface pl-7 pr-2.5 text-xs font-medium text-ink-primary focus:border-accent focus:outline-none disabled:opacity-60"
+            >
+              <option value="">不标记语言</option>
+              {SUPPORTED_LANGUAGES.map((item) => (
+                <option key={item.code} value={item.code}>
+                  {item.label} ({item.shortLabel})
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
       </div>
 
