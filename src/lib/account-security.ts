@@ -205,14 +205,22 @@ export async function verifyScopedOtp(params: {
   });
 
   if (!constantTimeEqual(expectedHash, otp.code_hash)) {
-    const nextAttempts = otp.attempts + 1;
-    const exhausted = nextAttempts >= OTP_MAX_ATTEMPTS ? 1 : 0;
-    await params.db
+    const attemptRes = await params.db
       .prepare(
-        'UPDATE email_otps SET attempts = ?, consumed = CASE WHEN ? = 1 THEN 1 ELSE consumed END WHERE id = ?',
+        `UPDATE email_otps
+         SET attempts = attempts + 1,
+             consumed = CASE WHEN attempts + 1 >= ? THEN 1 ELSE consumed END
+         WHERE id = ? AND consumed = 0 AND attempts < ?`,
       )
-      .bind(nextAttempts, exhausted, otp.id)
+      .bind(OTP_MAX_ATTEMPTS, otp.id, OTP_MAX_ATTEMPTS)
       .run();
+    if (!attemptRes.meta.changes || attemptRes.meta.changes === 0) {
+      return {
+        ok: false,
+        status: 429,
+        error: '验证码错误次数过多，请重新获取',
+      };
+    }
     return {
       ok: false,
       status: 401,
@@ -221,18 +229,42 @@ export async function verifyScopedOtp(params: {
   }
 
   if (params.consume) {
+    const nowIso = new Date().toISOString();
     const consumeRes = await params.db
       .prepare(
-        'UPDATE email_otps SET consumed = 1 WHERE id = ? AND consumed = 0',
+        `UPDATE email_otps
+         SET consumed = 1
+         WHERE id = ? AND consumed = 0 AND attempts < ? AND expires_at > ?`,
       )
-      .bind(otp.id)
+      .bind(otp.id, OTP_MAX_ATTEMPTS, nowIso)
       .run();
     if (!consumeRes.meta.changes || consumeRes.meta.changes < 1) {
       return {
         ok: false,
         status: 401,
-        error: '验证码已被使用，请重新获取',
+        error: '验证码已被使用或已失效，请重新获取',
       };
+    }
+
+    // Defense-in-depth: mark any remaining unconsumed OTPs in the same scope as consumed
+    if (isLogin) {
+      await params.db
+        .prepare(
+          `UPDATE email_otps
+           SET consumed = 1
+           WHERE email = ? AND purpose = 'login' AND consumed = 0 AND id != ?`,
+        )
+        .bind(normalizedEmail, otp.id)
+        .run();
+    } else {
+      await params.db
+        .prepare(
+          `UPDATE email_otps
+           SET consumed = 1
+           WHERE email = ? AND purpose = ? AND user_id = ? AND consumed = 0 AND id != ?`,
+        )
+        .bind(normalizedEmail, params.purpose, params.userId ?? '', otp.id)
+        .run();
     }
   }
 
