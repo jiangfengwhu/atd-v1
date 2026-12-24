@@ -1,6 +1,11 @@
 import { FEED_PAGE_SIZE } from '@shared/feed';
 import { formatLanguageLabel } from '@shared/languages';
 import {
+  buildSavedSearchNormalizedKey,
+  hasSearchCriteria,
+  type SearchCriteria,
+} from '@shared/saved-searches';
+import {
   Bell,
   Bookmark,
   Check,
@@ -90,6 +95,7 @@ import {
   type QuotedPostSummary,
   type RecommendedUserItem,
   resetUnauthorizedThrottle,
+  type SavedSearchItem,
   subscribeUnauthorized,
   type TrendingTopicItem,
   type UserListItem,
@@ -127,6 +133,15 @@ import {
   isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
+import {
+  clearRecentSearches,
+  filterSearchSuggestions,
+  type RecentSearchItem,
+  readRecentSearches,
+  recordRecentSearch,
+  removeRecentSearch,
+  subscribeRecentSearches,
+} from '@/lib/searchHistoryStorage';
 import { cn } from '@/lib/utils';
 
 const FEED_SORT_LINKS: ReadonlyArray<{
@@ -149,6 +164,11 @@ const DiscoverSidebar = React.lazy(() =>
 const FeedFilterPanel = React.lazy(() =>
   import('@/components/FeedFilterPanel').then((m) => ({
     default: m.FeedFilterPanel,
+  })),
+);
+const SearchSuggestionsDropdown = React.lazy(() =>
+  import('@/components/SearchSuggestionsDropdown').then((m) => ({
+    default: m.SearchSuggestionsDropdown,
   })),
 );
 const MobileTopicsBar = React.lazy(() =>
@@ -1789,6 +1809,291 @@ export function CommunityPage() {
     [syncUrl],
   );
 
+  const [recentSearches, setRecentSearches] = React.useState<
+    RecentSearchItem[]
+  >(() => readRecentSearches(null));
+  const [savedSearches, setSavedSearches] = React.useState<SavedSearchItem[]>(
+    [],
+  );
+  const [savedSearchesLoading, setSavedSearchesLoading] = React.useState(false);
+  const [savedSearchesError, setSavedSearchesError] = React.useState<
+    string | null
+  >(null);
+  const [saveSearchPending, setSaveSearchPending] = React.useState(false);
+  const [deletingSavedSearchId, setDeletingSavedSearchId] = React.useState<
+    string | null
+  >(null);
+  const [mobileSuggestionsOpen, setMobileSuggestionsOpen] =
+    React.useState(false);
+  const [mobileActiveSuggestionIndex, setMobileActiveSuggestionIndex] =
+    React.useState(-1);
+  const mobileSearchContainerRef = React.useRef<HTMLDivElement | null>(null);
+
+  const loadSavedSearches = React.useCallback(async () => {
+    setSavedSearchesLoading(true);
+    setSavedSearchesError(null);
+    try {
+      const data = await api.listSavedSearches();
+      setSavedSearches(data.savedSearches);
+    } catch (err) {
+      setSavedSearchesError(
+        err instanceof ApiError
+          ? err.message
+          : '加载已保存搜索失败，请稍后重试',
+      );
+    } finally {
+      setSavedSearchesLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const uid = user?.id ?? null;
+    setRecentSearches(readRecentSearches(uid));
+    return subscribeRecentSearches(uid, (items) => {
+      setRecentSearches(items);
+    });
+  }, [user?.id]);
+
+  React.useEffect(() => {
+    if (!user?.id) {
+      setSavedSearches([]);
+      setSavedSearchesError(null);
+      setSavedSearchesLoading(false);
+      return;
+    }
+    void loadSavedSearches();
+  }, [user?.id, loadSavedSearches]);
+
+  const currentSearchCriteria = React.useMemo<SearchCriteria>(
+    () => ({
+      query: activeQuery,
+      author: authorFilter,
+      since: sinceFilter,
+      until: untilFilter,
+      lang: langFilter,
+    }),
+    [activeQuery, authorFilter, sinceFilter, untilFilter, langFilter],
+  );
+
+  const currentSearchKey = React.useMemo(
+    () => buildSavedSearchNormalizedKey(currentSearchCriteria),
+    [currentSearchCriteria],
+  );
+
+  const matchedSavedSearch = React.useMemo(
+    () =>
+      savedSearches.find((item) => item.normalizedKey === currentSearchKey) ??
+      null,
+    [savedSearches, currentSearchKey],
+  );
+
+  const mobileFilteredSuggestions = React.useMemo(
+    () => filterSearchSuggestions(savedSearches, recentSearches, searchInput),
+    [savedSearches, recentSearches, searchInput],
+  );
+
+  React.useEffect(() => {
+    if (!mobileSuggestionsOpen) return;
+    const handleOutsideMouseDown = (event: MouseEvent) => {
+      if (
+        mobileSearchContainerRef.current &&
+        !mobileSearchContainerRef.current.contains(event.target as Node)
+      ) {
+        setMobileSuggestionsOpen(false);
+        setMobileActiveSuggestionIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideMouseDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideMouseDown);
+    };
+  }, [mobileSuggestionsOpen]);
+
+  const saveSearchCriteria = React.useCallback(
+    async (criteria: SearchCriteria) => {
+      if (!hasSearchCriteria(criteria)) return;
+      setSaveSearchPending(true);
+      try {
+        const res = await api.saveSearch(criteria);
+        setSavedSearches((prev) => [
+          res.savedSearch,
+          ...prev.filter((item) => item.id !== res.savedSearch.id),
+        ]);
+        showToast(
+          res.alreadySaved ? '已更新该保存的搜索' : '已保存当前搜索',
+          'success',
+        );
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : '保存搜索失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        setSaveSearchPending(false);
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteSavedSearch = React.useCallback(
+    async (item: SavedSearchItem) => {
+      setDeletingSavedSearchId(item.id);
+      try {
+        await api.deleteSavedSearch(item.id);
+        setSavedSearches((prev) => prev.filter((s) => s.id !== item.id));
+        showToast('已取消保存该搜索', 'info');
+      } catch (err) {
+        showToast(
+          err instanceof ApiError
+            ? err.message
+            : '删除已保存搜索失败，请稍后重试',
+          'error',
+        );
+      } finally {
+        setDeletingSavedSearchId((prev) => (prev === item.id ? null : prev));
+      }
+    },
+    [showToast],
+  );
+
+  const handleToggleSaveCurrentSearch = React.useCallback(() => {
+    if (!hasSearchCriteria(currentSearchCriteria)) return;
+    if (!user) {
+      const snapshot = { ...currentSearchCriteria };
+      requireAuthThen(() => {
+        void saveSearchCriteria(snapshot);
+      });
+      return;
+    }
+    if (matchedSavedSearch) {
+      void handleDeleteSavedSearch(matchedSavedSearch);
+      return;
+    }
+    void saveSearchCriteria(currentSearchCriteria);
+  }, [
+    currentSearchCriteria,
+    user,
+    requireAuthThen,
+    saveSearchCriteria,
+    matchedSavedSearch,
+    handleDeleteSavedSearch,
+  ]);
+
+  const handleApplySearchSuggestion = React.useCallback(
+    (item: SearchCriteria) => {
+      const nextQuery = item.query.trim();
+      const nextAuthor = item.author.trim();
+      const nextSince = item.since.trim();
+      const nextUntil = item.until.trim();
+      const nextLang = item.lang.trim();
+
+      setSearchInput(nextQuery);
+      setActiveQuery(nextQuery);
+      setAuthorFilter(nextAuthor);
+      setSinceFilter(nextSince);
+      setUntilFilter(nextUntil);
+      setLangFilter(nextLang);
+      setMobileSuggestionsOpen(false);
+      setMobileActiveSuggestionIndex(-1);
+
+      const updated = recordRecentSearch(user?.id, {
+        query: nextQuery,
+        author: nextAuthor,
+        since: nextSince,
+        until: nextUntil,
+        lang: nextLang,
+      });
+      setRecentSearches(updated);
+
+      navigateToFeedWithReset({
+        switchToFeed: true,
+        urlOverrides: {
+          query: nextQuery,
+          author: nextAuthor,
+          since: nextSince,
+          until: nextUntil,
+          lang: nextLang,
+        },
+      });
+    },
+    [user?.id, navigateToFeedWithReset],
+  );
+
+  const handleRemoveRecentSearch = React.useCallback(
+    (normalizedKey: string) => {
+      setRecentSearches(removeRecentSearch(user?.id, normalizedKey));
+    },
+    [user?.id],
+  );
+
+  const handleClearRecentSearches = React.useCallback(() => {
+    setRecentSearches(clearRecentSearches(user?.id));
+  }, [user?.id]);
+
+  const handleMobileSearchKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+  ) => {
+    if (e.key === 'Escape') {
+      if (mobileSuggestionsOpen) {
+        e.preventDefault();
+        setMobileSuggestionsOpen(false);
+        setMobileActiveSuggestionIndex(-1);
+      }
+      return;
+    }
+
+    const total = mobileFilteredSuggestions.totalSelectable;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!mobileSuggestionsOpen) {
+        setMobileSuggestionsOpen(true);
+        setMobileActiveSuggestionIndex(total > 0 ? 0 : -1);
+      } else if (total > 0) {
+        setMobileActiveSuggestionIndex((prev) => (prev + 1) % total);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!mobileSuggestionsOpen) {
+        setMobileSuggestionsOpen(true);
+        setMobileActiveSuggestionIndex(total > 0 ? total - 1 : -1);
+      } else if (total > 0) {
+        setMobileActiveSuggestionIndex((prev) =>
+          prev <= 0 ? total - 1 : prev - 1,
+        );
+      }
+      return;
+    }
+
+    if (
+      e.key === 'Enter' &&
+      mobileSuggestionsOpen &&
+      mobileActiveSuggestionIndex >= 0 &&
+      mobileActiveSuggestionIndex < total
+    ) {
+      e.preventDefault();
+      if (
+        mobileActiveSuggestionIndex < mobileFilteredSuggestions.saved.length
+      ) {
+        const picked =
+          mobileFilteredSuggestions.saved[mobileActiveSuggestionIndex];
+        if (picked) {
+          handleApplySearchSuggestion(picked);
+        }
+      } else {
+        const picked =
+          mobileFilteredSuggestions.recent[
+            mobileActiveSuggestionIndex - mobileFilteredSuggestions.saved.length
+          ];
+        if (picked) {
+          handleApplySearchSuggestion(picked);
+        }
+      }
+    }
+  };
+
   const handleSearchInputChange = (val: string) => {
     setSearchInput(val);
     if (!val.trim() && activeQuery) {
@@ -1803,7 +2108,20 @@ export function CommunityPage() {
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const nextQuery = searchInput.trim();
+    setMobileSuggestionsOpen(false);
+    setMobileActiveSuggestionIndex(-1);
     setActiveQuery(nextQuery);
+    if (nextQuery || authorFilter || sinceFilter || untilFilter || langFilter) {
+      setRecentSearches(
+        recordRecentSearch(user?.id, {
+          query: nextQuery,
+          author: authorFilter,
+          since: sinceFilter,
+          until: untilFilter,
+          lang: langFilter,
+        }),
+      );
+    }
     navigateToFeedWithReset({
       switchToFeed: true,
       urlOverrides: { query: nextQuery },
@@ -1850,6 +2168,17 @@ export function CommunityPage() {
     setSinceFilter(nextSince);
     setUntilFilter(nextUntil);
     setLangFilter(nextLang);
+    if (activeQuery || nextAuthor || nextSince || nextUntil || nextLang) {
+      setRecentSearches(
+        recordRecentSearch(user?.id, {
+          query: activeQuery,
+          author: nextAuthor,
+          since: nextSince,
+          until: nextUntil,
+          lang: nextLang,
+        }),
+      );
+    }
     navigateToFeedWithReset({
       switchToFeed: true,
       urlOverrides: {
@@ -3525,7 +3854,10 @@ export function CommunityPage() {
 
                     {/* Mobile / Tablet Search & Collapsible Structured Filter */}
                     <div className="mb-3 space-y-2.5 lg:hidden">
-                      <div className="flex items-center gap-2">
+                      <div
+                        ref={mobileSearchContainerRef}
+                        className="relative flex items-center gap-2"
+                      >
                         <form
                           onSubmit={handleSearchSubmit}
                           className="relative min-w-0 flex-1"
@@ -3534,11 +3866,21 @@ export function CommunityPage() {
                           <Input
                             ref={mobileSearchInputRef}
                             value={searchInput}
-                            onChange={(e) =>
-                              handleSearchInputChange(e.target.value)
-                            }
+                            onFocus={() => {
+                              setMobileSuggestionsOpen(true);
+                              setMobileActiveSuggestionIndex(-1);
+                            }}
+                            onClick={() => setMobileSuggestionsOpen(true)}
+                            onKeyDown={handleMobileSearchKeyDown}
+                            onChange={(e) => {
+                              handleSearchInputChange(e.target.value);
+                              setMobileSuggestionsOpen(true);
+                              setMobileActiveSuggestionIndex(-1);
+                            }}
                             placeholder="搜索关键词、#话题、from:作者..."
                             aria-label="搜索动态"
+                            aria-expanded={mobileSuggestionsOpen}
+                            aria-haspopup="listbox"
                             className="h-9 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card"
                           />
                           {(searchInput || activeQuery) && (
@@ -3558,6 +3900,44 @@ export function CommunityPage() {
                           activeCount={activeStructuredFilterCount}
                           onToggle={() => setMobileFilterOpen((prev) => !prev)}
                         />
+                        {mobileSuggestionsOpen && (
+                          <React.Suspense fallback={null}>
+                            <SearchSuggestionsDropdown
+                              open={mobileSuggestionsOpen}
+                              searchInput={searchInput}
+                              savedSearches={savedSearches}
+                              savedSearchesLoading={savedSearchesLoading}
+                              savedSearchesError={savedSearchesError}
+                              onRetrySavedSearches={loadSavedSearches}
+                              recentSearches={recentSearches}
+                              activeIndex={mobileActiveSuggestionIndex}
+                              onActiveIndexChange={
+                                setMobileActiveSuggestionIndex
+                              }
+                              onSelectSavedSearch={handleApplySearchSuggestion}
+                              onDeleteSavedSearch={handleDeleteSavedSearch}
+                              deletingSavedSearchId={deletingSavedSearchId}
+                              onSelectRecentSearch={handleApplySearchSuggestion}
+                              onRemoveRecentSearch={handleRemoveRecentSearch}
+                              onClearRecentSearches={handleClearRecentSearches}
+                              canSaveCurrentSearch={hasNonTagFilters}
+                              isCurrentSearchSaved={Boolean(matchedSavedSearch)}
+                              saveCurrentSearchPending={
+                                saveSearchPending ||
+                                Boolean(
+                                  matchedSavedSearch &&
+                                    deletingSavedSearchId ===
+                                      matchedSavedSearch.id,
+                                )
+                              }
+                              onToggleSaveCurrentSearch={
+                                handleToggleSaveCurrentSearch
+                              }
+                              isAuthenticated={Boolean(user)}
+                              testId="mobile-search-suggestions"
+                            />
+                          </React.Suspense>
+                        )}
                       </div>
                       {mobileFilterOpen && (
                         <React.Suspense fallback={null}>
@@ -3700,6 +4080,33 @@ export function CommunityPage() {
                           )}
                         </div>
                         <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            data-testid="save-current-search-button"
+                            disabled={
+                              saveSearchPending ||
+                              Boolean(
+                                matchedSavedSearch &&
+                                  deletingSavedSearchId ===
+                                    matchedSavedSearch.id,
+                              )
+                            }
+                            onClick={handleToggleSaveCurrentSearch}
+                            className={cn(
+                              'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition-colors disabled:opacity-60',
+                              matchedSavedSearch
+                                ? 'border-accent/40 bg-accent/10 text-accent-text hover:bg-accent/15'
+                                : 'border-line-strong bg-surface-elevated text-ink-primary hover:border-accent/40 hover:text-accent-text',
+                            )}
+                          >
+                            <Bookmark
+                              className={cn(
+                                'h-3 w-3',
+                                matchedSavedSearch && 'fill-current',
+                              )}
+                            />
+                            {matchedSavedSearch ? '已保存' : '保存当前搜索'}
+                          </button>
                           <button
                             type="button"
                             onClick={resetAllFilters}
@@ -4416,6 +4823,27 @@ export function CommunityPage() {
                     sinceFilter={sinceFilter}
                     untilFilter={untilFilter}
                     langFilter={langFilter}
+                    savedSearches={savedSearches}
+                    savedSearchesLoading={savedSearchesLoading}
+                    savedSearchesError={savedSearchesError}
+                    onRetrySavedSearches={loadSavedSearches}
+                    recentSearches={recentSearches}
+                    onSelectSavedSearch={handleApplySearchSuggestion}
+                    onDeleteSavedSearch={handleDeleteSavedSearch}
+                    deletingSavedSearchId={deletingSavedSearchId}
+                    onSelectRecentSearch={handleApplySearchSuggestion}
+                    onRemoveRecentSearch={handleRemoveRecentSearch}
+                    onClearRecentSearches={handleClearRecentSearches}
+                    canSaveCurrentSearch={hasNonTagFilters}
+                    isCurrentSearchSaved={Boolean(matchedSavedSearch)}
+                    saveCurrentSearchPending={
+                      saveSearchPending ||
+                      Boolean(
+                        matchedSavedSearch &&
+                          deletingSavedSearchId === matchedSavedSearch.id,
+                      )
+                    }
+                    onToggleSaveCurrentSearch={handleToggleSaveCurrentSearch}
                     onSearchInputChange={handleSearchInputChange}
                     onSearchSubmit={handleSearchSubmit}
                     onClearSearch={handleClearSearch}

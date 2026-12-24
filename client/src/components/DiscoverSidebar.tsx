@@ -29,6 +29,7 @@ import {
   api,
   type FollowedTopicItem,
   type RecommendedUserItem,
+  type SavedSearchItem,
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
@@ -39,11 +40,21 @@ import {
   type FeedSort,
   handleClientNavigation,
 } from '@/lib/routes';
+import {
+  filterSearchSuggestions,
+  type RecentSearchItem,
+} from '@/lib/searchHistoryStorage';
 import { cn } from '@/lib/utils';
 
 const FeedFilterPanel = React.lazy(() =>
   import('@/components/FeedFilterPanel').then((m) => ({
     default: m.FeedFilterPanel,
+  })),
+);
+
+const SearchSuggestionsDropdown = React.lazy(() =>
+  import('@/components/SearchSuggestionsDropdown').then((m) => ({
+    default: m.SearchSuggestionsDropdown,
   })),
 );
 
@@ -780,6 +791,21 @@ interface DiscoverSidebarProps extends DiscoverCardsProps {
   sinceFilter: string;
   untilFilter: string;
   langFilter: string;
+  savedSearches?: SavedSearchItem[];
+  savedSearchesLoading?: boolean;
+  savedSearchesError?: string | null;
+  onRetrySavedSearches?: () => void;
+  recentSearches?: RecentSearchItem[];
+  onSelectSavedSearch?: (item: SavedSearchItem) => void;
+  onDeleteSavedSearch?: (item: SavedSearchItem) => void;
+  deletingSavedSearchId?: string | null;
+  onSelectRecentSearch?: (item: RecentSearchItem) => void;
+  onRemoveRecentSearch?: (normalizedKey: string) => void;
+  onClearRecentSearches?: () => void;
+  canSaveCurrentSearch?: boolean;
+  isCurrentSearchSaved?: boolean;
+  saveCurrentSearchPending?: boolean;
+  onToggleSaveCurrentSearch?: () => void;
   onSearchInputChange: (value: string) => void;
   onSearchSubmit: (e: React.FormEvent) => void;
   onClearSearch: () => void;
@@ -796,6 +822,21 @@ export function DiscoverSidebar({
   sinceFilter,
   untilFilter,
   langFilter,
+  savedSearches = [],
+  savedSearchesLoading = false,
+  savedSearchesError = null,
+  onRetrySavedSearches,
+  recentSearches = [],
+  onSelectSavedSearch,
+  onDeleteSavedSearch,
+  deletingSavedSearchId = null,
+  onSelectRecentSearch,
+  onRemoveRecentSearch,
+  onClearRecentSearches,
+  canSaveCurrentSearch = false,
+  isCurrentSearchSaved = false,
+  saveCurrentSearchPending = false,
+  onToggleSaveCurrentSearch,
   onSearchInputChange,
   onSearchSubmit,
   onClearSearch,
@@ -804,12 +845,105 @@ export function DiscoverSidebar({
   ...cardProps
 }: DiscoverSidebarProps) {
   const [filterOpen, setFilterOpen] = React.useState(false);
+  const [suggestionsOpen, setSuggestionsOpen] = React.useState(false);
+  const [activeSuggestionIndex, setActiveSuggestionIndex] = React.useState(-1);
+  const searchContainerRef = React.useRef<HTMLDivElement | null>(null);
+
   const activeStructuredFilterCount = [
     authorFilter,
     sinceFilter,
     untilFilter,
     langFilter,
   ].filter(Boolean).length;
+
+  const filteredSuggestions = React.useMemo(
+    () => filterSearchSuggestions(savedSearches, recentSearches, searchInput),
+    [savedSearches, recentSearches, searchInput],
+  );
+
+  React.useEffect(() => {
+    if (!suggestionsOpen) return;
+    const handleOutsidePointerDown = (event: MouseEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(event.target as Node)
+      ) {
+        setSuggestionsOpen(false);
+        setActiveSuggestionIndex(-1);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsidePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsidePointerDown);
+    };
+  }, [suggestionsOpen]);
+
+  const handleDesktopSearchSubmit = (e: React.FormEvent) => {
+    setSuggestionsOpen(false);
+    setActiveSuggestionIndex(-1);
+    onSearchSubmit(e);
+  };
+
+  const handleDesktopSearchKeyDown = (
+    e: React.KeyboardEvent<HTMLInputElement>,
+  ) => {
+    if (e.key === 'Escape') {
+      if (suggestionsOpen) {
+        e.preventDefault();
+        setSuggestionsOpen(false);
+        setActiveSuggestionIndex(-1);
+      }
+      return;
+    }
+
+    const total = filteredSuggestions.totalSelectable;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (!suggestionsOpen) {
+        setSuggestionsOpen(true);
+        setActiveSuggestionIndex(total > 0 ? 0 : -1);
+      } else if (total > 0) {
+        setActiveSuggestionIndex((prev) => (prev + 1) % total);
+      }
+      return;
+    }
+
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (!suggestionsOpen) {
+        setSuggestionsOpen(true);
+        setActiveSuggestionIndex(total > 0 ? total - 1 : -1);
+      } else if (total > 0) {
+        setActiveSuggestionIndex((prev) => (prev <= 0 ? total - 1 : prev - 1));
+      }
+      return;
+    }
+
+    if (
+      e.key === 'Enter' &&
+      suggestionsOpen &&
+      activeSuggestionIndex >= 0 &&
+      activeSuggestionIndex < total
+    ) {
+      e.preventDefault();
+      if (activeSuggestionIndex < filteredSuggestions.saved.length) {
+        const picked = filteredSuggestions.saved[activeSuggestionIndex];
+        if (picked) {
+          onSelectSavedSearch?.(picked);
+        }
+      } else {
+        const picked =
+          filteredSuggestions.recent[
+            activeSuggestionIndex - filteredSuggestions.saved.length
+          ];
+        if (picked) {
+          onSelectRecentSearch?.(picked);
+        }
+      }
+      setSuggestionsOpen(false);
+      setActiveSuggestionIndex(-1);
+    }
+  };
 
   return (
     <aside
@@ -822,15 +956,33 @@ export function DiscoverSidebar({
     >
       {/* Top Search Box & Collapsible Structured Filter */}
       <div className="space-y-2.5">
-        <div className="flex items-center gap-2">
-          <form onSubmit={onSearchSubmit} className="relative min-w-0 flex-1">
+        <div
+          ref={searchContainerRef}
+          className="relative flex items-center gap-2"
+        >
+          <form
+            onSubmit={handleDesktopSearchSubmit}
+            className="relative min-w-0 flex-1"
+          >
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
             <Input
               ref={searchInputRef}
               value={searchInput}
-              onChange={(e) => onSearchInputChange(e.target.value)}
+              onFocus={() => {
+                setSuggestionsOpen(true);
+                setActiveSuggestionIndex(-1);
+              }}
+              onClick={() => setSuggestionsOpen(true)}
+              onKeyDown={handleDesktopSearchKeyDown}
+              onChange={(e) => {
+                onSearchInputChange(e.target.value);
+                setSuggestionsOpen(true);
+                setActiveSuggestionIndex(-1);
+              }}
               placeholder="搜索关键词、#话题、from:作者、lang:en..."
               aria-label="搜索动态"
+              aria-expanded={suggestionsOpen}
+              aria-haspopup="listbox"
               className="h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent"
             />
             {(searchInput || activeQuery) && (
@@ -850,6 +1002,39 @@ export function DiscoverSidebar({
             activeCount={activeStructuredFilterCount}
             onToggle={() => setFilterOpen((prev) => !prev)}
           />
+          {suggestionsOpen && (
+            <React.Suspense fallback={null}>
+              <SearchSuggestionsDropdown
+                open={suggestionsOpen}
+                searchInput={searchInput}
+                savedSearches={savedSearches}
+                savedSearchesLoading={savedSearchesLoading}
+                savedSearchesError={savedSearchesError}
+                onRetrySavedSearches={onRetrySavedSearches}
+                recentSearches={recentSearches}
+                activeIndex={activeSuggestionIndex}
+                onActiveIndexChange={setActiveSuggestionIndex}
+                onSelectSavedSearch={(item) => {
+                  onSelectSavedSearch?.(item);
+                  setSuggestionsOpen(false);
+                }}
+                onDeleteSavedSearch={(item) => onDeleteSavedSearch?.(item)}
+                deletingSavedSearchId={deletingSavedSearchId}
+                onSelectRecentSearch={(item) => {
+                  onSelectRecentSearch?.(item);
+                  setSuggestionsOpen(false);
+                }}
+                onRemoveRecentSearch={(key) => onRemoveRecentSearch?.(key)}
+                onClearRecentSearches={() => onClearRecentSearches?.()}
+                canSaveCurrentSearch={canSaveCurrentSearch}
+                isCurrentSearchSaved={isCurrentSearchSaved}
+                saveCurrentSearchPending={saveCurrentSearchPending}
+                onToggleSaveCurrentSearch={onToggleSaveCurrentSearch}
+                isAuthenticated={Boolean(cardProps.currentUser)}
+                testId="desktop-search-suggestions"
+              />
+            </React.Suspense>
+          )}
         </div>
 
         {filterOpen && (
