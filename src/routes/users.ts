@@ -459,6 +459,25 @@ interface FollowUserRow {
   followed_at: string;
 }
 
+function serializeFollowUserRow(row: FollowUserRow) {
+  const isOfficial = Boolean(row.is_official);
+  const isFollowing = Boolean(row.is_following);
+  return {
+    id: row.id,
+    nickname: row.nickname,
+    avatarSeed: row.avatar_seed,
+    avatarUrl: row.avatar_url ?? '',
+    bio: row.bio ?? '',
+    isOfficial,
+    ...(isOfficial ? { officialBadge: row.official_badge || '官方' } : {}),
+    isPrivate: Boolean(row.is_private),
+    isFollowing,
+    followsYou: Boolean(row.follows_you),
+    hasRequestedFollow: !isFollowing && Boolean(row.has_requested_follow),
+    followedAt: row.followed_at,
+  };
+}
+
 interface UserHoverCardRow {
   id: string;
   nickname: string;
@@ -494,17 +513,11 @@ interface KnownFollowerPreviewRow {
   total_count: number;
 }
 
-export const KNOWN_FOLLOWERS_PREVIEW_QUERY = `SELECT u.id, u.nickname, u.avatar_seed,
-       COALESCE(up.avatar_url, '') AS avatar_url,
-       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-       COALESCE(oa.badge_label, '') AS official_badge,
-       COUNT(*) OVER() AS total_count
-FROM user_follows uf_me
+const KNOWN_FOLLOWERS_FROM_CLAUSE = `FROM user_follows uf_me
 JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
-CROSS JOIN users u ON u.id = uf_me.following_id
-LEFT JOIN user_profiles up ON up.user_id = u.id
-LEFT JOIN official_accounts oa ON oa.user_id = u.id
-WHERE uf_me.follower_id = ?
+CROSS JOIN users u ON u.id = uf_me.following_id`;
+
+const KNOWN_FOLLOWERS_WHERE_CLAUSE = `WHERE uf_me.follower_id = ?
   AND uf_target.following_id = ?
   AND u.status = 'active'
   AND NOT EXISTS (
@@ -522,7 +535,24 @@ WHERE uf_me.follower_id = ?
   AND NOT EXISTS (
     SELECT 1 FROM user_blocks ub
     WHERE ub.blocker_id = u.id AND ub.blocked_id = ?
-  )
+  )`;
+
+function buildKnownFollowersFilterParams(
+  viewerId: string,
+  targetId: string,
+): [string, string, string, string, string, string] {
+  return [viewerId, targetId, viewerId, viewerId, targetId, targetId];
+}
+
+export const KNOWN_FOLLOWERS_PREVIEW_QUERY = `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       COUNT(*) OVER() AS total_count
+${KNOWN_FOLLOWERS_FROM_CLAUSE}
+LEFT JOIN user_profiles up ON up.user_id = u.id
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+${KNOWN_FOLLOWERS_WHERE_CLAUSE}
 ORDER BY uf_target.created_at DESC, u.id ASC
 LIMIT 3`;
 
@@ -655,7 +685,60 @@ function buildKnownFollowersPreviewStatement(
 ): D1PreparedStatement {
   return db
     .prepare(KNOWN_FOLLOWERS_PREVIEW_QUERY)
-    .bind(viewerId, targetId, viewerId, viewerId, targetId, targetId);
+    .bind(...buildKnownFollowersFilterParams(viewerId, targetId));
+}
+
+function buildKnownFollowersCountStatement(
+  db: D1Database,
+  viewerId: string,
+  targetId: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS total
+       ${KNOWN_FOLLOWERS_FROM_CLAUSE}
+       ${KNOWN_FOLLOWERS_WHERE_CLAUSE}`,
+    )
+    .bind(...buildKnownFollowersFilterParams(viewerId, targetId));
+}
+
+function buildKnownFollowersListStatement(
+  db: D1Database,
+  viewerId: string,
+  targetId: string,
+  limit: number,
+  offset: number,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              COALESCE(u.is_private, 0) AS is_private,
+              uf_target.created_at AS followed_at,
+              1 AS is_following,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM user_follows f3 WHERE f3.follower_id = u.id AND f3.following_id = ?
+              ) THEN 1 ELSE 0 END AS follows_you,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id
+              ) THEN 1 ELSE 0 END AS has_requested_follow
+       ${KNOWN_FOLLOWERS_FROM_CLAUSE}
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       ${KNOWN_FOLLOWERS_WHERE_CLAUSE}
+       ORDER BY uf_target.created_at DESC, u.id ASC
+       LIMIT ? OFFSET ?`,
+    )
+    .bind(
+      viewerId,
+      viewerId,
+      ...buildKnownFollowersFilterParams(viewerId, targetId),
+      limit,
+      offset,
+    );
 }
 
 function mapKnownFollowersSummary(
@@ -2684,24 +2767,7 @@ userRoutes.get('/:id/follows', async (c) => {
 
   return c.json({
     type,
-    users: rows.map((u) => {
-      const isOfficial = Boolean(u.is_official);
-      const isFollowing = Boolean(u.is_following);
-      return {
-        id: u.id,
-        nickname: u.nickname,
-        avatarSeed: u.avatar_seed,
-        avatarUrl: u.avatar_url ?? '',
-        bio: u.bio ?? '',
-        isOfficial,
-        ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
-        isPrivate: Boolean(u.is_private),
-        isFollowing,
-        followsYou: Boolean(u.follows_you),
-        hasRequestedFollow: !isFollowing && Boolean(u.has_requested_follow),
-        followedAt: u.followed_at,
-      };
-    }),
+    users: rows.map(serializeFollowUserRow),
     total: Number(countRow?.total ?? 0),
   });
 });
@@ -2747,62 +2813,10 @@ userRoutes.get('/:id/known-followers', async (c) => {
           OR (blocker_id = ? AND blocked_id = ?)
        LIMIT 1`,
     ).bind(viewerId, targetId, targetId, viewerId),
-    c.env.DB.prepare(
-      `SELECT COUNT(*) AS total
-       FROM user_follows uf_me
-       JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
-       JOIN users u ON u.id = uf_me.following_id
-       WHERE uf_me.follower_id = ?
-         AND uf_target.following_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-              OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
-              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-         )`,
-    ).bind(viewerId, targetId, viewerId, viewerId, targetId, targetId),
-    c.env.DB.prepare(
-      `SELECT u.id, u.nickname, u.avatar_seed,
-              COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-              COALESCE(oa.badge_label, '') AS official_badge,
-              COALESCE(u.is_private, 0) AS is_private,
-              uf_target.created_at AS followed_at,
-              1 AS is_following,
-              CASE WHEN EXISTS (
-                SELECT 1 FROM user_follows f3 WHERE f3.follower_id = u.id AND f3.following_id = ?
-              ) THEN 1 ELSE 0 END AS follows_you,
-              CASE WHEN EXISTS (
-                SELECT 1 FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id
-              ) THEN 1 ELSE 0 END AS has_requested_follow
-       FROM user_follows uf_me
-       JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
-       JOIN users u ON u.id = uf_me.following_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE uf_me.follower_id = ?
-         AND uf_target.following_id = ?
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-              OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
-              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-         )
-       ORDER BY uf_target.created_at DESC, u.id ASC
-       LIMIT ? OFFSET ?`,
-    ).bind(
+    buildKnownFollowersCountStatement(c.env.DB, viewerId, targetId),
+    buildKnownFollowersListStatement(
+      c.env.DB,
       viewerId,
-      viewerId,
-      viewerId,
-      targetId,
-      viewerId,
-      viewerId,
-      targetId,
       targetId,
       limit,
       offset,
@@ -2830,24 +2844,7 @@ userRoutes.get('/:id/known-followers', async (c) => {
   const rows = (listRes.results ?? []) as FollowUserRow[];
 
   return c.json({
-    users: rows.map((u) => {
-      const isOfficial = Boolean(u.is_official);
-      const isFollowing = Boolean(u.is_following);
-      return {
-        id: u.id,
-        nickname: u.nickname,
-        avatarSeed: u.avatar_seed,
-        avatarUrl: u.avatar_url ?? '',
-        bio: u.bio ?? '',
-        isOfficial,
-        ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
-        isPrivate: Boolean(u.is_private),
-        isFollowing,
-        followsYou: Boolean(u.follows_you),
-        hasRequestedFollow: !isFollowing && Boolean(u.has_requested_follow),
-        followedAt: u.followed_at,
-      };
-    }),
+    users: rows.map(serializeFollowUserRow),
     total: Number(countRow?.total ?? 0),
   });
 });
