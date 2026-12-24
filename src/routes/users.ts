@@ -22,6 +22,7 @@ import {
   type BuildPostSelectQueryOptions,
   buildPostSelectQuery,
   hydratePosts,
+  type LeanSerializedPost,
   type PostRow,
 } from '../lib/posts-query';
 import { pushUserEvent } from '../lib/realtime';
@@ -2892,7 +2893,7 @@ async function runUserActivityPostsBatch(
   listStmt: D1PreparedStatement,
   viewerId?: string,
 ): Promise<{
-  items: Awaited<ReturnType<typeof hydratePosts>>;
+  items: LeanSerializedPost[];
   total: number;
 } | null> {
   const batch = await runUserActivityBatch<PostRow>(
@@ -2905,7 +2906,7 @@ async function runUserActivityPostsBatch(
     return null;
   }
 
-  const items = await hydratePosts(db, batch.rows, viewerId);
+  const items = await hydratePosts(db, batch.rows, viewerId, { mode: 'list' });
   return { items, total: batch.total };
 }
 

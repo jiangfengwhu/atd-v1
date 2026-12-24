@@ -1,16 +1,14 @@
 import * as React from 'react';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import type { PostMentionItem } from '@/lib/api';
-import { splitContentByHashtags } from '@/lib/hashtags';
-import { buildMentionLookup, splitContentByMentions } from '@/lib/mentions';
 import { getPerfHook } from '@/lib/perfHook';
+import { type ParsedTextNode, parsePostContent } from '@/lib/postTextParser';
 import {
   buildTopicHref,
   buildUserHref,
   handleClientNavigation,
   isModifiedClick,
 } from '@/lib/routes';
-import { splitTextByUrls } from '@/lib/urlParser';
 
 const LazyUserHoverCard = React.lazy(() =>
   import('@/components/UserHoverCard').then((m) => ({
@@ -156,81 +154,25 @@ function MentionHoverWrapper({
 interface HashtagTextProps {
   content: string;
   mentions?: PostMentionItem[];
+  parsedNodes?: ParsedTextNode[];
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   onSelectMention?: (mention: PostMentionItem, e: React.MouseEvent) => void;
 }
 
-type ParsedTextNode =
-  | { type: 'url'; key: string; value: string }
-  | { type: 'tag'; key: string; value: string; raw: string }
-  | { type: 'mention'; key: string; raw: string; mention: PostMentionItem }
-  | { type: 'plain'; key: string; value: string };
-
 export const HashtagText = React.memo(function HashtagText({
   content,
   mentions,
+  parsedNodes: preParsedNodes,
   onSelectTag,
   onSelectMention,
 }: HashtagTextProps) {
   getPerfHook()?.onHashtagTextRender?.(content);
   const parsedNodes = React.useMemo<ParsedTextNode[]>(() => {
-    getPerfHook()?.onHashtagTextParse?.(content);
-    const mentionLookup = buildMentionLookup(mentions);
-    const nodes: ParsedTextNode[] = [];
-    let partOffset = 0;
-
-    for (const part of splitTextByUrls(content)) {
-      const partStart = partOffset;
-      partOffset += part.value.length;
-      const partKey = `${part.type}-${partStart}-${part.value}`;
-
-      if (part.type === 'url') {
-        nodes.push({ type: 'url', key: partKey, value: part.value });
-        continue;
-      }
-
-      let segOffset = 0;
-      for (const seg of splitContentByHashtags(part.value)) {
-        const segStart = segOffset;
-        segOffset += seg.raw.length;
-        const segKey = `${partKey}-${seg.type}-${segStart}-${seg.raw}`;
-
-        if (seg.type === 'tag') {
-          nodes.push({
-            type: 'tag',
-            key: segKey,
-            value: seg.value,
-            raw: seg.raw,
-          });
-          continue;
-        }
-
-        let mOffset = 0;
-        for (const mSeg of splitContentByMentions(seg.value, mentionLookup)) {
-          const mStart = mOffset;
-          const text = mSeg.type === 'mention' ? mSeg.raw : mSeg.value;
-          mOffset += text.length;
-
-          if (mSeg.type === 'mention') {
-            nodes.push({
-              type: 'mention',
-              key: `${segKey}-mention-${mSeg.mention.userId}-${mStart}`,
-              raw: mSeg.raw,
-              mention: mSeg.mention,
-            });
-          } else {
-            nodes.push({
-              type: 'plain',
-              key: `${segKey}-plain-${mStart}-${mSeg.value}`,
-              value: mSeg.value,
-            });
-          }
-        }
-      }
+    if (preParsedNodes) {
+      return preParsedNodes;
     }
-
-    return nodes;
-  }, [content, mentions]);
+    return parsePostContent(content, mentions).nodes;
+  }, [content, mentions, preParsedNodes]);
 
   return (
     <>

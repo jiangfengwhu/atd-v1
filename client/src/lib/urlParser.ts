@@ -1,4 +1,6 @@
 import {
+  extractUrlsFromContent,
+  getPrimaryPreviewUrl,
   normalizeExternalUrl,
   splitTextByUrls,
   stripTrailingPunctuation,
@@ -6,7 +8,13 @@ import {
   type UrlTextPart,
 } from '@shared/urls';
 
-export { normalizeExternalUrl, splitTextByUrls, type UrlTextPart };
+export {
+  extractUrlsFromContent,
+  getPrimaryPreviewUrl,
+  normalizeExternalUrl,
+  splitTextByUrls,
+  type UrlTextPart,
+};
 
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
 const IMAGE_FORMAT_VALUES = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
@@ -45,23 +53,6 @@ export function isLikelyImageUrl(url: string): boolean {
   } catch {
     return false;
   }
-}
-
-/**
- * Extract unique valid http/https URLs from arbitrary text (linear scan, loop-safe).
- */
-export function extractUrlsFromContent(text: string, maxUrls = 8): string[] {
-  if (!text) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const match of text.matchAll(URL_PATTERN)) {
-    const normalized = normalizeExternalUrl(match[0]);
-    if (!normalized || seen.has(normalized)) continue;
-    seen.add(normalized);
-    out.push(normalized);
-    if (out.length >= maxUrls) break;
-  }
-  return out;
 }
 
 /**
@@ -192,12 +183,4 @@ export function buildUrlPreviewSummary(url: string): UrlPreviewSummary {
       siteName: meta.host,
     };
   }
-}
-
-/**
- * Return the first valid external URL present in content for link-preview card rendering.
- */
-export function getPrimaryPreviewUrl(content: string): string | null {
-  const urls = extractUrlsFromContent(content, 1);
-  return urls[0] ?? null;
 }

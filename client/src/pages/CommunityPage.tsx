@@ -2071,7 +2071,9 @@ export function CommunityPage() {
       });
       const patch: PostSyncPatch = {
         content: updated.content,
-        imageUrl: updated.imageUrl,
+        contentTruncated: updated.contentTruncated,
+        primaryPreviewUrl: updated.primaryPreviewUrl,
+        imageUrl: updated.images?.[0]?.url || updated.imageUrl || '',
         images: updated.images,
         tags: updated.tags,
         mentions: updated.mentions,

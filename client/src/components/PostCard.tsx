@@ -39,9 +39,9 @@ import type {
   PostMentionItem,
   ShareChannel,
 } from '@/lib/api';
-import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
 import type { PostCardAuthorAndSafetyCallbacks } from '@/lib/postCardActions';
+import { parsePostContent } from '@/lib/postTextParser';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
 import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
@@ -51,7 +51,6 @@ import {
   handleClientNavigation,
   isModifiedClick,
 } from '@/lib/routes';
-import { getPrimaryPreviewUrl } from '@/lib/urlParser';
 import { cn, formatRelativeTime, isPostEdited } from '@/lib/utils';
 
 const loadPostPollCard = () => import('@/components/PostPollCard');
@@ -340,16 +339,18 @@ export const PostCard = React.memo(function PostCard({
     [onOpenAuthor],
   );
 
+  const parsedContent = React.useMemo(
+    () => parsePostContent(post.content, post.mentions),
+    [post.content, post.mentions],
+  );
+
   const fallbackTags = React.useMemo(() => {
     if (!post.tags || post.tags.length === 0) return [];
-    const inlineSet = new Set(extractHashtagsFromContent(post.content));
-    return post.tags.filter((t) => !inlineSet.has(t));
-  }, [post.content, post.tags]);
+    return post.tags.filter((t) => !parsedContent.inlineTags.has(t));
+  }, [post.tags, parsedContent.inlineTags]);
 
-  const primaryPreviewUrl = React.useMemo(
-    () => getPrimaryPreviewUrl(post.content),
-    [post.content],
-  );
+  const primaryPreviewUrl =
+    post.primaryPreviewUrl || parsedContent.primaryPreviewUrl;
   const shouldFallbackToLinkPreview = Boolean(
     allImagesFailed && primaryPreviewUrl,
   );
@@ -632,6 +633,7 @@ export const PostCard = React.memo(function PostCard({
                 <HashtagText
                   content={post.content}
                   mentions={post.mentions}
+                  parsedNodes={parsedContent.nodes}
                   onSelectTag={onSelectTag}
                   onSelectMention={
                     onOpenAuthor ? handleSelectMention : undefined

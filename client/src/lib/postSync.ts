@@ -4,6 +4,8 @@ export type PostSyncPatch = Partial<
   Pick<
     PostItem,
     | 'content'
+    | 'contentTruncated'
+    | 'primaryPreviewUrl'
     | 'imageUrl'
     | 'images'
     | 'tags'
