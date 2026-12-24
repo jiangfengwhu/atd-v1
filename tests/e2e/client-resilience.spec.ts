@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 function makeEmail(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
@@ -34,8 +35,7 @@ test.describe
       await loginUser(page.request, email, '韧性测试用户');
 
       await page.goto('/');
-      const inlineTextarea = page.locator('#inline-post-content');
-      await expect(inlineTextarea).toBeVisible({ timeout: 10000 });
+      const inlineTextarea = await openInlineComposer(page);
 
       // Intercept POST /api/posts to simulate expired session 401
       let intercepted401 = false;

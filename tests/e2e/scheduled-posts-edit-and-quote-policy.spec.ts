@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -109,6 +110,7 @@ test.describe('Scheduled posts edit restoration & quotePolicy E2E', () => {
     });
 
     await page.goto('/');
+    await openInlineComposer(page);
     const queueBtn = page.getByTestId('composer-scheduled-queue-button');
     await expect(queueBtn).toBeVisible();
     await queueBtn.click();

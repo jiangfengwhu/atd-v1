@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 function createSolidPng(r: number, g: number, b: number): Buffer {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -215,6 +216,7 @@ test.describe
       expect(sensPostRes.status()).toBe(201);
 
       await page.goto('/');
+      await openInlineComposer(page);
       await expect(page.getByTestId('post-composer-form')).toBeVisible();
 
       // Toggle CW in composer
