@@ -1,6 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
+import { extractPostHeadline } from '../../shared/post-headline';
 import { EXTERNAL_LINK_REL, splitTextByUrls } from '../../shared/urls';
 import type { AppEnv } from '../types';
 import { runInBackground } from './background';
@@ -224,26 +225,7 @@ export function serializeJsonLd(data: Record<string, unknown>): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
-export function extractPostHeadline(content: string, maxLength = 50): string {
-  const cleaned = content.replace(/\r\n/g, '\n').trim();
-  if (!cleaned) return '社区动态';
-  const firstLine =
-    cleaned
-      .split('\n')
-      .map((line) => line.trim())
-      .find(Boolean) ?? cleaned;
-  const firstSentence =
-    firstLine.split(/(?<=[。！？.!?])\s+/u)[0]?.trim() || firstLine;
-  const sentenceByCjkPunct =
-    firstSentence.split(/[。！？]/u)[0]?.trim() || firstSentence;
-  const candidate =
-    sentenceByCjkPunct.length >= 6 ? sentenceByCjkPunct : firstSentence;
-  const normalized = candidate.replace(/\s+/g, ' ').trim();
-  if (normalized.length <= maxLength) {
-    return normalized;
-  }
-  return `${normalized.slice(0, maxLength)}...`;
-}
+export { extractPostHeadline };
 
 export interface ResolvedPublicPostImage {
   url: string;
@@ -1116,7 +1098,7 @@ export async function buildPostSeoDocument(
         (item) => item.id && item.id !== post.id,
       )
     : [];
-  const headline = extractPostHeadline(post.content, 50);
+  const headline = extractPostHeadline(post.content, 60);
   const title = `${headline} - ${post.author_nickname} | ${siteName}`;
   const description = makeContentPreview(post.content, 160);
   const canonicalUrl = `${origin}/posts/${encodeURIComponent(post.id)}`;
@@ -1193,7 +1175,7 @@ export async function buildPostSeoDocument(
     const sharedContent: Record<string, unknown> = {
       '@type': 'DiscussionForumPosting',
       url: quotedUrl,
-      headline: extractPostHeadline(post.quoted_content, 50),
+      headline: extractPostHeadline(post.quoted_content, 60),
       text: post.quoted_content,
       author: {
         '@type': 'Person',
