@@ -2,6 +2,7 @@ import {
   ArrowRight,
   Flame,
   Hash,
+  Keyboard,
   Loader2,
   RefreshCw,
   Rss,
@@ -773,6 +774,7 @@ export function DiscoverCards({
 interface DiscoverSidebarProps extends DiscoverCardsProps {
   hidden?: boolean;
   searchInput: string;
+  searchInputRef?: React.Ref<HTMLInputElement>;
   activeQuery: string;
   authorFilter: string;
   sinceFilter: string;
@@ -781,11 +783,13 @@ interface DiscoverSidebarProps extends DiscoverCardsProps {
   onSearchSubmit: (e: React.FormEvent) => void;
   onClearSearch: () => void;
   onApplyStructuredFilters: (values: StructuredFilterValues) => void;
+  onOpenShortcutsHelp?: () => void;
 }
 
 export function DiscoverSidebar({
   hidden = false,
   searchInput,
+  searchInputRef,
   activeQuery,
   authorFilter,
   sinceFilter,
@@ -794,6 +798,7 @@ export function DiscoverSidebar({
   onSearchSubmit,
   onClearSearch,
   onApplyStructuredFilters,
+  onOpenShortcutsHelp,
   ...cardProps
 }: DiscoverSidebarProps) {
   const [filterOpen, setFilterOpen] = React.useState(false);
@@ -818,6 +823,7 @@ export function DiscoverSidebar({
           <form onSubmit={onSearchSubmit} className="relative min-w-0 flex-1">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
             <Input
+              ref={searchInputRef}
               value={searchInput}
               onChange={(e) => onSearchInputChange(e.target.value)}
               placeholder="搜索关键词、#话题、from:作者..."
@@ -862,6 +868,24 @@ export function DiscoverSidebar({
       <DiscoverCards {...cardProps} hidden={hidden} />
 
       <SiteRssFooter />
+
+      {onOpenShortcutsHelp && (
+        <div className="flex items-center justify-between px-2 text-[11px] text-ink-muted">
+          <span>键盘导航</span>
+          <button
+            type="button"
+            data-testid="shortcuts-help-trigger"
+            onClick={onOpenShortcutsHelp}
+            className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-ink-secondary transition-colors hover:bg-surface-muted hover:text-accent-text"
+          >
+            <Keyboard className="h-3 w-3" aria-hidden="true" />
+            <span>快捷键</span>
+            <kbd className="rounded border border-line-strong bg-surface px-1 py-0 font-mono text-[10px] font-semibold text-ink-primary">
+              ?
+            </kbd>
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

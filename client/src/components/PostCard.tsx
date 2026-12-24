@@ -219,6 +219,7 @@ function LazyCardSafetyActionMenu(props: SafetyActionMenuProps) {
 interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   post: PostItem;
   currentUserId?: string | null;
+  isKeyboardFocused?: boolean;
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark?: (postId: string, e: React.MouseEvent) => void;
@@ -250,6 +251,7 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
 export const PostCard = React.memo(function PostCard({
   post,
   currentUserId,
+  isKeyboardFocused = false,
   onOpen,
   onToggleLike,
   onToggleBookmark,
@@ -367,6 +369,8 @@ export const PostCard = React.memo(function PostCard({
       tabIndex={0}
       // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: Interactive post card supports keyboard activation alongside nested controls
       role="button"
+      data-post-id={post.id}
+      data-keyboard-focused={isKeyboardFocused ? 'true' : undefined}
       aria-label={`打开 ${post.author.nickname} 的动态`}
       onClick={(e) => {
         const interactiveEl =
@@ -396,7 +400,10 @@ export const PostCard = React.memo(function PostCard({
           onOpen(post.id);
         }
       }}
-      className="relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+      className={cn(
+        'relative group cursor-pointer rounded-2xl border border-line-subtle bg-surface px-4 py-3.5 shadow-card transition-[border-color,box-shadow] duration-150 hover:border-line-strong hover:shadow-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2',
+        isKeyboardFocused && 'ring-2 ring-accent ring-offset-2',
+      )}
     >
       {post.isPinned && (
         <div

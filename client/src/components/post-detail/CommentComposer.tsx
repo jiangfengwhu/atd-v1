@@ -6,16 +6,19 @@ import { Button } from '@/components/ui/button';
 export interface CommentComposerProps {
   submitting: boolean;
   placeholder: string;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   onSubmitComment: (text: string) => Promise<boolean>;
 }
 
 export const CommentComposer = React.memo(function CommentComposer({
   submitting,
   placeholder,
+  textareaRef,
   onSubmitComment,
 }: CommentComposerProps) {
   const [commentText, setCommentText] = React.useState('');
-  const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const internalTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const commentTextareaRef = textareaRef ?? internalTextareaRef;
 
   const submitDraft = React.useCallback(async () => {
     if (submitting) return;
@@ -54,7 +57,7 @@ export const CommentComposer = React.memo(function CommentComposer({
       el.setSelectionRange(nextCaret, nextCaret);
       el.dispatchEvent(new Event('click', { bubbles: true }));
     });
-  }, [commentText]);
+  }, [commentText, commentTextareaRef]);
 
   const handleSubmitShortcut = React.useCallback(() => {
     void submitDraft();

@@ -141,6 +141,8 @@ interface PostDetailViewProps {
   isAdmin?: boolean;
   initialEditMode?: boolean;
   onEditModeConsumed?: () => void;
+  initialFocusReply?: boolean;
+  onFocusReplyConsumed?: () => void;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
   topics?: TrendingTopicItem[];
@@ -179,6 +181,8 @@ export function PostDetailView({
   isAdmin: controlledIsAdmin,
   initialEditMode = false,
   onEditModeConsumed,
+  initialFocusReply = false,
+  onFocusReplyConsumed,
   shareSync,
   postSync,
   topics: sharedTopics,
@@ -228,6 +232,7 @@ export function PostDetailView({
     null,
   );
   const [editingBusy, setEditingBusy] = React.useState(false);
+  const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
   const [deleteCommentTarget, setDeleteCommentTarget] = React.useState<{
     id: string;
@@ -1239,6 +1244,43 @@ export function PostDetailView({
     isEditingPost,
     openEditMode,
   ]);
+
+  const onFocusReplyConsumedRef = React.useRef(onFocusReplyConsumed);
+  onFocusReplyConsumedRef.current = onFocusReplyConsumed;
+
+  React.useEffect(() => {
+    if (!initialFocusReply || loading || !post || post.id !== postId) {
+      return;
+    }
+
+    const canReplyNow =
+      post.canReply !== false ||
+      Boolean(isAdmin && post.feedbackTicket && selectedTicketStatus);
+
+    if (!canReplyNow) {
+      onFocusReplyConsumedRef.current?.();
+      return;
+    }
+
+    const rafId = window.requestAnimationFrame(() => {
+      const textarea = commentTextareaRef.current;
+      if (textarea) {
+        const prefersReducedMotion =
+          window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ??
+          false;
+        textarea.scrollIntoView({
+          block: 'center',
+          behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        });
+        textarea.focus();
+      }
+      onFocusReplyConsumedRef.current?.();
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [initialFocusReply, loading, post, postId, isAdmin, selectedTicketStatus]);
 
   const handleDelete = async () => {
     if (
@@ -2404,6 +2446,7 @@ export function PostDetailView({
             ) : (
               <CommentComposer
                 key={post.id}
+                textareaRef={commentTextareaRef}
                 submitting={submittingComment}
                 placeholder={
                   currentUser ||

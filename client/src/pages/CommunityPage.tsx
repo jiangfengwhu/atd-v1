@@ -55,6 +55,7 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
+import { useGlobalKeyboardShortcuts } from '@/hooks/useGlobalKeyboardShortcuts';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
@@ -178,6 +179,11 @@ const ConfirmDialog = React.lazy(() =>
 const EditPostDialog = React.lazy(() =>
   import('@/components/EditPostDialog').then((m) => ({
     default: m.EditPostDialog,
+  })),
+);
+const KeyboardShortcutsDialog = React.lazy(() =>
+  import('@/components/KeyboardShortcutsDialog').then((m) => ({
+    default: m.KeyboardShortcutsDialog,
   })),
 );
 const PostEditHistoryDialog = React.lazy(() =>
@@ -428,6 +434,13 @@ export function CommunityPage() {
   );
   const [detailInitialEditMode, setDetailInitialEditMode] =
     React.useState(false);
+  const [detailInitialFocusReply, setDetailInitialFocusReply] =
+    React.useState(false);
+  const [focusedPostId, setFocusedPostId] = React.useState<string | null>(null);
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = React.useState(false);
+  const desktopSearchInputRef = React.useRef<HTMLInputElement | null>(null);
+  const mobileSearchInputRef = React.useRef<HTMLInputElement | null>(null);
+  const pendingFocusSearchRef = React.useRef(false);
   const [detailPostMeta, setDetailPostMeta] = React.useState<{
     postId: string;
     title: string | null;
@@ -1307,7 +1320,11 @@ export function CommunityPage() {
   const openPostDetail = React.useCallback(
     (
       postId: string,
-      options?: { editMode?: boolean; commentId?: string | null },
+      options?: {
+        editMode?: boolean;
+        commentId?: string | null;
+        focusReply?: boolean;
+      },
     ) => {
       if (activeNavRef.current !== 'post') {
         const nextReturn = {
@@ -1326,6 +1343,7 @@ export function CommunityPage() {
       const normalizedCommentId = options?.commentId?.trim() || null;
       pendingScrollRestoreRef.current = null;
       setDetailInitialEditMode(Boolean(options?.editMode));
+      setDetailInitialFocusReply(Boolean(options?.focusReply));
       setDetailPostId(postId);
       setDetailCommentId(normalizedCommentId);
       setActiveNav('post');
@@ -1858,6 +1876,127 @@ export function CommunityPage() {
         seq: (prev?.seq ?? 0) + 1,
       }));
       emitPostSync(postId, { sharesCount });
+    },
+  });
+
+  React.useEffect(() => {
+    setFocusedPostId((prev) => {
+      if (!prev) return null;
+      return posts.some((post) => post.id === prev) ? prev : null;
+    });
+  }, [posts]);
+
+  const scrollFocusedPostIntoView = React.useCallback((postId: string) => {
+    const escapedId =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(postId)
+        : postId.replace(/["\\]/g, '\\$&');
+    const el = document.querySelector<HTMLElement>(
+      `[data-post-id="${escapedId}"]`,
+    );
+    if (!el) return;
+    const prefersReducedMotion =
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+    el.scrollIntoView({
+      block: 'nearest',
+      behavior: prefersReducedMotion ? 'auto' : 'smooth',
+    });
+  }, []);
+
+  const focusVisibleSearchInput = React.useCallback((): boolean => {
+    const candidates = [
+      desktopSearchInputRef.current,
+      mobileSearchInputRef.current,
+    ];
+    for (const input of candidates) {
+      if (input && input.offsetParent !== null) {
+        input.focus();
+        input.select();
+        return true;
+      }
+    }
+    return false;
+  }, []);
+
+  React.useEffect(() => {
+    if (!pendingFocusSearchRef.current || activeNav !== 'feed') {
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      if (focusVisibleSearchInput()) {
+        pendingFocusSearchRef.current = false;
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeNav, focusVisibleSearchInput]);
+
+  useGlobalKeyboardShortcuts({
+    isFeedActive: activeNav === 'feed',
+    isPostDetailActive: activeNav === 'post' && Boolean(detailPostId),
+    hasFocusedPost: Boolean(focusedPostId),
+    onNavigateNext: () => {
+      if (posts.length === 0) return;
+      const currentIdx = focusedPostId
+        ? posts.findIndex((p) => p.id === focusedPostId)
+        : -1;
+      const nextIdx =
+        currentIdx < 0 ? 0 : Math.min(currentIdx + 1, posts.length - 1);
+      const nextPost = posts[nextIdx];
+      if (!nextPost) return;
+      setFocusedPostId(nextPost.id);
+      scrollFocusedPostIntoView(nextPost.id);
+    },
+    onNavigatePrev: () => {
+      if (posts.length === 0 || !focusedPostId) return;
+      const currentIdx = posts.findIndex((p) => p.id === focusedPostId);
+      if (currentIdx <= 0) return;
+      const prevPost = posts[currentIdx - 1];
+      if (!prevPost) return;
+      setFocusedPostId(prevPost.id);
+      scrollFocusedPostIntoView(prevPost.id);
+    },
+    onOpenFocusedPost: () => {
+      if (!focusedPostId) return;
+      openPostDetail(focusedPostId);
+    },
+    onToggleLikeFocusedPost: () => {
+      if (!focusedPostId) return;
+      void handleToggleLike(focusedPostId);
+    },
+    onReplyFocusedPost: () => {
+      if (!focusedPostId) return;
+      const targetPost = posts.find((p) => p.id === focusedPostId);
+      if (targetPost?.canReply === false) {
+        openPostDetail(focusedPostId);
+        return;
+      }
+      if (!user) {
+        requireAuthThen(() =>
+          openPostDetail(focusedPostId, { focusReply: true }),
+        );
+        return;
+      }
+      openPostDetail(focusedPostId, { focusReply: true });
+    },
+    onFocusDetailReply: () => {
+      if (!user) {
+        requireAuthThen(() => setDetailInitialFocusReply(true));
+        return;
+      }
+      setDetailInitialFocusReply(true);
+    },
+    onOpenCompose: () => {
+      setQuotingPost(null);
+      handleOpenCompose();
+    },
+    onFocusSearch: () => {
+      if (!focusVisibleSearchInput()) {
+        pendingFocusSearchRef.current = true;
+        handleGoFeed();
+      }
+    },
+    onToggleShortcutsHelp: () => {
+      setShortcutsHelpOpen((prev) => !prev);
     },
   });
 
@@ -3251,6 +3390,7 @@ export function CommunityPage() {
                         >
                           <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted" />
                           <Input
+                            ref={mobileSearchInputRef}
                             value={searchInput}
                             onChange={(e) =>
                               handleSearchInputChange(e.target.value)
@@ -3803,6 +3943,7 @@ export function CommunityPage() {
                       <FeedPostList
                         posts={posts}
                         currentUserId={user?.id ?? null}
+                        focusedPostId={focusedPostId}
                         hidden={activeNav !== 'feed'}
                         total={total}
                         baseOffset={baseOffset}
@@ -3848,6 +3989,10 @@ export function CommunityPage() {
                       isAdmin={isAdmin}
                       initialEditMode={detailInitialEditMode}
                       onEditModeConsumed={() => setDetailInitialEditMode(false)}
+                      initialFocusReply={detailInitialFocusReply}
+                      onFocusReplyConsumed={() =>
+                        setDetailInitialFocusReply(false)
+                      }
                       shareSync={shareSync}
                       postSync={postSync}
                       topics={discoverTopics}
@@ -4110,6 +4255,7 @@ export function CommunityPage() {
                     {...sharedDiscoverCardProps}
                     hidden={activeNav !== 'feed'}
                     searchInput={searchInput}
+                    searchInputRef={desktopSearchInputRef}
                     activeQuery={activeQuery}
                     authorFilter={authorFilter}
                     sinceFilter={sinceFilter}
@@ -4118,6 +4264,7 @@ export function CommunityPage() {
                     onSearchSubmit={handleSearchSubmit}
                     onClearSearch={handleClearSearch}
                     onApplyStructuredFilters={applyStructuredFilters}
+                    onOpenShortcutsHelp={() => setShortcutsHelpOpen(true)}
                   />
                 </React.Suspense>
               </ErrorBoundary>
@@ -4781,6 +4928,20 @@ export function CommunityPage() {
                   void loadPosts();
                 }
               }}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+      {shortcutsHelpOpen && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[shortcutsHelpOpen]}
+          onClose={() => setShortcutsHelpOpen(false)}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <KeyboardShortcutsDialog
+              open={shortcutsHelpOpen}
+              onOpenChange={setShortcutsHelpOpen}
             />
           </React.Suspense>
         </ErrorBoundary>
