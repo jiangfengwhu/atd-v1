@@ -691,4 +691,342 @@ describe('GET /api/posts structured filters and inline search operators (D1 inte
       [post2Id, post1Id],
     );
   });
+
+  it('applies personal-scope visibility for from:me and in:bookmarks in default latest/hot feeds and enforces unauthenticated boundaries', async () => {
+    const scopeToken = `${prefix}_personal_scope`;
+    const aliceUnlistedId = `${prefix}_alice_unlisted`;
+    const aliceFollowersId = `${prefix}_alice_followers`;
+    const bobUnlistedId = `${prefix}_bob_unlisted`;
+    const bobFollowersId = `${prefix}_bob_followers`;
+    const bobFollowersMentionId = `${prefix}_bob_followers_mention`;
+    const extraPostIds = [
+      aliceUnlistedId,
+      aliceFollowersId,
+      bobUnlistedId,
+      bobFollowersId,
+      bobFollowersMentionId,
+    ];
+    const nowIso = new Date().toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'unlisted', 8, 0, ?, ?)`,
+        )
+        .bind(
+          aliceUnlistedId,
+          aliceId,
+          `Alice unlisted ${scopeToken}`,
+          '2026-05-15T10:00:00.000Z',
+          '2026-05-15T10:00:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'followers', 10, 0, ?, ?)`,
+        )
+        .bind(
+          aliceFollowersId,
+          aliceId,
+          `Alice followers ${scopeToken}`,
+          '2026-05-15T11:00:00.000Z',
+          '2026-05-15T11:00:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'unlisted', 7, 0, ?, ?)`,
+        )
+        .bind(
+          bobUnlistedId,
+          bobId,
+          `Bob unlisted ${scopeToken}`,
+          '2026-05-15T12:00:00.000Z',
+          '2026-05-15T12:00:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'followers', 9, 0, ?, ?)`,
+        )
+        .bind(
+          bobFollowersId,
+          bobId,
+          `Bob followers ${scopeToken}`,
+          '2026-05-15T13:00:00.000Z',
+          '2026-05-15T13:00:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, '', '[]', 'followers', 6, 0, ?, ?)`,
+        )
+        .bind(
+          bobFollowersMentionId,
+          bobId,
+          `Bob followers mentioning Alice ${scopeToken}`,
+          '2026-05-15T14:00:00.000Z',
+          '2026-05-15T14:00:00.000Z',
+        ),
+      db
+        .prepare(
+          `INSERT INTO post_mentions (post_id, mentioned_user_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(bobFollowersMentionId, aliceId, nowIso),
+      db
+        .prepare(
+          `INSERT INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(aliceId, bobId, nowIso),
+      db
+        .prepare(
+          `INSERT INTO post_bookmarks (user_id, post_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(aliceId, aliceFollowersId, nowIso),
+      db
+        .prepare(
+          `INSERT INTO post_bookmarks (user_id, post_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(aliceId, bobUnlistedId, nowIso),
+      db
+        .prepare(
+          `INSERT INTO post_bookmarks (user_id, post_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(aliceId, bobFollowersId, nowIso),
+      db
+        .prepare(
+          `INSERT INTO post_bookmarks (user_id, post_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(aliceId, bobFollowersMentionId, nowIso),
+    ]);
+
+    try {
+      const authHeaders = {
+        Cookie: `${USER_SESSION_COOKIE}=${aliceToken}`,
+      };
+
+      // Unauthenticated boundaries: personal operators return 401; normal search only returns public posts
+      for (const sort of ['latest', 'hot'] as const) {
+        const unauthBookmarkRes = await app.fetch(
+          new Request(
+            `https://example.com/api/posts?sort=${sort}&q=${encodeURIComponent(`in:bookmarks ${scopeToken}`)}`,
+          ),
+          { DB: db } as never,
+        );
+        assert.equal(unauthBookmarkRes.status, 401);
+
+        const unauthFromMeRes = await app.fetch(
+          new Request(
+            `https://example.com/api/posts?sort=${sort}&q=${encodeURIComponent(`from:me ${scopeToken}`)}`,
+          ),
+          { DB: db } as never,
+        );
+        assert.equal(unauthFromMeRes.status, 401);
+
+        const unauthPublicRes = await app.fetch(
+          new Request(
+            `https://example.com/api/posts?sort=${sort}&q=${encodeURIComponent(scopeToken)}`,
+          ),
+          { DB: db } as never,
+        );
+        assert.equal(unauthPublicRes.status, 200);
+        const unauthPublicData = (await unauthPublicRes.json()) as {
+          posts: Array<{ id: string }>;
+          total: number;
+        };
+        assert.equal(unauthPublicData.total, 0);
+        assert.deepEqual(unauthPublicData.posts, []);
+
+        // Authenticated default search without personal scope still only recalls public posts
+        const authPublicRes = await app.fetch(
+          new Request(
+            `https://example.com/api/posts?sort=${sort}&q=${encodeURIComponent(scopeToken)}`,
+            { headers: authHeaders },
+          ),
+          { DB: db } as never,
+        );
+        assert.equal(authPublicRes.status, 200);
+        const authPublicData = (await authPublicRes.json()) as {
+          posts: Array<{ id: string }>;
+          total: number;
+        };
+        assert.equal(authPublicData.total, 0);
+        assert.deepEqual(authPublicData.posts, []);
+      }
+
+      // Authenticated from:me recalls author's unlisted & followers posts in both latest and hot
+      const fromMeLatestRes = await app.fetch(
+        new Request(
+          `https://example.com/api/posts?sort=latest&q=${encodeURIComponent(`from:me ${scopeToken}`)}`,
+          { headers: authHeaders },
+        ),
+        { DB: db } as never,
+      );
+      assert.equal(fromMeLatestRes.status, 200);
+      const fromMeLatestData = (await fromMeLatestRes.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(fromMeLatestData.total, 2);
+      assert.deepEqual(
+        fromMeLatestData.posts.map((p) => p.id),
+        [aliceFollowersId, aliceUnlistedId],
+      );
+
+      const fromMeHotRes = await app.fetch(
+        new Request(
+          `https://example.com/api/posts?sort=hot&q=${encodeURIComponent(`from:me ${scopeToken}`)}`,
+          { headers: authHeaders },
+        ),
+        { DB: db } as never,
+      );
+      assert.equal(fromMeHotRes.status, 200);
+      const fromMeHotData = (await fromMeHotRes.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(fromMeHotData.total, 2);
+      assert.deepEqual(
+        fromMeHotData.posts.map((p) => p.id),
+        [aliceFollowersId, aliceUnlistedId],
+      );
+
+      // Authenticated in:bookmarks recalls own followers, others' unlisted, followed followers, and mentioned followers
+      const bookmarksLatestRes = await app.fetch(
+        new Request(
+          `https://example.com/api/posts?sort=latest&q=${encodeURIComponent(`in:bookmarks ${scopeToken}`)}`,
+          { headers: authHeaders },
+        ),
+        { DB: db } as never,
+      );
+      assert.equal(bookmarksLatestRes.status, 200);
+      const bookmarksLatestData = (await bookmarksLatestRes.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(bookmarksLatestData.total, 4);
+      assert.deepEqual(
+        bookmarksLatestData.posts.map((p) => p.id),
+        [
+          bobFollowersMentionId,
+          bobFollowersId,
+          bobUnlistedId,
+          aliceFollowersId,
+        ],
+      );
+
+      const bookmarksHotRes = await app.fetch(
+        new Request(
+          `https://example.com/api/posts?sort=hot&q=${encodeURIComponent(`in:bookmarks ${scopeToken}`)}`,
+          { headers: authHeaders },
+        ),
+        { DB: db } as never,
+      );
+      assert.equal(bookmarksHotRes.status, 200);
+      const bookmarksHotData = (await bookmarksHotRes.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(bookmarksHotData.total, 4);
+      assert.deepEqual(
+        bookmarksHotData.posts.map((p) => p.id),
+        [
+          aliceFollowersId,
+          bobFollowersId,
+          bobUnlistedId,
+          bobFollowersMentionId,
+        ],
+      );
+
+      // Verify fallbackCountQuery/fallbackCountBindings when offset exceeds total rows
+      const bookmarksOutOfRangeRes = await app.fetch(
+        new Request(
+          `https://example.com/api/posts?sort=latest&offset=10&q=${encodeURIComponent(`in:bookmarks ${scopeToken}`)}`,
+          { headers: authHeaders },
+        ),
+        { DB: db } as never,
+      );
+      assert.equal(bookmarksOutOfRangeRes.status, 200);
+      const bookmarksOutOfRangeData = (await bookmarksOutOfRangeRes.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      assert.deepEqual(bookmarksOutOfRangeData.posts, []);
+      assert.equal(bookmarksOutOfRangeData.total, 4);
+
+      // Combined from:me + in:bookmarks
+      const combinedRes = await app.fetch(
+        new Request(
+          `https://example.com/api/posts?sort=hot&q=${encodeURIComponent(`from:me in:bookmarks ${scopeToken}`)}`,
+          { headers: authHeaders },
+        ),
+        { DB: db } as never,
+      );
+      assert.equal(combinedRes.status, 200);
+      const combinedData = (await combinedRes.json()) as {
+        posts: Array<{ id: string }>;
+        total: number;
+      };
+      assert.equal(combinedData.total, 1);
+      assert.deepEqual(
+        combinedData.posts.map((p) => p.id),
+        [aliceFollowersId],
+      );
+
+      // Unfollow Bob: bobFollowersId must no longer be recalled via in:bookmarks, while bobUnlistedId and bobFollowersMentionId remain visible
+      await db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+        )
+        .bind(aliceId, bobId)
+        .run();
+
+      for (const sort of ['latest', 'hot'] as const) {
+        const afterUnfollowRes = await app.fetch(
+          new Request(
+            `https://example.com/api/posts?sort=${sort}&q=${encodeURIComponent(`in:bookmarks ${scopeToken}`)}`,
+            { headers: authHeaders },
+          ),
+          { DB: db } as never,
+        );
+        assert.equal(afterUnfollowRes.status, 200);
+        const afterUnfollowData = (await afterUnfollowRes.json()) as {
+          posts: Array<{ id: string }>;
+          total: number;
+        };
+        assert.equal(afterUnfollowData.total, 3);
+        const ids = afterUnfollowData.posts.map((p) => p.id);
+        assert.ok(ids.includes(aliceFollowersId));
+        assert.ok(ids.includes(bobUnlistedId));
+        assert.ok(ids.includes(bobFollowersMentionId));
+        assert.ok(!ids.includes(bobFollowersId));
+      }
+    } finally {
+      await db.batch([
+        db
+          .prepare(
+            'DELETE FROM post_bookmarks WHERE user_id = ? AND post_id IN (?, ?, ?, ?, ?)',
+          )
+          .bind(aliceId, ...extraPostIds),
+        db
+          .prepare('DELETE FROM post_mentions WHERE post_id IN (?, ?, ?, ?, ?)')
+          .bind(...extraPostIds),
+        db
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+          )
+          .bind(aliceId, bobId),
+        db
+          .prepare('DELETE FROM posts WHERE id IN (?, ?, ?, ?, ?)')
+          .bind(...extraPostIds),
+      ]);
+    }
+  });
 });
