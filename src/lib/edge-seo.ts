@@ -7,7 +7,11 @@ import {
   getSeoLanguageMetadata,
 } from '../../shared/languages';
 import { extractPostHeadline } from '../../shared/post-headline';
-import { EXTERNAL_LINK_REL, splitTextByUrls } from '../../shared/urls';
+import {
+  EXTERNAL_LINK_REL,
+  extractUrlsFromContent,
+  splitTextByUrls,
+} from '../../shared/urls';
 import type { AppEnv } from '../types';
 import { runInBackground } from './background';
 import { parsePostImages } from './posts-query';
@@ -29,6 +33,8 @@ export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
 export const USER_SEO_PAGE_SIZE = 12;
 export const TOPICS_INDEX_SEO_PAGE_SIZE = 24;
 export const MIN_INDEXABLE_TOPIC_POSTS = 2;
+export const DEFAULT_OG_IMAGE_PATH = '/og-default.png';
+const CITATION_SECTION_MARKER_PATTERN = /参考出处[：:]/;
 
 export function resolveMinIndexableTopicPosts(
   value?: string | number | null,
@@ -256,6 +262,29 @@ export function resolvePublicImageUrl(
   } catch {
     return null;
   }
+}
+
+export function isRasterOgImageUrl(
+  url: string | null | undefined,
+): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    return !parsed.pathname.toLowerCase().endsWith('.svg');
+  } catch {
+    return false;
+  }
+}
+
+export function extractCitationUrlsFromContent(content: string): string[] {
+  if (!content) return [];
+  const match = CITATION_SECTION_MARKER_PATTERN.exec(content);
+  if (!match) return [];
+  const sectionAfterMarker = content.slice(match.index + match[0].length);
+  return extractUrlsFromContent(sectionAfterMarker);
 }
 
 export function resolvePublicPostImages(
@@ -1149,7 +1178,7 @@ export async function buildPostSeoDocument(
     url: canonicalUrl,
     datePublished: post.created_at,
     author: {
-      '@type': 'Person',
+      '@type': post.author_is_official === 1 ? 'Organization' : 'Person',
       name: post.author_nickname,
       url: authorUrl,
     },
@@ -1174,7 +1203,22 @@ export async function buildPostSeoDocument(
     jsonLd.dateModified = modifiedAt;
   }
   if (postImages.length > 0) {
-    jsonLd.image = postImages.map((img) => img.url);
+    jsonLd.image = postImages.map((img) => {
+      const imageObject: Record<string, unknown> = {
+        '@type': 'ImageObject',
+        url: img.url,
+      };
+      const trimmedAlt = img.alt.trim();
+      if (trimmedAlt) {
+        imageObject.caption = trimmedAlt;
+        imageObject.description = trimmedAlt;
+      }
+      return imageObject;
+    });
+  }
+  const citationUrls = extractCitationUrlsFromContent(post.content);
+  if (citationUrls.length > 0) {
+    jsonLd.citation = citationUrls;
   }
   if (tags.length > 0) {
     jsonLd.keywords = tags.join(', ');
@@ -1208,7 +1252,8 @@ export async function buildPostSeoDocument(
     jsonLd.comment = comments.map((comment) => ({
       '@type': 'Comment',
       text: comment.content,
-      dateCreated: comment.created_at,
+      datePublished: comment.created_at,
+      url: `${canonicalUrl}?commentId=${encodeURIComponent(comment.id)}`,
       author: {
         '@type': 'Person',
         name: comment.author_nickname,
@@ -1551,13 +1596,21 @@ export async function buildUserSeoDocument(
     !isOutOfRange && page < totalPages
       ? buildUserSeoUrl(origin, profile.id, page + 1)
       : undefined;
+  const normalizedOrigin = normalizeOrigin(origin);
   const avatarUrl = resolvePublicImageUrl(profile.avatar_url, origin);
   const bannerUrl = resolvePublicImageUrl(profile.banner_url ?? '', origin);
+  const rasterBannerUrl = isRasterOgImageUrl(bannerUrl) ? bannerUrl : null;
+  const rasterAvatarUrl = isRasterOgImageUrl(avatarUrl) ? avatarUrl : null;
+  const defaultOgImage = `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`;
   const profileLinks = parseProfileLinksJson(profile.links_json);
-  const ogImage = bannerUrl ?? avatarUrl;
-  const twitterCard: 'summary' | 'summary_large_image' = bannerUrl
-    ? 'summary_large_image'
-    : 'summary';
+  const ogImage = rasterBannerUrl ?? rasterAvatarUrl ?? defaultOgImage;
+  const ogImageAlt = rasterBannerUrl
+    ? `${profile.nickname}的主页横幅 - ${siteName}`
+    : rasterAvatarUrl
+      ? `${profile.nickname}的头像 - ${siteName}`
+      : `${profile.nickname}的主页 - ${siteName}`;
+  const twitterCard: 'summary' | 'summary_large_image' =
+    rasterBannerUrl || !rasterAvatarUrl ? 'summary_large_image' : 'summary';
 
   const mainEntity: Record<string, unknown> = {
     '@type': 'Person',
@@ -1584,7 +1637,6 @@ export async function buildUserSeoDocument(
     mainEntity.sameAs = profileLinks.map((link) => link.url);
   }
 
-  const normalizedOrigin = normalizeOrigin(origin);
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'ProfilePage',
@@ -1709,6 +1761,7 @@ export async function buildUserSeoDocument(
     ogType: 'profile',
     ogSiteName: siteName,
     ogImage,
+    ogImageAlt,
     twitterCard,
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
@@ -2164,7 +2217,9 @@ export async function buildTopicsIndexSeoDocument(
     robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'website',
     ogSiteName: siteName,
-    twitterCard: 'summary',
+    ogImage: `${normalizedOrigin}${DEFAULT_OG_IMAGE_PATH}`,
+    ogImageAlt: `热门话题目录 - ${siteName}`,
+    twitterCard: 'summary_large_image',
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
