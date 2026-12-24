@@ -5,6 +5,7 @@ import type {
   D1Database,
   D1PreparedStatement,
   D1Result,
+  DurableObjectNamespace,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
@@ -13,6 +14,7 @@ import { sha256Hex } from '../src/lib/crypto';
 import {
   buildNotificationsUnreadByTypeQuery,
   buildNotificationsUnreadByTypeStatement,
+  createOrUpdateNotification,
   getNotificationsUnreadByType,
   type UnreadByType,
 } from '../src/lib/notifications';
@@ -136,6 +138,47 @@ function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
       return typeof val === 'function' ? val.bind(target) : val;
     },
   });
+}
+
+function isMutedWordExistenceCheckQuery(sql: string): boolean {
+  return (
+    /\bFROM\s+user_muted_words\b/i.test(sql) &&
+    !/\bLEFT\s+JOIN\s+posts\b/i.test(sql) &&
+    !/\bFROM\s+(?:sessions|notifications)\b/i.test(sql)
+  );
+}
+
+function createMockRealtimeTracker() {
+  const pushedEvents: Array<{ userId: string; payload: unknown }> = [];
+  const namespace = {
+    idFromName(name: string) {
+      return { name } as unknown as ReturnType<
+        DurableObjectNamespace['idFromName']
+      >;
+    },
+    get(id: ReturnType<DurableObjectNamespace['idFromName']>) {
+      const userId = (id as unknown as { name: string }).name;
+      return {
+        async fetch(_input: RequestInfo | URL, init?: RequestInit) {
+          const bodyText =
+            typeof init?.body === 'string' ? init.body : undefined;
+          pushedEvents.push({
+            userId,
+            payload: bodyText ? JSON.parse(bodyText) : null,
+          });
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        },
+      } as unknown as ReturnType<DurableObjectNamespace['get']>;
+    },
+  } as unknown as DurableObjectNamespace;
+
+  return {
+    namespace,
+    pushedEvents,
+    clear() {
+      pushedEvents.length = 0;
+    },
+  };
 }
 
 async function getQueryPlan(
@@ -514,6 +557,11 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
           `DELETE FROM direct_messages WHERE sender_id IN (${userPh}) OR receiver_id IN (${userPh})`,
         )
         .bind(...allUserIds, ...allUserIds),
+      db
+        .prepare(
+          `DELETE FROM user_notification_preferences WHERE user_id IN (${userPh})`,
+        )
+        .bind(...allUserIds),
       db
         .prepare(`DELETE FROM user_muted_words WHERE user_id IN (${userPh})`)
         .bind(...allUserIds),
@@ -1125,5 +1173,499 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
       rowsRead > 0 && rowsRead <= totalUnread * 2,
       `Expected rows_read to be bounded near ${totalUnread} unread rows (not ${totalRead + totalUnread}), got ${rowsRead}`,
     );
+  });
+
+  it('createOrUpdateNotification executes in 3 D1 round-trips without active muted words (create & deduplicate) and uses covering-index fast path', async () => {
+    await db.batch([
+      db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare('DELETE FROM user_notification_preferences WHERE user_id = ?')
+        .bind(viewerId),
+      // Expired & feed-only rules must NOT trigger the 4th round-trip
+      db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, ?, 'both', 'all', 1, ?, ?)`,
+        )
+        .bind(
+          `${prefix}_mw_wr_expired`,
+          viewerId,
+          spoilerKeyword,
+          pastIso,
+          now,
+        ),
+      db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, ?, 'both', 'all', 0, NULL, ?)`,
+        )
+        .bind(`${prefix}_mw_wr_feed_only`, viewerId, mutedTag, now),
+    ]);
+    await seedViewerNotifications();
+
+    const realtime = createMockRealtimeTracker();
+
+    // 1. Create new comment notification -> 3 round-trips (precheck batch + INSERT + post-write batch)
+    const createNotifTrace = createTrace();
+    await createOrUpdateNotification(
+      {
+        DB: createTracingD1(db, createNotifTrace),
+        USER_REALTIME: realtime.namespace,
+      },
+      {
+        recipientId: viewerId,
+        actorId: actorNormalId,
+        type: 'comment',
+        postId: postNormalId,
+        contentPreview: '新的测试评论内容',
+      },
+    );
+
+    assert.equal(createNotifTrace.roundTrips, 3);
+    assert.equal(createNotifTrace.batchCalls, 2);
+    assert.equal(createNotifTrace.singleCalls, 1);
+    assert.match(
+      createNotifTrace.singles[0]?.sql ?? '',
+      /^INSERT INTO notifications/i,
+    );
+
+    const createAllSqls = [
+      ...createNotifTrace.batches.flat().map((s) => s.sql),
+      ...createNotifTrace.singles.map((s) => s.sql),
+    ];
+    assert.equal(
+      createAllSqls.filter(isMutedWordExistenceCheckQuery).length,
+      1,
+      'Expected exactly 1 hasActiveMutedWords check in precheck batch',
+    );
+    // Post-write unread-by-type statement takes covering-index fast path (no LEFT JOIN posts)
+    assert.doesNotMatch(
+      createNotifTrace.batches[1]?.[1]?.sql ?? '',
+      /\bLEFT\s+JOIN\s+posts\b/i,
+    );
+
+    assert.equal(realtime.pushedEvents.length, 1);
+    const createPayload = realtime.pushedEvents[0]?.payload as {
+      type: string;
+      notification: { type: string; contentPreview: string };
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(createPayload.type, 'notification:new');
+    assert.equal(createPayload.notification.type, 'comment');
+    assert.equal(createPayload.notification.contentPreview, '新的测试评论内容');
+    assert.equal(createPayload.unreadCount, 8);
+    assert.equal(createPayload.unreadByType.comment, 2);
+
+    // 2. Deduplicate existing unread like notification -> 3 round-trips (precheck batch + UPDATE + post-write batch)
+    realtime.clear();
+    const dedupeLikeTrace = createTrace();
+    await createOrUpdateNotification(
+      {
+        DB: createTracingD1(db, dedupeLikeTrace),
+        USER_REALTIME: realtime.namespace,
+      },
+      {
+        recipientId: viewerId,
+        actorId: actorNormalId,
+        type: 'like',
+        postId: postNormalId,
+        contentPreview: '更新后的点赞预览',
+      },
+    );
+
+    assert.equal(dedupeLikeTrace.roundTrips, 3);
+    assert.equal(dedupeLikeTrace.batchCalls, 2);
+    assert.equal(dedupeLikeTrace.singleCalls, 1);
+    assert.match(
+      dedupeLikeTrace.singles[0]?.sql ?? '',
+      /^UPDATE notifications/i,
+    );
+    assert.equal(realtime.pushedEvents.length, 1);
+    const dedupeLikePayload = realtime.pushedEvents[0]?.payload as {
+      notification: { id: string; contentPreview: string };
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    assert.equal(dedupeLikePayload.notification.id, `${prefix}_n_like_1`);
+    assert.equal(
+      dedupeLikePayload.notification.contentPreview,
+      '更新后的点赞预览',
+    );
+    assert.equal(dedupeLikePayload.unreadCount, 8);
+    assert.equal(dedupeLikePayload.unreadByType.like, 2);
+
+    // 3. Deduplicate existing unread follow notification -> 3 round-trips
+    realtime.clear();
+    const dedupeFollowTrace = createTrace();
+    await createOrUpdateNotification(
+      {
+        DB: createTracingD1(db, dedupeFollowTrace),
+        USER_REALTIME: realtime.namespace,
+      },
+      {
+        recipientId: viewerId,
+        actorId: actorFollowedId,
+        type: 'follow',
+        contentPreview: '再次关注了你',
+      },
+    );
+
+    assert.equal(dedupeFollowTrace.roundTrips, 3);
+    assert.equal(dedupeFollowTrace.batchCalls, 2);
+    assert.match(
+      dedupeFollowTrace.singles[0]?.sql ?? '',
+      /^UPDATE notifications/i,
+    );
+    assert.equal(realtime.pushedEvents.length, 1);
+    const dedupeFollowPayload = realtime.pushedEvents[0]?.payload as {
+      notification: { id: string; contentPreview: string };
+      unreadCount: number;
+    };
+    assert.equal(dedupeFollowPayload.notification.id, `${prefix}_n_follow_1`);
+    assert.equal(dedupeFollowPayload.unreadCount, 8);
+  });
+
+  it('createOrUpdateNotification executes in <= 4 D1 round-trips with active muted words and never duplicates hasActiveMutedWords', async () => {
+    await db.batch([
+      db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare('DELETE FROM user_notification_preferences WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, ?, 'content', 'exclude_following', 1, NULL, ?)`,
+        )
+        .bind(`${prefix}_mw_wr_spoiler`, viewerId, spoilerKeyword, now),
+      db
+        .prepare(
+          `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+           VALUES (?, ?, ?, 'tag', 'all', 1, ?, ?)`,
+        )
+        .bind(`${prefix}_mw_wr_tag`, viewerId, mutedTag, futureIso, now),
+    ]);
+    await seedViewerNotifications();
+
+    const realtime = createMockRealtimeTracker();
+
+    // 1. Active muted words exist, notification does NOT match -> 4 round-trips (precheck + INSERT + match + post-write)
+    const passTrace = createTrace();
+    await createOrUpdateNotification(
+      { DB: createTracingD1(db, passTrace), USER_REALTIME: realtime.namespace },
+      {
+        recipientId: viewerId,
+        actorId: actorNormalId,
+        type: 'comment',
+        postId: postNormalId,
+        contentPreview: '不含屏蔽词的正常评论',
+      },
+    );
+
+    assert.equal(passTrace.roundTrips, 4);
+    assert.equal(passTrace.batchCalls, 2);
+    assert.equal(passTrace.singleCalls, 2);
+    const passAllSqls = [
+      ...passTrace.batches.flat().map((s) => s.sql),
+      ...passTrace.singles.map((s) => s.sql),
+    ];
+    assert.equal(
+      passAllSqls.filter(isMutedWordExistenceCheckQuery).length,
+      1,
+      'Expected exactly 1 hasActiveMutedWords check across entire call chain',
+    );
+    assert.equal(realtime.pushedEvents.length, 1);
+    const passPayload = realtime.pushedEvents[0]?.payload as {
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    };
+    // 5 visible unread from seed (spoiler mention & muted-tag repost excluded) + 1 new comment = 6
+    assert.equal(passPayload.unreadCount, 6);
+    assert.equal(passPayload.unreadByType.comment, 2);
+    assert.equal(passPayload.unreadByType.mention, 0);
+    assert.equal(passPayload.unreadByType.repost, 0);
+
+    // 2. Active muted words exist and notification matches content keyword -> 3 round-trips, push suppressed
+    realtime.clear();
+    const suppressContentTrace = createTrace();
+    await createOrUpdateNotification(
+      {
+        DB: createTracingD1(db, suppressContentTrace),
+        USER_REALTIME: realtime.namespace,
+      },
+      {
+        recipientId: viewerId,
+        actorId: actorNormalId,
+        type: 'comment',
+        postId: postNormalId,
+        contentPreview: `触发 ${spoilerKeyword} 的评论`,
+      },
+    );
+
+    assert.equal(suppressContentTrace.roundTrips, 3);
+    assert.equal(suppressContentTrace.batchCalls, 1);
+    assert.equal(realtime.pushedEvents.length, 0);
+
+    // 3. Active muted words exist and post matches muted tag -> 3 round-trips, push suppressed
+    realtime.clear();
+    const suppressTagTrace = createTrace();
+    await createOrUpdateNotification(
+      {
+        DB: createTracingD1(db, suppressTagTrace),
+        USER_REALTIME: realtime.namespace,
+      },
+      {
+        recipientId: viewerId,
+        actorId: actorNormalId,
+        type: 'like',
+        postId: postTagId,
+        contentPreview: '赞了带屏蔽标签的动态',
+      },
+    );
+
+    assert.equal(suppressTagTrace.roundTrips, 3);
+    assert.equal(suppressTagTrace.batchCalls, 1);
+    assert.equal(realtime.pushedEvents.length, 0);
+  });
+
+  it('createOrUpdateNotification returns in 1 D1 round-trip on block/mute/preference/thread-mute interception and preserves hasMutedThreads gating', async () => {
+    const quoteOfNormalPostId = `${prefix}_post_quote_normal`;
+    await db.batch([
+      db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare('DELETE FROM user_notification_preferences WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, likes_count, comments_count, quoted_post_id, created_at, updated_at)
+           VALUES (?, ?, '引用普通动态', '', '[]', 0, 0, ?, ?, ?)`,
+        )
+        .bind(quoteOfNormalPostId, actorNormalId, postNormalId, now, now),
+    ]);
+    await seedViewerNotifications();
+
+    const realtime = createMockRealtimeTracker();
+
+    try {
+      // 1. Blocked by me -> 1 round-trip
+      const blockedByMeTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, blockedByMeTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorBlockedByMeId,
+          type: 'comment',
+          postId: postNormalId,
+          contentPreview: '被拉黑评论',
+        },
+      );
+      assert.equal(blockedByMeTrace.roundTrips, 1);
+      assert.equal(blockedByMeTrace.batchCalls, 1);
+      assert.equal(blockedByMeTrace.singleCalls, 0);
+      assert.equal(realtime.pushedEvents.length, 0);
+
+      // 2. Blocked me -> 1 round-trip
+      const blockedMeTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, blockedMeTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorBlockedMeId,
+          type: 'comment',
+          postId: postNormalId,
+          contentPreview: '反向拉黑评论',
+        },
+      );
+      assert.equal(blockedMeTrace.roundTrips, 1);
+      assert.equal(blockedMeTrace.singleCalls, 0);
+      assert.equal(realtime.pushedEvents.length, 0);
+
+      // 3. Muted with mute_notifications = 1 -> 1 round-trip
+      const mutedTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, mutedTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorMutedId,
+          type: 'mention',
+          postId: postNormalId,
+          contentPreview: '静音用户提及',
+        },
+      );
+      assert.equal(mutedTrace.roundTrips, 1);
+      assert.equal(mutedTrace.singleCalls, 0);
+      assert.equal(realtime.pushedEvents.length, 0);
+
+      // 4. Preference disabled (like = false) & onlyFromFollowing -> 1 round-trip each
+      await db
+        .prepare(
+          `INSERT INTO user_notification_preferences
+           (user_id, allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following, updated_at)
+           VALUES (?, 0, 1, 1, 1, 1, 1, 1, ?)`,
+        )
+        .bind(viewerId, now)
+        .run();
+
+      const prefDisabledTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, prefDisabledTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorFollowedId,
+          type: 'like',
+          postId: postNormalId,
+          contentPreview: '关闭点赞偏好',
+        },
+      );
+      assert.equal(prefDisabledTrace.roundTrips, 1);
+      assert.equal(prefDisabledTrace.singleCalls, 0);
+
+      const onlyFollowingTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, onlyFollowingTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorNormalId,
+          type: 'comment',
+          postId: postNormalId,
+          contentPreview: '未关注用户评论',
+        },
+      );
+      assert.equal(onlyFollowingTrace.roundTrips, 1);
+      assert.equal(onlyFollowingTrace.singleCalls, 0);
+      assert.equal(realtime.pushedEvents.length, 0);
+
+      // Reset preferences, mute postNormalId thread
+      await db.batch([
+        db
+          .prepare(
+            'DELETE FROM user_notification_preferences WHERE user_id = ?',
+          )
+          .bind(viewerId),
+        db
+          .prepare(
+            'INSERT INTO user_muted_threads (user_id, root_post_id, created_at) VALUES (?, ?, ?)',
+          )
+          .bind(viewerId, postNormalId, now),
+      ]);
+
+      // 5. Direct post thread muted -> 1 round-trip
+      const threadMutedTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, threadMutedTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorNormalId,
+          type: 'comment',
+          postId: postNormalId,
+          contentPreview: '静音主题下的评论',
+        },
+      );
+      assert.equal(threadMutedTrace.roundTrips, 1);
+      assert.equal(threadMutedTrace.singleCalls, 0);
+      assert.equal(realtime.pushedEvents.length, 0);
+
+      // 6. Quote of muted thread -> 1 round-trip
+      const quoteMutedTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, quoteMutedTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorNormalId,
+          type: 'quote',
+          postId: quoteOfNormalPostId,
+          contentPreview: '引用了静音主题',
+        },
+      );
+      assert.equal(quoteMutedTrace.roundTrips, 1);
+      assert.equal(quoteMutedTrace.singleCalls, 0);
+      assert.equal(realtime.pushedEvents.length, 0);
+
+      // 7. Follow notification while postNormalId is muted -> 3 round-trips, AND post-write unreadByType
+      //    must engage hasMutedThreads=true to exclude the 3 unread notifications on muted postNormalId
+      const followWithMutedThreadTrace = createTrace();
+      await createOrUpdateNotification(
+        {
+          DB: createTracingD1(db, followWithMutedThreadTrace),
+          USER_REALTIME: realtime.namespace,
+        },
+        {
+          recipientId: viewerId,
+          actorId: actorNormalId,
+          type: 'follow',
+          contentPreview: '新关注者关注了你',
+        },
+      );
+      assert.equal(followWithMutedThreadTrace.roundTrips, 3);
+      assert.equal(followWithMutedThreadTrace.batchCalls, 2);
+      assert.match(
+        followWithMutedThreadTrace.batches[1]?.[1]?.sql ?? '',
+        /\bLEFT\s+JOIN\s+posts\b/i,
+      );
+      assert.equal(realtime.pushedEvents.length, 1);
+      const followPayload = realtime.pushedEvents[0]?.payload as {
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      // 7 seeded visible unread - 3 on muted postNormalId + 1 new follow = 5
+      assert.equal(followPayload.unreadCount, 5);
+      assert.deepEqual(followPayload.unreadByType, {
+        like: 0,
+        comment: 0,
+        follow: 2,
+        follow_request: 0,
+        mention: 1,
+        repost: 1,
+        quote: 1,
+      });
+    } finally {
+      await db.batch([
+        db
+          .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+          .bind(viewerId),
+        db
+          .prepare(
+            'DELETE FROM user_notification_preferences WHERE user_id = ?',
+          )
+          .bind(viewerId),
+        db.prepare('DELETE FROM posts WHERE id = ?').bind(quoteOfNormalPostId),
+      ]);
+    }
   });
 });
