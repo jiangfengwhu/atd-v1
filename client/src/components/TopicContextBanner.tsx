@@ -1,6 +1,7 @@
 import { Check, Hash, Loader2, PenSquare, Plus, Rss } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import type { RelatedTopicItem } from '@/lib/api';
+import { api, type RelatedTopicItem } from '@/lib/api';
 import { buildFeedHref, buildTopicRssHref } from '@/lib/routes';
 
 export interface TopicContextBannerProps {
@@ -26,12 +27,44 @@ export function TopicContextBanner({
   isAuthenticated,
   isFollowing = false,
   followPending = false,
-  relatedTopics = [],
+  relatedTopics: controlledRelatedTopics,
   onToggleFollow,
   onSelectTopic,
   onComposeInTopic,
   onClearTopic,
 }: TopicContextBannerProps) {
+  const [fetchedRelatedTopics, setFetchedRelatedTopics] = useState<
+    RelatedTopicItem[]
+  >([]);
+
+  useEffect(() => {
+    if (controlledRelatedTopics !== undefined) return;
+    const trimmedTag = tag.trim();
+    if (!trimmedTag) {
+      setFetchedRelatedTopics([]);
+      return;
+    }
+
+    let cancelled = false;
+    setFetchedRelatedTopics([]);
+    api
+      .getRelatedTopics(trimmedTag, 8)
+      .then((res) => {
+        if (cancelled) return;
+        setFetchedRelatedTopics(Array.isArray(res.topics) ? res.topics : []);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFetchedRelatedTopics([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [controlledRelatedTopics, tag]);
+
+  const relatedTopics = controlledRelatedTopics ?? fetchedRelatedTopics;
   const rssHref = buildTopicRssHref(tag);
 
   return (
