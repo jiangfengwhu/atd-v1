@@ -104,11 +104,11 @@ scheduledPostRoutes.post('/', async (c) => {
     `INSERT INTO scheduled_posts (
        id, author_id, content, image_url, images_json, tags_json,
        content_warning, is_sensitive, quoted_post_id, reply_policy,
-       quote_policy, visibility, poll_json, scheduled_at, status,
+       quote_policy, visibility, language, poll_json, scheduled_at, status,
        published_post_id, error_message, retry_count, publishing_started_at,
        published_at, created_at, updated_at
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
   )
     .bind(
       id,
@@ -123,6 +123,7 @@ scheduledPostRoutes.post('/', async (c) => {
       payload.replyPolicy,
       payload.quotePolicy,
       payload.visibility,
+      payload.language,
       payload.poll ? JSON.stringify(payload.poll) : null,
       timeValidation.scheduledAt,
       nowIso,
@@ -143,6 +144,7 @@ scheduledPostRoutes.post('/', async (c) => {
     reply_policy: payload.replyPolicy,
     quote_policy: payload.quotePolicy,
     visibility: payload.visibility,
+    language: payload.language,
     poll_json: payload.poll ? JSON.stringify(payload.poll) : null,
     scheduled_at: timeValidation.scheduledAt,
     status: 'pending',
@@ -347,6 +349,8 @@ scheduledPostRoutes.patch('/:id', async (c) => {
         : (existing.quote_policy ?? 'everyone'),
     visibility:
       body.visibility !== undefined ? body.visibility : existing.visibility,
+    language:
+      body.language !== undefined ? body.language : (existing.language ?? null),
     poll: body.poll !== undefined ? body.poll : currentSerialized.poll,
   };
 
@@ -374,6 +378,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
          reply_policy = ?,
          quote_policy = ?,
          visibility = ?,
+         language = ?,
          poll_json = ?,
          scheduled_at = ?,
          status = 'pending',
@@ -393,6 +398,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
       payload.replyPolicy,
       payload.quotePolicy,
       payload.visibility,
+      payload.language,
       payload.poll ? JSON.stringify(payload.poll) : null,
       nextScheduledAt,
       nowIso,
@@ -417,6 +423,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
     reply_policy: payload.replyPolicy,
     quote_policy: payload.quotePolicy,
     visibility: payload.visibility,
+    language: payload.language,
     poll_json: payload.poll ? JSON.stringify(payload.poll) : null,
     scheduled_at: nextScheduledAt,
     status: 'pending',

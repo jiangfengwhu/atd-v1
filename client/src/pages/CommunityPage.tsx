@@ -1,4 +1,5 @@
 import { FEED_PAGE_SIZE } from '@shared/feed';
+import { formatLanguageLabel } from '@shared/languages';
 import {
   Bell,
   Bookmark,
@@ -10,6 +11,7 @@ import {
   Download,
   Edit3,
   Flame,
+  Globe,
   Hash,
   Image as ImageIcon,
   List,
@@ -382,6 +384,7 @@ export function CommunityPage() {
   const [authorFilter, setAuthorFilter] = React.useState(initialRoute.author);
   const [sinceFilter, setSinceFilter] = React.useState(initialRoute.since);
   const [untilFilter, setUntilFilter] = React.useState(initialRoute.until);
+  const [langFilter, setLangFilter] = React.useState(initialRoute.lang);
   const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
   const [activeListId, setActiveListId] = React.useState(initialRoute.listId);
@@ -586,6 +589,8 @@ export function CommunityPage() {
   sinceFilterRef.current = sinceFilter;
   const untilFilterRef = React.useRef<string>(untilFilter);
   untilFilterRef.current = untilFilter;
+  const langFilterRef = React.useRef<string>(langFilter);
+  langFilterRef.current = langFilter;
 
   const emitPostSync = React.useCallback(
     (postId: string, patch: PostSyncPatch, pinContext?: PostSyncPinContext) => {
@@ -714,6 +719,7 @@ export function CommunityPage() {
         setAuthorFilter(parsed.author);
         setSinceFilter(parsed.since);
         setUntilFilter(parsed.until);
+        setLangFilter(parsed.lang);
         setActiveTag(parsed.activeTag);
         setActiveListId(parsed.listId);
         setSort(parsed.sort);
@@ -1020,6 +1026,7 @@ export function CommunityPage() {
         author: authorFilter || undefined,
         since: sinceFilter || undefined,
         until: untilFilter || undefined,
+        lang: langFilter || undefined,
         listId: activeListId || undefined,
         sort: activeListId ? 'latest' : sort,
         limit,
@@ -1043,7 +1050,7 @@ export function CommunityPage() {
         : 'loading'
       : '';
 
-  const currentFeedKey = `${sort}|${activeListId}|${activeQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${activeTag}|${page}|${authRevision}|${authRequiredFeedKey}`;
+  const currentFeedKey = `${sort}|${activeListId}|${activeQuery}|${authorFilter}|${sinceFilter}|${untilFilter}|${langFilter}|${activeTag}|${page}|${authRevision}|${authRequiredFeedKey}`;
 
   const loadPosts = React.useCallback(async () => {
     if (sort === 'following' || activeListId) {
@@ -1221,6 +1228,7 @@ export function CommunityPage() {
       author: authorFilter,
       since: sinceFilter,
       until: untilFilter,
+      lang: langFilter,
       sort,
       page: activeNav === 'topics' ? topicsPage : page,
     });
@@ -1285,6 +1293,7 @@ export function CommunityPage() {
     authorFilter,
     sinceFilter,
     untilFilter,
+    langFilter,
     sort,
     page,
     topicsPage,
@@ -1457,6 +1466,7 @@ export function CommunityPage() {
           author: authorFilter,
           since: sinceFilter,
           until: untilFilter,
+          lang: langFilter,
           page,
         }),
       );
@@ -1474,6 +1484,7 @@ export function CommunityPage() {
       setAuthorFilter('');
       setSinceFilter('');
       setUntilFilter('');
+      setLangFilter('');
       setActiveTag('');
       setActiveListId('');
       setSort('latest');
@@ -1492,6 +1503,7 @@ export function CommunityPage() {
         author: authorFilter,
         since: sinceFilter,
         until: untilFilter,
+        lang: langFilter,
         page,
       }),
     );
@@ -1519,6 +1531,7 @@ export function CommunityPage() {
             'since' in overrides ? overrides.since : sinceFilterRef.current,
           until:
             'until' in overrides ? overrides.until : untilFilterRef.current,
+          lang: 'lang' in overrides ? overrides.lang : langFilterRef.current,
           page: overrides.page,
         }),
       );
@@ -1622,6 +1635,7 @@ export function CommunityPage() {
       setAuthorFilter('');
       setSinceFilter('');
       setUntilFilter('');
+      setLangFilter('');
       setActiveTag('');
       navigateToFeedWithReset({
         switchToFeed: true,
@@ -1634,6 +1648,7 @@ export function CommunityPage() {
           author: '',
           since: '',
           until: '',
+          lang: '',
         },
       });
       return;
@@ -1651,6 +1666,7 @@ export function CommunityPage() {
     setAuthorFilter('');
     setSinceFilter('');
     setUntilFilter('');
+    setLangFilter('');
     setActiveTag('');
     setActiveListId('');
     navigateToFeedWithReset({
@@ -1661,6 +1677,7 @@ export function CommunityPage() {
         author: '',
         since: '',
         until: '',
+        lang: '',
       },
     });
   };
@@ -1671,6 +1688,7 @@ export function CommunityPage() {
     setAuthorFilter('');
     setSinceFilter('');
     setUntilFilter('');
+    setLangFilter('');
     setActiveTag('');
     setPage(1);
     resetScrollPositionAndSnapshot();
@@ -1813,35 +1831,45 @@ export function CommunityPage() {
     navigateToFeedWithReset({ urlOverrides: { until: '' } });
   };
 
+  const handleClearLangFilter = () => {
+    setLangFilter('');
+    navigateToFeedWithReset({ urlOverrides: { lang: '' } });
+  };
+
   const applyStructuredFilters = ({
     author,
     since,
     until,
+    lang,
   }: StructuredFilterValues) => {
     const nextAuthor = author.trim();
     const nextSince = since.trim();
     const nextUntil = until.trim();
+    const nextLang = lang.trim();
     setAuthorFilter(nextAuthor);
     setSinceFilter(nextSince);
     setUntilFilter(nextUntil);
+    setLangFilter(nextLang);
     navigateToFeedWithReset({
       switchToFeed: true,
       urlOverrides: {
         author: nextAuthor,
         since: nextSince,
         until: nextUntil,
+        lang: nextLang,
       },
     });
   };
 
   const hasNonTagFilters = Boolean(
-    activeQuery || authorFilter || sinceFilter || untilFilter,
+    activeQuery || authorFilter || sinceFilter || untilFilter || langFilter,
   );
   const hasActiveFilters = Boolean(activeTag || hasNonTagFilters);
   const activeStructuredFilterCount = [
     authorFilter,
     sinceFilter,
     untilFilter,
+    langFilter,
   ].filter(Boolean).length;
 
   const handleSelectTagFromAnyView = React.useCallback(
@@ -2411,6 +2439,7 @@ export function CommunityPage() {
               author: authorFilter,
               since: sinceFilter,
               until: untilFilter,
+              lang: langFilter,
             }),
           );
         }
@@ -2503,6 +2532,7 @@ export function CommunityPage() {
       authorFilter ||
       sinceFilter ||
       untilFilter ||
+      langFilter ||
       !hasMore
     ) {
       return null;
@@ -2523,6 +2553,7 @@ export function CommunityPage() {
     authorFilter,
     sinceFilter,
     untilFilter,
+    langFilter,
     hasMore,
     baseOffset,
     posts.length,
@@ -3165,6 +3196,7 @@ export function CommunityPage() {
                                     author: authorFilter,
                                     since: sinceFilter,
                                     until: untilFilter,
+                                    lang: langFilter,
                                   })}
                                   aria-current={isActive ? 'page' : undefined}
                                   onClick={(e) =>
@@ -3536,6 +3568,7 @@ export function CommunityPage() {
                             authorFilter={authorFilter}
                             sinceFilter={sinceFilter}
                             untilFilter={untilFilter}
+                            langFilter={langFilter}
                             onApply={applyStructuredFilters}
                             onClose={() => setMobileFilterOpen(false)}
                           />
@@ -3645,6 +3678,18 @@ export function CommunityPage() {
                             >
                               <Clock className="h-3 w-3" />
                               截止:{untilFilter}
+                              <X className="h-3 w-3" />
+                            </button>
+                          )}
+                          {langFilter && (
+                            <button
+                              type="button"
+                              data-testid="active-filter-lang-chip"
+                              onClick={handleClearLangFilter}
+                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
+                            >
+                              <Globe className="h-3 w-3" />
+                              语言:{formatLanguageLabel(langFilter)}
                               <X className="h-3 w-3" />
                             </button>
                           )}
@@ -4370,6 +4415,7 @@ export function CommunityPage() {
                     authorFilter={authorFilter}
                     sinceFilter={sinceFilter}
                     untilFilter={untilFilter}
+                    langFilter={langFilter}
                     onSearchInputChange={handleSearchInputChange}
                     onSearchSubmit={handleSearchSubmit}
                     onClearSearch={handleClearSearch}
@@ -4498,7 +4544,8 @@ export function CommunityPage() {
                         activeQuery ||
                         authorFilter ||
                         sinceFilter ||
-                        untilFilter,
+                        untilFilter ||
+                        langFilter,
                     );
                   if (needsNavOrFilterReset) {
                     changeFeedSort('following', { resetFilters: true });
@@ -4691,6 +4738,18 @@ export function CommunityPage() {
                 setUser((prev) =>
                   prev ? { ...prev, requireAltText: nextRequireAltText } : prev,
                 );
+              }}
+              onLanguagePreferencesUpdated={(prefs) => {
+                setUser((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        preferredLanguages: prefs.preferredLanguages,
+                        defaultPostLanguage: prefs.defaultPostLanguage,
+                      }
+                    : prev,
+                );
+                setAuthRevision((r) => r + 1);
               }}
               onChanged={(msg, tone = 'info') => {
                 showToast(msg, tone);

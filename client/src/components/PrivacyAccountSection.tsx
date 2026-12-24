@@ -1,7 +1,9 @@
+import type { PostLanguageCode } from '@shared/languages';
 import { Check, Loader2, Lock, RefreshCw, UserCheck } from 'lucide-react';
 import * as React from 'react';
 import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { LanguagePreferencesCard } from '@/components/LanguagePreferencesCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -21,6 +23,10 @@ export interface PrivacyAccountSectionProps {
   user: UserProfile | null;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
+  onLanguagePreferencesUpdated?: (prefs: {
+    preferredLanguages: PostLanguageCode[];
+    defaultPostLanguage: PostLanguageCode | null;
+  }) => void;
   onFollowRequestsCountChange?: (count: number) => void;
   onOpenUserProfile?: (userId: string) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
@@ -31,6 +37,7 @@ export function PrivacyAccountSection({
   user,
   onPrivacyUpdated,
   onAccessibilityUpdated,
+  onLanguagePreferencesUpdated,
   onFollowRequestsCountChange,
   onOpenUserProfile,
   onNotify,
@@ -432,6 +439,12 @@ export function PrivacyAccountSection({
       <AccessibilityPreferencesCard
         user={user}
         onAccessibilityUpdated={onAccessibilityUpdated}
+        onNotify={onNotify}
+      />
+
+      <LanguagePreferencesCard
+        user={user}
+        onLanguagePreferencesUpdated={onLanguagePreferencesUpdated}
         onNotify={onNotify}
       />
     </div>

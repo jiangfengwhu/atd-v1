@@ -1,9 +1,14 @@
 import {
+  formatLanguageLabel,
+  formatLanguageShortLabel,
+} from '@shared/languages';
+import {
   AtSign,
   Bookmark,
   Eye,
   EyeOff,
   FolderPlus,
+  Globe,
   Hash,
   Heart,
   History,
@@ -329,9 +334,11 @@ export const PostCard = React.memo(function PostCard({
   const hasReplyPolicyBadge = Boolean(
     post.replyPolicy && post.replyPolicy !== 'everyone',
   );
+  const hasLanguageBadge = Boolean(post.language);
   const hasMetaBar =
     hasVisibilityBadge ||
     hasReplyPolicyBadge ||
+    hasLanguageBadge ||
     Boolean(onManageBookmarkCollections);
 
   const handleSelectMention = React.useCallback(
@@ -741,6 +748,16 @@ export const PostCard = React.memo(function PostCard({
               data-testid="post-card-meta-bar"
               className="flex flex-wrap items-center gap-1.5 pt-0.5"
             >
+              {hasLanguageBadge && post.language && (
+                <span
+                  data-testid="post-language-badge"
+                  title={`动态语言：${formatLanguageLabel(post.language)}`}
+                  className="relative z-[1] inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                >
+                  <Globe className="h-3 w-3 shrink-0" />
+                  <span>{formatLanguageShortLabel(post.language)}</span>
+                </span>
+              )}
               {hasVisibilityBadge && post.visibility && (
                 <span
                   data-testid="post-visibility-badge"

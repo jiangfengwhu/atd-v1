@@ -3,6 +3,10 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { HASHTAG_PATTERN } from '../../shared/hashtags';
+import {
+  normalizeLanguageCode,
+  type PostLanguageCode,
+} from '../../shared/languages';
 import { MENTION_PATTERN } from '../../shared/mentions';
 import {
   getPrimaryPreviewUrl,
@@ -119,6 +123,7 @@ export interface PostRow {
   reply_policy?: string | null;
   quote_policy?: string | null;
   visibility?: string | null;
+  language?: string | null;
   thread_root_id?: string | null;
   parent_post_id?: string | null;
   thread_position?: number | null;
@@ -185,6 +190,7 @@ export interface SerializedPost {
   replyPolicy: ReplyPolicy;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
+  language: PostLanguageCode | null;
   canReply?: boolean;
   replyDisabledReason?: string | null;
   canQuote?: boolean;
@@ -237,6 +243,7 @@ export interface LeanSerializedPost {
   replyPolicy?: ReplyPolicy;
   quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
+  language?: PostLanguageCode | null;
   canReply?: boolean;
   replyDisabledReason?: string | null;
   canQuote?: boolean;
@@ -610,6 +617,7 @@ export function serializePost(
   const replyPolicy = normalizeReplyPolicy(row.reply_policy);
   const quotePolicy = normalizeQuotePolicy(row.quote_policy);
   const visibility = normalizePostVisibility(row.visibility);
+  const language = normalizeLanguageCode(row.language);
   const threadRootId = row.thread_root_id ?? null;
   const parentPostId = row.parent_post_id ?? null;
   const threadPosition = Number(row.thread_position ?? 0);
@@ -671,6 +679,7 @@ export function serializePost(
       ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
       ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),
       ...(visibility !== 'public' ? { visibility } : {}),
+      ...(language ? { language } : {}),
       ...(replyPermission &&
       (!replyPermission.canReply || replyPermission.replyDisabledReason)
         ? {
@@ -731,6 +740,7 @@ export function serializePost(
     replyPolicy,
     quotePolicy,
     visibility,
+    language,
     ...(replyPermission
       ? {
           canReply: replyPermission.canReply,
@@ -814,7 +824,7 @@ export function buildPostSelectQuery(
     : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${isThreadMutedExpr},\n       ${enrichmentFlagsExpr}`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
     `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',

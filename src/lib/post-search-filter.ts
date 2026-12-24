@@ -3,6 +3,7 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
+import type { PostLanguageCode } from '../../shared/languages';
 import type { ParsedPostSearchQuery } from './search-query';
 import { escapeSqlLike } from './validation';
 
@@ -45,11 +46,33 @@ export interface AppendPostSearchConditionsOptions {
     | 'keywords'
     | 'explicitTag'
     | 'inlineTags'
-  >;
+  > & {
+    languages?: readonly PostLanguageCode[];
+  };
+  preferredLanguages?: readonly PostLanguageCode[] | null;
   resolvedAuthorIds: readonly string[] | null;
   currentUserId?: string | null;
   explicitTagMode: ExplicitTagMode;
   useJsonEachFallback?: boolean;
+}
+
+export function buildPreferredLanguagesClause(
+  preferredLanguages: readonly PostLanguageCode[] | null | undefined,
+  alias = 'p',
+): { clause: string; params: string[] } | null {
+  if (!preferredLanguages || preferredLanguages.length === 0) {
+    return null;
+  }
+  if (preferredLanguages.length === 1) {
+    return {
+      clause: `(${alias}.language = ? OR ${alias}.language IS NULL)`,
+      params: [preferredLanguages[0]],
+    };
+  }
+  return {
+    clause: `(${alias}.language IN (${preferredLanguages.map(() => '?').join(', ')}) OR ${alias}.language IS NULL)`,
+    params: [...preferredLanguages],
+  };
 }
 
 export function buildAuthorLookupBatchPlan(
@@ -209,6 +232,7 @@ export function appendPostSearchConditions(
 ): void {
   const {
     parsedSearch,
+    preferredLanguages = null,
     resolvedAuthorIds,
     currentUserId = null,
     explicitTagMode,
@@ -246,6 +270,23 @@ export function appendPostSearchConditions(
   if (parsedSearch.untilIso) {
     conditions.push('p.created_at <= ?');
     filterParams.push(parsedSearch.untilIso);
+  }
+
+  const explicitLanguages = parsedSearch.languages ?? [];
+  if (explicitLanguages.length === 1) {
+    conditions.push('p.language = ?');
+    filterParams.push(explicitLanguages[0]);
+  } else if (explicitLanguages.length > 1) {
+    conditions.push(
+      `p.language IN (${explicitLanguages.map(() => '?').join(', ')})`,
+    );
+    filterParams.push(...explicitLanguages);
+  } else {
+    const preferredClause = buildPreferredLanguagesClause(preferredLanguages);
+    if (preferredClause) {
+      conditions.push(preferredClause.clause);
+      filterParams.push(...preferredClause.params);
+    }
   }
 
   for (const keyword of parsedSearch.keywords) {

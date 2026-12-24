@@ -3,6 +3,7 @@ import type {
   DurableObjectNamespace,
   Fetcher,
 } from '@cloudflare/workers-types';
+import type { PostLanguageCode } from '../shared/languages';
 import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
 
@@ -37,6 +38,8 @@ export interface AuthUser {
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
   requireAltText?: boolean;
+  preferredLanguages?: PostLanguageCode[];
+  defaultPostLanguage?: PostLanguageCode | null;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt: string;

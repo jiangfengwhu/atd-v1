@@ -1,6 +1,7 @@
+import type { PostLanguageCode } from '@shared/languages';
 import type { ProfileLink } from '@shared/profile-links';
 
-export type { ProfileLink };
+export type { PostLanguageCode, ProfileLink };
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
@@ -19,6 +20,8 @@ export interface UserProfile {
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
   requireAltText?: boolean;
+  preferredLanguages?: PostLanguageCode[];
+  defaultPostLanguage?: PostLanguageCode | null;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
@@ -186,6 +189,7 @@ export interface PostItem {
   replyPolicy?: ReplyPolicy;
   quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
+  language?: PostLanguageCode | null;
   canReply?: boolean;
   replyDisabledReason?: string | null;
   canQuote?: boolean;
@@ -228,6 +232,7 @@ export interface ScheduledPostItem {
   replyPolicy: ReplyPolicy;
   quotePolicy: QuotePolicy;
   visibility: PostVisibility;
+  language?: PostLanguageCode | null;
   poll: CreatePollPayload | null;
   scheduledAt: string;
   status: ScheduledPostStatus;
@@ -488,6 +493,7 @@ export interface BookmarkActivityFilters {
   author?: string;
   since?: string;
   until?: string;
+  lang?: string;
   collectionId?: string;
 }
 
@@ -1324,6 +1330,19 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  updateLanguagePreferences: (payload: {
+    preferredLanguages?: PostLanguageCode[];
+    defaultPostLanguage?: PostLanguageCode | null;
+  }) =>
+    requestJson<{
+      ok: true;
+      preferredLanguages: PostLanguageCode[];
+      defaultPostLanguage: PostLanguageCode | null;
+    }>('/api/users/me/language-preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   listFollowRequests: (limit = 30, offset = 0) =>
     requestJson<{
       requests: FollowRequestItem[];
@@ -1406,6 +1425,7 @@ export const api = {
     if (filters?.author) sp.set('author', filters.author);
     if (filters?.since) sp.set('since', filters.since);
     if (filters?.until) sp.set('until', filters.until);
+    if (filters?.lang) sp.set('lang', filters.lang);
     if (filters?.collectionId) sp.set('collectionId', filters.collectionId);
     return requestJson<{
       tab: 'posts' | 'media' | 'likes' | 'comments' | 'replies' | 'bookmarks';
@@ -1470,6 +1490,7 @@ export const api = {
     author?: string;
     since?: string;
     until?: string;
+    lang?: string;
     listId?: string;
     sort?: 'latest' | 'hot' | 'following';
     limit?: number;
@@ -1481,6 +1502,7 @@ export const api = {
     if (params.author) sp.set('author', params.author);
     if (params.since) sp.set('since', params.since);
     if (params.until) sp.set('until', params.until);
+    if (params.lang) sp.set('lang', params.lang);
     if (params.listId) sp.set('listId', params.listId);
     if (params.sort) sp.set('sort', params.sort);
     if (params.limit !== undefined) sp.set('limit', String(params.limit));
@@ -1539,6 +1561,7 @@ export const api = {
     replyPolicy?: ReplyPolicy;
     quotePolicy?: QuotePolicy;
     visibility?: PostVisibility;
+    language?: PostLanguageCode | null;
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; post: PostItem }>('/api/posts', {
@@ -1573,6 +1596,7 @@ export const api = {
     replyPolicy?: ReplyPolicy;
     quotePolicy?: QuotePolicy;
     visibility?: PostVisibility;
+    language?: PostLanguageCode | null;
     poll?: CreatePollPayload;
   }) =>
     requestJson<{ ok: true; scheduledPost: ScheduledPostItem }>(
@@ -1597,6 +1621,7 @@ export const api = {
       replyPolicy?: ReplyPolicy;
       quotePolicy?: QuotePolicy;
       visibility?: PostVisibility;
+      language?: PostLanguageCode | null;
       poll?: CreatePollPayload | null;
     },
   ) =>
@@ -1633,11 +1658,13 @@ export const api = {
       contentWarning?: string;
       isSensitive?: boolean;
       quotedPostId?: string;
+      language?: PostLanguageCode | null;
       poll?: CreatePollPayload;
     }>;
     replyPolicy?: ReplyPolicy;
     quotePolicy?: QuotePolicy;
     visibility?: PostVisibility;
+    language?: PostLanguageCode | null;
   }) =>
     requestJson<{
       ok: true;
@@ -1669,6 +1696,7 @@ export const api = {
       isSensitive?: boolean;
       replyPolicy?: ReplyPolicy;
       quotePolicy?: QuotePolicy;
+      language?: PostLanguageCode | null;
     },
   ) =>
     requestJson<{ ok: true; post: PostItem }>(

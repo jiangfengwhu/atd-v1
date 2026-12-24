@@ -779,6 +779,7 @@ interface DiscoverSidebarProps extends DiscoverCardsProps {
   authorFilter: string;
   sinceFilter: string;
   untilFilter: string;
+  langFilter: string;
   onSearchInputChange: (value: string) => void;
   onSearchSubmit: (e: React.FormEvent) => void;
   onClearSearch: () => void;
@@ -794,6 +795,7 @@ export function DiscoverSidebar({
   authorFilter,
   sinceFilter,
   untilFilter,
+  langFilter,
   onSearchInputChange,
   onSearchSubmit,
   onClearSearch,
@@ -806,6 +808,7 @@ export function DiscoverSidebar({
     authorFilter,
     sinceFilter,
     untilFilter,
+    langFilter,
   ].filter(Boolean).length;
 
   return (
@@ -826,7 +829,7 @@ export function DiscoverSidebar({
               ref={searchInputRef}
               value={searchInput}
               onChange={(e) => onSearchInputChange(e.target.value)}
-              placeholder="搜索关键词、#话题、from:作者..."
+              placeholder="搜索关键词、#话题、from:作者、lang:en..."
               aria-label="搜索动态"
               className="h-10 rounded-full border-line-subtle bg-surface pl-10 pr-8 text-xs shadow-card focus:border-accent"
             />
@@ -858,6 +861,7 @@ export function DiscoverSidebar({
               authorFilter={authorFilter}
               sinceFilter={sinceFilter}
               untilFilter={untilFilter}
+              langFilter={langFilter}
               onApply={onApplyStructuredFilters}
               onClose={() => setFilterOpen(false)}
             />

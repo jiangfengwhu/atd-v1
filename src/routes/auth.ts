@@ -1,6 +1,10 @@
 import { type Context, Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import {
+  normalizeLanguageCode,
+  parsePreferredLanguagesJson,
+} from '../../shared/languages';
+import {
   buildDeleteUserAccountStatements,
   hashEmailOtpCode,
   OTP_COOLDOWN_MS,
@@ -51,6 +55,8 @@ interface UserRow {
   dm_policy?: string | null;
   is_private?: number | null;
   require_alt_text?: number | null;
+  preferred_languages_json?: string | null;
+  default_post_language?: string | null;
   status?: string | null;
   created_at: string;
 }
@@ -94,6 +100,10 @@ function mapUserRow(row: UserRow): AuthUser {
     dmPolicy: normalizeDmPolicy(row.dm_policy),
     isPrivate: Boolean(row.is_private),
     requireAltText: Boolean(row.require_alt_text),
+    preferredLanguages: parsePreferredLanguagesJson(
+      row.preferred_languages_json,
+    ),
+    defaultPostLanguage: normalizeLanguageCode(row.default_post_language),
     createdAt: row.created_at,
   };
 }
@@ -155,6 +165,8 @@ async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
     `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(u.is_private, 0) AS is_private,
               COALESCE(u.require_alt_text, 0) AS require_alt_text,
+              COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
+              u.default_post_language,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               COALESCE(up.banner_url, '') AS banner_url,
@@ -214,6 +226,8 @@ function serializeAccountSummaries(
     dmPolicy: e.user.dmPolicy ?? 'everyone',
     isPrivate: Boolean(e.user.isPrivate),
     requireAltText: Boolean(e.user.requireAltText),
+    preferredLanguages: e.user.preferredLanguages ?? [],
+    defaultPostLanguage: e.user.defaultPostLanguage ?? null,
     createdAt: e.user.createdAt,
     isActive: e.user.id === activeUserId,
   }));
@@ -293,6 +307,8 @@ export async function getSessionUser(
             u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(u.is_private, 0) AS is_private,
             COALESCE(u.require_alt_text, 0) AS require_alt_text,
+            COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
+            u.default_post_language,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
             COALESCE(up.banner_url, '') AS banner_url,
@@ -339,6 +355,8 @@ export async function getSessionUserForFeed(
             u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
             COALESCE(u.is_private, 0) AS is_private,
             COALESCE(u.require_alt_text, 0) AS require_alt_text,
+            COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
+            u.default_post_language,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
             COALESCE(up.banner_url, '') AS banner_url,
@@ -448,6 +466,8 @@ export async function getSessionUserForNotifications(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
               COALESCE(u.is_private, 0) AS is_private,
               COALESCE(u.require_alt_text, 0) AS require_alt_text,
+              COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
+              u.default_post_language,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
@@ -845,6 +865,8 @@ authRoutes.post('/verify-code', async (c) => {
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.status, u.created_at,
             COALESCE(u.is_private, 0) AS is_private,
             COALESCE(u.require_alt_text, 0) AS require_alt_text,
+            COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
+            u.default_post_language,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
             COALESCE(up.banner_url, '') AS banner_url,
@@ -895,6 +917,8 @@ authRoutes.post('/verify-code', async (c) => {
       dm_policy: 'everyone',
       is_private: 0,
       require_alt_text: 0,
+      preferred_languages_json: '[]',
+      default_post_language: null,
       status: 'active',
       created_at: nowIso,
     };
@@ -987,6 +1011,8 @@ authRoutes.get('/me', async (c) => {
       dmPolicy: user.dmPolicy ?? 'everyone',
       isPrivate: Boolean(user.isPrivate),
       requireAltText: Boolean(user.requireAltText),
+      preferredLanguages: user.preferredLanguages ?? [],
+      defaultPostLanguage: user.defaultPostLanguage ?? null,
       createdAt: user.createdAt,
     },
   });
@@ -1261,6 +1287,8 @@ authRoutes.patch('/profile', async (c) => {
       dmPolicy: user.dmPolicy ?? 'everyone',
       isPrivate: Boolean(user.isPrivate),
       requireAltText: Boolean(user.requireAltText),
+      preferredLanguages: user.preferredLanguages ?? [],
+      defaultPostLanguage: user.defaultPostLanguage ?? null,
       createdAt: user.createdAt,
     },
   });
@@ -1570,6 +1598,8 @@ authRoutes.post('/email/confirm', async (c) => {
       dmPolicy: user.dmPolicy ?? 'everyone',
       isPrivate: Boolean(user.isPrivate),
       requireAltText: Boolean(user.requireAltText),
+      preferredLanguages: user.preferredLanguages ?? [],
+      defaultPostLanguage: user.defaultPostLanguage ?? null,
       createdAt: user.createdAt,
     },
   });

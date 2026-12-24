@@ -22,6 +22,7 @@ export interface RouteState {
   author: string;
   since: string;
   until: string;
+  lang: string;
   sort: FeedSort;
   page: number;
 }
@@ -54,6 +55,7 @@ const EMPTY_SEARCH_FILTERS = {
   author: '',
   since: '',
   until: '',
+  lang: '',
 };
 
 function createRouteState(overrides?: Partial<RouteState>): RouteState {
@@ -80,6 +82,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
   const author = params.get('author')?.trim() ?? '';
   const since = params.get('since')?.trim() ?? '';
   const until = params.get('until')?.trim() ?? '';
+  const lang = params.get('lang')?.trim().toLowerCase() ?? '';
 
   if (pathname === '/bookmarks') {
     return createRouteState({ view: 'bookmarks' });
@@ -126,6 +129,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         author,
         since,
         until,
+        lang,
         sort,
         page,
       });
@@ -141,6 +145,7 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     author,
     since,
     until,
+    lang,
     sort,
     page,
   });
@@ -154,6 +159,7 @@ interface SerializeFeedUrlOptions {
   author?: string;
   since?: string;
   until?: string;
+  lang?: string;
   page?: number;
   includeFollowingSort: boolean;
 }
@@ -166,6 +172,7 @@ function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
   const author = options.author?.trim() ?? '';
   const since = options.since?.trim() ?? '';
   const until = options.until?.trim() ?? '';
+  const lang = options.lang?.trim().toLowerCase() ?? '';
   const page = options.page ?? 1;
 
   const basePath = tag ? `/topics/${encodeURIComponent(tag)}` : '/';
@@ -190,6 +197,9 @@ function serializeFeedUrl(options: SerializeFeedUrlOptions): string {
   if (until) {
     params.set('until', until);
   }
+  if (lang) {
+    params.set('lang', lang);
+  }
   if (Number.isInteger(page) && page > 1) {
     params.set('page', String(page));
   }
@@ -206,6 +216,7 @@ export interface FeedHrefOptions {
   author?: string;
   since?: string;
   until?: string;
+  lang?: string;
 }
 
 export function buildFeedHref(options?: FeedHrefOptions): string {
@@ -217,6 +228,7 @@ export function buildFeedHref(options?: FeedHrefOptions): string {
     author: options?.author,
     since: options?.since,
     until: options?.until,
+    lang: options?.lang,
     page: options?.page,
     includeFollowingSort: false,
   });
@@ -230,6 +242,7 @@ export interface FeedBrowserUrlOptions {
   author?: string;
   since?: string;
   until?: string;
+  lang?: string;
   page?: number;
 }
 
@@ -242,6 +255,7 @@ export function buildFeedBrowserUrl(options?: FeedBrowserUrlOptions): string {
     author: options?.author,
     since: options?.since,
     until: options?.until,
+    lang: options?.lang,
     page: options?.page,
     includeFollowingSort: true,
   });
@@ -299,6 +313,7 @@ export interface CanonicalPathOptions {
   author?: string;
   since?: string;
   until?: string;
+  lang?: string;
   sort?: FeedSort;
   page?: number;
 }
@@ -341,6 +356,7 @@ export function resolveCanonicalPath(
       options.author?.trim() ||
       options.since?.trim() ||
       options.until?.trim() ||
+      options.lang?.trim() ||
       options.sort === 'following' ||
       options.sort === 'hot',
   );
