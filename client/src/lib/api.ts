@@ -496,8 +496,10 @@ export interface FollowUserItem {
   bio: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isPrivate?: boolean;
   isFollowing: boolean;
   followsYou?: boolean;
+  hasRequestedFollow?: boolean;
   followedAt: string;
 }
 

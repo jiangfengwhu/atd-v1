@@ -414,8 +414,10 @@ interface FollowUserRow {
   bio: string;
   is_official: number;
   official_badge: string;
+  is_private: number;
   is_following: number;
   follows_you: number;
+  has_requested_follow: number;
   followed_at: string;
 }
 
@@ -2379,7 +2381,7 @@ userRoutes.get('/:id/follows', async (c) => {
   if (rawId === 'me' && !sessionUser) {
     return c.json({ error: '请先登录' }, 401);
   }
-  const targetId = rawId === 'me' ? sessionUser!.id : rawId;
+  const targetId = rawId === 'me' && sessionUser ? sessionUser.id : rawId;
 
   const type = c.req.query('type');
   const limitRaw = c.req.query('limit');
@@ -2403,40 +2405,89 @@ userRoutes.get('/:id/follows', async (c) => {
     type === 'following' ? 'uf.follower_id' : 'uf.following_id';
   const viewerId = sessionUser?.id ?? '';
 
-  const [targetUserRes, countRes, listRes] = await c.env.DB.batch([
+  const [targetUserRes, blockRes, countRes, listRes] = await c.env.DB.batch([
     c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
       targetId,
     ),
     c.env.DB.prepare(
-      `SELECT COUNT(*) AS total FROM user_follows uf WHERE ${whereField} = ?`,
-    ).bind(targetId),
+      `SELECT 1 AS ok FROM user_blocks
+       WHERE ? != ''
+         AND (
+           (blocker_id = ? AND blocked_id = ?)
+           OR (blocker_id = ? AND blocked_id = ?)
+         )
+       LIMIT 1`,
+    ).bind(viewerId, viewerId, targetId, targetId, viewerId),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total
+       FROM user_follows uf
+       JOIN users u ON u.id = ${joinField}
+       WHERE ${whereField} = ?
+         AND (? = '' OR NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+         ))`,
+    ).bind(targetId, viewerId, viewerId, viewerId),
     c.env.DB.prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
+              COALESCE(u.is_private, 0) AS is_private,
               uf.created_at AS followed_at,
               CASE WHEN ? != '' AND EXISTS (
                 SELECT 1 FROM user_follows f2 WHERE f2.follower_id = ? AND f2.following_id = u.id
               ) THEN 1 ELSE 0 END AS is_following,
               CASE WHEN ? != '' AND EXISTS (
                 SELECT 1 FROM user_follows f3 WHERE f3.follower_id = u.id AND f3.following_id = ?
-              ) THEN 1 ELSE 0 END AS follows_you
+              ) THEN 1 ELSE 0 END AS follows_you,
+              CASE WHEN ? != '' AND EXISTS (
+                SELECT 1 FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id
+              ) THEN 1 ELSE 0 END AS has_requested_follow
        FROM user_follows uf
        JOIN users u ON u.id = ${joinField}
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN official_accounts oa ON oa.user_id = u.id
        WHERE ${whereField} = ?
+         AND (? = '' OR NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+         ))
        ORDER BY uf.created_at DESC
        LIMIT ? OFFSET ?`,
-    ).bind(viewerId, viewerId, viewerId, viewerId, targetId, limit, offset),
+    ).bind(
+      viewerId,
+      viewerId,
+      viewerId,
+      viewerId,
+      viewerId,
+      viewerId,
+      targetId,
+      viewerId,
+      viewerId,
+      viewerId,
+      limit,
+      offset,
+    ),
   ]);
 
   const targetUser =
     (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
   if (!targetUser) {
     return c.json({ error: '用户不存在' }, 404);
+  }
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+
+  const isBlocked = Boolean(
+    (blockRes.results?.[0] as { ok: number } | undefined)?.ok,
+  );
+  if (isBlocked) {
+    return c.json({ type, users: [], total: 0 });
   }
 
   const countRow =
@@ -2447,6 +2498,7 @@ userRoutes.get('/:id/follows', async (c) => {
     type,
     users: rows.map((u) => {
       const isOfficial = Boolean(u.is_official);
+      const isFollowing = Boolean(u.is_following);
       return {
         id: u.id,
         nickname: u.nickname,
@@ -2455,8 +2507,10 @@ userRoutes.get('/:id/follows', async (c) => {
         bio: u.bio ?? '',
         isOfficial,
         ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
-        isFollowing: Boolean(u.is_following),
+        isPrivate: Boolean(u.is_private),
+        isFollowing,
         followsYou: Boolean(u.follows_you),
+        hasRequestedFollow: !isFollowing && Boolean(u.has_requested_follow),
         followedAt: u.followed_at,
       };
     }),
@@ -2527,11 +2581,15 @@ userRoutes.get('/:id/known-followers', async (c) => {
               COALESCE(up.bio, '') AS bio,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
+              COALESCE(u.is_private, 0) AS is_private,
               uf_target.created_at AS followed_at,
               1 AS is_following,
               CASE WHEN EXISTS (
                 SELECT 1 FROM user_follows f3 WHERE f3.follower_id = u.id AND f3.following_id = ?
-              ) THEN 1 ELSE 0 END AS follows_you
+              ) THEN 1 ELSE 0 END AS follows_you,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id
+              ) THEN 1 ELSE 0 END AS has_requested_follow
        FROM user_follows uf_me
        JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
        JOIN users u ON u.id = uf_me.following_id
@@ -2550,6 +2608,7 @@ userRoutes.get('/:id/known-followers', async (c) => {
        ORDER BY uf_target.created_at DESC, u.id ASC
        LIMIT ? OFFSET ?`,
     ).bind(
+      viewerId,
       viewerId,
       viewerId,
       targetId,
@@ -2585,6 +2644,7 @@ userRoutes.get('/:id/known-followers', async (c) => {
   return c.json({
     users: rows.map((u) => {
       const isOfficial = Boolean(u.is_official);
+      const isFollowing = Boolean(u.is_following);
       return {
         id: u.id,
         nickname: u.nickname,
@@ -2593,8 +2653,10 @@ userRoutes.get('/:id/known-followers', async (c) => {
         bio: u.bio ?? '',
         isOfficial,
         ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
-        isFollowing: Boolean(u.is_following),
+        isPrivate: Boolean(u.is_private),
+        isFollowing,
         followsYou: Boolean(u.follows_you),
+        hasRequestedFollow: !isFollowing && Boolean(u.has_requested_follow),
         followedAt: u.followed_at,
       };
     }),
