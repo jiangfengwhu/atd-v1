@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 import type {
   D1Database,
@@ -24,13 +26,16 @@ import {
   buildUserSeoUrl,
   classifySeoRoute,
   DEFAULT_INDEX_ROBOTS,
+  DEFAULT_OG_IMAGE_PATH,
   escapeHtml,
+  extractCitationUrlsFromContent,
   extractPostHeadline,
   HOME_SEO_PAGE_SIZE,
   handleEdgeSeoRequest,
   hasNonIndexableFeedQuery,
   hasNonIndexableTopicsIndexQuery,
   isCrawlerUserAgent,
+  isRasterOgImageUrl,
   isStaticAssetPath,
   MIN_INDEXABLE_TOPIC_POSTS,
   parseHomeSeoQuery,
@@ -2474,10 +2479,28 @@ describe('buildPostSeoDocument', () => {
     assert.ok(postQuery?.includes('p.images_json'));
 
     assert.deepEqual(doc.jsonLd?.image, [
-      'https://dev.example.com/api/uploads/img-alpha',
-      'https://cdn.example.com/img-b.png',
-      'https://dev.example.com/api/uploads/img-gamma',
-      'https://cdn.example.com/img-d.webp',
+      {
+        '@type': 'ImageObject',
+        url: 'https://dev.example.com/api/uploads/img-alpha',
+        caption: '封面 "架构图" & <v2>',
+        description: '封面 "架构图" & <v2>',
+      },
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/img-b.png',
+        caption: '第二张实拍图',
+        description: '第二张实拍图',
+      },
+      {
+        '@type': 'ImageObject',
+        url: 'https://dev.example.com/api/uploads/img-gamma',
+      },
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/img-d.webp',
+        caption: '第四张总结图',
+        description: '第四张总结图',
+      },
     ]);
     assert.equal(doc.ogImage, 'https://dev.example.com/api/uploads/img-alpha');
     assert.equal(doc.ogImageAlt, '封面 "架构图" & <v2>');
@@ -2538,7 +2561,10 @@ describe('buildPostSeoDocument', () => {
       'post-100',
     );
     assert.deepEqual(legacyDoc.jsonLd?.image, [
-      'https://dev.example.com/api/uploads/legacy-single',
+      {
+        '@type': 'ImageObject',
+        url: 'https://dev.example.com/api/uploads/legacy-single',
+      },
     ]);
     assert.equal(
       legacyDoc.ogImage,
@@ -2566,7 +2592,10 @@ describe('buildPostSeoDocument', () => {
       'post-100',
     );
     assert.deepEqual(brokenDoc.jsonLd?.image, [
-      'https://cdn.example.com/fallback.png',
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/fallback.png',
+      },
     ]);
     assert.equal(brokenDoc.ogImage, 'https://cdn.example.com/fallback.png');
     assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试。正文');
@@ -6515,5 +6544,433 @@ describe('multilingual SEO filter guards and dynamic post language metadata', ()
         globalObj.HTMLRewriter = originalHtmlRewriter;
       }
     }
+  });
+});
+
+describe('SEO JSON-LD structured fields and raster OG share image fallbacks', () => {
+  it('emits Comment datePublished (not dateCreated) and ?commentId= deep-link url in post JSON-LD', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-comment-seo',
+        content: '测试评论结构化数据。正文内容',
+      }),
+      comments: [
+        {
+          id: 'cmt-1',
+          content: '第一条评论',
+          created_at: '2026-12-24T10:00:00.000Z',
+          author_id: 'u-alice',
+          author_nickname: 'Alice',
+        },
+        {
+          id: 'cmt/special id',
+          content: '带特殊字符 ID 的评论',
+          created_at: '2026-12-24T10:05:00.000Z',
+          author_id: 'u-bob',
+          author_nickname: 'Bob',
+        },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-comment-seo',
+    );
+    const comments = doc.jsonLd?.comment as Array<Record<string, unknown>>;
+    assert.equal(Array.isArray(comments), true);
+    assert.equal(comments.length, 2);
+
+    assert.deepEqual(comments[0], {
+      '@type': 'Comment',
+      text: '第一条评论',
+      datePublished: '2026-12-24T10:00:00.000Z',
+      url: 'https://dev.example.com/posts/post-comment-seo?commentId=cmt-1',
+      author: {
+        '@type': 'Person',
+        name: 'Alice',
+        url: 'https://dev.example.com/users/u-alice',
+      },
+    });
+    assert.equal('dateCreated' in comments[0], false);
+    assert.equal(
+      comments[1].url,
+      'https://dev.example.com/posts/post-comment-seo?commentId=cmt%2Fspecial%20id',
+    );
+    assert.equal(comments[1].datePublished, '2026-12-24T10:05:00.000Z');
+    assert.equal('dateCreated' in comments[1], false);
+  });
+
+  it('sets author.@type to Organization for official posts and Person for regular posts', async () => {
+    const officialMock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'trend-official-1',
+        author_id: 'official_trends',
+        author_nickname: '热点观察',
+        author_is_official: 1,
+        author_official_badge: '官方',
+      }),
+    });
+    const officialDoc = await buildPostSeoDocument(
+      officialMock.db,
+      'https://dev.example.com',
+      'trend-official-1',
+    );
+    assert.deepEqual(officialDoc.jsonLd?.author, {
+      '@type': 'Organization',
+      name: '热点观察',
+      url: 'https://dev.example.com/users/official_trends',
+    });
+
+    const regularMock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-regular-1',
+        author_id: 'u-dev',
+        author_nickname: '普通开发者',
+        author_is_official: 0,
+      }),
+    });
+    const regularDoc = await buildPostSeoDocument(
+      regularMock.db,
+      'https://dev.example.com',
+      'post-regular-1',
+    );
+    assert.deepEqual(regularDoc.jsonLd?.author, {
+      '@type': 'Person',
+      name: '普通开发者',
+      url: 'https://dev.example.com/users/u-dev',
+    });
+  });
+
+  it('emits ImageObject array with caption/description only when alt is non-empty', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-img-obj',
+        images_json: JSON.stringify([
+          { url: 'https://cdn.example.com/a.png', alt: '  模型架构示意图  ' },
+          { url: 'https://cdn.example.com/b.png', alt: '' },
+          { url: 'https://cdn.example.com/c.png', alt: '   \t\n  ' },
+        ]),
+      }),
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-img-obj',
+    );
+    const images = doc.jsonLd?.image as Array<Record<string, unknown>>;
+    assert.deepEqual(images, [
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/a.png',
+        caption: '模型架构示意图',
+        description: '模型架构示意图',
+      },
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/b.png',
+      },
+      {
+        '@type': 'ImageObject',
+        url: 'https://cdn.example.com/c.png',
+      },
+    ]);
+    assert.equal('caption' in images[1], false);
+    assert.equal('description' in images[1], false);
+    assert.equal('caption' in images[2], false);
+    assert.equal('description' in images[2], false);
+  });
+
+  it('extracts deduplicated citation URLs only after 参考出处：/参考出处: and omits citation when absent or invalid', async () => {
+    assert.deepEqual(
+      extractCitationUrlsFromContent(
+        '正文前置链接 https://ignored.example.com/before\n\n参考出处：\n- TechCrunch: https://techcrunch.com/2026/12/24/story/\n- GitHub: https://github.com/org/repo.\n- Duplicate: https://techcrunch.com/2026/12/24/story/\n- Invalid: javascript:alert(1) ftp://files.example.com/a',
+      ),
+      [
+        'https://techcrunch.com/2026/12/24/story/',
+        'https://github.com/org/repo',
+      ],
+    );
+
+    assert.deepEqual(
+      extractCitationUrlsFromContent(
+        '半角冒号测试\n参考出处: https://example.org/ref-1 与 http://example.org/ref-2',
+      ),
+      ['https://example.org/ref-1', 'http://example.org/ref-2'],
+    );
+
+    assert.deepEqual(
+      extractCitationUrlsFromContent(
+        '没有参考出处标记 https://example.org/only-in-body',
+      ),
+      [],
+    );
+
+    const citedMock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-cited',
+        content:
+          '主正文含非出处链接 https://body.example.com/intro\n\n参考出处：\n- 报道：https://news.example.com/a\n- 文档：https://docs.example.com/b\n- 重复：https://news.example.com/a',
+      }),
+    });
+    const citedDoc = await buildPostSeoDocument(
+      citedMock.db,
+      'https://dev.example.com',
+      'post-cited',
+    );
+    assert.deepEqual(citedDoc.jsonLd?.citation, [
+      'https://news.example.com/a',
+      'https://docs.example.com/b',
+    ]);
+
+    const uncitedMock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-uncited',
+        content:
+          '普通正文 https://body.example.com/link\n\n参考出处：\n暂无外部链接（仅本地测试 javascript:void(0)）',
+      }),
+    });
+    const uncitedDoc = await buildPostSeoDocument(
+      uncitedMock.db,
+      'https://dev.example.com',
+      'post-uncited',
+    );
+    assert.equal('citation' in (uncitedDoc.jsonLd ?? {}), false);
+  });
+
+  it('filters .svg URLs case-insensitively in isRasterOgImageUrl while keeping raster and extensionless upload URLs', () => {
+    assert.equal(
+      isRasterOgImageUrl('https://dev.example.com/avatars/official-trends.svg'),
+      false,
+    );
+    assert.equal(
+      isRasterOgImageUrl(
+        'https://dev.example.com/avatars/OFFICIAL-TRENDS.SVG?v=1#top',
+      ),
+      false,
+    );
+    assert.equal(isRasterOgImageUrl('javascript:alert(1)'), false);
+    assert.equal(isRasterOgImageUrl(null), false);
+    assert.equal(isRasterOgImageUrl(''), false);
+
+    assert.equal(
+      isRasterOgImageUrl('https://dev.example.com/og-default.png'),
+      true,
+    );
+    assert.equal(
+      isRasterOgImageUrl('https://dev.example.com/api/uploads/avatar-42'),
+      true,
+    );
+    assert.equal(
+      isRasterOgImageUrl('https://cdn.example.com/photo.webp?w=1200'),
+      true,
+    );
+  });
+
+  it('falls back to /og-default.png for SVG-only official profiles while preserving ProfilePage.mainEntity.image', async () => {
+    const officialMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'official_trends',
+        nickname: '热点观察',
+        bio: '每日精选全球科技与开源热点',
+        avatar_url: '/avatars/official-trends.svg',
+        banner_url: '',
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_official: 1,
+        official_badge: '官方',
+      },
+      postsCount: 20,
+      followersCount: 500,
+      followingCount: 0,
+      recentPosts: [],
+    });
+
+    const officialDoc = await buildUserSeoDocument(
+      officialMock.db,
+      'https://dev.example.com/',
+      'official_trends',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(
+      officialDoc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(officialDoc.ogImageAlt, '热点观察的主页 - dev社区');
+    assert.equal(officialDoc.twitterCard, 'summary_large_image');
+
+    // ProfilePage.mainEntity.image still keeps the original SVG avatar URL
+    const mainEntity = officialDoc.jsonLd?.mainEntity as Record<
+      string,
+      unknown
+    >;
+    assert.equal(
+      mainEntity.image,
+      'https://dev.example.com/avatars/official-trends.svg',
+    );
+
+    const headHtml = buildHeadTagsHtml(officialDoc);
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image" content="https://dev.example.com/og-default.png" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image:alt" content="热点观察的主页 - dev社区" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:image" content="https://dev.example.com/og-default.png" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:card" content="summary_large_image" />',
+      ),
+      true,
+    );
+
+    // Uppercase .SVG?v=1 banner falls back to raster avatar with summary card
+    const svgBannerMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'user-svg-banner',
+        nickname: '测试用户',
+        bio: '',
+        avatar_url: '/api/uploads/avatar-raster',
+        banner_url: 'https://cdn.example.com/BANNER.SVG?v=1',
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      postsCount: 1,
+      followersCount: 2,
+      followingCount: 3,
+      recentPosts: [],
+    });
+    const svgBannerDoc = await buildUserSeoDocument(
+      svgBannerMock.db,
+      'https://dev.example.com',
+      'user-svg-banner',
+    );
+    assert.equal(
+      svgBannerDoc.ogImage,
+      'https://dev.example.com/api/uploads/avatar-raster',
+    );
+    assert.equal(svgBannerDoc.ogImageAlt, '测试用户的头像 - dev社区');
+    assert.equal(svgBannerDoc.twitterCard, 'summary');
+  });
+
+  it('emits default raster og:image, og:image:alt, and summary_large_image for /topics index pages', async () => {
+    const createTopicsDb = (): D1Database =>
+      ({
+        prepare(sql: string) {
+          const stmt = {
+            bind() {
+              return stmt;
+            },
+            async first() {
+              return null;
+            },
+            async all() {
+              return { results: [] };
+            },
+            async run() {
+              return { success: true };
+            },
+            _sql: sql,
+          };
+          return stmt as unknown as D1PreparedStatement;
+        },
+        async batch(statements: D1PreparedStatement[]) {
+          return statements.map((stmt) => {
+            const sql = (stmt as unknown as { _sql: string })._sql;
+            if (sql.includes('FROM admin_config')) {
+              return { results: [{ site_name: 'dev社区' }] } as D1Result;
+            }
+            if (sql.includes('COUNT(*) AS cnt')) {
+              return { results: [{ cnt: 30 }] } as D1Result;
+            }
+            return {
+              results: [{ tag: 'AI工程', posts_count: 10, heat_score: 99 }],
+            } as D1Result;
+          });
+        },
+      }) as unknown as D1Database;
+
+    const doc = await buildTopicsIndexSeoDocument(
+      createTopicsDb(),
+      'https://dev.example.com/',
+      new URLSearchParams('page=2'),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(
+      doc.ogImage,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+    assert.equal(doc.ogImageAlt, '热门话题目录 - dev社区');
+    assert.equal(doc.twitterCard, 'summary_large_image');
+
+    const headHtml = buildHeadTagsHtml(doc);
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image" content="https://dev.example.com/og-default.png" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta property="og:image:alt" content="热门话题目录 - dev社区" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:card" content="summary_large_image" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        '<meta name="twitter:image" content="https://dev.example.com/og-default.png" />',
+      ),
+      true,
+    );
+  });
+
+  it('provides a valid 1200x630 static PNG asset at client/public/og-default.png passed through by isStaticAssetPath', () => {
+    assert.equal(isStaticAssetPath(DEFAULT_OG_IMAGE_PATH), true);
+    assert.deepEqual(classifySeoRoute(DEFAULT_OG_IMAGE_PATH), {
+      kind: 'passthrough',
+    });
+
+    const pngPath = path.resolve(
+      process.cwd(),
+      'client/public',
+      DEFAULT_OG_IMAGE_PATH.replace(/^\/+/, ''),
+    );
+    assert.equal(fs.existsSync(pngPath), true, `Missing asset at ${pngPath}`);
+
+    const buf = fs.readFileSync(pngPath);
+    assert.equal(
+      buf.subarray(0, 8).toString('hex'),
+      '89504e470d0a1a0a',
+      'og-default.png must have valid PNG magic signature',
+    );
+    assert.equal(
+      buf.readUInt32BE(16),
+      1200,
+      'og-default.png width must be 1200',
+    );
+    assert.equal(
+      buf.readUInt32BE(20),
+      630,
+      'og-default.png height must be 630',
+    );
   });
 });
