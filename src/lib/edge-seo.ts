@@ -20,6 +20,7 @@ const NOINDEX_ROBOTS = 'noindex, nofollow';
 const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
+export const USER_SEO_PAGE_SIZE = 12;
 export const MIN_INDEXABLE_TOPIC_POSTS = 2;
 
 export function resolveMinIndexableTopicPosts(
@@ -492,6 +493,36 @@ export function buildHomeSeoUrl(
   return buildFeedSeoUrl(origin, '/', sort, page);
 }
 
+export function parseUserSeoPage(searchParams?: URLSearchParams): number {
+  const rawPage = searchParams?.get('page');
+  if (rawPage && /^\d+$/.test(rawPage)) {
+    const parsed = Number.parseInt(rawPage, 10);
+    if (
+      Number.isSafeInteger(parsed) &&
+      parsed >= 1 &&
+      Number.isSafeInteger((parsed - 1) * USER_SEO_PAGE_SIZE)
+    ) {
+      return parsed;
+    }
+  }
+  return 1;
+}
+
+function buildUserSeoPath(userId: string, page: number): string {
+  const basePath = `/users/${encodeURIComponent(userId)}`;
+  return Number.isSafeInteger(page) && page > 1
+    ? `${basePath}?page=${page}`
+    : basePath;
+}
+
+export function buildUserSeoUrl(
+  origin: string,
+  userId: string,
+  page = 1,
+): string {
+  return `${normalizeOrigin(origin)}${buildUserSeoPath(userId, page)}`;
+}
+
 export function buildTopicSeoUrl(
   origin: string,
   tag: string,
@@ -529,15 +560,16 @@ function buildFeedPaginationLinks(
 ): { canonicalUrl: string; prevUrl?: string; nextUrl?: string } {
   const { basePath, sort, page, totalPages, isOutOfRange, hasFilterQuery } =
     ctx;
-  const canonicalUrl = hasFilterQuery
+  const isNonCanonicalView = hasFilterQuery || sort === 'hot';
+  const canonicalUrl = isNonCanonicalView
     ? buildFeedSeoUrl(origin, basePath, 'latest', 1)
     : buildFeedSeoUrl(origin, basePath, sort, page);
   const prevUrl =
-    !isOutOfRange && !hasFilterQuery && page > 1
+    !isOutOfRange && !isNonCanonicalView && page > 1
       ? buildFeedSeoUrl(origin, basePath, sort, page - 1)
       : undefined;
   const nextUrl =
-    !isOutOfRange && !hasFilterQuery && page < totalPages
+    !isOutOfRange && !isNonCanonicalView && page < totalPages
       ? buildFeedSeoUrl(origin, basePath, sort, page + 1)
       : undefined;
   return { canonicalUrl, prevUrl, nextUrl };
@@ -572,7 +604,7 @@ function renderFeedSortNavHtml(
   return [
     `<nav aria-label="${escapeHtml(ariaLabel)}" class="mb-4 flex items-center gap-3 text-sm">`,
     `<a href="${escapeHtml(basePath)}"${sort === 'latest' ? ' aria-current="page"' : ''}>最新</a>`,
-    `<a href="${escapeHtml(hotPath)}"${sort === 'hot' ? ' aria-current="page"' : ''}>最热</a>`,
+    `<a href="${escapeHtml(hotPath)}" rel="nofollow"${sort === 'hot' ? ' aria-current="page"' : ''}>最热</a>`,
     '</nav>',
   ].join('');
 }
@@ -778,7 +810,10 @@ export async function buildHomeSeoDocument(
     prevUrl,
     nextUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots:
+      isOutOfRange || hasFilterQuery || sort === 'hot'
+        ? NOINDEX_FOLLOW_ROBOTS
+        : undefined,
     ogType: 'website',
     ogSiteName: siteName,
     ogImage: homeOgImage,
@@ -1154,10 +1189,21 @@ export async function buildUserSeoDocument(
   db: D1Database,
   origin: string,
   userId: string,
+  searchParamsOrOptions?: URLSearchParams | BuildSeoDocumentOptions,
   options?: BuildSeoDocumentOptions,
 ): Promise<SeoDocument> {
-  const visitorMode = options?.visitorMode ?? 'crawler';
+  const searchParams =
+    searchParamsOrOptions instanceof URLSearchParams
+      ? searchParamsOrOptions
+      : undefined;
+  const resolvedOptions =
+    searchParamsOrOptions instanceof URLSearchParams
+      ? options
+      : (searchParamsOrOptions ?? options);
+  const visitorMode = resolvedOptions?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
+  const page = parseUserSeoPage(searchParams);
+  const offset = (page - 1) * USER_SEO_PAGE_SIZE;
 
   if (!userId) {
     const siteRow = await db
@@ -1225,9 +1271,9 @@ export async function buildUserSeoDocument(
            FROM posts
            WHERE author_id = ? AND visibility IN ('public', 'unlisted')
            ORDER BY created_at DESC
-           LIMIT 12`,
+           LIMIT 12 OFFSET ?`,
         )
-        .bind(userId),
+        .bind(userId, offset),
     ]);
   } else {
     [siteResult, userResult, postsCountResult, followersCountResult] =
@@ -1279,16 +1325,34 @@ export async function buildUserSeoDocument(
     (followersCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0;
   const followingCount =
     (followingCountResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0;
-  const recentPosts = includeFallbackHtml
-    ? ((recentPostsResult?.results ?? []) as SeoUserPostRow[])
-    : [];
+  const totalPages = Math.max(1, Math.ceil(postsCount / USER_SEO_PAGE_SIZE));
+  const isOutOfRange = page > 1 && page > totalPages;
+  const recentPosts =
+    includeFallbackHtml && !isOutOfRange
+      ? ((recentPostsResult?.results ?? []) as SeoUserPostRow[])
+      : [];
 
-  const title = `${profile.nickname}的主页 - ${siteName}`;
+  const title =
+    page > 1
+      ? `${profile.nickname}的主页 - 第 ${page} 页 - ${siteName}`
+      : `${profile.nickname}的主页 - ${siteName}`;
   const bio = profile.bio.trim();
   const description = bio
     ? makeContentPreview(bio, 160)
     : `${profile.nickname}在${siteName}的个人主页，共发布 ${postsCount} 条动态，拥有 ${followersCount} 位关注者。`;
-  const canonicalUrl = `${origin}/users/${encodeURIComponent(profile.id)}`;
+  const profileBasePath = buildUserSeoPath(profile.id, 1);
+  const profileBaseUrl = buildUserSeoUrl(origin, profile.id, 1);
+  const canonicalUrl = isOutOfRange
+    ? profileBaseUrl
+    : buildUserSeoUrl(origin, profile.id, page);
+  const prevUrl =
+    !isOutOfRange && page > 1
+      ? buildUserSeoUrl(origin, profile.id, page - 1)
+      : undefined;
+  const nextUrl =
+    !isOutOfRange && page < totalPages
+      ? buildUserSeoUrl(origin, profile.id, page + 1)
+      : undefined;
   const avatarUrl = resolvePublicImageUrl(profile.avatar_url, origin);
   const bannerUrl = resolvePublicImageUrl(profile.banner_url ?? '', origin);
   const profileLinks = parseProfileLinksJson(profile.links_json);
@@ -1300,7 +1364,7 @@ export async function buildUserSeoDocument(
   const mainEntity: Record<string, unknown> = {
     '@type': 'Person',
     name: profile.nickname,
-    url: canonicalUrl,
+    url: profileBaseUrl,
     description,
     interactionStatistic: [
       {
@@ -1322,7 +1386,7 @@ export async function buildUserSeoDocument(
     mainEntity.sameAs = profileLinks.map((link) => link.url);
   }
 
-  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const normalizedOrigin = normalizeOrigin(origin);
   const jsonLd: Record<string, unknown> = {
     '@context': 'https://schema.org',
     '@type': 'ProfilePage',
@@ -1347,7 +1411,7 @@ export async function buildUserSeoDocument(
         '@type': 'ListItem',
         position: 2,
         name: profile.nickname,
-        item: canonicalUrl,
+        item: profileBaseUrl,
       },
     ],
   };
@@ -1386,6 +1450,37 @@ export async function buildUserSeoDocument(
             .join('')}</ul>`
         : '';
 
+    let paginationNavHtml = '';
+    if (isOutOfRange) {
+      const links: string[] = [];
+      const lastValidPath = buildUserSeoPath(profile.id, totalPages);
+      if (lastValidPath !== profileBasePath) {
+        links.push(
+          `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
+        );
+      }
+      links.push(`<a href="${escapeHtml(profileBasePath)}">返回用户主页</a>`);
+      paginationNavHtml = `<nav aria-label="分页导航">${links.join('')}</nav>`;
+    } else if (prevUrl || nextUrl) {
+      const parts: string[] = [];
+      if (page > 1) {
+        parts.push(
+          `<a href="${escapeHtml(buildUserSeoPath(profile.id, page - 1))}" rel="prev">上一页</a>`,
+        );
+      }
+      parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
+      if (page < totalPages) {
+        parts.push(
+          `<a href="${escapeHtml(buildUserSeoPath(profile.id, page + 1))}" rel="next">下一页</a>`,
+        );
+      }
+      paginationNavHtml = `<nav aria-label="分页导航">${parts.join('')}</nav>`;
+    }
+
+    const emptyText = isOutOfRange
+      ? '当前页码超出范围，暂无动态'
+      : '暂无公开动态';
+
     fallbackHtml = [
       '<main data-edge-seo="user">',
       '<header>',
@@ -1396,8 +1491,9 @@ export async function buildUserSeoDocument(
       '</header>',
       '<section aria-label="近期动态">',
       '<h2>近期动态</h2>',
-      recentPostsHtml || '<p>暂无公开动态</p>',
+      recentPostsHtml || `<p>${emptyText}</p>`,
       '</section>',
+      paginationNavHtml,
       '<p><a href="/">返回社区首页</a></p>',
       '</main>',
     ].join('');
@@ -1408,7 +1504,10 @@ export async function buildUserSeoDocument(
     title,
     description,
     canonicalUrl,
+    prevUrl,
+    nextUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    robots: isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'profile',
     ogSiteName: siteName,
     ogImage,
@@ -1629,7 +1728,7 @@ export async function buildTopicSeoDocument(
       buildTopicRssFeedLink(origin, siteName, normalizedTag),
     ],
     robots:
-      isOutOfRange || hasFilterQuery || isThinTopic
+      isOutOfRange || hasFilterQuery || sort === 'hot' || isThinTopic
         ? NOINDEX_FOLLOW_ROBOTS
         : undefined,
     ogType: 'website',
@@ -1951,6 +2050,10 @@ export function buildEdgeSeoCacheKey(
     pathname = `/posts/${encodeURIComponent(routeMatch.id)}`;
   } else {
     pathname = `/users/${encodeURIComponent(routeMatch.id)}`;
+    const page = parseUserSeoPage(reqUrl.searchParams);
+    if (page > 1) {
+      params.set('page', String(page));
+    }
   }
 
   params.set('__seo_visitor', visitorMode);
@@ -1993,7 +2096,13 @@ async function buildPublicSeoDocument(
     return await buildPostSeoDocument(db, origin, routeMatch.id, options);
   }
   if (routeMatch.kind === 'user') {
-    return await buildUserSeoDocument(db, origin, routeMatch.id, options);
+    return await buildUserSeoDocument(
+      db,
+      origin,
+      routeMatch.id,
+      searchParams,
+      options,
+    );
   }
   return await buildTopicSeoDocument(
     db,

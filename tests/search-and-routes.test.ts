@@ -220,7 +220,16 @@ describe('frontend route search & filter encoding/decoding', () => {
       '/',
     );
 
-    // Indexable feed views preserve sort=hot and page
+    // sort=hot converges to / or /topics/:tag just like non-indexable filters
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        sort: 'hot',
+      }),
+      '/',
+    );
     assert.equal(
       resolveCanonicalPath({
         activeNav: 'feed',
@@ -229,7 +238,7 @@ describe('frontend route search & filter encoding/decoding', () => {
         sort: 'hot',
         page: 2,
       }),
-      '/?sort=hot&page=2',
+      '/',
     );
     assert.equal(
       resolveCanonicalPath({
@@ -240,7 +249,30 @@ describe('frontend route search & filter encoding/decoding', () => {
         sort: 'hot',
         page: 2,
       }),
-      '/topics/Rust?sort=hot&page=2',
+      '/topics/Rust',
+    );
+
+    // Indexable default latest feed views preserve pagination
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        sort: 'latest',
+        page: 2,
+      }),
+      '/?page=2',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'feed',
+        detailPostId: null,
+        viewingUserId: null,
+        activeTag: 'Rust',
+        sort: 'latest',
+        page: 2,
+      }),
+      '/topics/Rust?page=2',
     );
   });
 

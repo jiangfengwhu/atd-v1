@@ -19,6 +19,7 @@ import {
   buildTopicSeoDocument,
   buildTopicSeoUrl,
   buildUserSeoDocument,
+  buildUserSeoUrl,
   classifySeoRoute,
   DEFAULT_INDEX_ROBOTS,
   escapeHtml,
@@ -30,6 +31,7 @@ import {
   isStaticAssetPath,
   MIN_INDEXABLE_TOPIC_POSTS,
   parseHomeSeoQuery,
+  parseUserSeoPage,
   renderParagraphsHtml,
   renderTagsHtml,
   resolveLegacyHomeTagRedirectUrl,
@@ -38,6 +40,7 @@ import {
   resolvePublicPostImages,
   type SeoDocument,
   serializeJsonLd,
+  USER_SEO_PAGE_SIZE,
 } from '../src/lib/edge-seo';
 import type { AppEnv } from '../src/types';
 
@@ -505,7 +508,7 @@ describe('edge-seo helpers', () => {
     );
   });
 
-  it('builds home SEO document for /?sort=hot with hot ordering and next link', async () => {
+  it('builds home SEO document for /?sort=hot with hot ordering, base canonical, noindex follow, and nofollow sort link', async () => {
     const samplePost = {
       id: 'p-hot-1',
       author_id: 'u-1',
@@ -538,24 +541,22 @@ describe('edge-seo helpers', () => {
     );
     assert.deepEqual(mock.statements[2].params, [HOME_SEO_PAGE_SIZE, 0]);
     assert.equal(doc.title, '最热动态 - dev社区');
-    assert.equal(doc.canonicalUrl, 'https://dev.example.com/?sort=hot');
+    assert.equal(doc.canonicalUrl, 'https://dev.example.com/');
     assert.equal(doc.prevUrl, undefined);
-    assert.equal(doc.nextUrl, 'https://dev.example.com/?sort=hot&page=2');
-    assert.equal(doc.robots, undefined);
+    assert.equal(doc.nextUrl, undefined);
+    assert.equal(doc.robots, 'noindex, follow');
     assert.equal(doc.fallbackHtml.includes('<a href="/">最新</a>'), true);
     assert.equal(
       doc.fallbackHtml.includes(
-        '<a href="/?sort=hot" aria-current="page">最热</a>',
+        '<a href="/?sort=hot" rel="nofollow" aria-current="page">最热</a>',
       ),
       true,
     );
-    assert.equal(doc.fallbackHtml.includes('<nav aria-label="分页导航"'), true);
     assert.equal(
-      doc.fallbackHtml.includes(
-        '<a href="/?sort=hot&amp;page=2" rel="next">下一页</a>',
-      ),
-      true,
+      doc.fallbackHtml.includes('<nav aria-label="分页导航"'),
+      false,
     );
+    assert.equal(doc.fallbackHtml.includes('rel="next"'), false);
   });
 
   it('builds home SEO document for /?page=2 with offset, prev, and next links', async () => {
@@ -606,7 +607,7 @@ describe('edge-seo helpers', () => {
     );
   });
 
-  it('builds home SEO document for /?sort=hot&page=2 on last page', async () => {
+  it('converges /?sort=hot&page=2 to root canonical with noindex, follow and omits prev/next', async () => {
     const mock = createMockHomeDb({
       siteName: 'dev社区',
       totalPosts: HOME_SEO_PAGE_SIZE + 8,
@@ -631,14 +632,11 @@ describe('edge-seo helpers', () => {
     );
 
     assert.equal(doc.title, '最热动态 - 第 2 页 - dev社区');
-    assert.equal(doc.canonicalUrl, 'https://dev.example.com/?sort=hot&page=2');
-    assert.equal(doc.prevUrl, 'https://dev.example.com/?sort=hot');
+    assert.equal(doc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(doc.prevUrl, undefined);
     assert.equal(doc.nextUrl, undefined);
-    assert.equal(doc.robots, undefined);
-    assert.equal(
-      doc.fallbackHtml.includes('<a href="/?sort=hot" rel="prev">上一页</a>'),
-      true,
-    );
+    assert.equal(doc.robots, 'noindex, follow');
+    assert.equal(doc.fallbackHtml.includes('rel="prev"'), false);
     assert.equal(doc.fallbackHtml.includes('rel="next"'), false);
   });
 
@@ -1014,7 +1012,7 @@ describe('edge-seo helpers', () => {
     );
   });
 
-  it('builds topic SEO document for sort=hot&page=2 with hot ordering, offset, prev/next, ItemList position, and nav links', async () => {
+  it('builds topic SEO document for sort=hot&page=2 with hot ordering, offset, base canonical, noindex follow, and nofollow sort link', async () => {
     const tag = 'Cloudflare';
     const mock = createTopicMockD1({
       siteName: 'dev社区',
@@ -1054,16 +1052,10 @@ describe('edge-seo helpers', () => {
 
     assert.equal(doc.status, 200);
     assert.equal(doc.title, `#${tag} - 最热动态 - 第 2 页 - dev社区`);
-    assert.equal(
-      doc.canonicalUrl,
-      `https://dev.example.com/topics/${tag}?sort=hot&page=2`,
-    );
-    assert.equal(doc.prevUrl, `https://dev.example.com/topics/${tag}?sort=hot`);
-    assert.equal(
-      doc.nextUrl,
-      `https://dev.example.com/topics/${tag}?sort=hot&page=3`,
-    );
-    assert.equal(doc.robots, undefined);
+    assert.equal(doc.canonicalUrl, `https://dev.example.com/topics/${tag}`);
+    assert.equal(doc.prevUrl, undefined);
+    assert.equal(doc.nextUrl, undefined);
+    assert.equal(doc.robots, 'noindex, follow');
     assert.equal(
       doc.ogImage,
       'https://dev.example.com/api/uploads/topic-cover-1',
@@ -1080,19 +1072,11 @@ describe('edge-seo helpers', () => {
     assert.ok(doc.fallbackHtml.includes('<nav aria-label="话题排序"'));
     assert.ok(
       doc.fallbackHtml.includes(
-        `<a href="/topics/${tag}?sort=hot" aria-current="page">最热</a>`,
+        `<a href="/topics/${tag}?sort=hot" rel="nofollow" aria-current="page">最热</a>`,
       ),
     );
-    assert.ok(
-      doc.fallbackHtml.includes(
-        `<a href="/topics/${tag}?sort=hot" rel="prev">上一页</a>`,
-      ),
-    );
-    assert.ok(
-      doc.fallbackHtml.includes(
-        `<a href="/topics/${tag}?sort=hot&amp;page=3" rel="next">下一页</a>`,
-      ),
-    );
+    assert.equal(doc.fallbackHtml.includes('rel="prev"'), false);
+    assert.equal(doc.fallbackHtml.includes('rel="next"'), false);
   });
 
   it('builds topic SEO document for sort=latest&page=2 with latest ordering and offset', async () => {
@@ -1418,20 +1402,29 @@ describe('edge-seo helpers', () => {
       assert.equal(headHtml.includes('<link rel="next"'), false);
     }
 
-    // Whitespace-only filter params with valid sort=hot&page=2 remain indexable
+    // Whitespace-only filter params with default latest page=2 remain indexable
     const cleanMock = makeHomeMock();
     const cleanDoc = await buildHomeSeoDocument(
       cleanMock.db,
       'https://dev.example.com',
-      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
+      new URLSearchParams('page=2&author=%20%20&since=&until=%20'),
     );
     assert.equal(cleanDoc.robots, undefined);
-    assert.equal(
-      cleanDoc.canonicalUrl,
-      'https://dev.example.com/?sort=hot&page=2',
+    assert.equal(cleanDoc.canonicalUrl, 'https://dev.example.com/?page=2');
+    assert.equal(cleanDoc.prevUrl, 'https://dev.example.com/');
+    assert.equal(cleanDoc.nextUrl, 'https://dev.example.com/?page=3');
+
+    // sort=hot converges to root canonical with noindex, follow even with whitespace-only filters
+    const hotMock = makeHomeMock();
+    const hotDoc = await buildHomeSeoDocument(
+      hotMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
     );
-    assert.equal(cleanDoc.prevUrl, 'https://dev.example.com/?sort=hot');
-    assert.equal(cleanDoc.nextUrl, 'https://dev.example.com/?sort=hot&page=3');
+    assert.equal(hotDoc.robots, 'noindex, follow');
+    assert.equal(hotDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(hotDoc.prevUrl, undefined);
+    assert.equal(hotDoc.nextUrl, undefined);
   });
 
   it('sets noindex, follow, clean base canonical, and omits prev/next for topic structured filter and following queries', async () => {
@@ -1500,27 +1493,37 @@ describe('edge-seo helpers', () => {
       assert.equal(headHtml.includes('<link rel="next"'), false);
     }
 
-    // Whitespace-only filter params with valid sort=hot&page=2 remain indexable
+    // Whitespace-only filter params with default latest page=2 remain indexable
     const cleanMock = makeTopicMock();
     const cleanDoc = await buildTopicSeoDocument(
       cleanMock.db,
       'https://dev.example.com',
       tag,
-      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
+      new URLSearchParams('page=2&author=%20%20&since=&until=%20'),
     );
     assert.equal(cleanDoc.robots, undefined);
     assert.equal(
       cleanDoc.canonicalUrl,
-      `https://dev.example.com/topics/${tag}?sort=hot&page=2`,
+      `https://dev.example.com/topics/${tag}?page=2`,
     );
-    assert.equal(
-      cleanDoc.prevUrl,
-      `https://dev.example.com/topics/${tag}?sort=hot`,
-    );
+    assert.equal(cleanDoc.prevUrl, `https://dev.example.com/topics/${tag}`);
     assert.equal(
       cleanDoc.nextUrl,
-      `https://dev.example.com/topics/${tag}?sort=hot&page=3`,
+      `https://dev.example.com/topics/${tag}?page=3`,
     );
+
+    // sort=hot on topic converges to clean topic canonical with noindex, follow
+    const hotMock = makeTopicMock();
+    const hotDoc = await buildTopicSeoDocument(
+      hotMock.db,
+      'https://dev.example.com',
+      tag,
+      new URLSearchParams('sort=hot&page=2&author=%20%20&since=&until=%20'),
+    );
+    assert.equal(hotDoc.robots, 'noindex, follow');
+    assert.equal(hotDoc.canonicalUrl, `https://dev.example.com/topics/${tag}`);
+    assert.equal(hotDoc.prevUrl, undefined);
+    assert.equal(hotDoc.nextUrl, undefined);
   });
 
   it('identifies search engine and social sharing crawlers case-insensitively without false positives on browsers', () => {
@@ -2839,35 +2842,45 @@ function createUserMockD1(options: {
     comments_count: number;
     created_at: string;
   }>;
-}): { db: D1Database; batchCalls: () => number; queries: string[] } {
+}): {
+  db: D1Database;
+  batchCalls: () => number;
+  queries: string[];
+  statements: RecordedStatement[];
+} {
   let batchCount = 0;
   const queries: string[] = [];
+  const statements: RecordedStatement[] = [];
 
   const db = {
     prepare(query: string) {
-      const stmt = {
+      const makeStmt = (params: unknown[]) => ({
         query,
-        params: [] as unknown[],
+        params,
         bind(...values: unknown[]) {
-          return { ...stmt, params: values };
+          return makeStmt(values);
         },
         async first() {
           queries.push(query);
+          statements.push({ sql: query, params });
           if (query.includes('FROM admin_config')) {
             return { site_name: options.siteName ?? 'dev社区' };
           }
           return null;
         },
-      };
-      return stmt as unknown as D1PreparedStatement;
+      });
+      return makeStmt([]) as unknown as D1PreparedStatement;
     },
     async batch<T = unknown>(
-      statements: D1PreparedStatement[],
+      batchStatements: D1PreparedStatement[],
     ): Promise<D1Result<T>[]> {
       batchCount += 1;
-      return statements.map((s) => {
-        const sql = (s as unknown as { query?: string }).query ?? '';
+      return batchStatements.map((s) => {
+        const typed = s as unknown as { query?: string; params?: unknown[] };
+        const sql = typed.query ?? '';
+        const params = typed.params ?? [];
         queries.push(sql);
+        statements.push({ sql, params });
         let results: unknown[] = [];
         if (sql.includes('FROM admin_config')) {
           results = [{ site_name: options.siteName ?? 'dev社区' }];
@@ -2904,6 +2917,7 @@ function createUserMockD1(options: {
     db,
     batchCalls: () => batchCount,
     queries,
+    statements,
   };
 }
 
@@ -3947,7 +3961,8 @@ describe('SEO soft-404, canonical, JSON-LD, and external link hardening', () => 
       'https://dev.example.com',
       new URLSearchParams('sort=hot'),
     );
-    assert.equal(hotDoc.canonicalUrl, 'https://dev.example.com/?sort=hot');
+    assert.equal(hotDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(hotDoc.robots, 'noindex, follow');
     assert.equal(hotDoc.jsonLd?.url, 'https://dev.example.com/');
 
     const listDoc = await buildHomeSeoDocument(
@@ -4859,5 +4874,159 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
       (doc.fallbackHtml.match(/fetchpriority="high"/g) ?? []).length,
       1,
     );
+  });
+
+  it('paginates /users/:id edge SSR archive with OFFSET, prev/next links, out-of-range noindex, and cache key page isolation', async () => {
+    assert.equal(USER_SEO_PAGE_SIZE, 12);
+    assert.equal(parseUserSeoPage(new URLSearchParams('')), 1);
+    assert.equal(parseUserSeoPage(new URLSearchParams('page=1')), 1);
+    assert.equal(parseUserSeoPage(new URLSearchParams('page=2')), 2);
+    assert.equal(parseUserSeoPage(new URLSearchParams('page=0')), 1);
+    assert.equal(parseUserSeoPage(new URLSearchParams('page=-3')), 1);
+    assert.equal(parseUserSeoPage(new URLSearchParams('page=1.5')), 1);
+    assert.equal(parseUserSeoPage(new URLSearchParams('page=abc')), 1);
+    assert.equal(
+      parseUserSeoPage(new URLSearchParams('page=99999999999999999999')),
+      1,
+    );
+    assert.equal(
+      buildUserSeoUrl('https://dev.example.com/', 'official_trends', 1),
+      'https://dev.example.com/users/official_trends',
+    );
+    assert.equal(
+      buildUserSeoUrl('https://dev.example.com/', 'official_trends', 2),
+      'https://dev.example.com/users/official_trends?page=2',
+    );
+
+    const baseUser = {
+      id: 'official_trends',
+      nickname: '热点观察',
+      bio: '每日精选技术趋势',
+      avatar_url: '/avatars/official-trends.svg',
+      created_at: '2025-01-02T00:00:00.000Z',
+      is_official: 1,
+      official_badge: '官方',
+    };
+
+    // Page 2 of 3 (postsCount = 30 -> totalPages = 3)
+    const page2Mock = createUserMockD1({
+      siteName: '极客社区',
+      user: baseUser,
+      postsCount: 30,
+      followersCount: 120,
+      followingCount: 5,
+      recentPosts: [
+        {
+          id: 'post-page-2',
+          content: '第二页历史归档动态标题。更多详情',
+          tags_json: '["AI"]',
+          likes_count: 10,
+          comments_count: 2,
+          created_at: '2026-12-20T08:00:00.000Z',
+        },
+      ],
+    });
+    const page2Doc = await buildUserSeoDocument(
+      page2Mock.db,
+      'https://dev.example.com',
+      'official_trends',
+      new URLSearchParams('page=2'),
+      { visitorMode: 'crawler' },
+    );
+    const postsStmt = page2Mock.statements.find((s) =>
+      s.sql.includes('LIMIT 12 OFFSET ?'),
+    );
+    assert.ok(postsStmt);
+    assert.deepEqual(postsStmt.params, ['official_trends', 12]);
+    assert.equal(page2Doc.status, 200);
+    assert.equal(page2Doc.title, '热点观察的主页 - 第 2 页 - 极客社区');
+    assert.equal(
+      page2Doc.canonicalUrl,
+      'https://dev.example.com/users/official_trends?page=2',
+    );
+    assert.equal(
+      page2Doc.prevUrl,
+      'https://dev.example.com/users/official_trends',
+    );
+    assert.equal(
+      page2Doc.nextUrl,
+      'https://dev.example.com/users/official_trends?page=3',
+    );
+    assert.equal(page2Doc.robots, undefined);
+    assert.ok(page2Doc.fallbackHtml.includes('<nav aria-label="分页导航">'));
+    assert.ok(
+      page2Doc.fallbackHtml.includes(
+        '<a href="/users/official_trends" rel="prev">上一页</a>',
+      ),
+    );
+    assert.ok(page2Doc.fallbackHtml.includes('<span>第 2 / 3 页</span>'));
+    assert.ok(
+      page2Doc.fallbackHtml.includes(
+        '<a href="/users/official_trends?page=3" rel="next">下一页</a>',
+      ),
+    );
+
+    // Out-of-range page 9 returns noindex, follow and converges canonical to /users/:id
+    const outOfRangeMock = createUserMockD1({
+      siteName: '极客社区',
+      user: baseUser,
+      postsCount: 30,
+      followersCount: 120,
+      followingCount: 5,
+      recentPosts: [],
+    });
+    const outOfRangeDoc = await buildUserSeoDocument(
+      outOfRangeMock.db,
+      'https://dev.example.com',
+      'official_trends',
+      new URLSearchParams('page=9'),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(outOfRangeDoc.status, 200);
+    assert.equal(outOfRangeDoc.robots, 'noindex, follow');
+    assert.equal(
+      outOfRangeDoc.canonicalUrl,
+      'https://dev.example.com/users/official_trends',
+    );
+    assert.equal(outOfRangeDoc.prevUrl, undefined);
+    assert.equal(outOfRangeDoc.nextUrl, undefined);
+    assert.ok(outOfRangeDoc.fallbackHtml.includes('当前页码超出范围'));
+    assert.ok(
+      outOfRangeDoc.fallbackHtml.includes(
+        '<a href="/users/official_trends?page=3">返回第 3 页</a>',
+      ),
+    );
+    assert.ok(
+      outOfRangeDoc.fallbackHtml.includes(
+        '<a href="/users/official_trends">返回用户主页</a>',
+      ),
+    );
+
+    // Edge cache key isolates /users/:id?page=N from page 1
+    const userPage1Key = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?utm_source=x'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+    const userPage1ExplicitKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?page=1'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+    const userPage2Key = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?page=2&ref=share'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+    assert.equal(
+      userPage1Key?.url,
+      'https://dev.example.com/users/official_trends?__seo_visitor=crawler',
+    );
+    assert.equal(userPage1ExplicitKey?.url, userPage1Key?.url);
+    assert.equal(
+      userPage2Key?.url,
+      'https://dev.example.com/users/official_trends?page=2&__seo_visitor=crawler',
+    );
+    assert.notEqual(userPage2Key?.url, userPage1Key?.url);
   });
 });
