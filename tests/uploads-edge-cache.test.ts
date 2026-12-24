@@ -8,7 +8,6 @@ import { Hono } from 'hono';
 import { MAX_IMAGE_BYTES } from '../src/lib/validation';
 import {
   buildUploadCacheKey,
-  type EdgeCacheLike,
   toResponseBody,
   uploadRoutes,
 } from '../src/routes/uploads';
@@ -65,12 +64,20 @@ function createExecCtx() {
   };
 }
 
+function toCacheKey(request: RequestInfo | URL): string {
+  return typeof request === 'string'
+    ? request
+    : request instanceof URL
+      ? request.toString()
+      : request.url;
+}
+
 function withMockCaches(
-  cache: EdgeCacheLike | undefined,
+  cache: Cache | undefined,
   fn: () => Promise<void>,
 ): Promise<void> {
   const globalRef = globalThis as unknown as {
-    caches?: { default?: EdgeCacheLike };
+    caches?: { default?: Cache };
   };
   const originalCaches = globalRef.caches;
   if (cache === undefined) {
@@ -95,16 +102,20 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
     let putCount = 0;
     const putKeys: string[] = [];
 
-    const mockCache: EdgeCacheLike = {
-      async match(request: Request): Promise<Response | undefined> {
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
         matchCount += 1;
-        const found = store.get(request.url);
+        const found = store.get(toCacheKey(request));
         return found ? found.clone() : undefined;
       },
-      async put(request: Request, response: Response): Promise<void> {
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
         putCount += 1;
-        putKeys.push(request.url);
-        store.set(request.url, response.clone());
+        const key = toCacheKey(request);
+        putKeys.push(key);
+        store.set(key, response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
       },
     };
 
@@ -181,14 +192,17 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
     const store = new Map<string, Response>();
     let putCount = 0;
 
-    const mockCache: EdgeCacheLike = {
-      async match(request: Request): Promise<Response | undefined> {
-        const found = store.get(request.url);
+    const mockCache: Cache = {
+      async match(request: RequestInfo | URL): Promise<Response | undefined> {
+        const found = store.get(toCacheKey(request));
         return found ? found.clone() : undefined;
       },
-      async put(request: Request, response: Response): Promise<void> {
+      async put(request: RequestInfo | URL, response: Response): Promise<void> {
         putCount += 1;
-        store.set(request.url, response.clone());
+        store.set(toCacheKey(request), response.clone());
+      },
+      async delete(request: RequestInfo | URL): Promise<boolean> {
+        return store.delete(toCacheKey(request));
       },
     };
 
@@ -240,12 +254,15 @@ describe('GET /api/uploads/:id edge cache and zero-copy buffer behavior', () => 
     });
 
     // 2. cache.match throws and cache.put rejects
-    const failingCache: EdgeCacheLike = {
+    const failingCache: Cache = {
       async match(): Promise<Response | undefined> {
         throw new Error('Simulated cache.match outage');
       },
       async put(): Promise<void> {
         throw new Error('Simulated cache.put outage');
+      },
+      async delete(): Promise<boolean> {
+        return false;
       },
     };
 

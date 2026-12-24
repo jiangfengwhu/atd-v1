@@ -2183,7 +2183,7 @@ export async function handleEdgeSeoRequest(
     const baseResponse = await fetchBaseIndexHtml(assets, c.req.url);
     const contentType = baseResponse.headers.get('content-type') || '';
     if (!baseResponse.ok || !contentType.toLowerCase().includes('text/html')) {
-      return baseResponse as unknown as Response;
+      return baseResponse;
     }
     let siteName = DEFAULT_SITE_NAME;
     try {

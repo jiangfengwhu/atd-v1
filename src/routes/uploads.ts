@@ -8,16 +8,11 @@ import {
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
-export interface EdgeCacheLike {
-  match(request: Request): Promise<Response | undefined>;
-  put(request: Request, response: Response): Promise<void>;
-}
-
-function getDefaultEdgeCache(): EdgeCacheLike | null {
-  const cacheStorage = (
-    globalThis as unknown as { caches?: { default?: EdgeCacheLike } }
-  ).caches;
-  const defaultCache = cacheStorage?.default;
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === 'undefined') {
+    return null;
+  }
+  const defaultCache = caches?.default;
   if (
     defaultCache &&
     typeof defaultCache.match === 'function' &&

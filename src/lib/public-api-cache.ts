@@ -26,12 +26,6 @@ export interface PublicApiCacheOptions {
   maxEntryBytes?: number;
 }
 
-interface EdgeCacheLike {
-  match(request: Request | string): Promise<Response | undefined>;
-  put(request: Request | string, response: Response): Promise<void>;
-  delete?(request: Request | string): Promise<boolean>;
-}
-
 interface CachedMemoryEntry {
   body: string;
   contentType: string;
@@ -79,13 +73,11 @@ export function getPublicApiCacheMemorySize(): number {
   return memoryCache.size;
 }
 
-function getDefaultEdgeCache(): EdgeCacheLike | null {
-  const cacheStorage = (
-    globalThis as unknown as {
-      caches?: { default?: EdgeCacheLike };
-    }
-  ).caches;
-  const defaultCache = cacheStorage?.default;
+function getDefaultEdgeCache(): Cache | null {
+  if (typeof caches === 'undefined') {
+    return null;
+  }
+  const defaultCache = (caches as CacheStorage & { default?: Cache })?.default;
   if (
     !defaultCache ||
     typeof defaultCache.match !== 'function' ||
@@ -230,7 +222,7 @@ function createMemoryEntry(
 
 function scheduleEdgePut(
   c: Context<AppEnv>,
-  edgeCache: EdgeCacheLike | null,
+  edgeCache: Cache | null,
   entry: CachedMemoryEntry,
   prefix: string,
 ): void {
