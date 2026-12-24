@@ -16,7 +16,13 @@ import {
 } from './safety';
 
 export type NotificationType =
-  'comment' | 'like' | 'follow' | 'mention' | 'repost' | 'quote';
+  | 'comment'
+  | 'like'
+  | 'follow'
+  | 'follow_request'
+  | 'mention'
+  | 'repost'
+  | 'quote';
 
 export interface NotificationPreferences {
   like: boolean;
@@ -70,6 +76,11 @@ export function isNotificationAllowedByPreferences(
   type: NotificationType,
   recipientFollowsActor: boolean,
 ): boolean {
+  // Follow requests are essential account approval actions for private accounts
+  // and must not be suppressed by general follow preferences or onlyFromFollowing.
+  if (type === 'follow_request') {
+    return true;
+  }
   if (!prefs[type]) {
     return false;
   }
@@ -153,6 +164,7 @@ export interface UnreadByType {
   comment: number;
   like: number;
   follow: number;
+  follow_request: number;
   mention: number;
   repost: number;
   quote: number;
@@ -179,6 +191,9 @@ export interface NotificationRow {
   actor_nickname: string;
   actor_avatar_seed: string;
   actor_avatar_url: string | null;
+  actor_bio?: string | null;
+  follow_request_pending?: number | null;
+  follow_request_approved?: number | null;
   joined_post_id: string | null;
   /** Truncated prefix of posts.content, used only to generate post.contentPreview. */
   post_content: string | null;
@@ -211,17 +226,30 @@ export function serializeNotification(row: NotificationRow) {
       ? projection.warningNotice
       : row.content_preview;
 
+  const followRequestStatus =
+    row.type === 'follow_request'
+      ? row.follow_request_pending
+        ? ('pending' as const)
+        : row.follow_request_approved
+          ? ('approved' as const)
+          : ('resolved' as const)
+      : undefined;
+
   return {
     id: row.id,
     type: row.type,
     isRead: Boolean(row.is_read),
     contentPreview,
     createdAt: row.created_at,
+    ...(followRequestStatus ? { followRequestStatus } : {}),
     actor: {
       id: row.actor_id,
       nickname: row.actor_nickname,
       avatarSeed: row.actor_avatar_seed,
       avatarUrl: row.actor_avatar_url ?? '',
+      ...(typeof row.actor_bio === 'string' && row.actor_bio
+        ? { bio: row.actor_bio }
+        : {}),
     },
     post:
       row.joined_post_id && projection
@@ -265,6 +293,7 @@ export function mapUnreadByTypeRows(
     comment: 0,
     like: 0,
     follow: 0,
+    follow_request: 0,
     mention: 0,
     repost: 0,
     quote: 0,
@@ -274,6 +303,7 @@ export function mapUnreadByTypeRows(
       row.type === 'comment' ||
       row.type === 'like' ||
       row.type === 'follow' ||
+      row.type === 'follow_request' ||
       row.type === 'mention' ||
       row.type === 'repost' ||
       row.type === 'quote'
@@ -352,6 +382,7 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
     unreadByType.comment +
     unreadByType.like +
     unreadByType.follow +
+    unreadByType.follow_request +
     unreadByType.mention +
     unreadByType.repost +
     unreadByType.quote
@@ -368,6 +399,9 @@ export async function fetchSerializedNotification(
               n.content_preview, n.is_read, n.created_at,
               u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
+              COALESCE(up.bio, '') AS actor_bio,
+              CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
+              CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
               p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
               COALESCE(p.content_warning, '') AS post_content_warning,
               COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
@@ -378,6 +412,8 @@ export async function fetchSerializedNotification(
        JOIN users u ON u.id = n.actor_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
        LEFT JOIN posts p ON p.id = n.post_id
+       LEFT JOIN follow_requests fr ON n.type = 'follow_request' AND fr.target_id = n.recipient_id AND fr.requester_id = n.actor_id
+       LEFT JOIN user_follows uf_req ON n.type = 'follow_request' AND uf_req.following_id = n.recipient_id AND uf_req.follower_id = n.actor_id
        WHERE n.id = ?
        LIMIT 1`,
     )
@@ -437,7 +473,7 @@ export async function createOrUpdateNotification(
   const contentPreview = (params.contentPreview ?? '').slice(0, 160);
   const nowIso = new Date().toISOString();
 
-  if (type !== 'follow' && postId) {
+  if (type !== 'follow' && type !== 'follow_request' && postId) {
     if (await isThreadMutedForUser(env.DB, recipientId, postId, { type })) {
       return;
     }
@@ -461,20 +497,20 @@ export async function createOrUpdateNotification(
         .bind(contentPreview, nowIso, notificationId)
         .run();
     }
-  } else if (type === 'follow') {
+  } else if (type === 'follow' || type === 'follow_request') {
     const existing = await env.DB.prepare(
       `SELECT id FROM notifications
-       WHERE recipient_id = ? AND actor_id = ? AND type = 'follow' AND is_read = 0
+       WHERE recipient_id = ? AND actor_id = ? AND type = ? AND is_read = 0
        LIMIT 1`,
     )
-      .bind(recipientId, actorId)
+      .bind(recipientId, actorId, type)
       .first<{ id: string }>();
     if (existing) {
       notificationId = existing.id;
       await env.DB.prepare(
-        'UPDATE notifications SET created_at = ? WHERE id = ?',
+        'UPDATE notifications SET content_preview = ?, created_at = ? WHERE id = ?',
       )
-        .bind(nowIso, notificationId)
+        .bind(contentPreview, nowIso, notificationId)
         .run();
     }
   }
@@ -584,6 +620,31 @@ export async function clearUnreadFollowNotification(
   const res = await env.DB.prepare(
     `DELETE FROM notifications
      WHERE recipient_id = ? AND actor_id = ? AND type = 'follow' AND is_read = 0`,
+  )
+    .bind(params.recipientId, params.actorId)
+    .run();
+
+  if (res.meta.changes && res.meta.changes > 0) {
+    const unreadByType = await getNotificationsUnreadByType(
+      env.DB,
+      params.recipientId,
+    );
+    await pushUserEvent(env, params.recipientId, {
+      type: 'notification:read',
+      unreadCount: sumUnreadByType(unreadByType),
+      unreadByType,
+    });
+  }
+}
+
+export async function clearUnreadFollowRequestNotification(
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  params: { recipientId: string; actorId: string },
+): Promise<void> {
+  if (params.recipientId === params.actorId) return;
+  const res = await env.DB.prepare(
+    `DELETE FROM notifications
+     WHERE recipient_id = ? AND actor_id = ? AND type = 'follow_request' AND is_read = 0`,
   )
     .bind(params.recipientId, params.actorId)
     .run();

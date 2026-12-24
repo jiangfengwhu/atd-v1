@@ -5,6 +5,8 @@ import { ApiError, api, type UserProfile } from '@/lib/api';
 export interface FollowToggleResult {
   ok: true;
   following: boolean;
+  requested?: boolean;
+  followRequestStatus?: 'none' | 'pending';
   followersCount: number;
   followingCount: number;
 }

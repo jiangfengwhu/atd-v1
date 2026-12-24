@@ -273,6 +273,11 @@ export function buildDeleteUserAccountStatements(
         'DELETE FROM user_follows WHERE follower_id = ? OR following_id = ?',
       )
       .bind(userId, userId),
+    db
+      .prepare(
+        'DELETE FROM follow_requests WHERE requester_id = ? OR target_id = ?',
+      )
+      .bind(userId, userId),
 
     // 3. Clean up safety, preferences, lists, and notifications
     db
