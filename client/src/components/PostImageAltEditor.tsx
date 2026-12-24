@@ -1,5 +1,5 @@
 import { Textarea } from '@/components/ui/input';
-import { MAX_IMAGE_ALT_LENGTH } from '@/lib/post-image-utils';
+import { MAX_IMAGE_ALT_LENGTH } from '@/lib/mediaUploadQueue';
 
 export interface PostImageAltEditorProps {
   inputId: string;
