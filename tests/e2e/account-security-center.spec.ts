@@ -263,4 +263,270 @@ test.describe
         await ctx2.close();
       }
     });
+
+    test('设备下线 ConfirmDialog 二次确认 + 注销数据备份桥接 + 高危按钮样式 + 关闭与切号敏感状态重置', async ({
+      browser,
+    }) => {
+      const captureScreenshots = process.env.CAPTURE_SCREENSHOTS === '1';
+      const ctx = await browser.newContext({
+        viewport: { width: 1280, height: 820 },
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      });
+
+      try {
+        const emailA = makeEmail('sec-confirm-a');
+        const emailB = makeEmail('sec-confirm-b');
+        const nickA = '护栏测试A';
+        const nickB = '护栏测试B';
+
+        await loginViaApi(ctx.request, emailA, nickA);
+        await loginViaApi(ctx.request, emailB, nickB);
+        const accsRes = await ctx.request.get('/api/auth/accounts');
+        const accsJson = (await accsRes.json()) as {
+          accounts: Array<{ id: string; email: string }>;
+        };
+        const userA = accsJson.accounts.find((a) => a.email === emailA);
+        const userB = accsJson.accounts.find((a) => a.email === emailB);
+        expect(userA).toBeTruthy();
+        expect(userB).toBeTruthy();
+        if (!userA || !userB) {
+          throw new Error('Expected test users A and B to be present');
+        }
+        await ctx.request.post('/api/auth/switch', {
+          data: { userId: userA.id },
+        });
+
+        const page = await ctx.newPage();
+
+        // Mock sessions list with 1 current + 2 other devices to verify ConfirmDialog flows deterministically
+        let mockSessions = [
+          {
+            id: 'sess-current',
+            deviceLabel: 'Chrome · macOS',
+            clientType: 'desktop',
+            isCurrent: true,
+            createdAt: new Date(Date.now() - 3600_000).toISOString(),
+            lastActiveAt: new Date().toISOString(),
+          },
+          {
+            id: 'sess-iphone',
+            deviceLabel: 'Safari · iPhone',
+            clientType: 'mobile',
+            isCurrent: false,
+            createdAt: new Date(Date.now() - 7200_000).toISOString(),
+            lastActiveAt: new Date(Date.now() - 120_000).toISOString(),
+          },
+          {
+            id: 'sess-win',
+            deviceLabel: 'Edge · Windows',
+            clientType: 'desktop',
+            isCurrent: false,
+            createdAt: new Date(Date.now() - 10800_000).toISOString(),
+            lastActiveAt: new Date(Date.now() - 300_000).toISOString(),
+          },
+        ];
+        let singleRevokeCalls = 0;
+        let othersRevokeCalls = 0;
+        let failNextSingleRevoke = true;
+
+        await page.route('**/api/auth/sessions', async (route) => {
+          if (route.request().method() === 'GET') {
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ sessions: mockSessions }),
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        await page.route(
+          '**/api/auth/sessions/revoke-others',
+          async (route) => {
+            if (route.request().method() === 'POST') {
+              othersRevokeCalls += 1;
+              const revokedCount = mockSessions.filter(
+                (s) => !s.isCurrent,
+              ).length;
+              mockSessions = mockSessions.filter((s) => s.isCurrent);
+              await route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({ ok: true, revokedCount }),
+              });
+              return;
+            }
+            await route.continue();
+          },
+        );
+
+        await page.route('**/api/auth/sessions/sess-*', async (route) => {
+          if (route.request().method() === 'DELETE') {
+            singleRevokeCalls += 1;
+            if (failNextSingleRevoke) {
+              failNextSingleRevoke = false;
+              await route.fulfill({
+                status: 500,
+                contentType: 'application/json',
+                body: JSON.stringify({ error: '模拟下线失败，请稍后重试' }),
+              });
+              return;
+            }
+            const targetId = route.request().url().split('/').pop();
+            mockSessions = mockSessions.filter((s) => s.id !== targetId);
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ ok: true }),
+            });
+            return;
+          }
+          await route.continue();
+        });
+
+        await page.goto('/', { waitUntil: 'domcontentloaded' });
+        await openAccountSecurityFromMenu(page, nickA);
+
+        // 1. Single device revoke opens ConfirmDialog with device name & cancel focused
+        await expect(page.getByTestId('session-item-other')).toHaveCount(2);
+        await page.getByTestId('revoke-session-btn').first().click();
+        expect(singleRevokeCalls).toBe(0);
+
+        const confirmDialog = page.getByTestId('session-revoke-confirm-dialog');
+        await expect(confirmDialog).toBeVisible();
+        await expect(confirmDialog).toContainText('Safari · iPhone');
+        await expect(
+          confirmDialog.getByRole('button', { name: '取消' }),
+        ).toBeFocused();
+
+        if (captureScreenshots) {
+          await page.screenshot({
+            path: '/tmp/security-session-revoke-confirm.png',
+          });
+        }
+
+        // Cancel does not revoke
+        await confirmDialog.getByRole('button', { name: '取消' }).click();
+        await expect(confirmDialog).toBeHidden();
+        expect(singleRevokeCalls).toBe(0);
+        await expect(page.getByTestId('session-item-other')).toHaveCount(2);
+
+        // Confirm with error keeps dialog open and shows error banner
+        await page.getByTestId('revoke-session-btn').first().click();
+        await expect(confirmDialog).toBeVisible();
+        await confirmDialog.getByRole('button', { name: '确认下线' }).click();
+        await expect(confirmDialog).toContainText('模拟下线失败，请稍后重试');
+        expect(singleRevokeCalls).toBe(1);
+        await expect(confirmDialog).toBeVisible();
+
+        // Retry succeeds and refreshes list
+        await confirmDialog.getByRole('button', { name: '确认下线' }).click();
+        await expect(confirmDialog).toBeHidden();
+        expect(singleRevokeCalls).toBe(2);
+        await expect(page.getByTestId('session-item-other')).toHaveCount(1);
+
+        // 2. Revoke all other devices opens ConfirmDialog with count
+        await page.getByTestId('revoke-other-sessions-btn').click();
+        expect(othersRevokeCalls).toBe(0);
+        await expect(confirmDialog).toBeVisible();
+        await expect(confirmDialog).toContainText('1 台设备');
+        await expect(
+          confirmDialog.getByRole('button', { name: '取消' }),
+        ).toBeFocused();
+
+        await confirmDialog
+          .getByRole('button', { name: '确认退出全部' })
+          .click();
+        await expect(confirmDialog).toBeHidden();
+        expect(othersRevokeCalls).toBe(1);
+        await expect(page.getByTestId('session-item-other')).toHaveCount(0);
+        await expect(
+          page.getByTestId('revoke-other-sessions-btn'),
+        ).toBeDisabled();
+
+        // 3. Fill sensitive inputs on email & lifecycle tabs, verify destructive button & data export bridge
+        await page.getByTestId('security-tab-email').click();
+        await page.getByTestId('send-current-email-code-btn').click();
+        await expect(page.getByTestId('current-email-dev-code')).toBeVisible({
+          timeout: 10_000,
+        });
+        await page.getByTestId('current-email-code-input').fill('123456');
+        await page
+          .getByTestId('new-email-input')
+          .fill('temp-new-email@example.com');
+        await page.getByTestId('new-email-code-input').fill('654321');
+
+        await page.getByTestId('security-tab-lifecycle').click();
+        await expect(
+          page.getByTestId('delete-account-backup-hint'),
+        ).toBeVisible();
+        const exportBtn = page.getByTestId('delete-account-export-data-btn');
+        await expect(exportBtn).toBeVisible();
+
+        const deleteBtn = page.getByTestId('confirm-delete-account-btn');
+        await expect(deleteBtn).toHaveClass(/bg-danger/);
+        await expect(deleteBtn).toHaveClass(/text-white/);
+
+        await page.getByTestId('delete-account-code-input').fill('888999');
+        await page.getByTestId('delete-account-ack-checkbox').check();
+        await expect(deleteBtn).toBeEnabled();
+
+        if (captureScreenshots) {
+          await page.waitForTimeout(150);
+          await page.screenshot({
+            path: '/tmp/security-lifecycle-backup-and-destructive.png',
+          });
+        }
+
+        // Click data export bridge -> closes security dialog & opens DataExportDialog
+        await exportBtn.click();
+        await expect(page.getByTestId('account-security-dialog')).toBeHidden();
+        await expect(page.getByTestId('data-export-dialog')).toBeVisible({
+          timeout: 10_000,
+        });
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('data-export-dialog')).toBeHidden();
+
+        // 4. Reopen security dialog -> all sensitive fields must be reset
+        await openAccountSecurityFromMenu(page, nickA);
+        await page.getByTestId('security-tab-email').click();
+        await expect(page.getByTestId('current-email-code-input')).toHaveValue(
+          '',
+        );
+        await expect(page.getByTestId('new-email-input')).toHaveValue('');
+        await expect(page.getByTestId('new-email-code-input')).toHaveValue('');
+        await expect(page.getByTestId('current-email-dev-code')).toHaveCount(0);
+
+        await page.getByTestId('security-tab-lifecycle').click();
+        await expect(page.getByTestId('delete-account-code-input')).toHaveValue(
+          '',
+        );
+        await expect(
+          page.getByTestId('delete-account-ack-checkbox'),
+        ).not.toBeChecked();
+
+        // Switch to Account B and verify no leaked inputs or cooldowns
+        await page.keyboard.press('Escape');
+        await expect(page.getByTestId('account-security-dialog')).toBeHidden();
+        await ctx.request.post('/api/auth/switch', {
+          data: { userId: userB.id },
+        });
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await openAccountSecurityFromMenu(page, nickB);
+        await page.getByTestId('security-tab-email').click();
+        await expect(page.getByTestId('current-bound-email')).toHaveText(
+          emailB,
+        );
+        await expect(
+          page.getByTestId('send-current-email-code-btn'),
+        ).toBeEnabled();
+        await expect(page.getByTestId('current-email-code-input')).toHaveValue(
+          '',
+        );
+      } finally {
+        await ctx.close();
+      }
+    });
   });
