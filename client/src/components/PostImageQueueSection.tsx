@@ -24,6 +24,9 @@ export interface PostImageQueueSectionProps {
   altEditorTestIdPrefix?: string;
   disabled?: boolean;
   removeDisabled?: boolean;
+  requireAltText?: boolean;
+  highlightMissingAlt?: boolean;
+  altErrorMessage?: string | null;
   itemClassName?: string;
   singleImageClassName?: string;
   multiImageClassName?: string;
@@ -51,6 +54,9 @@ export function PostImageQueueSection({
   altEditorTestIdPrefix,
   disabled = false,
   removeDisabled,
+  requireAltText = false,
+  highlightMissingAlt = false,
+  altErrorMessage = null,
   itemClassName,
   singleImageClassName,
   multiImageClassName,
@@ -90,6 +96,8 @@ export function PostImageQueueSection({
         testIdPrefix={testIdPrefix}
         disabled={disabled}
         removeDisabled={removeDisabled}
+        requireAltText={requireAltText}
+        highlightMissingAlt={highlightMissingAlt}
         itemClassName={itemClassName}
         singleImageClassName={singleImageClassName}
         multiImageClassName={multiImageClassName}
@@ -131,6 +139,12 @@ export function PostImageQueueSection({
           onChange={(nextAlt) => onChangeAlt(editingAltItem.id, nextAlt)}
           onDone={onDoneAlt}
           disabled={disabled}
+          required={requireAltText}
+          errorMessage={
+            requireAltText && !editingAltItem.alt.trim()
+              ? altErrorMessage
+              : null
+          }
           editorTestId={`${resolvedAltPrefix}-editor`}
           charCountTestId={`${resolvedAltPrefix}-char-count`}
           textareaTestId={`${resolvedAltPrefix}-textarea`}

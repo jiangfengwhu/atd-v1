@@ -415,6 +415,13 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                         }
                       }}
                       onOpenDataExport={() => handleSelectSection('export')}
+                      onAccessibilityUpdated={(nextRequireAltText) => {
+                        setUser((prev) =>
+                          prev
+                            ? { ...prev, requireAltText: nextRequireAltText }
+                            : prev,
+                        );
+                      }}
                       onNotify={(msg, tone = 'info') => showToast(msg, tone)}
                     />
                   )}
@@ -436,6 +443,13 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                       onPrivacyUpdated={(nextPrivate) => {
                         setUser((prev) =>
                           prev ? { ...prev, isPrivate: nextPrivate } : prev,
+                        );
+                      }}
+                      onAccessibilityUpdated={(nextRequireAltText) => {
+                        setUser((prev) =>
+                          prev
+                            ? { ...prev, requireAltText: nextRequireAltText }
+                            : prev,
                         );
                       }}
                       onChanged={(msg, tone = 'info') => showToast(msg, tone)}

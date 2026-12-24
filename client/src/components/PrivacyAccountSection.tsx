@@ -1,5 +1,6 @@
 import { Check, Loader2, Lock, RefreshCw, UserCheck } from 'lucide-react';
 import * as React from 'react';
+import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -19,6 +20,7 @@ export interface PrivacyAccountSectionProps {
   active: boolean;
   user: UserProfile | null;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onFollowRequestsCountChange?: (count: number) => void;
   onOpenUserProfile?: (userId: string) => void;
   onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
@@ -28,6 +30,7 @@ export function PrivacyAccountSection({
   active,
   user,
   onPrivacyUpdated,
+  onAccessibilityUpdated,
   onFollowRequestsCountChange,
   onOpenUserProfile,
   onNotify,
@@ -425,6 +428,12 @@ export function PrivacyAccountSection({
           </div>
         )}
       </div>
+
+      <AccessibilityPreferencesCard
+        user={user}
+        onAccessibilityUpdated={onAccessibilityUpdated}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

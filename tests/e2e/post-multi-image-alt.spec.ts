@@ -391,4 +391,252 @@ test.describe
 
       expect(pageErrors).toEqual([]);
     });
+
+    test('3. 无障碍强制 Alt 开关持久化及发帖/外链/串联/定时/编辑全链路拦截引导', async ({
+      page,
+    }) => {
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await loginUser(page.request, makeEmail('a11y'), '无障碍守护者');
+
+      // Seed a historical post with an image lacking Alt text (while switch is still off)
+      const histImgUrl = await uploadPng(page.request, 'hist.png', PNG_ROSE);
+      const histPostContent = `历史无Alt配图动态-${Date.now()}`;
+      const histCreateRes = await page.request.post('/api/posts', {
+        data: {
+          content: histPostContent,
+          images: [{ url: histImgUrl, alt: '' }],
+        },
+      });
+      expect(histCreateRes.status()).toBe(201);
+
+      // 1. Navigate to /settings/security, verify default off, toggle ON, and persist across reload
+      await page.goto('/settings/security');
+      const altSwitch = page.getByTestId('require-alt-text-switch');
+      await expect(altSwitch).toBeVisible({ timeout: 10000 });
+      await expect(altSwitch).toHaveAttribute('aria-checked', 'false');
+
+      const toggleResPromise = page.waitForResponse(
+        (res) =>
+          res.url().endsWith('/api/users/me/accessibility') &&
+          res.request().method() === 'PUT',
+      );
+      await altSwitch.click();
+      const toggleRes = await toggleResPromise;
+      expect(toggleRes.status()).toBe(200);
+      await expect(altSwitch).toHaveAttribute('aria-checked', 'true');
+
+      await page.screenshot({
+        path: '/tmp/pr-screenshot-accessibility-settings.png',
+        fullPage: false,
+      });
+
+      // Reload & verify persistence on both /settings/security and /settings/privacy
+      await page.reload();
+      await expect(page.getByTestId('require-alt-text-switch')).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+      await page.goto('/settings/privacy');
+      await expect(page.getByTestId('require-alt-text-switch')).toHaveAttribute(
+        'aria-checked',
+        'true',
+      );
+
+      // 2. Multi-image interception in PostComposer (missing Alt on 2nd image + whitespace rejection)
+      await page.goto('/');
+      await openInlineComposer(page);
+      const inlineForm = page
+        .locator('main form[data-testid="post-composer-form"]')
+        .first();
+      await expect(inlineForm).toBeVisible({ timeout: 10000 });
+
+      const fileInput = inlineForm.locator('input[type="file"]');
+      await fileInput.setInputFiles([
+        { name: 'a11y-1.png', mimeType: 'image/png', buffer: PNG_BLUE },
+        { name: 'a11y-2.png', mimeType: 'image/png', buffer: PNG_EMERALD },
+      ]);
+      await expect(
+        inlineForm.locator('[data-testid^="composer-image-item-"]'),
+      ).toHaveCount(2);
+
+      // Both images should display "缺少 ALT" warning badge
+      await expect(
+        inlineForm.getByTestId('composer-image-alt-btn-0'),
+      ).toContainText('缺少 ALT');
+      await expect(
+        inlineForm.getByTestId('composer-image-alt-btn-1'),
+      ).toContainText('缺少 ALT');
+
+      // Fill Alt for image 0 only, leave image 1 empty
+      await inlineForm.getByTestId('composer-image-alt-btn-0').click();
+      await inlineForm.getByTestId('composer-alt-textarea').fill('蓝天背景图');
+      await inlineForm.getByTestId('composer-alt-done-btn').click();
+
+      const multiContent = `强制Alt多图校验-${Date.now()}`;
+      await inlineForm.locator('textarea').first().fill(multiContent);
+      await inlineForm.locator('button[type="submit"]').click();
+
+      // Should block submit, highlight image 1, and auto-open PostImageAltEditor with error
+      await expect(inlineForm.getByTestId('composer-alt-editor')).toBeVisible();
+      await expect(
+        inlineForm.getByTestId('composer-alt-editor-error'),
+      ).toContainText('第 2 张图片');
+      await expect(
+        inlineForm.getByTestId('composer-image-item-1'),
+      ).toHaveAttribute('data-alt-missing', 'true');
+
+      await page.screenshot({
+        path: '/tmp/pr-screenshot-composer-missing-alt.png',
+        fullPage: false,
+      });
+
+      // Whitespace-only Alt must still be rejected
+      await inlineForm.getByTestId('composer-alt-textarea').fill('   \n  ');
+      await inlineForm.locator('button[type="submit"]').click();
+      await expect(
+        inlineForm.getByTestId('composer-alt-editor-error'),
+      ).toContainText('第 2 张图片');
+
+      // Fill valid Alt for image 1 -> publishes successfully
+      await inlineForm.getByTestId('composer-alt-textarea').fill('绿色草坪图');
+      const publishMultiPromise = page.waitForResponse(
+        (res) =>
+          res.url().endsWith('/api/posts') && res.request().method() === 'POST',
+      );
+      await inlineForm.locator('button[type="submit"]').click();
+      const publishMultiRes = await publishMultiPromise;
+      expect(publishMultiRes.status()).toBe(201);
+
+      // 3. Auto-detected external image URL interception
+      const autoImgUrl = `${new URL(page.url()).origin}${histImgUrl}?format=png`;
+      await inlineForm
+        .locator('textarea')
+        .first()
+        .fill(`自动外链图片拦截测试-${Date.now()} ${autoImgUrl}`);
+      await expect(
+        inlineForm.getByTestId('composer-auto-image-alt-btn'),
+      ).toContainText('缺少 ALT');
+      await inlineForm.locator('button[type="submit"]').click();
+      await expect(inlineForm.getByTestId('composer-alt-editor')).toBeVisible();
+      await expect(
+        inlineForm.getByTestId('composer-alt-editor-error'),
+      ).toContainText('外链图片');
+      await inlineForm
+        .getByTestId('composer-alt-textarea')
+        .fill('外链玫瑰色配图');
+      const publishAutoPromise = page.waitForResponse(
+        (res) =>
+          res.url().endsWith('/api/posts') && res.request().method() === 'POST',
+      );
+      await inlineForm.locator('button[type="submit"]').click();
+      expect((await publishAutoPromise).status()).toBe(201);
+
+      // 4. Multi-post thread: secondary post missing Alt auto-switches to post 2 and opens editor
+      await inlineForm
+        .locator('textarea')
+        .first()
+        .fill(`串联首帖纯文本-${Date.now()}`);
+      await inlineForm.getByTestId('composer-add-thread-post-button').click();
+      await inlineForm
+        .locator('textarea')
+        .first()
+        .fill(`串联次帖带图无Alt-${Date.now()}`);
+      await inlineForm
+        .locator('input[type="file"]')
+        .setInputFiles([
+          { name: 'thread-2.png', mimeType: 'image/png', buffer: PNG_AMBER },
+        ]);
+      await expect(
+        inlineForm.getByTestId('composer-image-item-0'),
+      ).toBeVisible();
+
+      // Switch back to post 1 (index 0) and submit
+      await inlineForm.getByTestId('composer-thread-item-0').click();
+      await inlineForm.locator('button[type="submit"]').click();
+
+      // Automatically switches to post 2 (index 1) and expands Alt editor with thread prefix
+      await expect(inlineForm.getByTestId('composer-alt-editor')).toBeVisible();
+      await expect(
+        inlineForm.getByTestId('composer-alt-editor-error'),
+      ).toContainText('第 2 条动态');
+      await inlineForm
+        .getByTestId('composer-alt-textarea')
+        .fill('串联次帖琥珀色配图');
+      const publishThreadPromise = page.waitForResponse(
+        (res) =>
+          res.url().endsWith('/api/posts/threads') &&
+          res.request().method() === 'POST',
+      );
+      await inlineForm.locator('button[type="submit"]').click();
+      expect((await publishThreadPromise).status()).toBe(201);
+
+      // 5. Scheduled post interception
+      await inlineForm
+        .locator('textarea')
+        .first()
+        .fill(`定时发布强制Alt拦截-${Date.now()}`);
+      await inlineForm
+        .locator('input[type="file"]')
+        .setInputFiles([
+          { name: 'sched.png', mimeType: 'image/png', buffer: PNG_VIOLET },
+        ]);
+      await expect(
+        inlineForm.getByTestId('composer-image-item-0'),
+      ).toBeVisible();
+      await inlineForm.getByTestId('composer-publish-settings-button').click();
+      await page.getByTestId('composer-schedule-toggle-button').click();
+      await page.getByTestId('composer-publish-settings-close').click();
+      await expect(
+        inlineForm.getByTestId('composer-summary-schedule'),
+      ).toBeVisible();
+
+      await inlineForm.locator('button[type="submit"]').click();
+      await expect(inlineForm.getByTestId('composer-alt-editor')).toBeVisible();
+      await expect(
+        inlineForm.getByTestId('composer-alt-editor-error'),
+      ).toContainText('请先为配图填写 Alt 描述');
+
+      // 6. EditPostDialog interception for historical post missing Alt
+      await page.goto('/');
+      const histCard = page
+        .locator('article')
+        .filter({ hasText: histPostContent })
+        .first();
+      await expect(histCard).toBeVisible({ timeout: 10000 });
+      await histCard.getByTestId('post-card-more-menu').click();
+      await histCard.getByTestId('post-card-edit-action').click();
+
+      const editDialog = page.getByTestId('edit-post-dialog');
+      await expect(editDialog).toBeVisible();
+      await expect(
+        editDialog.getByTestId('edit-image-alt-btn-0'),
+      ).toContainText('缺少 ALT');
+
+      // Attempting to save without Alt blocks and auto-opens edit-image-alt-editor
+      await editDialog.getByTestId('edit-post-submit').click();
+      await expect(
+        editDialog.getByTestId('edit-image-alt-editor'),
+      ).toBeVisible();
+      await expect(
+        editDialog.getByTestId('edit-image-alt-editor-error'),
+      ).toContainText('请先为配图填写 Alt 描述后再保存');
+
+      // Fill Alt and save -> succeeds
+      await editDialog
+        .getByTestId('edit-image-alt-textarea')
+        .fill('补全历史配图描述');
+      const saveEditPromise = page.waitForResponse(
+        (res) =>
+          /\/api\/posts\/[^/]+$/.test(res.url()) &&
+          res.request().method() === 'PATCH',
+      );
+      await editDialog.getByTestId('edit-post-submit').click();
+      expect((await saveEditPromise).status()).toBe(200);
+      await expect(editDialog).toHaveCount(0);
+
+      expect(pageErrors).toEqual([]);
+    });
   });

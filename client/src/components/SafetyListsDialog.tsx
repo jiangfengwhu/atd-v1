@@ -105,6 +105,7 @@ export interface SafetyListsPanelProps {
   onOpenPost?: (postId: string) => void;
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -117,6 +118,7 @@ export interface SafetyListsDialogProps {
   onOpenPost?: (postId: string) => void;
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
@@ -129,6 +131,7 @@ export function SafetyListsPanel({
   onOpenPost,
   onOpenDataExport,
   onPrivacyUpdated,
+  onAccessibilityUpdated,
   onChanged,
 }: SafetyListsPanelProps) {
   const [tab, setTab] = React.useState<SafetyListsTab>(initialTab);
@@ -1068,6 +1071,7 @@ export function SafetyListsPanel({
               active={active}
               user={user}
               onPrivacyUpdated={onPrivacyUpdated}
+              onAccessibilityUpdated={onAccessibilityUpdated}
               onFollowRequestsCountChange={setFollowRequestsTotal}
               onOpenUserProfile={(targetUserId) => {
                 onRequestClose?.();
@@ -1112,6 +1116,7 @@ export function SafetyListsDialog({
   onOpenPost,
   onOpenDataExport,
   onPrivacyUpdated,
+  onAccessibilityUpdated,
   onChanged,
 }: SafetyListsDialogProps) {
   return (
@@ -1142,6 +1147,7 @@ export function SafetyListsDialog({
             onOpenPost={onOpenPost}
             onOpenDataExport={onOpenDataExport}
             onPrivacyUpdated={onPrivacyUpdated}
+            onAccessibilityUpdated={onAccessibilityUpdated}
             onChanged={onChanged}
           />
         </SettingsDialogBody>

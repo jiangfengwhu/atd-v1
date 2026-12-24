@@ -1,5 +1,7 @@
+import { AlertCircle } from 'lucide-react';
 import { Textarea } from '@/components/ui/input';
 import { MAX_IMAGE_ALT_LENGTH } from '@/lib/mediaUploadQueue';
+import { cn } from '@/lib/utils';
 
 export interface PostImageAltEditorProps {
   inputId: string;
@@ -8,6 +10,8 @@ export interface PostImageAltEditorProps {
   onChange: (nextValue: string) => void;
   onDone: () => void;
   disabled?: boolean;
+  required?: boolean;
+  errorMessage?: string | null;
   editorTestId?: string;
   charCountTestId?: string;
   textareaTestId?: string;
@@ -22,23 +26,34 @@ export function PostImageAltEditor({
   onChange,
   onDone,
   disabled = false,
+  required = false,
+  errorMessage = null,
   editorTestId,
   charCountTestId,
   textareaTestId,
   clearButtonTestId,
   doneButtonTestId,
 }: PostImageAltEditorProps) {
+  const hasError = Boolean(errorMessage);
   return (
     <div
       data-testid={editorTestId}
-      className="space-y-2 rounded-xl border border-line-strong bg-surface-subtle p-3"
+      className={cn(
+        'space-y-2 rounded-xl border bg-surface-subtle p-3 transition-colors',
+        hasError ? 'border-danger-border' : 'border-line-strong',
+      )}
     >
       <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={inputId}
-          className="text-xs font-semibold text-ink-primary"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary"
         >
-          {label}
+          <span>{label}</span>
+          {required && (
+            <span className="rounded-full bg-warning-bg px-1.5 py-0.5 text-[10px] font-semibold text-warning-fg">
+              必填
+            </span>
+          )}
         </label>
         <span
           data-testid={charCountTestId}
@@ -57,9 +72,28 @@ export function PostImageAltEditor({
         maxLength={MAX_IMAGE_ALT_LENGTH}
         rows={2}
         disabled={disabled}
-        placeholder="为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）..."
-        className="resize-none border-line-subtle bg-surface text-xs leading-relaxed"
+        aria-required={required || undefined}
+        aria-invalid={hasError || undefined}
+        placeholder={
+          required
+            ? '已开启强制 Alt 文本，请为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（必填，最多 1000 字）...'
+            : '为屏幕阅读器与图片加载失败场景描述这张图片的关键内容（选填，最多 1000 字）...'
+        }
+        className={cn(
+          'resize-none bg-surface text-xs leading-relaxed',
+          hasError ? 'border-danger-border' : 'border-line-subtle',
+        )}
       />
+      {errorMessage && (
+        <p
+          role="alert"
+          data-testid={editorTestId ? `${editorTestId}-error` : undefined}
+          className="flex items-start gap-1.5 text-[11px] font-medium text-danger-fg"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span>{errorMessage}</span>
+        </p>
+      )}
       <div className="flex items-center justify-end gap-2">
         {value.length > 0 && (
           <button

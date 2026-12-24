@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Check, X } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ArrowRight, Check, X } from 'lucide-react';
 import type * as React from 'react';
 import { cn } from '@/lib/utils';
 
@@ -12,6 +12,8 @@ export interface PostImageQueueGridProps<
   testIdPrefix: string;
   disabled?: boolean;
   removeDisabled?: boolean;
+  requireAltText?: boolean;
+  highlightMissingAlt?: boolean;
   itemClassName?: string;
   singleImageClassName?: string;
   multiImageClassName?: string;
@@ -35,6 +37,8 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
   testIdPrefix,
   disabled = false,
   removeDisabled,
+  requireAltText = false,
+  highlightMissingAlt = false,
   itemClassName = 'bg-surface-subtle',
   singleImageClassName = 'max-h-56 object-cover',
   multiImageClassName = 'h-36 object-cover sm:h-40',
@@ -64,19 +68,25 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
         const failed = isItemFailed?.(item) ?? false;
         const uploading = isItemUploading?.(item) ?? false;
         const uploadStatus = getItemUploadStatus?.(item);
+        const isMissingRequiredAlt = Boolean(
+          requireAltText && !hasAlt && !uploading && !failed,
+        );
         return (
           <div
             key={item.id}
             data-testid={`${testIdPrefix}-image-item-${idx}`}
             data-upload-status={uploadStatus}
+            data-alt-missing={isMissingRequiredAlt ? 'true' : undefined}
             className={cn(
               'relative overflow-hidden rounded-2xl border transition',
               itemClassName,
               failed
                 ? 'border-danger ring-2 ring-danger/30'
-                : isEditingThisAlt
-                  ? 'border-accent ring-2 ring-accent/25'
-                  : 'border-line-subtle',
+                : highlightMissingAlt && isMissingRequiredAlt
+                  ? 'border-warning-border ring-2 ring-warning/40'
+                  : isEditingThisAlt
+                    ? 'border-accent ring-2 ring-accent/25'
+                    : 'border-line-subtle',
             )}
           >
             <img
@@ -112,6 +122,7 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
                 <button
                   type="button"
                   data-testid={`${testIdPrefix}-image-alt-btn-${idx}`}
+                  data-alt-missing={isMissingRequiredAlt ? 'true' : undefined}
                   aria-label={`编辑第 ${idx + 1} 张图片的 Alt 描述`}
                   aria-expanded={isEditingThisAlt}
                   disabled={disabled}
@@ -120,10 +131,15 @@ export function PostImageQueueGrid<T extends { id: string; alt: string }>({
                     'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
                     hasAlt
                       ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                      : 'bg-black/80 text-white hover:bg-black',
+                      : isMissingRequiredAlt
+                        ? 'bg-warning text-white shadow-sm hover:opacity-95'
+                        : 'bg-black/80 text-white hover:bg-black',
                   )}
                 >
-                  <span>ALT</span>
+                  {isMissingRequiredAlt && (
+                    <AlertCircle className="h-3 w-3 shrink-0" />
+                  )}
+                  <span>{isMissingRequiredAlt ? '缺少 ALT' : 'ALT'}</span>
                   {hasAlt && <Check className="h-3 w-3" />}
                 </button>
 

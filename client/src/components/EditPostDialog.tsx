@@ -10,11 +10,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { api, type PostItem } from '@/lib/api';
+import { api, type PostItem, type UserProfile } from '@/lib/api';
 
 export interface EditPostDialogProps {
   open: boolean;
   post: PostItem | null;
+  currentUser?: UserProfile | null;
   onOpenChange: (open: boolean) => void;
   onSaved: (updated: PostItem) => void;
 }
@@ -22,6 +23,7 @@ export interface EditPostDialogProps {
 export function EditPostDialog({
   open,
   post,
+  currentUser = null,
   onOpenChange,
   onSaved,
 }: EditPostDialogProps) {
@@ -143,6 +145,7 @@ export function EditPostDialog({
             <PostEditorForm
               key={resolvedPost.id}
               post={resolvedPost}
+              currentUser={currentUser}
               onBusyChange={setBusy}
               onCancel={() => handleOpenChange(false)}
               onSaved={(updated) => {

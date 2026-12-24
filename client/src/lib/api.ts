@@ -18,6 +18,7 @@ export interface UserProfile {
   links?: ProfileLink[];
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
+  requireAltText?: boolean;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
@@ -1308,6 +1309,15 @@ export const api = {
       pendingFollowRequestsCount: number;
       followersCount: number;
     }>('/api/users/me/privacy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAccessibilityPreferences: (payload: { requireAltText: boolean }) =>
+    requestJson<{
+      ok: true;
+      requireAltText: boolean;
+    }>('/api/users/me/accessibility', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
