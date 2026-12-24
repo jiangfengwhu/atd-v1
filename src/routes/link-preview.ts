@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import {
   decodeHtmlEntities,
+  isBlockedResolvedIp,
   isBlockedSsrfHost,
+  isIpv4Literal,
   iterateMetaTags,
 } from '../lib/external-fetch';
 import type { AppEnv } from '../types';
@@ -21,6 +23,8 @@ const PREVIEW_CACHE_MAX = 200;
 const PREVIEW_CACHE_TTL_MS = 10 * 60 * 1000;
 const PREVIEW_FALLBACK_CACHE_TTL_MS = 60 * 1000;
 const PREVIEW_FETCH_TIMEOUT_MS = 1800;
+const MAX_PREVIEW_REDIRECTS = 3;
+const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query';
 const PREVIEW_RESOLVED_CACHE_CONTROL = 'public, max-age=600, s-maxage=600';
 const PREVIEW_FALLBACK_CACHE_CONTROL = 'public, max-age=60, s-maxage=60';
 
@@ -35,6 +39,160 @@ class BlockedPreviewHostError extends Error {
     super('Blocked preview hostname');
     this.name = 'BlockedPreviewHostError';
   }
+}
+
+class DnsResolutionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DnsResolutionError';
+  }
+}
+
+interface DohAnswerRecord {
+  type?: number;
+  data?: string;
+}
+
+interface DohResponsePayload {
+  Status?: number;
+  Answer?: DohAnswerRecord[];
+}
+
+function normalizeHostname(rawHostname: string): string {
+  return rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+}
+
+function isStandardHttpPort(parsed: URL): boolean {
+  if (!parsed.port) return true;
+  if (parsed.protocol === 'http:') return parsed.port === '80';
+  if (parsed.protocol === 'https:') return parsed.port === '443';
+  return false;
+}
+
+/**
+ * Validates that a preview target URL uses http/https, contains no embedded
+ * credentials, targets a standard HTTP/HTTPS port (80/443), and has a public
+ * non-blocked hostname (blocking trailing-dot local hosts, private/reserved
+ * IPv4 ranges including CGNAT, and all IPv6 literals).
+ */
+export function isAllowedPreviewUrl(parsed: URL): boolean {
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+  if (parsed.username || parsed.password) {
+    return false;
+  }
+  if (!isStandardHttpPort(parsed)) {
+    return false;
+  }
+  if (isBlockedSsrfHost(parsed.hostname, { blockAllIpv6: true })) {
+    return false;
+  }
+  return true;
+}
+
+async function queryDohRecords(
+  hostname: string,
+  recordType: 'A' | 'AAAA',
+  signal: AbortSignal,
+): Promise<DohAnswerRecord[]> {
+  const dohUrl = new URL(DOH_ENDPOINT);
+  dohUrl.searchParams.set('name', hostname);
+  dohUrl.searchParams.set('type', recordType);
+
+  const res = await fetch(dohUrl.toString(), {
+    method: 'GET',
+    redirect: 'manual',
+    signal,
+    headers: {
+      Accept: 'application/dns-json',
+    },
+  });
+
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new DnsResolutionError(
+      `DoH ${recordType} query failed: ${res.status}`,
+    );
+  }
+
+  let payload: DohResponsePayload;
+  try {
+    payload = (await res.json()) as DohResponsePayload;
+  } catch {
+    throw new DnsResolutionError(`Invalid DoH ${recordType} JSON response`);
+  }
+
+  if (payload.Status !== 0) {
+    throw new DnsResolutionError(
+      `DoH ${recordType} returned DNS status ${String(payload.Status)}`,
+    );
+  }
+
+  return Array.isArray(payload.Answer) ? payload.Answer : [];
+}
+
+/**
+ * Resolves `A` and `AAAA` records via trusted DoH for non-IP hostnames and
+ * rejects the target if any returned address is private, loopback, link-local,
+ * ULA, or reserved. Fails closed when DNS resolution fails or returns no IPs.
+ */
+async function assertPublicDnsHost(
+  rawHostname: string,
+  signal: AbortSignal,
+  verifiedHosts: Set<string>,
+): Promise<void> {
+  const hostname = normalizeHostname(rawHostname);
+  if (!hostname || isBlockedSsrfHost(hostname, { blockAllIpv6: true })) {
+    throw new BlockedPreviewHostError();
+  }
+
+  // IPv4 literals are already validated by isBlockedSsrfHost above
+  if (isIpv4Literal(hostname)) {
+    return;
+  }
+
+  if (verifiedHosts.has(hostname)) {
+    return;
+  }
+
+  const [aRecords, aaaaRecords] = await Promise.all([
+    queryDohRecords(hostname, 'A', signal),
+    queryDohRecords(hostname, 'AAAA', signal),
+  ]);
+
+  const allRecords = [...aRecords, ...aaaaRecords];
+  const resolvedIps: string[] = [];
+
+  for (const record of allRecords) {
+    if (typeof record.data !== 'string') continue;
+    if (record.type === 5) {
+      // CNAME target must also not point to a blocked local/internal hostname
+      if (isBlockedSsrfHost(record.data, { blockAllIpv6: true })) {
+        throw new BlockedPreviewHostError();
+      }
+      continue;
+    }
+    if (record.type === 1 || record.type === 28) {
+      resolvedIps.push(record.data);
+    }
+  }
+
+  if (resolvedIps.length === 0) {
+    throw new DnsResolutionError('No A or AAAA records returned by DoH');
+  }
+
+  for (const ip of resolvedIps) {
+    if (isBlockedResolvedIp(ip)) {
+      throw new BlockedPreviewHostError();
+    }
+  }
+
+  verifiedHosts.add(hostname);
 }
 
 function getPreviewCacheControl(payload: LinkPreviewResponse): string {
@@ -68,16 +226,19 @@ function extractTitleTag(html: string): string {
   );
 }
 
-function resolvePreviewImageUrl(rawImage: string, baseUrl: string): string {
+async function resolvePreviewImageUrl(
+  rawImage: string,
+  baseUrl: string,
+  signal: AbortSignal,
+  verifiedHosts: Set<string>,
+): Promise<string> {
   if (!rawImage) return '';
   try {
     const resolved = new URL(rawImage, baseUrl);
-    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') {
+    if (!isAllowedPreviewUrl(resolved)) {
       return '';
     }
-    if (isBlockedSsrfHost(resolved.hostname, { blockAllIpv6: true })) {
-      return '';
-    }
+    await assertPublicDnsHost(resolved.hostname, signal, verifiedHosts);
     return resolved.toString();
   } catch {
     return '';
@@ -100,6 +261,7 @@ function cachePreview(url: string, value: LinkPreviewResponse) {
 
 async function fetchLinkPreview(
   rawUrl: string,
+  initialParsed: URL,
   host: string,
   fallback: LinkPreviewResponse,
 ): Promise<LinkPreviewResponse> {
@@ -117,20 +279,90 @@ async function fetchLinkPreview(
   signal.addEventListener('abort', onAbort, { once: true });
 
   try {
-    const res = await fetch(rawUrl, {
-      method: 'GET',
-      redirect: 'follow',
-      signal,
-      headers: {
-        'User-Agent': 'DevCommunityLinkPreviewBot/1.0',
-        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-      },
-    });
-    responseBody = res.body;
+    let currentParsed = initialParsed;
+    let currentUrl = initialParsed.toString();
+    const visitedUrls = new Set<string>([currentUrl]);
+    const verifiedHosts = new Set<string>();
 
-    const finalUrlStr = res.url || rawUrl;
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_PREVIEW_REDIRECTS; hop++) {
+      if (!isAllowedPreviewUrl(currentParsed)) {
+        throw new BlockedPreviewHostError();
+      }
+
+      await assertPublicDnsHost(currentParsed.hostname, signal, verifiedHosts);
+
+      const hopRes = await fetch(currentUrl, {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+        headers: {
+          'User-Agent': 'DevCommunityLinkPreviewBot/1.0',
+          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
+        },
+      });
+      responseBody = hopRes.body;
+
+      // Defense-in-depth: validate response URL if populated by runtime/mock
+      if (hopRes.url) {
+        const resUrlParsed = new URL(hopRes.url);
+        if (!isAllowedPreviewUrl(resUrlParsed)) {
+          await hopRes.body?.cancel().catch(() => {});
+          throw new BlockedPreviewHostError();
+        }
+      }
+
+      if (hopRes.status >= 300 && hopRes.status < 400) {
+        await hopRes.body?.cancel().catch(() => {});
+        responseBody = null;
+
+        if (hop >= MAX_PREVIEW_REDIRECTS) {
+          cachePreview(rawUrl, fallback);
+          return fallback;
+        }
+
+        const location = hopRes.headers.get('location')?.trim();
+        if (!location) {
+          cachePreview(rawUrl, fallback);
+          return fallback;
+        }
+
+        let nextParsed: URL;
+        try {
+          nextParsed = new URL(location, currentUrl);
+        } catch {
+          cachePreview(rawUrl, fallback);
+          return fallback;
+        }
+
+        if (!isAllowedPreviewUrl(nextParsed)) {
+          throw new BlockedPreviewHostError();
+        }
+
+        const nextUrl = nextParsed.toString();
+        if (visitedUrls.has(nextUrl)) {
+          cachePreview(rawUrl, fallback);
+          return fallback;
+        }
+
+        visitedUrls.add(nextUrl);
+        currentParsed = nextParsed;
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      res = hopRes;
+      break;
+    }
+
+    if (!res) {
+      cachePreview(rawUrl, fallback);
+      return fallback;
+    }
+
+    const finalUrlStr = res.url || currentUrl;
     const finalParsed = new URL(finalUrlStr);
-    if (isBlockedSsrfHost(finalParsed.hostname, { blockAllIpv6: true })) {
+    if (!isAllowedPreviewUrl(finalParsed)) {
       await res.body?.cancel().catch(() => {});
       throw new BlockedPreviewHostError();
     }
@@ -189,10 +421,15 @@ async function fetchLinkPreview(
       'description',
     ]);
     const rawImage = extractMetaContent(html, ['og:image', 'twitter:image']);
-    const imageUrl = resolvePreviewImageUrl(rawImage, finalUrlStr);
+    const imageUrl = await resolvePreviewImageUrl(
+      rawImage,
+      finalUrlStr,
+      signal,
+      verifiedHosts,
+    );
     const siteName =
       extractMetaContent(html, ['og:site_name']) ||
-      finalParsed.hostname.replace(/^www\./i, '') ||
+      normalizeHostname(finalParsed.hostname).replace(/^www\./i, '') ||
       host;
 
     const payload: LinkPreviewResponse = {
@@ -240,7 +477,7 @@ linkPreviewRoutes.get('/', async (c) => {
     return c.json({ error: '仅支持 http/https 链接预览' }, 400);
   }
 
-  const host = parsed.hostname.replace(/^www\./i, '');
+  const host = normalizeHostname(parsed.hostname).replace(/^www\./i, '');
   const fallback: LinkPreviewResponse = {
     ok: true,
     resolved: false,
@@ -252,7 +489,7 @@ linkPreviewRoutes.get('/', async (c) => {
     siteName: host,
   };
 
-  if (isBlockedSsrfHost(parsed.hostname, { blockAllIpv6: true })) {
+  if (!isAllowedPreviewUrl(parsed)) {
     return c.json(fallback);
   }
 
@@ -266,7 +503,7 @@ linkPreviewRoutes.get('/', async (c) => {
   let promise = inFlightPreviews.get(rawUrl);
   const isOwner = !promise;
   if (!promise) {
-    promise = fetchLinkPreview(rawUrl, host, fallback);
+    promise = fetchLinkPreview(rawUrl, parsed, host, fallback);
     inFlightPreviews.set(rawUrl, promise);
   }
 

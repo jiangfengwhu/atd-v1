@@ -65,6 +65,61 @@ function parseIpv4Literal(
   return [nums[0], nums[1], nums[2], nums[3]];
 }
 
+function isBlockedNonPublicIpv6(host: string): boolean {
+  return (
+    host === '::' ||
+    host === '::1' ||
+    host.startsWith('::') ||
+    host.startsWith('fc') ||
+    host.startsWith('fd') ||
+    /^fe[89abcdef]/i.test(host) ||
+    host.startsWith('ff') ||
+    host.startsWith('64:ff9b:') ||
+    host.startsWith('100::') ||
+    host.startsWith('2001:db8:') ||
+    /^0+:/.test(host)
+  );
+}
+
+/**
+ * Returns true if the given hostname (after trimming brackets/trailing dots)
+ * is a dotted-quad IPv4 literal.
+ */
+export function isIpv4Literal(rawHostname: string): boolean {
+  const host = rawHostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  return parseIpv4Literal(host) !== null;
+}
+
+/**
+ * Validates an IP address returned by DNS resolution (`A` or `AAAA` record).
+ * Blocks all private, loopback, link-local, ULA, CGNAT, TEST-NET, multicast,
+ * and reserved IPv4/IPv6 addresses, while allowing public IPv4 and public IPv6
+ * addresses. Malformed or non-IP values fail closed (`true`).
+ */
+export function isBlockedResolvedIp(rawIp: string): boolean {
+  const ip = rawIp
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!ip) return true;
+
+  const ipv4 = parseIpv4Literal(ip);
+  if (ipv4) {
+    return isPrivateOrReservedIpv4(ipv4);
+  }
+
+  if (ip.includes(':')) {
+    return isBlockedNonPublicIpv6(ip);
+  }
+
+  return true;
+}
+
 /**
  * Anti-SSRF hostname check: blocks loopback, private, link-local, metadata,
  * reserved IPv4 ranges (CGNAT, TEST-NET, benchmarking, multicast), local/internal
@@ -87,22 +142,7 @@ export function isBlockedSsrfHost(
     if (options?.blockAllIpv6 || !host.includes(':')) {
       return true;
     }
-    if (
-      host === '::' ||
-      host === '::1' ||
-      host.startsWith('::ffff:') ||
-      host.startsWith('fc') ||
-      host.startsWith('fd') ||
-      /^fe[89ab]/i.test(host) ||
-      host.startsWith('ff') ||
-      host.startsWith('64:ff9b:') ||
-      host.startsWith('100::') ||
-      host.startsWith('2001:db8:') ||
-      /^0+:/.test(host)
-    ) {
-      return true;
-    }
-    return false;
+    return isBlockedNonPublicIpv6(host);
   }
 
   // Block explicit local/internal hostnames and single-label hosts without a public dot
