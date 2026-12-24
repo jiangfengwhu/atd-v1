@@ -202,6 +202,46 @@ export interface PostEditHistoryItem {
   editedAt: string;
 }
 
+export type ScheduledPostStatus =
+  'pending' | 'publishing' | 'published' | 'failed' | 'cancelled';
+
+export interface ScheduledPostItem {
+  id: string;
+  content: string;
+  imageUrl: string;
+  images: PostImageItem[];
+  tags: string[];
+  contentWarning: string;
+  isSensitive: boolean;
+  quotedPostId: string | null;
+  quotedPost: QuotedPostSummary | null;
+  replyPolicy: ReplyPolicy;
+  visibility: PostVisibility;
+  poll: CreatePollPayload | null;
+  scheduledAt: string;
+  status: ScheduledPostStatus;
+  publishedPostId: string | null;
+  errorMessage: string;
+  retryCount: number;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduledPostsListResponse {
+  scheduledPosts: ScheduledPostItem[];
+  counts: {
+    pending: number;
+    failed: number;
+  };
+  pagination: {
+    limit: number;
+    offset: number;
+    total: number;
+    hasMore: boolean;
+  };
+}
+
 export interface TrendingTopicItem {
   tag: string;
   postsCount: number;
@@ -275,6 +315,15 @@ export interface CommentPagination {
   nextCursor: string | null;
 }
 
+export interface KnownFollowerPreview {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
 export interface PublicUserProfile {
   id: string;
   nickname: string;
@@ -290,6 +339,7 @@ export interface PublicUserProfile {
   handle?: string;
   createdAt: string;
   postsCount: number;
+  mediaCount?: number;
   followingCount: number;
   followersCount: number;
   likesCount: number;
@@ -297,6 +347,10 @@ export interface PublicUserProfile {
   repliesCount: number;
   bookmarksCount?: number;
   isFollowing: boolean;
+  followsYou?: boolean;
+  isMutualFollow?: boolean;
+  knownFollowersCount?: number;
+  knownFollowers?: KnownFollowerPreview[];
   isBlockedByMe?: boolean;
   hasBlockedMe?: boolean;
   isMutedByMe?: boolean;
@@ -410,6 +464,7 @@ export interface FollowUserItem {
   isOfficial?: boolean;
   officialBadge?: string;
   isFollowing: boolean;
+  followsYou?: boolean;
   followedAt: string;
 }
 
@@ -1143,9 +1198,17 @@ export const api = {
       `/api/users/${encodeURIComponent(userId)}/follows?type=${type}&limit=${limit}&offset=${offset}`,
     ),
 
+  getKnownFollowers: (userId: string, limit = 30, offset = 0) =>
+    requestJson<{
+      users: FollowUserItem[];
+      total: number;
+    }>(
+      `/api/users/${encodeURIComponent(userId)}/known-followers?limit=${limit}&offset=${offset}`,
+    ),
+
   getUserActivity: <T = PostItem | CommentActivityItem | ReplyActivityItem>(
     userId: string,
-    tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks',
+    tab: 'posts' | 'media' | 'likes' | 'comments' | 'replies' | 'bookmarks',
     limit = 24,
     offset = 0,
     filters?: BookmarkActivityFilters,
@@ -1162,7 +1225,7 @@ export const api = {
     if (filters?.until) sp.set('until', filters.until);
     if (filters?.collectionId) sp.set('collectionId', filters.collectionId);
     return requestJson<{
-      tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks';
+      tab: 'posts' | 'media' | 'likes' | 'comments' | 'replies' | 'bookmarks';
       items: T[];
       total: number;
       collectionIdsByPost?: Record<string, string[]>;
@@ -1273,6 +1336,82 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listScheduledPosts: (params?: {
+    status?: 'all' | 'pending' | 'failed';
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.offset !== undefined) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return requestJson<ScheduledPostsListResponse>(
+      `/api/scheduled-posts${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createScheduledPost: (payload: {
+    scheduledAt: string;
+    content: string;
+    imageUrl?: string;
+    images?: Array<{ url: string; alt?: string }>;
+    tags?: string[];
+    contentWarning?: string;
+    isSensitive?: boolean;
+    quotedPostId?: string;
+    replyPolicy?: ReplyPolicy;
+    visibility?: PostVisibility;
+    poll?: CreatePollPayload;
+  }) =>
+    requestJson<{ ok: true; scheduledPost: ScheduledPostItem }>(
+      '/api/scheduled-posts',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateScheduledPost: (
+    id: string,
+    payload: {
+      scheduledAt?: string;
+      content?: string;
+      imageUrl?: string;
+      images?: Array<{ url: string; alt?: string }>;
+      tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
+      quotedPostId?: string | null;
+      replyPolicy?: ReplyPolicy;
+      visibility?: PostVisibility;
+      poll?: CreatePollPayload | null;
+    },
+  ) =>
+    requestJson<{ ok: true; scheduledPost: ScheduledPostItem }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteScheduledPost: (id: string) =>
+    requestJson<{ ok: true; id: string }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  publishScheduledPostNow: (id: string) =>
+    requestJson<{ ok: true; postId: string }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}/publish-now`,
+      {
+        method: 'POST',
+      },
+    ),
 
   createThread: (payload: {
     posts: Array<{

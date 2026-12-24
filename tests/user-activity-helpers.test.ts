@@ -428,4 +428,326 @@ describe('User activity batch & dual-mode query helpers', () => {
       assert.equal(body.total, 0);
     }
   });
+
+  it('supports tab=media with author-only media filtering, visibility, muted words, pagination, and profile mediaCount', async () => {
+    const mediaPrefix = `${prefix}_media`;
+    const userFollower = `${mediaPrefix}_follower`;
+    const userStranger = `${mediaPrefix}_stranger`;
+    const tokFollower = `${mediaPrefix}_tok_f_1234567890`;
+    const tokStranger = `${mediaPrefix}_tok_s_1234567890`;
+    const cookieFollower = `session_token=${tokFollower}`;
+    const cookieStranger = `session_token=${tokStranger}`;
+    const [hashFollower, hashStranger] = await Promise.all([
+      sha256Hex(tokFollower),
+      sha256Hex(tokStranger),
+    ]);
+
+    const pLegacyImg = `${mediaPrefix}_legacy_img`;
+    const pJsonImgs = `${mediaPrefix}_json_imgs`;
+    const pEmptyJson = `${mediaPrefix}_empty_json`;
+    const pFollowersImg = `${mediaPrefix}_followers_img`;
+    const pMutedImg = `${mediaPrefix}_muted_img`;
+    const pOtherImg = `${mediaPrefix}_other_img`;
+    const mutedWordId = `${mediaPrefix}_mw_1`;
+    const createdPostIds = [
+      pLegacyImg,
+      pJsonImgs,
+      pEmptyJson,
+      pFollowersImg,
+      pMutedImg,
+      pOtherImg,
+    ];
+    const now = '2026-03-02T00:00:00.000Z';
+
+    try {
+      await rawDb.batch([
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, 'MediaFollower', 'seedF', ?, ?)`,
+          )
+          .bind(userFollower, `${userFollower}@example.com`, now, now),
+        rawDb
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, 'MediaStranger', 'seedS', ?, ?)`,
+          )
+          .bind(userStranger, `${userStranger}@example.com`, now, now),
+        rawDb
+          .prepare(
+            `INSERT INTO user_profiles (user_id, avatar_url, bio, updated_at)
+             VALUES (?, '', 'Follower bio', ?)`,
+          )
+          .bind(userFollower, now),
+        rawDb
+          .prepare(
+            `INSERT INTO user_profiles (user_id, avatar_url, bio, updated_at)
+             VALUES (?, '', 'Stranger bio', ?)`,
+          )
+          .bind(userStranger, now),
+        rawDb
+          .prepare(
+            `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+             VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+          )
+          .bind(hashFollower, userFollower, now),
+        rawDb
+          .prepare(
+            `INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+             VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+          )
+          .bind(hashStranger, userStranger, now),
+        rawDb
+          .prepare(
+            `INSERT INTO user_follows (follower_id, following_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(userFollower, userMain, now),
+        // 1. Legacy image_url only (oldest media post)
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, is_sensitive, created_at, updated_at)
+             VALUES (?, ?, 'Legacy image post', '/api/uploads/legacy.png', '', '[]', 'public', 0, '2026-03-02T01:00:00.000Z', '2026-03-02T01:00:00.000Z')`,
+          )
+          .bind(pLegacyImg, userMain),
+        // 2. images_json only (empty image_url)
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, is_sensitive, content_warning, created_at, updated_at)
+             VALUES (?, ?, 'Multi image post', '', ?, '[]', 'public', 1, '剧透提醒', '2026-03-02T02:00:00.000Z', '2026-03-02T02:00:00.000Z')`,
+          )
+          .bind(
+            pJsonImgs,
+            userMain,
+            JSON.stringify([
+              { url: '/api/uploads/multi1.png', alt: 'first' },
+              { url: '/api/uploads/multi2.png', alt: 'second' },
+            ]),
+          ),
+        // 3. Empty images_json '[]' and empty image_url -> must be excluded
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, 'Empty array text post', '', '[]', '[]', 'public', '2026-03-02T02:30:00.000Z', '2026-03-02T02:30:00.000Z')`,
+          )
+          .bind(pEmptyJson, userMain),
+        // 4. Followers-only media post
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, 'Followers only photo', '/api/uploads/followers.png', '', '[]', 'followers', '2026-03-02T03:00:00.000Z', '2026-03-02T03:00:00.000Z')`,
+          )
+          .bind(pFollowersImg, userMain),
+        // 5. Public media post containing a word muted by userFollower
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, 'Contains spoilerword secret photo', '/api/uploads/muted.png', '', '[]', 'public', '2026-03-02T04:00:00.000Z', '2026-03-02T04:00:00.000Z')`,
+          )
+          .bind(pMutedImg, userMain),
+        // 6. Another author's media post reposted by userMain -> must be excluded from userMain's media tab
+        rawDb
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, visibility, created_at, updated_at)
+             VALUES (?, ?, 'Other author photo', '/api/uploads/other.png', '', '[]', 'public', '2026-03-02T05:00:00.000Z', '2026-03-02T05:00:00.000Z')`,
+          )
+          .bind(pOtherImg, userOther),
+        rawDb
+          .prepare(
+            `INSERT INTO post_reposts (post_id, user_id, created_at)
+             VALUES (?, ?, '2026-03-02T05:05:00.000Z')`,
+          )
+          .bind(pOtherImg, userMain),
+        // Muted word for userFollower
+        rawDb
+          .prepare(
+            `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, 'spoilerword', 'both', 'all', 0, NULL, ?)`,
+          )
+          .bind(mutedWordId, userFollower, now),
+      ]);
+
+      // 1) Self profile mediaCount should include all 4 own media posts (excluding text-only, '[]', and repost)
+      const selfProfileRes = await app.fetch(
+        new Request(`http://127.0.0.1/api/users/${userMain}`, {
+          headers: { cookie: cookieMain },
+        }),
+        { DB: rawDb } as never,
+      );
+      assert.equal(selfProfileRes.status, 200);
+      const selfProfile = (await selfProfileRes.json()) as {
+        user: { mediaCount: number };
+      };
+      assert.equal(selfProfile.user.mediaCount, 4);
+
+      // 2) Anonymous & stranger profile mediaCount should exclude followers-only media post (3 visible)
+      const anonProfileRes = await app.fetch(
+        new Request(`http://127.0.0.1/api/users/${userMain}`),
+        { DB: rawDb } as never,
+      );
+      assert.equal(anonProfileRes.status, 200);
+      const anonProfile = (await anonProfileRes.json()) as {
+        user: { mediaCount: number };
+      };
+      assert.equal(anonProfile.user.mediaCount, 3);
+
+      const followerProfileRes = await app.fetch(
+        new Request(`http://127.0.0.1/api/users/${userMain}`, {
+          headers: { cookie: cookieFollower },
+        }),
+        { DB: rawDb } as never,
+      );
+      assert.equal(followerProfileRes.status, 200);
+      const followerProfile = (await followerProfileRes.json()) as {
+        user: { mediaCount: number };
+      };
+      assert.equal(followerProfile.user.mediaCount, 4);
+
+      // 3) Self tab=media pagination + 3-statement DB.batch + DESC ordering + sensitive/CW hydration
+      const selfTracker = createBatchTrackingDb(rawDb);
+      const selfPage1Res = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/users/${userMain}/activity?tab=media&limit=2&offset=0`,
+          { headers: { cookie: cookieMain } },
+        ),
+        { DB: selfTracker.db } as never,
+      );
+      assert.equal(selfPage1Res.status, 200);
+      assert.equal(selfTracker.batchStatementCounts[0], 3);
+      const selfPage1 = (await selfPage1Res.json()) as {
+        tab: string;
+        total: number;
+        items: Array<{
+          id: string;
+          isSensitive: boolean;
+          contentWarning: string;
+          images: Array<{ url: string; alt: string }>;
+        }>;
+      };
+      assert.equal(selfPage1.tab, 'media');
+      assert.equal(selfPage1.total, 4);
+      assert.deepEqual(
+        selfPage1.items.map((p) => p.id),
+        [pMutedImg, pFollowersImg],
+      );
+
+      const selfPage2Res = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/users/${userMain}/activity?tab=media&limit=2&offset=2`,
+          { headers: { cookie: cookieMain } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(selfPage2Res.status, 200);
+      const selfPage2 = (await selfPage2Res.json()) as {
+        tab: string;
+        total: number;
+        items: Array<{
+          id: string;
+          isSensitive: boolean;
+          contentWarning: string;
+          images: Array<{ url: string; alt: string }>;
+        }>;
+      };
+      assert.equal(selfPage2.total, 4);
+      assert.deepEqual(
+        selfPage2.items.map((p) => p.id),
+        [pJsonImgs, pLegacyImg],
+      );
+      assert.equal(selfPage2.items[0].isSensitive, true);
+      assert.equal(selfPage2.items[0].contentWarning, '剧透提醒');
+      assert.equal(selfPage2.items[0].images.length, 2);
+
+      // 4) Stranger viewer cannot see followers-only media post
+      const strangerMediaRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/users/${userMain}/activity?tab=media&limit=20&offset=0`,
+          { headers: { cookie: cookieStranger } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(strangerMediaRes.status, 200);
+      const strangerMedia = (await strangerMediaRes.json()) as {
+        total: number;
+        items: Array<{ id: string }>;
+      };
+      assert.equal(strangerMedia.total, 3);
+      assert.deepEqual(
+        strangerMedia.items.map((p) => p.id),
+        [pMutedImg, pJsonImgs, pLegacyImg],
+      );
+
+      // 5) Follower viewer sees followers-only media post, but muted word filters out pMutedImg
+      const followerMediaRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/users/${userMain}/activity?tab=media&limit=20&offset=0`,
+          { headers: { cookie: cookieFollower } },
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(followerMediaRes.status, 200);
+      const followerMedia = (await followerMediaRes.json()) as {
+        total: number;
+        items: Array<{ id: string }>;
+      };
+      assert.equal(followerMedia.total, 3);
+      assert.deepEqual(
+        followerMedia.items.map((p) => p.id),
+        [pFollowersImg, pJsonImgs, pLegacyImg],
+      );
+
+      // 6) Nonexistent user returns 404, user with no media returns empty list & total=0
+      const missingRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/users/${prefix}_missing_user/activity?tab=media`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(missingRes.status, 404);
+
+      const emptyRes = await app.fetch(
+        new Request(
+          `http://127.0.0.1/api/users/${userEmpty}/activity?tab=media`,
+        ),
+        { DB: rawDb } as never,
+      );
+      assert.equal(emptyRes.status, 200);
+      const emptyBody = (await emptyRes.json()) as {
+        tab: string;
+        items: unknown[];
+        total: number;
+      };
+      assert.equal(emptyBody.tab, 'media');
+      assert.deepEqual(emptyBody.items, []);
+      assert.equal(emptyBody.total, 0);
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM user_muted_words WHERE id = ?')
+          .bind(mutedWordId),
+        rawDb
+          .prepare('DELETE FROM post_reposts WHERE post_id = ? AND user_id = ?')
+          .bind(pOtherImg, userMain),
+        rawDb
+          .prepare(
+            'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+          )
+          .bind(userFollower, userMain),
+        ...createdPostIds.map((id) =>
+          rawDb.prepare('DELETE FROM posts WHERE id = ?').bind(id),
+        ),
+        ...[userFollower, userStranger].map((uid) =>
+          rawDb.prepare('DELETE FROM sessions WHERE user_id = ?').bind(uid),
+        ),
+        ...[userFollower, userStranger].map((uid) =>
+          rawDb
+            .prepare('DELETE FROM user_profiles WHERE user_id = ?')
+            .bind(uid),
+        ),
+        ...[userFollower, userStranger].map((uid) =>
+          rawDb.prepare('DELETE FROM users WHERE id = ?').bind(uid),
+        ),
+      ]);
+    }
+  });
 });
