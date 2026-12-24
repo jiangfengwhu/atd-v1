@@ -2967,8 +2967,11 @@ postRoutes.get('/:id', async (c) => {
   const followUpStmts: D1PreparedStatement[] = [];
 
   const quotedStmt = row.quoted_post_id
-    ? (buildQuotedPostsStatementsForIds(c.env.DB, [row.quoted_post_id])[0] ??
-      null)
+    ? (buildQuotedPostsStatementsForIds(c.env.DB, [row.quoted_post_id], {
+        viewerId: user?.id,
+        nowIso,
+        includeMutedWordsFilter: viewerHasActiveMutedWords,
+      })[0] ?? null)
     : null;
   const quotedStart = followUpStmts.length;
   if (quotedStmt) {

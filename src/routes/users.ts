@@ -26,6 +26,7 @@ import {
 } from '../lib/posts-query';
 import { pushUserEvent } from '../lib/realtime';
 import {
+  buildAuthorVisibilityFilter,
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
   getActiveMutedWords,
@@ -2956,6 +2957,14 @@ userRoutes.get('/:id/activity', async (c) => {
 
     conditions.push(visFilter.clause);
     filterParams.push(...visFilter.params);
+
+    const authorSafety = buildAuthorVisibilityFilter(
+      'p.author_id',
+      viewerId,
+      nowIso,
+    );
+    conditions.push(...authorSafety.clauses);
+    filterParams.push(...authorSafety.params);
 
     if (viewerHasActiveMutedWords) {
       const mutedWords = buildPostMutedWordsFilter('p', viewerId, nowIso);

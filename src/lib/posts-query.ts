@@ -37,6 +37,10 @@ import {
   type QuotePolicy,
 } from './quote-policy';
 import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
+import {
+  buildAuthorVisibilityFilter,
+  buildPostMutedWordsFilter,
+} from './safety';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
 export type { PollSummary, PostImageItem, PostVisibility, QuotePolicy };
@@ -500,14 +504,50 @@ export function buildPostSelectQuery(
   return lines.join('\n');
 }
 
+export interface BuildQuotedPostsStatementsOptions {
+  viewerId?: string | null;
+  nowIso?: string;
+  includeMutedWordsFilter?: boolean;
+}
+
 export function buildQuotedPostsStatementsForIds(
   db: D1Database,
   quotedPostIds: string[],
+  options?: BuildQuotedPostsStatementsOptions,
 ): D1PreparedStatement[] {
   const uniqueIds = Array.from(
     new Set(quotedPostIds.filter((id) => typeof id === 'string' && id.trim())),
   );
   if (uniqueIds.length === 0) return [];
+
+  const viewerId =
+    typeof options?.viewerId === 'string' && options.viewerId.trim()
+      ? options.viewerId.trim()
+      : null;
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const extraClauses: string[] = [];
+  const extraParams: string[] = [];
+
+  if (viewerId) {
+    const authorSafety = buildAuthorVisibilityFilter(
+      'p.author_id',
+      viewerId,
+      nowIso,
+    );
+    extraClauses.push(...authorSafety.clauses);
+    extraParams.push(...authorSafety.params);
+
+    if (options?.includeMutedWordsFilter !== false) {
+      const mutedWords = buildPostMutedWordsFilter('p', viewerId, nowIso);
+      extraClauses.push(...mutedWords.clauses);
+      extraParams.push(...mutedWords.params);
+    }
+  }
+
+  const extraWhereSql =
+    extraClauses.length > 0
+      ? `\n             AND ${extraClauses.join('\n             AND ')}`
+      : '';
 
   const statements: D1PreparedStatement[] = [];
   for (let i = 0; i < uniqueIds.length; i += QUERY_CHUNK_SIZE) {
@@ -525,9 +565,9 @@ export function buildQuotedPostsStatementsForIds(
            JOIN users u ON u.id = p.author_id
            LEFT JOIN user_profiles up ON up.user_id = u.id
            LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           WHERE p.id IN (${placeholders})`,
+           WHERE p.id IN (${placeholders})${extraWhereSql}`,
         )
-        .bind(...chunk),
+        .bind(...chunk, ...extraParams),
     );
   }
   return statements;
@@ -548,6 +588,8 @@ export async function fetchPostEnrichments(
     ticketPostIds?: string[];
     pollPostIds?: string[];
     viewerId?: string | null;
+    nowIso?: string;
+    viewerHasActiveMutedWords?: boolean;
   },
 ): Promise<{
   mentionsMap: Map<string, ResolvedMention[]>;
@@ -608,6 +650,11 @@ export async function fetchPostEnrichments(
   const quotedPostStmts = buildQuotedPostsStatementsForIds(
     db,
     options?.quotedPostIds ?? [],
+    {
+      viewerId: options?.viewerId,
+      nowIso: options?.nowIso,
+      includeMutedWordsFilter: options?.viewerHasActiveMutedWords,
+    },
   );
   const detachedQuoteStmts = buildDetachedQuotesStatementsForQuotingPostIds(
     db,
