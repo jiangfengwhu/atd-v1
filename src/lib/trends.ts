@@ -140,6 +140,16 @@ export interface TrendTopicSummary {
   newsItems: TrendNewsItem[];
 }
 
+export interface TrendPipelineHealth {
+  totalPublishedPosts: number;
+  latestPublishedAt: string | null;
+  isStaleOver6h: boolean;
+  missingCoverCount: number;
+  missingLanguageCount: number;
+}
+
+const TREND_PIPELINE_STALE_MS = 6 * 60 * 60 * 1000;
+
 export interface RunTrendsSyncOptions {
   triggerSource: 'cron' | 'manual';
   force?: boolean;
@@ -1377,8 +1387,7 @@ export async function runTrendsSync(
   const runId = `trun_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
 
   const config = await ensureTrendConfig(db);
-  const shouldPublishPosts =
-    options.publishPosts ?? options.triggerSource !== 'cron';
+  const shouldPublishPosts = options.publishPosts === true;
   const geo = options.geo ?? config.geo;
   const maxPostsPerRun = Math.max(
     1,
@@ -1849,8 +1858,8 @@ export async function runTrendsSync(
           statements: [
             db
               .prepare(
-                `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+                `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, 'zh', 0, 0, ?, ?)`,
               )
               .bind(
                 postId,
@@ -1929,7 +1938,10 @@ export async function runTrendsSync(
   }
 }
 
-export async function getTrendsAdminStatus(db: D1Database): Promise<{
+export async function getTrendsAdminStatus(
+  db: D1Database,
+  options?: { now?: Date },
+): Promise<{
   config: TrendConfig;
   recentRuns: TrendRunSummary[];
   recentTopics: TrendTopicSummary[];
@@ -1939,10 +1951,12 @@ export async function getTrendsAdminStatus(db: D1Database): Promise<{
     lastRunAt: string | null;
     lastRunStatus: string | null;
   };
+  pipelineHealth: TrendPipelineHealth;
 }> {
   const config = await ensureTrendConfig(db);
+  const nowMs = (options?.now ?? new Date()).getTime();
 
-  const [runsRes, topicsRes, totalsRow] = await Promise.all([
+  const [runsRes, topicsRes, totalsRow, pipelineRow] = await Promise.all([
     db
       .prepare(
         `SELECT id, trigger_source, geo, status, fetched_count, matched_count, published_count, updated_count, error_message, started_at, finished_at
@@ -1993,6 +2007,43 @@ export async function getTrendsAdminStatus(db: D1Database): Promise<{
          FROM trend_runs`,
       )
       .first<{ total_runs: number; total_published: number }>(),
+    db
+      .prepare(
+        `SELECT
+           COUNT(*) AS total_published_posts,
+           MAX(created_at) AS latest_published_at,
+           COALESCE(
+             SUM(
+               CASE
+                 WHEN TRIM(COALESCE(image_url, '')) = ''
+                   OR TRIM(COALESCE(images_json, '[]')) = '[]'
+                   OR TRIM(COALESCE(images_json, '[]')) = ''
+                 THEN 1
+                 ELSE 0
+               END
+             ),
+             0
+           ) AS missing_cover_count,
+           COALESCE(
+             SUM(
+               CASE
+                 WHEN language IS NULL OR TRIM(language) = ''
+                 THEN 1
+                 ELSE 0
+               END
+             ),
+             0
+           ) AS missing_language_count
+         FROM posts
+         WHERE author_id = ?`,
+      )
+      .bind(OFFICIAL_TRENDS_USER_ID)
+      .first<{
+        total_published_posts: number;
+        latest_published_at: string | null;
+        missing_cover_count: number;
+        missing_language_count: number;
+      }>(),
   ]);
 
   const recentRuns: TrendRunSummary[] = (runsRes.results ?? []).map((r) => ({
@@ -2043,6 +2094,19 @@ export async function getTrendsAdminStatus(db: D1Database): Promise<{
   );
 
   const latestRun = recentRuns[0] ?? null;
+  const totalPublishedPosts = Number(pipelineRow?.total_published_posts ?? 0);
+  const latestPublishedAt =
+    typeof pipelineRow?.latest_published_at === 'string' &&
+    pipelineRow.latest_published_at.trim() !== ''
+      ? pipelineRow.latest_published_at
+      : null;
+  const latestPublishedMs = latestPublishedAt
+    ? Date.parse(latestPublishedAt)
+    : Number.NaN;
+  const isStaleOver6h =
+    !latestPublishedAt ||
+    !Number.isFinite(latestPublishedMs) ||
+    nowMs - latestPublishedMs > TREND_PIPELINE_STALE_MS;
 
   return {
     config,
@@ -2053,6 +2117,13 @@ export async function getTrendsAdminStatus(db: D1Database): Promise<{
       totalPublished: Number(totalsRow?.total_published ?? 0),
       lastRunAt: latestRun?.startedAt ?? null,
       lastRunStatus: latestRun?.status ?? null,
+    },
+    pipelineHealth: {
+      totalPublishedPosts,
+      latestPublishedAt,
+      isStaleOver6h,
+      missingCoverCount: Number(pipelineRow?.missing_cover_count ?? 0),
+      missingLanguageCount: Number(pipelineRow?.missing_language_count ?? 0),
     },
   };
 }

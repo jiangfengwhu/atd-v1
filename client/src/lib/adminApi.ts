@@ -79,6 +79,14 @@ export interface AdminTrendTopicItem {
   lastSeenAt: string;
 }
 
+export interface AdminTrendPipelineHealth {
+  totalPublishedPosts: number;
+  latestPublishedAt: string | null;
+  isStaleOver6h: boolean;
+  missingCoverCount: number;
+  missingLanguageCount: number;
+}
+
 export interface AdminTrendsStatusResponse {
   config: AdminTrendConfig;
   recentRuns: AdminTrendRunItem[];
@@ -89,6 +97,7 @@ export interface AdminTrendsStatusResponse {
     lastRunAt: string | null;
     lastRunStatus: string | null;
   };
+  pipelineHealth: AdminTrendPipelineHealth;
 }
 
 export interface AdminSettings {
@@ -245,6 +254,7 @@ export const adminApi = {
     geo?: TrendGeo;
     maxPostsPerRun?: number;
     filterMode?: TrendFilterMode;
+    publishTemplates?: boolean;
   }) =>
     requestJson<{
       ok: true;
