@@ -17,6 +17,7 @@ interface MobileTopicsBarProps {
   activeTag: string;
   sort: FeedSort;
   onSelectTag: (tag: string) => void;
+  onOpenTopicsIndex?: () => void;
   onOpenDiscover: () => void;
 }
 
@@ -28,6 +29,7 @@ export function MobileTopicsBar({
   activeTag,
   sort,
   onSelectTag,
+  onOpenTopicsIndex,
   onOpenDiscover,
 }: MobileTopicsBarProps) {
   const displayTopics = React.useMemo(() => {
@@ -107,15 +109,28 @@ export function MobileTopicsBar({
         )}
       </div>
 
-      <button
-        type="button"
-        data-testid="mobile-discover-trigger"
-        onClick={onOpenDiscover}
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-info-border bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-text shadow-sm transition hover:bg-info-bg"
-      >
-        <Flame className="h-3.5 w-3.5 shrink-0" />
-        <span>发现 · 推荐</span>
-      </button>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <a
+          href="/topics"
+          data-testid="mobile-topics-directory-link"
+          onClick={(e) => {
+            if (!onOpenTopicsIndex) return;
+            handleClientNavigation(e, onOpenTopicsIndex);
+          }}
+          className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-line-subtle bg-surface px-2.5 py-1.5 text-xs font-semibold text-ink-secondary shadow-sm transition hover:border-accent/50 hover:text-accent-text"
+        >
+          全部话题
+        </a>
+        <button
+          type="button"
+          data-testid="mobile-discover-trigger"
+          onClick={onOpenDiscover}
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-info-border bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-text shadow-sm transition hover:bg-info-bg"
+        >
+          <Flame className="h-3.5 w-3.5 shrink-0" />
+          <span>发现 · 推荐</span>
+        </button>
+      </div>
     </nav>
   );
 }

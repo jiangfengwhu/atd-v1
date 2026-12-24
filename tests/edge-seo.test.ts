@@ -2500,25 +2500,25 @@ describe('buildPostSeoDocument', () => {
     // All 4 images rendered in fallbackHtml with per-image alt (3rd falls back to headline)
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题。这是正文详情" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题。这是正文详情" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
       true,
     );
@@ -2547,10 +2547,11 @@ describe('buildPostSeoDocument', () => {
     assert.equal(legacyDoc.ogImageAlt, '历史单图帖子标题。正文');
     assert.equal(
       legacyDoc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题。正文" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题。正文" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
       true,
     );
+    assert.equal(legacyDoc.fallbackHtml.includes('loading="lazy"'), false);
 
     const brokenMock = createPostMockD1({
       post: makeBasePostRow({
@@ -2571,7 +2572,7 @@ describe('buildPostSeoDocument', () => {
     assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试。正文');
     assert.equal(
       brokenDoc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试。正文" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试。正文" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
       true,
     );
@@ -4858,7 +4859,7 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
     );
   });
 
-  it('adds referrerpolicy="no-referrer" to all crawler fallback images and fetchpriority="high" only to the first image', async () => {
+  it('adds referrerpolicy="no-referrer" and decoding="async" to all crawler fallback images, fetchpriority="high" only to the first, and loading="lazy" to subsequent images', async () => {
     const mockDb = {
       prepare(sql: string) {
         const stmt = {
@@ -4941,18 +4942,20 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
     assert.equal(doc.status, 200);
     assert.ok(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/first.jpg" alt="第一张配图" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://cdn.example.com/first.jpg" alt="第一张配图" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
     );
     assert.ok(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/second.jpg" alt="第二张配图" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://cdn.example.com/second.jpg" alt="第二张配图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
     );
+    assert.equal((doc.fallbackHtml.match(/decoding="async"/g) ?? []).length, 2);
     assert.equal(
       (doc.fallbackHtml.match(/fetchpriority="high"/g) ?? []).length,
       1,
     );
+    assert.equal((doc.fallbackHtml.match(/loading="lazy"/g) ?? []).length, 1);
   });
 
   it('paginates /users/:id edge SSR archive with OFFSET, prev/next links, out-of-range noindex, and cache key page isolation', async () => {
