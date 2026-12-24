@@ -21,6 +21,8 @@ export interface Bindings {
   EXPORT_CSV_WINDOW_SECONDS?: string;
   EXPORT_CSV_MAX_PER_WINDOW?: string;
   EXPORT_MAX_RECORDS_PER_CATEGORY?: string;
+  IMPORT_CSV_WINDOW_SECONDS?: string;
+  IMPORT_CSV_MAX_PER_WINDOW?: string;
 }
 
 export interface AuthUser {
