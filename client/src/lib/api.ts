@@ -177,6 +177,7 @@ export interface PostItem {
   isPinned?: boolean;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
+  matchedTopicTag?: string;
   replyPolicy?: ReplyPolicy;
   visibility?: PostVisibility;
   canReply?: boolean;
@@ -247,6 +248,26 @@ export interface TrendingTopicItem {
   tag: string;
   postsCount: number;
   heatScore: number;
+  isFollowing?: boolean;
+}
+
+export interface FollowedTopicItem {
+  tag: string;
+  postsCount: number;
+  heatScore: number;
+  followedAt: string;
+  isFollowing: true;
+}
+
+export interface TopicFollowResponse {
+  ok: true;
+  tag: string;
+  following: boolean;
+  alreadyFollowing?: boolean;
+  postsCount?: number;
+  heatScore?: number;
+  followedAt?: string;
+  followedCount: number;
 }
 
 export interface RecommendedUserItem {
@@ -1320,6 +1341,26 @@ export const api = {
   getDiscoverTopics: (limit = 6) =>
     requestJson<{ topics: TrendingTopicItem[] }>(
       `/api/discover/topics?limit=${limit}`,
+    ),
+
+  // Topic Follow
+  getFollowedTopics: (limit = 100, offset = 0) =>
+    requestJson<{
+      topics: FollowedTopicItem[];
+      total: number;
+      maxLimit: number;
+    }>(`/api/topics/following?limit=${limit}&offset=${offset}`),
+
+  followTopic: (tag: string) =>
+    requestJson<TopicFollowResponse>(
+      `/api/topics/${encodeURIComponent(tag)}/follow`,
+      { method: 'POST' },
+    ),
+
+  unfollowTopic: (tag: string) =>
+    requestJson<TopicFollowResponse>(
+      `/api/topics/${encodeURIComponent(tag)}/follow`,
+      { method: 'DELETE' },
     ),
 
   getRecommendedUsers: (limit = 5) =>

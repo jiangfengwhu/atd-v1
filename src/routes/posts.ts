@@ -668,19 +668,23 @@ function buildDedupedEventsCteSuffix(
   const branchCountsCte = includeBranchCounts
     ? `branch_counts AS (
       SELECT
-        COALESCE(SUM(CASE WHEN is_repost = 0 THEN 1 ELSE 0 END), 0) AS posts_branch_count,
-        COALESCE(SUM(CASE WHEN is_repost = 1 THEN 1 ELSE 0 END), 0) AS reposts_branch_count
+        COALESCE(SUM(CASE WHEN branch_type = 0 THEN 1 ELSE 0 END), 0) AS posts_branch_count,
+        COALESCE(SUM(CASE WHEN branch_type = 1 THEN 1 ELSE 0 END), 0) AS reposts_branch_count,
+        COALESCE(SUM(CASE WHEN branch_type = 2 THEN 1 ELSE 0 END), 0) AS topics_branch_count
       FROM ${sourceCteName}
     ),
     `
     : '';
   return `${branchCountsCte}ranked_events AS (
-      SELECT post_id, event_at, repost_user_id,
-             ROW_NUMBER() OVER (PARTITION BY post_id ORDER BY event_at DESC, is_repost ASC) AS rn
+      SELECT post_id, event_at, repost_user_id, matched_topic_tag,
+             ROW_NUMBER() OVER (
+               PARTITION BY post_id
+               ORDER BY event_at DESC, branch_type ASC, matched_topic_tag ASC
+             ) AS rn
       FROM ${sourceCteName}
     ),
     deduped_events AS (
-      SELECT post_id, event_at, repost_user_id
+      SELECT post_id, event_at, repost_user_id, matched_topic_tag
       FROM ranked_events
       WHERE rn = 1
     )`;
@@ -708,11 +712,13 @@ function buildDedupedRepostFeedQuery(options: {
       'ru.nickname AS reposted_by_nickname,',
       'ru.avatar_seed AS reposted_by_avatar_seed,',
       "COALESCE(rup.avatar_url, '') AS reposted_by_avatar_url,",
-      `CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at${useWindowCount || includeBranchCounts ? ',' : ''}`,
+      'CASE WHEN de.repost_user_id IS NOT NULL THEN de.event_at ELSE NULL END AS reposted_at,',
+      `de.matched_topic_tag AS matched_topic_tag${useWindowCount || includeBranchCounts ? ',' : ''}`,
       ...(includeBranchCounts
         ? [
             'bc.posts_branch_count AS posts_branch_count,',
-            `bc.reposts_branch_count AS reposts_branch_count${useWindowCount ? ',' : ''}`,
+            'bc.reposts_branch_count AS reposts_branch_count,',
+            `bc.topics_branch_count AS topics_branch_count${useWindowCount ? ',' : ''}`,
           ]
         : []),
       ...(useWindowCount ? ['COUNT(*) OVER() AS total_count'] : []),
@@ -1171,6 +1177,7 @@ postRoutes.get('/', async (c) => {
       bindings: (string | number)[];
       postsBranchLimit: number;
       repostsBranchLimit: number;
+      topicsBranchLimit?: number;
     } | null = null;
     let cachePublicCountResult = false;
     let cachedCountValue: number | null = null;
@@ -1194,7 +1201,7 @@ postRoutes.get('/', async (c) => {
         : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
 
       const unboundedListCte = `WITH list_events AS (
-      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
       FROM posts p
       JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
       WHERE (
@@ -1211,7 +1218,7 @@ postRoutes.get('/', async (c) => {
         )
       )
       UNION ALL
-      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
       FROM post_reposts pr
       JOIN user_list_members ulm ON ulm.member_user_id = pr.user_id AND ulm.list_id = ?
       JOIN posts p ON p.id = pr.post_id
@@ -1283,9 +1290,9 @@ postRoutes.get('/', async (c) => {
         const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
 
         const boundedListCte = `WITH list_events AS (
-      SELECT post_id, event_at, repost_user_id, is_repost
+      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
-        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
         FROM user_list_members ulm
         CROSS JOIN posts p ON p.author_id = ulm.member_user_id
         WHERE ulm.list_id = ? AND ${postBranchClauses.join(' AND ')}
@@ -1293,9 +1300,9 @@ postRoutes.get('/', async (c) => {
         LIMIT ?
       )
       UNION ALL
-      SELECT post_id, event_at, repost_user_id, is_repost
+      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
-        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
         FROM user_list_members ulm
         JOIN post_reposts pr ON pr.user_id = ulm.member_user_id
         JOIN posts p ON p.id = pr.post_id
@@ -1360,16 +1367,23 @@ postRoutes.get('/', async (c) => {
         : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
 
       const unboundedFollowingCte = `WITH following_events AS (
-      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
       FROM user_follows uf
       JOIN posts p ON p.author_id = uf.following_id
       WHERE uf.follower_id = ?
       UNION ALL
-      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
       FROM user_follows uf
       JOIN post_reposts pr ON pr.user_id = uf.following_id
       JOIN posts p ON p.id = pr.post_id
       WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted')
+      UNION ALL
+      SELECT pt.post_id AS post_id, pt.post_created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 2 AS branch_type, uft.tag AS matched_topic_tag
+      FROM user_followed_tags uft
+      CROSS JOIN post_tags pt ON pt.tag = uft.tag
+      CROSS JOIN posts p ON p.id = pt.post_id
+      CROSS JOIN users u_t ON u_t.id = p.author_id
+      WHERE uft.user_id = ? AND p.visibility = 'public' AND p.parent_post_id IS NULL AND u_t.status = 'active'
     ),
     ${buildDedupedEventsCteSuffix('following_events')}`;
 
@@ -1406,11 +1420,12 @@ postRoutes.get('/', async (c) => {
           ? Math.max((offset + fetchLimit) * 2, 100)
           : offset + fetchLimit;
         const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
+        const topicsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
 
         const boundedFollowingCte = `WITH following_events AS (
-      SELECT post_id, event_at, repost_user_id, is_repost
+      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
-        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost
+        SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
         FROM user_follows uf
         CROSS JOIN posts p ON p.author_id = uf.following_id
         WHERE uf.follower_id = ? AND ${branchClauseSql}
@@ -1418,14 +1433,26 @@ postRoutes.get('/', async (c) => {
         LIMIT ?
       )
       UNION ALL
-      SELECT post_id, event_at, repost_user_id, is_repost
+      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
-        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost
+        SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
         FROM user_follows uf
         JOIN post_reposts pr ON pr.user_id = uf.following_id
         JOIN posts p ON p.id = pr.post_id
         WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted') AND ${branchClauseSql}
         ORDER BY pr.created_at DESC, pr.post_id DESC
+        LIMIT ?
+      )
+      UNION ALL
+      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
+      FROM (
+        SELECT pt.post_id AS post_id, pt.post_created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 2 AS branch_type, uft.tag AS matched_topic_tag
+        FROM user_followed_tags uft
+        CROSS JOIN post_tags pt ON pt.tag = uft.tag
+        CROSS JOIN posts p ON p.id = pt.post_id
+        CROSS JOIN users u_t ON u_t.id = p.author_id
+        WHERE uft.user_id = ? AND p.visibility = 'public' AND u_t.status = 'active' AND ${branchClauseSql}
+        ORDER BY pt.post_created_at DESC, pt.post_id DESC
         LIMIT ?
       )
     ),
@@ -1446,6 +1473,9 @@ postRoutes.get('/', async (c) => {
           ...branchParams,
           repostsBranchLimit,
           user.id,
+          ...branchParams,
+          topicsBranchLimit,
+          user.id,
           user.id,
           user.id,
           user.id,
@@ -1457,11 +1487,12 @@ postRoutes.get('/', async (c) => {
           bindings: unboundedFollowingBindings,
           postsBranchLimit,
           repostsBranchLimit,
+          topicsBranchLimit,
         };
       } else {
         if (useWindowCount) {
           fallbackCountQuery = `${unboundedFollowingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${whereSql}`;
-          fallbackCountBindings = [user.id, user.id, ...filterParams];
+          fallbackCountBindings = [user.id, user.id, user.id, ...filterParams];
         }
         listQuery = unboundedFollowingQuery;
         listBindings = unboundedFollowingBindings;
@@ -1544,6 +1575,7 @@ postRoutes.get('/', async (c) => {
       total_count?: number;
       posts_branch_count?: number;
       reposts_branch_count?: number;
+      topics_branch_count?: number;
     };
 
     const cachedSiteName = prefetchedSiteName;
@@ -1596,9 +1628,15 @@ postRoutes.get('/', async (c) => {
         firstRow !== undefined &&
         Number(firstRow.reposts_branch_count ?? 0) >=
           boundedFallback.repostsBranchLimit;
+      const topicsBranchHitCap =
+        firstRow !== undefined &&
+        boundedFallback.topicsBranchLimit !== undefined &&
+        Number(firstRow.topics_branch_count ?? 0) >=
+          boundedFallback.topicsBranchLimit;
       if (
         postsBranchHitCap ||
         repostsBranchHitCap ||
+        topicsBranchHitCap ||
         (rawPostResults.length === 0 && offset > 0)
       ) {
         const fallbackRes = await c.env.DB.prepare(boundedFallback.query)

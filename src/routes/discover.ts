@@ -239,81 +239,120 @@ discoverRoutes.get('/topics', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 12 的整数' }, 400);
   }
 
-  return withPublicApiCache(
-    c,
-    {
-      prefix: 'discover:topics',
-      routePath: '/api/discover/topics',
-      queryParams: { limit },
-      ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
-      swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
-      cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
-    },
-    async () => {
-      const topicStatsRes = await c.env.DB.prepare(
-        DISCOVER_TOPICS_QUERIES.topicStats,
-      )
-        .bind(limit)
-        .all<TopicAggregateRow>();
-      const topicStatRows = topicStatsRes.results ?? [];
+  const loadBaseTopics = async (): Promise<
+    Array<{ tag: string; postsCount: number; heatScore: number }>
+  > => {
+    const topicStatsRes = await c.env.DB.prepare(
+      DISCOVER_TOPICS_QUERIES.topicStats,
+    )
+      .bind(limit)
+      .all<TopicAggregateRow>();
+    const topicStatRows = topicStatsRes.results ?? [];
 
-      let trendFallbackRows: TrendTopicTagRow[] = [];
-      if (topicStatRows.length < limit) {
-        try {
-          const trendFallbackRes = await c.env.DB.prepare(
-            DISCOVER_TOPICS_QUERIES.trendFallback,
-          )
-            .bind(limit * 2)
-            .all<TrendTopicTagRow>();
-          trendFallbackRows = trendFallbackRes.results ?? [];
-        } catch (err) {
-          // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
-          console.warn(
-            'Failed to query trend_topics for discover fallback:',
-            err,
-          );
-        }
+    let trendFallbackRows: TrendTopicTagRow[] = [];
+    if (topicStatRows.length < limit) {
+      try {
+        const trendFallbackRes = await c.env.DB.prepare(
+          DISCOVER_TOPICS_QUERIES.trendFallback,
+        )
+          .bind(limit * 2)
+          .all<TrendTopicTagRow>();
+        trendFallbackRows = trendFallbackRes.results ?? [];
+      } catch (err) {
+        // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
+        console.warn(
+          'Failed to query trend_topics for discover fallback:',
+          err,
+        );
+      }
+    }
+
+    const topics = topicStatRows.map((r) => ({
+      tag: r.tag,
+      postsCount: Number(r.posts_count ?? 0),
+      heatScore: Number(r.heat_score ?? 0),
+    }));
+
+    if (topics.length < limit) {
+      const existingTags = new Set(topics.map((t) => t.tag));
+
+      // Prefer recent active trend_topics tags before developer static fallbacks
+      for (const row of trendFallbackRows) {
+        if (topics.length >= limit) break;
+        const trendTag = (row.normalized_tag || '').trim();
+        if (!trendTag || existingTags.has(trendTag)) continue;
+        existingTags.add(trendTag);
+        topics.push({
+          tag: trendTag,
+          postsCount: 0,
+          heatScore: 0,
+        });
       }
 
-      const topics = topicStatRows.map((r) => ({
-        tag: r.tag,
-        postsCount: Number(r.posts_count ?? 0),
-        heatScore: Number(r.heat_score ?? 0),
-      }));
-
-      if (topics.length < limit) {
-        const existingTags = new Set(topics.map((t) => t.tag));
-
-        // Prefer recent active trend_topics tags before developer static fallbacks
-        for (const row of trendFallbackRows) {
-          if (topics.length >= limit) break;
-          const trendTag = (row.normalized_tag || '').trim();
-          if (!trendTag || existingTags.has(trendTag)) continue;
-          existingTags.add(trendTag);
+      for (const fallbackTag of FALLBACK_TOPICS) {
+        if (topics.length >= limit) break;
+        if (!existingTags.has(fallbackTag)) {
+          existingTags.add(fallbackTag);
           topics.push({
-            tag: trendTag,
+            tag: fallbackTag,
             postsCount: 0,
             heatScore: 0,
           });
         }
-
-        for (const fallbackTag of FALLBACK_TOPICS) {
-          if (topics.length >= limit) break;
-          if (!existingTags.has(fallbackTag)) {
-            existingTags.add(fallbackTag);
-            topics.push({
-              tag: fallbackTag,
-              postsCount: 0,
-              heatScore: 0,
-            });
-          }
-        }
       }
+    }
 
-      c.header('Cache-Control', DISCOVER_TOPICS_CACHE_CONTROL);
-      return c.json({ topics });
-    },
-  );
+    return topics;
+  };
+
+  const hasCookie = hasSessionCookies(c);
+  if (!hasCookie) {
+    return withPublicApiCache(
+      c,
+      {
+        prefix: 'discover:topics',
+        routePath: '/api/discover/topics',
+        queryParams: { limit },
+        ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
+        swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
+        cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
+      },
+      async () => {
+        const topics = await loadBaseTopics();
+        c.header('Cache-Control', DISCOVER_TOPICS_CACHE_CONTROL);
+        return c.json({ topics });
+      },
+    );
+  }
+
+  const sessionUser = await getSessionUser(c);
+  const topics = await loadBaseTopics();
+  let followedLowerSet: Set<string> | null = null;
+
+  if (sessionUser) {
+    try {
+      const followedRes = await c.env.DB.prepare(
+        'SELECT tag FROM user_followed_tags WHERE user_id = ?',
+      )
+        .bind(sessionUser.id)
+        .all<{ tag: string }>();
+      followedLowerSet = new Set(
+        (followedRes.results ?? []).map((r) => r.tag.toLowerCase()),
+      );
+    } catch (err) {
+      console.warn('Failed to query user_followed_tags for discover:', err);
+    }
+  }
+
+  applySessionAwareCacheHeaders(c, false);
+  return c.json({
+    topics: topics.map((t) => ({
+      ...t,
+      isFollowing: followedLowerSet
+        ? followedLowerSet.has(t.tag.toLowerCase())
+        : false,
+    })),
+  });
 });
 
 discoverRoutes.get('/recommended-users', async (c) => {

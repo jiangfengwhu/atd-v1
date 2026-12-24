@@ -268,6 +268,29 @@ export const PostCard = React.memo(function PostCard({
           </a>
         </div>
       )}
+      {!post.repostedBy && post.matchedTopicTag && (
+        <div
+          data-testid="followed-topic-banner"
+          className="mb-2 flex items-center gap-1.5 pl-1 text-xs font-medium text-ink-muted"
+        >
+          <Hash className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+          <span className="truncate">
+            来自已关注话题{' '}
+            <a
+              href={buildTopicHref(post.matchedTopicTag)}
+              onClick={(e) => {
+                const matchedTag = post.matchedTopicTag;
+                if (!onSelectTag || !matchedTag) return;
+                e.stopPropagation();
+                handleClientNavigation(e, () => onSelectTag(matchedTag, e));
+              }}
+              className="font-semibold text-accent-text hover:underline"
+            >
+              #{post.matchedTopicTag}
+            </a>
+          </span>
+        </div>
+      )}
       <div className="flex gap-3">
         {/* Left Avatar Gutter (X.com timeline style) */}
         <div className="flex shrink-0 flex-col items-center">

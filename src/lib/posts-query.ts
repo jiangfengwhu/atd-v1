@@ -127,6 +127,7 @@ export interface PostRow {
   reposted_by_avatar_seed?: string | null;
   reposted_by_avatar_url?: string | null;
   reposted_at?: string | null;
+  matched_topic_tag?: string | null;
 }
 
 export interface SerializedPost {
@@ -154,6 +155,7 @@ export interface SerializedPost {
   isPinned: boolean;
   quotedPost: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
+  matchedTopicTag?: string;
   replyPolicy: ReplyPolicy;
   visibility: PostVisibility;
   canReply?: boolean;
@@ -334,6 +336,9 @@ export function serializePost(
     isPinned: Boolean(row.is_pinned),
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
+    ...(row.matched_topic_tag
+      ? { matchedTopicTag: row.matched_topic_tag }
+      : {}),
     replyPolicy: normalizeReplyPolicy(row.reply_policy),
     visibility: normalizePostVisibility(row.visibility),
     ...(replyPermission

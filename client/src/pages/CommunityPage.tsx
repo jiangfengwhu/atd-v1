@@ -9,6 +9,7 @@ import {
   Compass,
   Edit3,
   Flame,
+  Hash,
   Image as ImageIcon,
   List,
   Lock,
@@ -67,6 +68,7 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import { useTheme } from '@/hooks/useTheme';
+import { useTopicFollow } from '@/hooks/useTopicFollow';
 import {
   type AccountSummary,
   ApiError,
@@ -1140,6 +1142,33 @@ export function CommunityPage() {
   const handleRequireAuth = React.useCallback(() => {
     requireAuthThen();
   }, [requireAuthThen]);
+
+  const {
+    followedTopics,
+    followedTopicsLoading,
+    followedTopicsError,
+    isTopicFollowed,
+    isTopicFollowPending,
+    reloadFollowedTopics,
+    toggleTopicFollow,
+  } = useTopicFollow({
+    currentUser: user,
+    onRequireAuth: requireAuthThen,
+    onToast: showToast,
+    onChanged: (changedTag, following) => {
+      setDiscoverTopics((prev) =>
+        prev.map((t) =>
+          t.tag.toLowerCase() === changedTag.toLowerCase()
+            ? { ...t, isFollowing: following }
+            : t,
+        ),
+      );
+      if (activeNavRef.current === 'feed' && sort === 'following') {
+        feedLoadedKeyRef.current = null;
+        void loadPosts();
+      }
+    },
+  });
 
   const openPostDetail = React.useCallback(
     (
@@ -2981,6 +3010,13 @@ export function CommunityPage() {
                         loading={loading}
                         error={error}
                         isAuthenticated={Boolean(user)}
+                        isFollowing={isTopicFollowed(activeTag)}
+                        followPending={isTopicFollowPending(activeTag)}
+                        onToggleFollow={() => {
+                          void toggleTopicFollow(activeTag, {
+                            postsCount: total,
+                          });
+                        }}
                         onComposeInTopic={() => {
                           setQuotingPost(null);
                           handleOpenCompose();
@@ -3370,12 +3406,63 @@ export function CommunityPage() {
                                 <Users className="h-5 w-5" />
                               </div>
                               <h2 className="mt-3 text-base font-bold text-ink-primary">
-                                关注的作者暂未发布动态
+                                关注的作者与话题暂未有新动态
                               </h2>
                               <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
-                                直接挑选感兴趣的话题入门包，一键批量关注活跃创作者，马上填充你的关注时间线。
+                                关注感兴趣的热门话题或挑选话题入门包批量关注活跃创作者，马上填充你的关注时间线。
                               </p>
                             </div>
+
+                            {discoverTopics.length > 0 && (
+                              <div
+                                data-testid="empty-following-topics"
+                                className="mb-4 rounded-xl border border-line-subtle bg-surface-subtle/50 p-3.5"
+                              >
+                                <div className="mb-2.5 flex items-center justify-between">
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-ink-primary">
+                                    <Hash className="h-3.5 w-3.5 text-accent-text" />
+                                    关注热门话题
+                                  </span>
+                                  <span className="text-[11px] text-ink-muted">
+                                    关注后将自动混入「我的关注」
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                  {discoverTopics.slice(0, 6).map((topic) => {
+                                    const followed = isTopicFollowed(topic.tag);
+                                    const pending = isTopicFollowPending(
+                                      topic.tag,
+                                    );
+                                    return (
+                                      <button
+                                        key={topic.tag}
+                                        type="button"
+                                        data-testid="empty-following-topic-btn"
+                                        aria-pressed={followed}
+                                        disabled={pending}
+                                        onClick={() => {
+                                          void toggleTopicFollow(topic.tag, {
+                                            postsCount: topic.postsCount,
+                                            heatScore: topic.heatScore,
+                                          });
+                                        }}
+                                        className={cn(
+                                          'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50',
+                                          followed
+                                            ? 'bg-accent text-accent-foreground'
+                                            : 'border border-line-subtle bg-surface text-ink-primary hover:border-accent/50 hover:text-accent-text',
+                                        )}
+                                      >
+                                        <span>#{topic.tag}</span>
+                                        <span className="text-[11px] opacity-80">
+                                          {followed ? '已关注' : '+ 关注'}
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
 
                             <React.Suspense
                               fallback={
@@ -3739,6 +3826,17 @@ export function CommunityPage() {
                   topicsLoading={discoverTopicsLoading}
                   topicsError={discoverTopicsError}
                   onReloadTopics={loadDiscoverTopics}
+                  followedTopics={followedTopics}
+                  followedTopicsLoading={followedTopicsLoading}
+                  followedTopicsError={followedTopicsError}
+                  onReloadFollowedTopics={() => {
+                    void reloadFollowedTopics();
+                  }}
+                  isTopicFollowed={isTopicFollowed}
+                  isTopicFollowPending={isTopicFollowPending}
+                  onToggleTopicFollow={(tag, opts) => {
+                    void toggleTopicFollow(tag, opts);
+                  }}
                   users={discoverUsers}
                   usersLoading={discoverUsersLoading}
                   usersError={discoverUsersError}
@@ -4226,6 +4324,17 @@ export function CommunityPage() {
               topicsLoading={discoverTopicsLoading}
               topicsError={discoverTopicsError}
               onReloadTopics={loadDiscoverTopics}
+              followedTopics={followedTopics}
+              followedTopicsLoading={followedTopicsLoading}
+              followedTopicsError={followedTopicsError}
+              onReloadFollowedTopics={() => {
+                void reloadFollowedTopics();
+              }}
+              isTopicFollowed={isTopicFollowed}
+              isTopicFollowPending={isTopicFollowPending}
+              onToggleTopicFollow={(tag, opts) => {
+                void toggleTopicFollow(tag, opts);
+              }}
               users={discoverUsers}
               usersLoading={discoverUsersLoading}
               usersError={discoverUsersError}
