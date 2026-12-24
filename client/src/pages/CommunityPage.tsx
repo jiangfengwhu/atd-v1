@@ -3876,6 +3876,7 @@ export function CommunityPage() {
                               postsCount: total,
                             });
                           }}
+                          onSelectTopic={selectTopicTag}
                           onComposeInTopic={() => {
                             setQuotingPost(null);
                             handleOpenCompose();

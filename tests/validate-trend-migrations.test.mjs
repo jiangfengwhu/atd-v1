@@ -1249,3 +1249,316 @@ describe('validateLiveTrendCovers', () => {
     assert.equal(avifRes.format, 'avif');
   });
 });
+
+describe('0066 topic taxonomy normalization & CI taxonomy gates', () => {
+  test('0066 merges aliases, eliminates orphan-only official_trends posts, syncs user_followed_tags, and is strictly two-pass idempotent', () => {
+    const files = fs
+      .readdirSync(REPO_MIGRATIONS_DIR)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    const taxonomy = JSON.parse(
+      fs.readFileSync(
+        path.resolve(__dirname, '..', 'shared', 'topic-taxonomy.json'),
+        'utf8',
+      ),
+    );
+
+    const db = new DatabaseSync(':memory:');
+    try {
+      for (const file of files) {
+        if (file === '0066_normalize_trend_topics_taxonomy.sql') {
+          db.exec(`
+            INSERT OR IGNORE INTO user_followed_tags (user_id, tag, created_at)
+            VALUES
+              ('tax_user_1', 'NVIDIA', '2026-12-20T00:00:00.000Z'),
+              ('tax_user_1', '英伟达', '2026-12-21T00:00:00.000Z'),
+              ('tax_user_2', 'AI智能体', '2026-12-20T00:00:00.000Z'),
+              ('tax_user_2', '谷歌', '2026-12-20T00:00:00.000Z');
+          `);
+        }
+        db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+      }
+
+      const readCounts = () => ({
+        posts: Number(db.prepare('SELECT COUNT(*) AS c FROM posts').get().c),
+        post_tags: Number(
+          db.prepare('SELECT COUNT(*) AS c FROM post_tags').get().c,
+        ),
+        topic_stats: Number(
+          db.prepare('SELECT COUNT(*) AS c FROM topic_stats').get().c,
+        ),
+        user_followed_tags: Number(
+          db.prepare('SELECT COUNT(*) AS c FROM user_followed_tags').get().c,
+        ),
+      });
+
+      const pass1Counts = readCounts();
+
+      // Re-run 0066 a second time to assert strict two-pass idempotency
+      db.exec(
+        fs.readFileSync(
+          path.join(
+            REPO_MIGRATIONS_DIR,
+            '0066_normalize_trend_topics_taxonomy.sql',
+          ),
+          'utf8',
+        ),
+      );
+      const pass2Counts = readCounts();
+      assert.deepEqual(pass2Counts, pass1Counts);
+
+      // Zero orphan-only official_trends public posts
+      const orphanCount = Number(
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c
+             FROM posts p
+             WHERE p.author_id = 'official_trends'
+               AND p.visibility = 'public'
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM post_tags pt
+                 JOIN topic_stats ts ON ts.tag = pt.tag
+                 WHERE pt.post_id = p.id
+                   AND ts.posts_count >= 2
+               )`,
+          )
+          .get().c,
+      );
+      assert.equal(orphanCount, 0);
+
+      // Deprecated aliases no longer exist in post_tags
+      const aliasSet = new Set(
+        Object.keys(taxonomy.aliasMap).map((a) => a.toLowerCase()),
+      );
+      const activeTags = db
+        .prepare('SELECT DISTINCT tag FROM post_tags')
+        .all()
+        .map((r) => String(r.tag));
+      const remainingAliases = activeTags.filter((t) =>
+        aliasSet.has(t.toLowerCase()),
+      );
+      assert.deepEqual(remainingAliases, []);
+
+      // Canonical tags aggregated in topic_stats
+      const statRows = db
+        .prepare(
+          `SELECT tag, posts_count FROM topic_stats
+           WHERE tag IN ('AIAgent', '英伟达', '苹果', 'Google', '商业航天', '网络安全')`,
+        )
+        .all();
+      const statMap = new Map(
+        statRows.map((r) => [String(r.tag), Number(r.posts_count)]),
+      );
+      assert.ok((statMap.get('AIAgent') ?? 0) >= 14);
+      assert.ok((statMap.get('英伟达') ?? 0) >= 10);
+      assert.ok((statMap.get('苹果') ?? 0) >= 8);
+      assert.ok((statMap.get('Google') ?? 0) >= 3);
+      assert.ok((statMap.get('商业航天') ?? 0) >= 11);
+      assert.ok((statMap.get('网络安全') ?? 0) >= 56);
+
+      // user_followed_tags merged & deduplicated without duplicate alias rows
+      const followedRows = db
+        .prepare(
+          `SELECT user_id, tag FROM user_followed_tags
+           WHERE user_id IN ('tax_user_1', 'tax_user_2')
+           ORDER BY user_id, tag`,
+        )
+        .all();
+      assert.deepEqual(
+        followedRows.map((r) => [r.user_id, r.tag]),
+        [
+          ['tax_user_1', '英伟达'],
+          ['tax_user_2', 'AIAgent'],
+          ['tax_user_2', 'Google'],
+        ],
+      );
+    } finally {
+      db.close();
+    }
+  });
+
+  test('rejects deprecated aliases, tags_json/post_tags mismatch, and orphan-only posts in post-0065 trend migrations', () => {
+    const schemaWithLangAndVisibility = `
+${BASE_SCHEMA_SQL}
+ALTER TABLE posts ADD COLUMN language TEXT DEFAULT 'zh';
+ALTER TABLE posts ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';
+`;
+
+    // 1. Seed a baseline post with AIAgent so AIAgent has >= 2 when reused
+    const baselineSeedSql = `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, language, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  'post_base_1',
+  'official_trends',
+  '基线趋势帖' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://example.com/base-1',
+  'https://cdn.example.com/base-1.jpg',
+  '[{"url":"https://cdn.example.com/base-1.jpg","alt":"基线封面图"}]',
+  '["AIAgent"]',
+  'public',
+  'zh',
+  0,
+  0,
+  '2026-12-24T00:00:00.000Z',
+  '2026-12-24T00:00:00.000Z'
+);
+INSERT OR IGNORE INTO post_tags (post_id, tag, created_at)
+VALUES ('post_base_1', 'AIAgent', '2026-12-24T00:00:00.000Z');
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    // 2. Bad post-0065 migration with deprecated alias, tags_json mismatch, and orphan-only post
+    const badSeedSql = `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, language, likes_count, comments_count, created_at, updated_at
+) VALUES
+(
+  'post_alias_bad',
+  'official_trends',
+  '别名测试帖' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://example.com/alias-bad',
+  'https://cdn.example.com/alias-bad.jpg',
+  '[{"url":"https://cdn.example.com/alias-bad.jpg","alt":"别名测试封面"}]',
+  '["AI智能体","AIAgent"]',
+  'public',
+  'zh',
+  0,
+  0,
+  '2026-12-25T00:00:00.000Z',
+  '2026-12-25T00:00:00.000Z'
+),
+(
+  'post_mismatch_bad',
+  'official_trends',
+  '不一致测试帖' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://example.com/mismatch-bad',
+  'https://cdn.example.com/mismatch-bad.jpg',
+  '[{"url":"https://cdn.example.com/mismatch-bad.jpg","alt":"不一致测试封面"}]',
+  '["AIAgent","未同步标签"]',
+  'public',
+  'zh',
+  0,
+  0,
+  '2026-12-25T00:00:00.000Z',
+  '2026-12-25T00:00:00.000Z'
+),
+(
+  'post_orphan_bad',
+  'official_trends',
+  '孤立标签测试帖' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://example.com/orphan-bad',
+  'https://cdn.example.com/orphan-bad.jpg',
+  '[{"url":"https://cdn.example.com/orphan-bad.jpg","alt":"孤立标签封面"}]',
+  '["唯一孤立标签甲","唯一孤立标签乙"]',
+  'public',
+  'zh',
+  0,
+  0,
+  '2026-12-25T00:00:00.000Z',
+  '2026-12-25T00:00:00.000Z'
+);
+
+INSERT OR IGNORE INTO post_tags (post_id, tag, created_at) VALUES
+  ('post_alias_bad', 'AI智能体', '2026-12-25T00:00:00.000Z'),
+  ('post_alias_bad', 'AIAgent', '2026-12-25T00:00:00.000Z'),
+  ('post_mismatch_bad', 'AIAgent', '2026-12-25T00:00:00.000Z'),
+  ('post_orphan_bad', '唯一孤立标签甲', '2026-12-25T00:00:00.000Z'),
+  ('post_orphan_bad', '唯一孤立标签乙', '2026-12-25T00:00:00.000Z');
+
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt
+JOIN posts p ON p.id = pt.post_id
+GROUP BY pt.tag;
+
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    const badDir = createFixtureDir({
+      '0001_schema.sql': schemaWithLangAndVisibility,
+      '0064_seed_trends_base.sql': baselineSeedSql,
+      '0067_seed_trends_bad_taxonomy.sql': badSeedSql,
+    });
+
+    const badRes = validateTrendMigrations({
+      migrationsDir: badDir,
+      legacyBaselineFiles: null,
+    });
+    assert.equal(badRes.ok, false);
+    assert.ok(
+      badRes.errors.some(
+        (e) =>
+          e.rule === 'deprecated-topic-alias' &&
+          e.postId === 'post_alias_bad' &&
+          e.message.includes('AIAgent'),
+      ),
+      `Expected deprecated-topic-alias error, got: ${JSON.stringify(badRes.errors)}`,
+    );
+    assert.ok(
+      badRes.errors.some(
+        (e) =>
+          e.rule === 'tags-json-consistency' &&
+          e.postId === 'post_mismatch_bad',
+      ),
+      `Expected tags-json-consistency error, got: ${JSON.stringify(badRes.errors)}`,
+    );
+    assert.ok(
+      badRes.errors.some(
+        (e) =>
+          e.rule === 'orphan-only-topic-post' && e.postId === 'post_orphan_bad',
+      ),
+      `Expected orphan-only-topic-post error, got: ${JSON.stringify(badRes.errors)}`,
+    );
+
+    // 3. Valid post-0066 migration with canonical reused pillar topic passes cleanly
+    const goodSeedSql = `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, language, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  'post_good_tax',
+  'official_trends',
+  '规范标签测试帖' || char(10) || char(10) || '深度观察：规范标签体系有助于主题聚合。' || char(10) || char(10) || '讨论引导：你怎么看待这一趋势？' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: https://example.com/good-tax',
+  'https://cdn.example.com/good-tax.jpg',
+  '[{"url":"https://cdn.example.com/good-tax.jpg","alt":"规范标签封面"}]',
+  '["AIAgent","新细分议题"]',
+  'public',
+  'zh',
+  0,
+  0,
+  '2026-12-25T00:00:00.000Z',
+  '2026-12-25T00:00:00.000Z'
+);
+
+INSERT OR IGNORE INTO post_tags (post_id, tag, created_at) VALUES
+  ('post_good_tax', 'AIAgent', '2026-12-25T00:00:00.000Z'),
+  ('post_good_tax', '新细分议题', '2026-12-25T00:00:00.000Z');
+
+INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json) VALUES
+  ('tt_good_tax', 'post_good_tax', '[{"title":"Good Tax","url":"https://example.com/good-tax","source":"Example"}]');
+
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt
+JOIN posts p ON p.id = pt.post_id
+GROUP BY pt.tag;
+
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    const goodDir = createFixtureDir({
+      '0001_schema.sql': schemaWithLangAndVisibility,
+      '0064_seed_trends_base.sql': baselineSeedSql,
+      '0067_seed_trends_good_taxonomy.sql': goodSeedSql,
+    });
+
+    const goodRes = validateTrendMigrations({
+      migrationsDir: goodDir,
+      legacyBaselineFiles: null,
+    });
+    assert.equal(
+      goodRes.ok,
+      true,
+      `Expected valid post-0065 taxonomy fixture to pass, got: ${JSON.stringify(goodRes.errors)}`,
+    );
+  });
+});

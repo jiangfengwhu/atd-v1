@@ -16,6 +16,13 @@ import type { AppEnv } from '../types';
 import { runInBackground } from './background';
 import { parsePostImages } from './posts-query';
 import {
+  buildRelatedTopicsStatement,
+  DEFAULT_RELATED_TOPICS_LIMIT,
+  mapRelatedTopicRows,
+  type RelatedTopicItem,
+  type RelatedTopicRow,
+} from './topics';
+import {
   isValidImageUrl,
   makeContentPreview,
   parseProfileLinksJson,
@@ -1827,28 +1834,32 @@ export async function buildTopicSeoDocument(
   const { sort, page } = parseHomeSeoQuery(effectiveParams);
   const hasFilterQuery = hasNonIndexableFeedQuery(effectiveParams);
   const offset = (page - 1) * FEED_PAGE_SIZE;
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    options?.minIndexableTopicPosts,
+  );
 
   const orderByClause =
     sort === 'hot'
       ? 'ORDER BY p.likes_count DESC, p.comments_count DESC, p.created_at DESC, pt.post_id ASC'
       : 'ORDER BY pt.post_created_at DESC, pt.post_id ASC';
 
-  const [siteResult, countResult, postsResult] = await db.batch([
-    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
+  const [siteResult, countResult, postsResult, relatedTopicsResult] =
+    await db.batch([
+      db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
          FROM post_tags pt
          JOIN posts p ON p.id = pt.post_id
          JOIN users u ON u.id = p.author_id
          WHERE pt.tag = ?
            AND p.visibility = 'public'
            AND u.status = 'active'`,
-      )
-      .bind(normalizedTag),
-    db
-      .prepare(
-        `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+        )
+        .bind(normalizedTag),
+      db
+        .prepare(
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
                 u.nickname AS author_nickname
          FROM post_tags pt
@@ -1859,9 +1870,15 @@ export async function buildTopicSeoDocument(
            AND u.status = 'active'
          ${orderByClause}
          LIMIT ? OFFSET ?`,
-      )
-      .bind(normalizedTag, FEED_PAGE_SIZE, offset),
-  ]);
+        )
+        .bind(normalizedTag, FEED_PAGE_SIZE, offset),
+      buildRelatedTopicsStatement(
+        db,
+        normalizedTag,
+        minIndexableTopicPosts,
+        DEFAULT_RELATED_TOPICS_LIMIT,
+      ),
+    ]);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
@@ -1994,6 +2011,10 @@ export async function buildTopicSeoDocument(
     ],
   };
 
+  const relatedTopics: RelatedTopicItem[] = mapRelatedTopicRows(
+    (relatedTopicsResult?.results ?? []) as RelatedTopicRow[],
+  ).filter((item) => item.postsCount >= minIndexableTopicPosts);
+
   let fallbackHtml = '';
   if (includeFallbackHtml) {
     const topicRssPath = `${topicBasePath}/rss.xml`;
@@ -2004,10 +2025,25 @@ export async function buildTopicSeoDocument(
       `<li aria-current="page">#${escapeHtml(normalizedTag)}</li>`,
       '</ol></nav>',
     ].join('');
+    const relatedTopicsHtml =
+      relatedTopics.length > 0
+        ? [
+            '<nav aria-label="相关话题" data-edge-seo="related-topics" class="mb-6 rounded-xl border border-slate-200 p-4 dark:border-slate-800">',
+            '<h2 class="mb-2 text-sm font-semibold">相关话题</h2>',
+            '<ul class="flex flex-wrap gap-2 text-xs">',
+            ...relatedTopics.map(
+              (item) =>
+                `<li><a href="/topics/${escapeHtml(encodeURIComponent(item.tag))}">#${escapeHtml(item.tag)} (${item.postsCount})</a></li>`,
+            ),
+            '</ul>',
+            '</nav>',
+          ].join('')
+        : '';
     fallbackHtml = [
       '<main data-edge-seo="topic" class="mx-auto max-w-3xl px-4 py-8">',
       topicBreadcrumbHtml,
       `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPosts} 条公开动态 · <a href="/topics">热门话题目录</a> · <a href="${escapeHtml(topicRssPath)}" type="application/rss+xml">订阅 #${escapeHtml(normalizedTag)} RSS</a></p></header>`,
+      relatedTopicsHtml,
       renderFeedSortNavHtml(topicBasePath, sort, '话题排序'),
       renderFeedSectionHtml(posts, sort, isOutOfRange, '话题动态列表'),
       renderFeedPaginationNavHtml(
@@ -2020,9 +2056,6 @@ export async function buildTopicSeoDocument(
     ].join('');
   }
 
-  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
-    options?.minIndexableTopicPosts,
-  );
   const isThinTopic = totalPosts < minIndexableTopicPosts;
 
   return {

@@ -5,9 +5,34 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
+const TOPIC_TAXONOMY_PATH = path.resolve(
+  __dirname,
+  '..',
+  'shared',
+  'topic-taxonomy.json',
+);
+
+const topicTaxonomyData = JSON.parse(
+  fs.readFileSync(TOPIC_TAXONOMY_PATH, 'utf8'),
+);
+
+export const CANONICAL_PILLAR_TOPICS = Object.freeze([
+  ...topicTaxonomyData.pillarTopics,
+]);
+export const TOPIC_ALIAS_MAP = Object.freeze({
+  ...topicTaxonomyData.aliasMap,
+});
+export const TOPIC_ALIAS_LOWER_MAP = new Map(
+  Object.entries(TOPIC_ALIAS_MAP).map(([alias, canonical]) => [
+    alias.toLowerCase(),
+    canonical,
+  ]),
+);
 
 export const LEGACY_BASELINE_PREFIX = 37;
 export const LANGUAGE_REQUIRED_AFTER_PREFIX = 61;
+export const TAXONOMY_REQUIRED_AFTER_PREFIX = 66;
+export const MIN_INDEXABLE_TOPIC_POSTS = 2;
 export const STRICT_TREND_CONTENT_AFTER_PREFIX = 64;
 export const SUPPORTED_POST_LANGUAGES = new Set([
   'zh',
@@ -150,6 +175,7 @@ export const LEGACY_NARROW_COVER_ALLOWLIST = new Map([
 
 const MIGRATION_PREFIX_RE = /^(\d{4})_.+\.sql$/;
 const TREND_MIGRATION_RE = /seed_trends/i;
+const TAXONOMY_MIGRATION_RE = /normalize_trend_topics/i;
 const TRACKING_PARAM_RE =
   /^(utm_[a-z0-9_]+|fbclid|gclid|mc_cid|mc_eid|igshid|spm|ref|ref_src|from|si)$/i;
 const URL_IN_TEXT_RE = /https?:\/\/[^\s<>"')\]`]+/gi;
@@ -415,6 +441,9 @@ function readIdempotencyCounts(db) {
   const topicStats = tableExists(db, 'topic_stats')
     ? Number(db.prepare('SELECT COUNT(*) AS c FROM topic_stats').get().c)
     : 0;
+  const userFollowedTags = tableExists(db, 'user_followed_tags')
+    ? Number(db.prepare('SELECT COUNT(*) AS c FROM user_followed_tags').get().c)
+    : null;
   const officialRow = tableExists(db, 'users')
     ? db
         .prepare(
@@ -424,12 +453,16 @@ function readIdempotencyCounts(db) {
     : null;
   const officialPostsCount = officialRow ? Number(officialRow.c) : null;
 
-  return {
+  const counts = {
     posts,
     post_tags: postTags,
     topic_stats: topicStats,
     official_trends_posts_count: officialPostsCount,
   };
+  if (userFollowedTags !== null) {
+    counts.user_followed_tags = userFollowedTags;
+  }
+  return counts;
 }
 
 function recordUrlOccurrence(map, normalizedUrl, file, postId) {
@@ -689,6 +722,8 @@ export function validateTrendMigrations(options = {}) {
     migrationsDir = DEFAULT_MIGRATIONS_DIR,
     legacyBaselinePrefix = LEGACY_BASELINE_PREFIX,
     languageRequiredAfterPrefix = LANGUAGE_REQUIRED_AFTER_PREFIX,
+    taxonomyRequiredAfterPrefix = TAXONOMY_REQUIRED_AFTER_PREFIX,
+    minIndexableTopicPosts = MIN_INDEXABLE_TOPIC_POSTS,
     strictTrendContentAfterPrefix = STRICT_TREND_CONTENT_AFTER_PREFIX,
     legacyBaselineFiles = LEGACY_BASELINE_FILES,
     legacyConflictPrefixes = LEGACY_CONFLICT_PREFIXES,
@@ -719,6 +754,12 @@ export function validateTrendMigrations(options = {}) {
     .sort();
 
   const trendFiles = files.filter((name) => TREND_MIGRATION_RE.test(name));
+  const idempotentFiles = files.filter(
+    (name) => TREND_MIGRATION_RE.test(name) || TAXONOMY_MIGRATION_RE.test(name),
+  );
+  const enforcePostReplayTaxonomy = files.some((name) =>
+    TAXONOMY_MIGRATION_RE.test(name),
+  );
 
   // Rule 4: Migration prefix uniqueness & strict monotonicity
   errors.push(
@@ -881,8 +922,8 @@ export function validateTrendMigrations(options = {}) {
 
     const baselineCounts = readIdempotencyCounts(db);
 
-    // Rule 1: Two-pass idempotency check for all *seed_trends*.sql migrations
-    for (const file of trendFiles) {
+    // Rule 1: Two-pass idempotency check for all *seed_trends*.sql and *normalize_trend_topics*.sql migrations
+    for (const file of idempotentFiles) {
       try {
         db.exec(sqlByFile.get(file));
       } catch (err) {
@@ -912,14 +953,18 @@ export function validateTrendMigrations(options = {}) {
 
     const hasLanguageColumn =
       tableExists(db, 'posts') && tableHasColumn(db, 'posts', 'language');
+    const hasVisibilityColumn =
+      tableExists(db, 'posts') && tableHasColumn(db, 'posts', 'visibility');
     const hasTagsJsonColumn =
       tableExists(db, 'posts') && tableHasColumn(db, 'posts', 'tags_json');
     const posts = tableExists(db, 'posts')
       ? db
           .prepare(
-            `SELECT id, author_id, content, image_url, images_json, ${
-              hasTagsJsonColumn ? 'tags_json' : "'[]' AS tags_json"
-            }, ${hasLanguageColumn ? 'language' : 'NULL AS language'} FROM posts`,
+            `SELECT id, author_id, content, image_url, images_json,
+                    ${hasTagsJsonColumn ? 'tags_json' : "'[]' AS tags_json"},
+                    ${hasVisibilityColumn ? 'visibility' : "'public' AS visibility"},
+                    ${hasLanguageColumn ? 'language' : 'NULL AS language'}
+             FROM posts`,
           )
           .all()
       : [];
@@ -936,6 +981,18 @@ export function validateTrendMigrations(options = {}) {
           postTagsByPostId.set(pid, new Set());
         }
         postTagsByPostId.get(pid).add(tag);
+      }
+    }
+
+    const topicPostsCountMap = new Map();
+    if (tableExists(db, 'topic_stats')) {
+      for (const row of db
+        .prepare('SELECT tag, posts_count FROM topic_stats')
+        .all()) {
+        topicPostsCountMap.set(
+          String(row.tag ?? '').trim(),
+          Number(row.posts_count ?? 0),
+        );
       }
     }
 
@@ -975,9 +1032,125 @@ export function validateTrendMigrations(options = {}) {
         }
       }
 
+      const parsedPrefix = originFile ? parseMigrationPrefix(originFile) : null;
+      const isTaxonomyGatedBatch =
+        parsedPrefix !== null &&
+        parsedPrefix.num > taxonomyRequiredAfterPrefix &&
+        TREND_MIGRATION_RE.test(originFile ?? '');
+      const shouldCheckTaxonomy =
+        post.author_id === 'official_trends' &&
+        (isTaxonomyGatedBatch || enforcePostReplayTaxonomy);
+
+      if (shouldCheckTaxonomy) {
+        const fileLabel = originFile ?? 'migrations';
+        const postTableTagSet = postTagsByPostId.get(post.id) ?? new Set();
+        const postTableTags = [...postTableTagSet];
+
+        let parsedTagsJson = null;
+        if (typeof post.tags_json !== 'string' || !post.tags_json.trim()) {
+          errors.push({
+            rule: 'tags-json-consistency',
+            file: fileLabel,
+            postId: post.id,
+            message: `Post "${post.id}" in ${fileLabel} is missing a valid JSON array in tags_json.`,
+          });
+        } else {
+          try {
+            const parsed = JSON.parse(post.tags_json);
+            if (!Array.isArray(parsed)) {
+              errors.push({
+                rule: 'tags-json-consistency',
+                file: fileLabel,
+                postId: post.id,
+                message: `Post "${post.id}" in ${fileLabel} must store a JSON array in tags_json.`,
+              });
+            } else {
+              parsedTagsJson = parsed.map((t) =>
+                typeof t === 'string' ? t.trim() : '',
+              );
+            }
+          } catch (err) {
+            errors.push({
+              rule: 'tags-json-consistency',
+              file: fileLabel,
+              postId: post.id,
+              message: `Post "${post.id}" in ${fileLabel} has invalid JSON in tags_json: ${err.message}`,
+            });
+          }
+        }
+
+        if (parsedTagsJson !== null) {
+          const seenJsonTags = new Set();
+          const duplicateJsonTags = [];
+          const emptyJsonTags = [];
+          for (const t of parsedTagsJson) {
+            if (!t) {
+              emptyJsonTags.push(t);
+              continue;
+            }
+            if (seenJsonTags.has(t)) {
+              duplicateJsonTags.push(t);
+            }
+            seenJsonTags.add(t);
+          }
+
+          const missingInPostTags = [...seenJsonTags].filter(
+            (t) => !postTableTagSet.has(t),
+          );
+          const extraInPostTags = [...postTableTagSet].filter(
+            (t) => !seenJsonTags.has(t),
+          );
+
+          if (
+            emptyJsonTags.length > 0 ||
+            duplicateJsonTags.length > 0 ||
+            missingInPostTags.length > 0 ||
+            extraInPostTags.length > 0
+          ) {
+            errors.push({
+              rule: 'tags-json-consistency',
+              file: fileLabel,
+              postId: post.id,
+              message: `Post "${post.id}" in ${fileLabel} has mismatched tags_json and post_tags (duplicates=${JSON.stringify(duplicateJsonTags)}, missingInPostTags=${JSON.stringify(missingInPostTags)}, extraInPostTags=${JSON.stringify(extraInPostTags)}).`,
+            });
+          }
+        }
+
+        const allPostTags = new Set([
+          ...postTableTagSet,
+          ...(parsedTagsJson ?? []).filter(Boolean),
+        ]);
+        for (const tag of allPostTags) {
+          const canonicalTarget = TOPIC_ALIAS_LOWER_MAP.get(tag.toLowerCase());
+          if (canonicalTarget) {
+            errors.push({
+              rule: 'deprecated-topic-alias',
+              file: fileLabel,
+              postId: post.id,
+              message: `Post "${post.id}" in ${fileLabel} uses deprecated topic alias "${tag}"; use canonical topic "${canonicalTarget}" instead.`,
+            });
+          }
+        }
+
+        const isPublicPost = (post.visibility ?? 'public') === 'public';
+        if (isPublicPost) {
+          const hasIndexableTopic = postTableTags.some(
+            (tag) =>
+              (topicPostsCountMap.get(tag) ?? 0) >= minIndexableTopicPosts,
+          );
+          if (!hasIndexableTopic) {
+            errors.push({
+              rule: 'orphan-only-topic-post',
+              file: fileLabel,
+              postId: post.id,
+              message: `Post "${post.id}" in ${fileLabel} has no indexable topic (posts_count >= ${minIndexableTopicPosts}); tags=${JSON.stringify(postTableTags)}. Include at least 1 canonical pillar or reused topic.`,
+            });
+          }
+        }
+      }
+
       if (!originFile || !TREND_MIGRATION_RE.test(originFile)) continue;
 
-      const parsedPrefix = parseMigrationPrefix(originFile);
       const isNewBatch =
         parsedPrefix !== null && parsedPrefix.num > legacyBaselinePrefix;
       const allowedCoverUrls =

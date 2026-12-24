@@ -263,6 +263,13 @@ export interface TrendingTopicItem {
   isFollowing?: boolean;
 }
 
+export interface RelatedTopicItem {
+  tag: string;
+  coOccurrenceCount: number;
+  postsCount: number;
+  heatScore: number;
+}
+
 export interface TopicsDirectoryResponse {
   topics: TrendingTopicItem[];
   pagination: {
@@ -1518,7 +1525,13 @@ export const api = {
       `/api/discover/topics/directory?page=${page}&limit=${limit}`,
     ),
 
-  // Topic Follow
+  // Topic Follow & Related Topics
+  getRelatedTopics: (tag: string, limit = 8) =>
+    requestJson<{
+      tag: string;
+      topics: RelatedTopicItem[];
+    }>(`/api/topics/${encodeURIComponent(tag)}/related?limit=${limit}`),
+
   getFollowedTopics: (limit = 100, offset = 0) =>
     requestJson<{
       topics: FollowedTopicItem[];

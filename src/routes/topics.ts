@@ -1,7 +1,24 @@
 import { Hono } from 'hono';
-import { MAX_FOLLOWED_TOPICS, normalizeTopicTag } from '../lib/topics';
+import { resolveCanonicalTopicTag } from '../../shared/topic-taxonomy';
+import { resolveMinIndexableTopicPosts } from '../lib/edge-seo';
+import { withPublicApiCache } from '../lib/public-api-cache';
+import {
+  buildRelatedTopicsStatement,
+  DEFAULT_RELATED_TOPICS_LIMIT,
+  MAX_FOLLOWED_TOPICS,
+  MAX_RELATED_TOPICS_LIMIT,
+  mapRelatedTopicRows,
+  normalizeTopicTag,
+  RELATED_TOPICS_SQL,
+  type RelatedTopicRow,
+} from '../lib/topics';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
+
+const RELATED_TOPICS_CACHE_TTL_SECONDS = 60;
+const RELATED_TOPICS_CACHE_SWR_SECONDS = 120;
+const RELATED_TOPICS_CACHE_CONTROL =
+  'public, max-age=60, s-maxage=120, stale-while-revalidate=300';
 
 interface FollowedTopicRow {
   tag: string;
@@ -16,9 +33,89 @@ export const TOPIC_QUERIES = {
        WHERE LOWER(tag) = LOWER(?)
        ORDER BY CASE WHEN tag = ? THEN 0 ELSE 1 END, posts_count DESC
        LIMIT 1`,
+  relatedTopics: RELATED_TOPICS_SQL,
 } as const;
 
 export const topicRoutes = new Hono<AppEnv>();
+
+topicRoutes.get('/:tag/related', async (c) => {
+  const rawTag = c.req.param('tag');
+  let decodedTag = rawTag;
+  try {
+    decodedTag = decodeURIComponent(rawTag);
+  } catch {
+    decodedTag = rawTag;
+  }
+
+  const normalizedTag = normalizeTopicTag(decodedTag);
+  if (!normalizedTag) {
+    return c.json({ error: '话题标签格式无效' }, 400);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const limit =
+    limitRaw !== undefined ? Number(limitRaw) : DEFAULT_RELATED_TOPICS_LIMIT;
+  if (
+    limitRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > MAX_RELATED_TOPICS_LIMIT
+  ) {
+    return c.json(
+      { error: `limit 参数需为 1 到 ${MAX_RELATED_TOPICS_LIMIT} 的整数` },
+      400,
+    );
+  }
+
+  const taxonomyTag = resolveCanonicalTopicTag(normalizedTag);
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
+  );
+
+  return withPublicApiCache(
+    c,
+    {
+      prefix: 'topics:related',
+      routePath: `/api/topics/${encodeURIComponent(taxonomyTag)}/related`,
+      queryParams: {
+        limit,
+        minPosts: minIndexableTopicPosts,
+      },
+      ttlSeconds: RELATED_TOPICS_CACHE_TTL_SECONDS,
+      swrSeconds: RELATED_TOPICS_CACHE_SWR_SECONDS,
+      cacheControl: RELATED_TOPICS_CACHE_CONTROL,
+    },
+    async () => {
+      const canonicalRow = await c.env.DB.prepare(TOPIC_QUERIES.canonicalLookup)
+        .bind(taxonomyTag, taxonomyTag)
+        .first<{ tag: string }>();
+      const canonicalTag = canonicalRow?.tag || taxonomyTag;
+
+      const relatedRes = await buildRelatedTopicsStatement(
+        c.env.DB,
+        canonicalTag,
+        minIndexableTopicPosts,
+        limit,
+      ).all<RelatedTopicRow>();
+
+      const topics = mapRelatedTopicRows(relatedRes.results ?? []);
+
+      return new Response(
+        JSON.stringify({
+          tag: canonicalTag,
+          topics,
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': RELATED_TOPICS_CACHE_CONTROL,
+          },
+        },
+      );
+    },
+  );
+});
 
 topicRoutes.get('/following', async (c) => {
   const user = await getSessionUser(c);

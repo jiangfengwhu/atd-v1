@@ -882,4 +882,141 @@ describe('Topic follow API & hybrid following feed integration tests', () => {
       'DELETE follow must not issue standalone serial DELETE or COUNT(*) calls',
     );
   });
+
+  it('GET /api/topics/:tag/related returns ranked indexable co-occurring topics, excludes private/deactivated posts and orphan tags, and sets public cache headers', async () => {
+    invalidatePublicApiCache('topics:related');
+
+    const rootTag = `RelRoot_${suffix}`;
+    const strongCoTag = `RelStrong_${suffix}`;
+    const weakCoTag = `RelWeak_${suffix}`;
+    const orphanCoTag = `RelOrphan_${suffix}`;
+    const privateCoTag = `RelPrivate_${suffix}`;
+    const deactCoTag = `RelDeact_${suffix}`;
+    createdTags.push(
+      rootTag,
+      strongCoTag,
+      weakCoTag,
+      orphanCoTag,
+      privateCoTag,
+      deactCoTag,
+    );
+
+    const t1 = '2026-12-24T01:00:00.000Z';
+    const t2 = '2026-12-24T02:00:00.000Z';
+    const t3 = '2026-12-24T03:00:00.000Z';
+    const t4 = '2026-12-24T04:00:00.000Z';
+    const t5 = '2026-12-24T05:00:00.000Z';
+
+    // 2 public posts with rootTag + strongCoTag (co-occurrence = 2, strongCoTag posts_count >= 2)
+    await seedPost({
+      id: `rel_p1_${suffix}`,
+      authorId: topicAuthorId,
+      content: 'Co-occurrence post 1',
+      tags: [rootTag, strongCoTag, weakCoTag, orphanCoTag],
+      createdAt: t1,
+    });
+    await seedPost({
+      id: `rel_p2_${suffix}`,
+      authorId: topicAuthorId,
+      content: 'Co-occurrence post 2',
+      tags: [rootTag, strongCoTag],
+      createdAt: t2,
+    });
+    // Extra public post so weakCoTag reaches posts_count = 2 (indexable), while orphanCoTag stays at 1
+    await seedPost({
+      id: `rel_p3_${suffix}`,
+      authorId: topicAuthorId,
+      content: 'Extra post for weakCoTag',
+      tags: [weakCoTag],
+      createdAt: t3,
+    });
+    // Unlisted post with rootTag + privateCoTag (must NOT leak into related topics)
+    await seedPost({
+      id: `rel_p4_${suffix}`,
+      authorId: topicAuthorId,
+      content: 'Unlisted post',
+      tags: [rootTag, privateCoTag],
+      visibility: 'unlisted',
+      createdAt: t4,
+    });
+    await seedPost({
+      id: `rel_p4b_${suffix}`,
+      authorId: topicAuthorId,
+      content: 'Public post for privateCoTag',
+      tags: [privateCoTag],
+      createdAt: t4,
+    });
+    // Deactivated author post with rootTag + deactCoTag (must NOT leak)
+    await seedPost({
+      id: `rel_p5_${suffix}`,
+      authorId: deactivatedAuthorId,
+      content: 'Deactivated author post',
+      tags: [rootTag, deactCoTag],
+      createdAt: t5,
+    });
+    await seedPost({
+      id: `rel_p5b_${suffix}`,
+      authorId: topicAuthorId,
+      content: 'Active post for deactCoTag',
+      tags: [deactCoTag],
+      createdAt: t5,
+    });
+
+    // Public unauthenticated request succeeds with edge cache headers
+    const res = await app.request(
+      `http://localhost/api/topics/${encodeURIComponent(rootTag)}/related?limit=6`,
+      { method: 'GET' },
+      env,
+    );
+    assert.equal(res.status, 200);
+    const cacheControl = res.headers.get('Cache-Control') ?? '';
+    assert.ok(cacheControl.includes('public'));
+    assert.ok(cacheControl.includes('s-maxage='));
+
+    const body = (await res.json()) as {
+      tag: string;
+      topics: Array<{
+        tag: string;
+        coOccurrenceCount: number;
+        postsCount: number;
+        heatScore: number;
+      }>;
+    };
+    assert.equal(body.tag, rootTag);
+    assert.deepEqual(
+      body.topics.map((t) => t.tag),
+      [strongCoTag, weakCoTag],
+    );
+    assert.equal(body.topics[0].coOccurrenceCount, 2);
+    assert.equal(body.topics[1].coOccurrenceCount, 1);
+
+    // Invalid tag & invalid limit return 400
+    const badTagRes = await app.request(
+      'http://localhost/api/topics/bad%20tag/related',
+      { method: 'GET' },
+      env,
+    );
+    assert.equal(badTagRes.status, 400);
+
+    const badLimitRes = await app.request(
+      `http://localhost/api/topics/${encodeURIComponent(rootTag)}/related?limit=99`,
+      { method: 'GET' },
+      env,
+    );
+    assert.equal(badLimitRes.status, 400);
+
+    // Alias input resolves to canonical tag
+    const aliasRes = await app.request(
+      `http://localhost/api/topics/${encodeURIComponent('AI智能体')}/related`,
+      { method: 'GET' },
+      env,
+    );
+    assert.equal(aliasRes.status, 200);
+    const aliasBody = (await aliasRes.json()) as {
+      tag: string;
+      topics: unknown[];
+    };
+    assert.equal(aliasBody.tag, 'AIAgent');
+    assert.ok(Array.isArray(aliasBody.topics));
+  });
 });

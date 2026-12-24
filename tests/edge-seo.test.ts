@@ -137,6 +137,12 @@ function createTopicMockD1(options: {
     image_url?: string | null;
     images_json?: string | null;
   }>;
+  relatedTopics?: Array<{
+    tag: string;
+    co_occurrence_count: number;
+    posts_count: number;
+    heat_score: number;
+  }>;
 }): {
   db: D1Database;
   batchCalls: () => number;
@@ -206,6 +212,8 @@ function createTopicMockD1(options: {
         let results: unknown[] = [];
         if (sql.includes('FROM admin_config')) {
           results = [{ site_name: options.siteName ?? 'dev社区' }];
+        } else if (sql.includes('co_occurrence_count')) {
+          results = options.relatedTopics ?? [];
         } else if (sql.includes('FROM topic_stats')) {
           results = options.topicStats ?? [];
         } else if (sql.includes('COUNT(*)') && sql.includes('FROM post_tags')) {
@@ -6544,6 +6552,157 @@ describe('multilingual SEO filter guards and dynamic post language metadata', ()
         globalObj.HTMLRewriter = originalHtmlRewriter;
       }
     }
+  });
+});
+
+describe('buildTopicSeoDocument co-occurring related topics SSR', () => {
+  it('queries co-occurring indexable related topics in the same db.batch and renders semantic nav links', async () => {
+    const mock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 14,
+      posts: [
+        {
+          id: 'post-agent-1',
+          author_id: 'official_trends',
+          content: 'AIAgent 安全架构演进与工程落地。',
+          tags_json: JSON.stringify(['AIAgent', 'AI安全', '网络安全']),
+          likes_count: 10,
+          comments_count: 2,
+          created_at: '2026-12-24T08:00:00.000Z',
+          author_nickname: '每日热点',
+        },
+      ],
+      relatedTopics: [
+        {
+          tag: 'AI安全',
+          co_occurrence_count: 5,
+          posts_count: 18,
+          heat_score: 280,
+        },
+        {
+          tag: '网络安全',
+          co_occurrence_count: 3,
+          posts_count: 57,
+          heat_score: 900,
+        },
+        {
+          tag: '孤立单帖标签',
+          co_occurrence_count: 1,
+          posts_count: 1,
+          heat_score: 10,
+        },
+      ],
+    });
+
+    const doc = await buildTopicSeoDocument(
+      mock.db,
+      'https://community.example.com',
+      'AIAgent',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+
+    // Must remain a single db.batch call with no extra serial D1 round-trip
+    assert.equal(mock.batchCalls(), 1);
+
+    const relatedStmt = mock.statements.find((s) =>
+      s.sql.includes('co_occurrence_count'),
+    );
+    assert.ok(
+      relatedStmt,
+      'Expected co-occurring related topics query inside db.batch',
+    );
+    assert.ok(relatedStmt.sql.includes("p.visibility = 'public'"));
+    assert.ok(relatedStmt.sql.includes("u.status = 'active'"));
+    assert.ok(relatedStmt.sql.includes('ts.posts_count >= ?'));
+    assert.deepEqual(relatedStmt.params, [
+      'AIAgent',
+      MIN_INDEXABLE_TOPIC_POSTS,
+      8,
+    ]);
+
+    assert.equal(doc.status, 200);
+    assert.ok(doc.fallbackHtml.includes('data-edge-seo="related-topics"'));
+    assert.ok(doc.fallbackHtml.includes('aria-label="相关话题"'));
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `href="/topics/${encodeURIComponent('AI安全')}"`,
+      ),
+    );
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `href="/topics/${encodeURIComponent('网络安全')}"`,
+      ),
+    );
+    // Single-post orphan tag (< MIN_INDEXABLE_TOPIC_POSTS) is excluded
+    assert.equal(doc.fallbackHtml.includes('孤立单帖标签'), false);
+  });
+
+  it('omits related topics nav when empty or in browser visitorMode', async () => {
+    const emptyMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 4,
+      posts: [
+        {
+          id: 'post-empty-rel',
+          author_id: 'user-1',
+          content: '没有共现标签的话题测试。',
+          tags_json: JSON.stringify(['独立话题']),
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-12-24T08:00:00.000Z',
+          author_nickname: '开发者',
+        },
+      ],
+      relatedTopics: [],
+    });
+
+    const crawlerDoc = await buildTopicSeoDocument(
+      emptyMock.db,
+      'https://community.example.com',
+      '独立话题',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(crawlerDoc.status, 200);
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('data-edge-seo="related-topics"'),
+      false,
+    );
+
+    const browserMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 4,
+      posts: [
+        {
+          id: 'post-browser-rel',
+          author_id: 'user-1',
+          content: '浏览器模式测试。',
+          tags_json: JSON.stringify(['AIAgent', 'AI安全']),
+          likes_count: 1,
+          comments_count: 0,
+          created_at: '2026-12-24T08:00:00.000Z',
+          author_nickname: '开发者',
+        },
+      ],
+      relatedTopics: [
+        {
+          tag: 'AI安全',
+          co_occurrence_count: 2,
+          posts_count: 10,
+          heat_score: 120,
+        },
+      ],
+    });
+    const browserDoc = await buildTopicSeoDocument(
+      browserMock.db,
+      'https://community.example.com',
+      'AIAgent',
+      new URLSearchParams(),
+      { visitorMode: 'browser' },
+    );
+    assert.equal(browserDoc.status, 200);
+    assert.equal(browserDoc.fallbackHtml, '');
   });
 });
 
