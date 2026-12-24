@@ -96,10 +96,15 @@ const MATCHED_REPLIES_CTE = `WITH matched_replies AS (
   WHERE cm.author_id = ?
 )`;
 
-function buildProfilePostsEventsCte(includeFollowers: boolean): string {
-  const ownPostsVisibilityClause = includeFollowers
-    ? ''
-    : " AND p.visibility IN ('public', 'unlisted')";
+type ProfilePostsVisibilityMode = 'all' | 'public_only' | 'public_or_mentioned';
+
+function buildProfilePostsEventsCte(mode: ProfilePostsVisibilityMode): string {
+  const ownPostsVisibilityClause =
+    mode === 'all'
+      ? ''
+      : mode === 'public_or_mentioned'
+        ? " AND (p.visibility IN ('public', 'unlisted') OR EXISTS (SELECT 1 FROM post_mentions pm_vis WHERE pm_vis.post_id = p.id AND pm_vis.mentioned_user_id = ?))"
+        : " AND p.visibility IN ('public', 'unlisted')";
   return `WITH target_pin AS (
   SELECT pinned_post_id
   FROM user_profiles
@@ -153,12 +158,18 @@ function buildViewerPostVisibilityCondition(viewerId: string | null): {
 const POST_HAS_MEDIA_CONDITION =
   "(COALESCE(p.image_url, '') != '' OR COALESCE(p.images_json, '') NOT IN ('', '[]'))";
 
-const PROFILE_POSTS_EVENTS_CTE = buildProfilePostsEventsCte(true);
-const PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY = buildProfilePostsEventsCte(false);
+const PROFILE_POSTS_EVENTS_CTE = buildProfilePostsEventsCte('all');
+const PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY =
+  buildProfilePostsEventsCte('public_only');
+const PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED = buildProfilePostsEventsCte(
+  'public_or_mentioned',
+);
 
 const PROFILE_POSTS_WITH_REPOSTS_COUNT = `${PROFILE_POSTS_EVENTS_CTE}
 SELECT COUNT(*) AS total FROM deduped_events`;
 const PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_ONLY = `${PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY}
+SELECT COUNT(*) AS total FROM deduped_events`;
+const PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_OR_MENTIONED = `${PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED}
 SELECT COUNT(*) AS total FROM deduped_events`;
 
 const PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT = [
@@ -206,13 +217,17 @@ const { auth: PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH } =
     PROFILE_POSTS_EVENTS_CTE,
   );
 
-const {
-  auth: PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_ONLY,
-  anon: PROFILE_POSTS_WITH_REPOSTS_LIST_ANON,
-} = buildAuthAnonPostSelectQueries(
-  PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
-  PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY,
-);
+const { anon: PROFILE_POSTS_WITH_REPOSTS_LIST_ANON } =
+  buildAuthAnonPostSelectQueries(
+    PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
+    PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY,
+  );
+
+const { auth: PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_OR_MENTIONED } =
+  buildAuthAnonPostSelectQueries(
+    PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS,
+    PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED,
+  );
 
 const ACTIVITY_POSTS_LIST_QUERIES = buildAuthAnonPostSelectQueries({
   whereClause: 'WHERE p.author_id = ?',
@@ -589,6 +604,10 @@ function buildUserPostsCountStatement(
                  SELECT 1 FROM user_follows uf_vis
                  WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
                )
+               OR EXISTS (
+                 SELECT 1 FROM post_mentions pm_vis
+                 WHERE pm_vis.post_id = p.id AND pm_vis.mentioned_user_id = ?
+               )
              )
            UNION
            SELECT pr.post_id AS post_id
@@ -597,7 +616,7 @@ function buildUserPostsCountStatement(
            WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
          )`,
       )
-      .bind(targetId, viewerId, targetId);
+      .bind(targetId, viewerId, viewerId, targetId);
   }
   return db
     .prepare(
@@ -2036,15 +2055,29 @@ userRoutes.get('/:id', async (c) => {
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
     ).bind(targetId),
-    c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.profileLikesCount).bind(targetId),
-    c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.profileCommentsCount).bind(
-      targetId,
-    ),
-    c.env.DB.prepare(PROFILE_ACTIVITY_QUERIES.profileRepliesCount).bind(
-      targetId,
-      targetId,
-      targetId,
-    ),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM post_likes pl
+       JOIN posts p ON p.id = pl.post_id
+       WHERE pl.user_id = ?
+         AND ${profileVisFilter.clause}`,
+    ).bind(targetId, ...profileVisFilter.params),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM comments cm
+       JOIN posts p ON p.id = cm.post_id
+       WHERE cm.author_id = ?
+         AND ${profileVisFilter.clause}`,
+    ).bind(targetId, ...profileVisFilter.params),
+    c.env.DB.prepare(
+      `${MATCHED_REPLIES_CTE}
+SELECT COUNT(*) AS cnt
+FROM matched_replies mr
+JOIN comment_replies cr ON cr.id = mr.id
+JOIN comments cm ON cm.id = cr.comment_id
+JOIN posts p ON p.id = cr.post_id
+WHERE ${profileVisFilter.clause}`,
+    ).bind(targetId, targetId, targetId, ...profileVisFilter.params),
   ];
 
   const mediaIdx = statements.length;
@@ -2166,6 +2199,7 @@ userRoutes.get('/:id', async (c) => {
 
   const canSeeTargetFollowers = isSelf || isFollowing;
   const visiblePinnedPostId =
+    !hasBlock &&
     row.pinned_post_id &&
     (canSeeTargetFollowers ||
       normalizePostVisibility(row.pinned_post_visibility) !== 'followers')
@@ -2189,13 +2223,13 @@ userRoutes.get('/:id', async (c) => {
         }
       : {}),
     createdAt: row.created_at,
-    postsCount: Number(postsRow?.cnt ?? 0),
-    mediaCount: Number(mediaRow?.cnt ?? 0),
+    postsCount: hasBlock ? 0 : Number(postsRow?.cnt ?? 0),
+    mediaCount: hasBlock ? 0 : Number(mediaRow?.cnt ?? 0),
     followingCount: Number(followingRow?.cnt ?? 0),
     followersCount: Number(followersRow?.cnt ?? 0),
-    likesCount: Number(likesRow?.cnt ?? 0),
-    commentsCount: Number(commentsRow?.cnt ?? 0),
-    repliesCount: Number(repliesRow?.cnt ?? 0),
+    likesCount: hasBlock ? 0 : Number(likesRow?.cnt ?? 0),
+    commentsCount: hasBlock ? 0 : Number(commentsRow?.cnt ?? 0),
+    repliesCount: hasBlock ? 0 : Number(repliesRow?.cnt ?? 0),
     isFollowing,
     isPrivate: Boolean(row.is_private),
     ...(!isSelf
@@ -2966,6 +3000,12 @@ userRoutes.get('/:id/activity', async (c) => {
     if (targetId !== sessionUser.id) {
       return c.json({ error: '无权查看他人的收藏列表' }, 403);
     }
+  } else if (
+    sessionUser &&
+    sessionUser.id !== targetId &&
+    (await hasBlockBetween(c.env.DB, sessionUser.id, targetId))
+  ) {
+    return c.json({ tab, items: [], total: 0 });
   }
 
   if (tab === 'bookmarks') {
@@ -3243,9 +3283,16 @@ userRoutes.get('/:id/activity', async (c) => {
       viewerHasActiveMutedWords && sessionUser
         ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
         : null;
+    const usePublicOrMentioned = Boolean(sessionUser && !canSeeFollowers);
     const postsEventsCte = canSeeFollowers
       ? PROFILE_POSTS_EVENTS_CTE
-      : PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY;
+      : usePublicOrMentioned
+        ? PROFILE_POSTS_EVENTS_CTE_PUBLIC_OR_MENTIONED
+        : PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY;
+    const cteParams =
+      usePublicOrMentioned && sessionUser
+        ? [targetId, targetId, sessionUser.id, targetId]
+        : [targetId, targetId, targetId];
 
     const countStmt = mutedWords
       ? c.env.DB.prepare(
@@ -3254,12 +3301,14 @@ SELECT COUNT(*) AS total
 FROM deduped_events de
 JOIN posts p ON p.id = de.post_id
 WHERE ${mutedWords.clauses.join(' AND ')}`,
-        ).bind(targetId, targetId, targetId, ...mutedWords.params)
+        ).bind(...cteParams, ...mutedWords.params)
       : c.env.DB.prepare(
           canSeeFollowers
             ? PROFILE_POSTS_WITH_REPOSTS_COUNT
-            : PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_ONLY,
-        ).bind(targetId, targetId, targetId);
+            : usePublicOrMentioned
+              ? PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_OR_MENTIONED
+              : PROFILE_POSTS_WITH_REPOSTS_COUNT_PUBLIC_ONLY,
+        ).bind(...cteParams);
 
     const listStmt = sessionUser
       ? mutedWords
@@ -3271,9 +3320,7 @@ ${buildPostSelectQuery({
   whereClause: `WHERE ${mutedWords.clauses.join(' AND ')}`,
 })}`,
           ).bind(
-            targetId,
-            targetId,
-            targetId,
+            ...cteParams,
             sessionUser.id,
             sessionUser.id,
             sessionUser.id,
@@ -3285,11 +3332,9 @@ ${buildPostSelectQuery({
         : c.env.DB.prepare(
             canSeeFollowers
               ? PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH
-              : PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_ONLY,
+              : PROFILE_POSTS_WITH_REPOSTS_LIST_AUTH_PUBLIC_OR_MENTIONED,
           ).bind(
-            targetId,
-            targetId,
-            targetId,
+            ...cteParams,
             sessionUser.id,
             sessionUser.id,
             sessionUser.id,
@@ -3298,9 +3343,7 @@ ${buildPostSelectQuery({
             offset,
           )
       : c.env.DB.prepare(PROFILE_POSTS_WITH_REPOSTS_LIST_ANON).bind(
-          targetId,
-          targetId,
-          targetId,
+          ...cteParams,
           limit,
           offset,
         );

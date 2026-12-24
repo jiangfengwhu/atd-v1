@@ -567,6 +567,10 @@ export function ProfileView({
   const [profile, setProfile] = React.useState<PublicUserProfile | null>(null);
   const [loadingProfile, setLoadingProfile] = React.useState(true);
   const [profileError, setProfileError] = React.useState<string | null>(null);
+  const [loadedProfileKey, setLoadedProfileKey] = React.useState<string | null>(
+    null,
+  );
+  const profileRequestSeqRef = React.useRef(0);
 
   const [activeTab, setActiveTab] = React.useState<ActivityTab>('posts');
   const [loadedTab, setLoadedTab] = React.useState<ActivityTab>('posts');
@@ -575,6 +579,14 @@ export function ProfileView({
     prevUserIdRef.current !== userId ? 'posts' : activeTab;
   const lastLoadedProfileKeyRef = React.useRef<string | null>(null);
   const lastLoadedActivityKeyRef = React.useRef<string | null>(null);
+  const expectedProfileKey = `${userId}:${refreshKey}`;
+  const isProfileBlocked = Boolean(
+    profile &&
+      !profile.isSelf &&
+      (profile.isBlockedByMe || profile.hasBlockedMe),
+  );
+  const isProfileBlockedRef = React.useRef(isProfileBlocked);
+  isProfileBlockedRef.current = isProfileBlocked;
 
   const { isFollowPending, toggleFollow } = useFollowToggle({
     currentUser,
@@ -653,7 +665,7 @@ export function ProfileView({
     }
 
     if (isMutedWordSafetyAction(event.action)) {
-      if (hidden) {
+      if (hidden || isProfileBlockedRef.current) {
         lastLoadedActivityKeyRef.current = null;
         return;
       }
@@ -692,6 +704,11 @@ export function ProfileView({
           ...prev,
           isBlockedByMe: true,
           isFollowing: false,
+          postsCount: 0,
+          mediaCount: 0,
+          likesCount: 0,
+          commentsCount: 0,
+          repliesCount: 0,
         };
       }
       if (event.action === 'unblock') {
@@ -760,21 +777,32 @@ export function ProfileView({
   }, []);
 
   const loadProfile = React.useCallback(async () => {
+    const seq = ++profileRequestSeqRef.current;
+    const targetKey = `${userId}:${refreshKey}`;
     setLoadingProfile(true);
     setProfileError(null);
     try {
       const res = await api.getUserProfile(userId);
+      if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
+        return;
+      }
       setProfile(res.user);
+      setLoadedProfileKey(targetKey);
       onProfileLoadedRef.current?.(res.user, null);
     } catch (err) {
+      if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
+        return;
+      }
       const message =
         err instanceof ApiError ? err.message : '加载个人主页失败';
       setProfileError(message);
       onProfileLoadedRef.current?.(null, message);
     } finally {
-      setLoadingProfile(false);
+      if (isMountedRef.current && profileRequestSeqRef.current === seq) {
+        setLoadingProfile(false);
+      }
     }
-  }, [userId]);
+  }, [userId, refreshKey]);
 
   const loadActivity = React.useCallback(
     async (tab: ActivityTab) => {
@@ -804,19 +832,36 @@ export function ProfileView({
 
   React.useEffect(() => {
     if (hidden) return;
-    const nextKey = `${userId}:${refreshKey}`;
-    if (lastLoadedProfileKeyRef.current === nextKey) return;
-    lastLoadedProfileKeyRef.current = nextKey;
+    if (lastLoadedProfileKeyRef.current === expectedProfileKey) return;
+    lastLoadedProfileKeyRef.current = expectedProfileKey;
     void loadProfile();
-  }, [hidden, userId, refreshKey, loadProfile]);
+  }, [hidden, expectedProfileKey, loadProfile]);
 
   React.useEffect(() => {
     if (hidden) return;
+    if (loadedProfileKey !== expectedProfileKey) return;
+    if (isProfileBlocked) {
+      if (lastLoadedActivityKeyRef.current !== null) {
+        lastLoadedActivityKeyRef.current = null;
+        activity.reset();
+      }
+      return;
+    }
     const nextKey = `${userId}:${effectiveTab}:${refreshKey}`;
     if (lastLoadedActivityKeyRef.current === nextKey) return;
     lastLoadedActivityKeyRef.current = nextKey;
     void loadActivity(effectiveTab);
-  }, [hidden, userId, effectiveTab, refreshKey, loadActivity]);
+  }, [
+    hidden,
+    userId,
+    effectiveTab,
+    refreshKey,
+    loadedProfileKey,
+    expectedProfileKey,
+    isProfileBlocked,
+    loadActivity,
+    activity.reset,
+  ]);
 
   const followPending = profile ? isFollowPending(profile.id) : false;
 
@@ -2153,233 +2198,254 @@ export function ProfileView({
         </div>
       </section>
 
-      {/* Activity Tabs */}
-      <Tabs.Root
-        value={effectiveTab}
-        onValueChange={(v) => setActiveTab(v as ActivityTab)}
-        className="space-y-4"
-      >
-        <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-sm">
-          {[
-            {
-              value: 'posts' as const,
-              label: '历史发帖',
-              count: profile.postsCount,
-              icon: FileText,
-            },
-            {
-              value: 'media' as const,
-              label: '媒体',
-              count: profile.mediaCount ?? 0,
-              icon: ImageIcon,
-            },
-            {
-              value: 'likes' as const,
-              label: '点赞',
-              count: profile.likesCount,
-              icon: Heart,
-            },
-            ...(profile.isSelf
-              ? [
-                  {
-                    value: 'bookmarks' as const,
-                    label: '收藏',
-                    count: profile.bookmarksCount ?? 0,
-                    icon: Bookmark,
-                  },
-                ]
-              : []),
-            {
-              value: 'comments' as const,
-              label: '评论',
-              count: profile.commentsCount,
-              icon: MessageCircle,
-            },
-            {
-              value: 'replies' as const,
-              label: '回复',
-              count: profile.repliesCount,
-              icon: CornerDownRight,
-            },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            return (
-              <Tabs.Trigger
-                key={tab.value}
-                value={tab.value}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition',
-                  'data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-sm',
-                  'data-[state=inactive]:text-ink-secondary data-[state=inactive]:hover:bg-surface-muted',
-                )}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{tab.label}</span>
-                <span className="opacity-70 tabular-nums">({tab.count})</span>
-              </Tabs.Trigger>
-            );
-          })}
-        </Tabs.List>
-
-        {activity.loading || loadedTab !== effectiveTab ? (
-          <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
-            <Loader2 className="h-6 w-6 animate-spin text-accent" />
+      {/* Activity Tabs or Blocked Isolation Placeholder */}
+      {isProfileBlocked ? (
+        <section
+          data-testid="profile-blocked-placeholder"
+          className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-line-strong bg-surface/80 px-6 py-14 text-center shadow-sm"
+        >
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-subtle text-ink-muted">
+            <Shield className="h-6 w-6" />
           </div>
-        ) : activity.error ? (
-          <Banner
-            variant="danger"
-            className="flex flex-col items-center justify-center rounded-3xl bg-surface py-12 text-center"
-          >
-            <p className="text-sm text-danger-fg">{activity.error}</p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => loadActivity(effectiveTab)}
-              className="mt-3"
+          <h2 className="mt-4 text-base font-bold text-ink-primary">
+            {profile.isBlockedByMe
+              ? '已隐藏该用户的动态'
+              : '暂时无法查看对方动态'}
+          </h2>
+          <p className="mt-2 max-w-md text-sm leading-relaxed text-ink-secondary">
+            {profile.isBlockedByMe
+              ? '当前处于拉黑状态，该用户的历史发帖、媒体及互动记录不会展示。如需恢复查看，可点击上方横幅解除拉黑。'
+              : '由于对方的隐私与安全设置，你无法查看该用户的历史发帖、媒体及互动记录。'}
+          </p>
+        </section>
+      ) : (
+        <Tabs.Root
+          value={effectiveTab}
+          onValueChange={(v) => setActiveTab(v as ActivityTab)}
+          className="space-y-4"
+        >
+          <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-sm">
+            {[
+              {
+                value: 'posts' as const,
+                label: '历史发帖',
+                count: profile.postsCount,
+                icon: FileText,
+              },
+              {
+                value: 'media' as const,
+                label: '媒体',
+                count: profile.mediaCount ?? 0,
+                icon: ImageIcon,
+              },
+              {
+                value: 'likes' as const,
+                label: '点赞',
+                count: profile.likesCount,
+                icon: Heart,
+              },
+              ...(profile.isSelf
+                ? [
+                    {
+                      value: 'bookmarks' as const,
+                      label: '收藏',
+                      count: profile.bookmarksCount ?? 0,
+                      icon: Bookmark,
+                    },
+                  ]
+                : []),
+              {
+                value: 'comments' as const,
+                label: '评论',
+                count: profile.commentsCount,
+                icon: MessageCircle,
+              },
+              {
+                value: 'replies' as const,
+                label: '回复',
+                count: profile.repliesCount,
+                icon: CornerDownRight,
+              },
+            ].map((tab) => {
+              const Icon = tab.icon;
+              return (
+                <Tabs.Trigger
+                  key={tab.value}
+                  value={tab.value}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition',
+                    'data-[state=active]:bg-accent data-[state=active]:text-accent-foreground data-[state=active]:shadow-sm',
+                    'data-[state=inactive]:text-ink-secondary data-[state=inactive]:hover:bg-surface-muted',
+                  )}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  <span>{tab.label}</span>
+                  <span className="opacity-70 tabular-nums">({tab.count})</span>
+                </Tabs.Trigger>
+              );
+            })}
+          </Tabs.List>
+
+          {activity.loading || loadedTab !== effectiveTab ? (
+            <div className="flex h-48 items-center justify-center rounded-2xl border border-line-subtle bg-surface">
+              <Loader2 className="h-6 w-6 animate-spin text-accent" />
+            </div>
+          ) : activity.error ? (
+            <Banner
+              variant="danger"
+              className="flex flex-col items-center justify-center rounded-3xl bg-surface py-12 text-center"
             >
-              重新加载
-            </Button>
-          </Banner>
-        ) : (
-          <>
-            <ProfilePostListTab
-              value="posts"
-              emptyText="还没有发布过图文动态"
-              posts={activity.items as PostItem[]}
-              pagination={activityPagination}
-              {...sharedPostCardProps}
-              onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
-            />
-
-            <ProfileMediaGridTab
-              userId={profile.id}
-              posts={activity.items as PostItem[]}
-              onOpenPost={onOpenPost}
-              pagination={activityPagination}
-            />
-
-            <ProfilePostListTab
-              value="likes"
-              emptyText="还没有点赞过图文"
-              posts={activity.items as PostItem[]}
-              pagination={activityPagination}
-              {...sharedPostCardProps}
-            />
-
-            {profile.isSelf && (
+              <p className="text-sm text-danger-fg">{activity.error}</p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => loadActivity(effectiveTab)}
+                className="mt-3"
+              >
+                重新加载
+              </Button>
+            </Banner>
+          ) : (
+            <>
               <ProfilePostListTab
-                value="bookmarks"
-                emptyText="还没有收藏过动态，去动态列表点击收藏吧"
+                value="posts"
+                emptyText="还没有发布过图文动态"
+                posts={activity.items as PostItem[]}
+                pagination={activityPagination}
+                {...sharedPostCardProps}
+                onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
+              />
+
+              <ProfileMediaGridTab
+                userId={profile.id}
+                posts={activity.items as PostItem[]}
+                onOpenPost={onOpenPost}
+                pagination={activityPagination}
+              />
+
+              <ProfilePostListTab
+                value="likes"
+                emptyText="还没有点赞过图文"
                 posts={activity.items as PostItem[]}
                 pagination={activityPagination}
                 {...sharedPostCardProps}
               />
-            )}
 
-            <Tabs.Content value="comments">
-              {activity.items.length === 0 ? (
-                <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-                  还没有发表过评论
-                </div>
-              ) : (
-                <div>
-                  <ul className="space-y-3">
-                    {(activity.items as CommentActivityItem[]).map((item) => (
-                      <KeyboardActivatableActivityItem
-                        key={item.id}
-                        onActivate={() => onOpenPost(item.postId)}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
-                          <ProtectedSummaryText
-                            prefix="评论了动态："
-                            text={item.postContentPreview}
-                            contentWarning={item.postContentWarning}
-                            className="min-w-0 font-medium text-ink-secondary truncate"
-                          />
-                          <span className="shrink-0">
-                            {formatRelativeTime(item.createdAt)}
-                          </span>
-                        </div>
-                        <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
-                          {item.content}
-                        </p>
-                      </KeyboardActivatableActivityItem>
-                    ))}
-                  </ul>
-                  <ActivityLoadMoreFooter pagination={activityPagination} />
-                </div>
+              {profile.isSelf && (
+                <ProfilePostListTab
+                  value="bookmarks"
+                  emptyText="还没有收藏过动态，去动态列表点击收藏吧"
+                  posts={activity.items as PostItem[]}
+                  pagination={activityPagination}
+                  {...sharedPostCardProps}
+                />
               )}
-            </Tabs.Content>
 
-            <Tabs.Content value="replies">
-              {activity.items.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-                  还没有回复记录
-                </div>
-              ) : (
-                <div>
-                  <ul className="space-y-2.5">
-                    {(activity.items as ReplyActivityItem[]).map((item) => (
-                      <KeyboardActivatableActivityItem
-                        key={item.id}
-                        onActivate={() => onOpenPost(item.postId)}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className={cn(
-                                'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
-                                item.direction === 'sent'
-                                  ? 'border-info-border bg-info-bg text-info-fg'
-                                  : 'border-success-border bg-success-bg text-success-fg',
-                              )}
-                            >
-                              {item.direction === 'sent' ? (
-                                <ArrowUpRight className="h-3 w-3" />
-                              ) : (
-                                <ArrowDownLeft className="h-3 w-3" />
-                              )}
-                              {item.direction === 'sent'
-                                ? '发出回复'
-                                : '收到回复'}
-                            </span>
-                            <span className="truncate text-xs font-medium text-ink-secondary">
-                              {item.author.nickname}
-                              {item.replyToUser
-                                ? ` 回复 @${item.replyToUser.nickname}`
-                                : ''}
+              <Tabs.Content value="comments">
+                {activity.items.length === 0 ? (
+                  <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
+                    还没有发表过评论
+                  </div>
+                ) : (
+                  <div>
+                    <ul className="space-y-3">
+                      {(activity.items as CommentActivityItem[]).map((item) => (
+                        <KeyboardActivatableActivityItem
+                          key={item.id}
+                          onActivate={() => onOpenPost(item.postId)}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
+                            <ProtectedSummaryText
+                              prefix="评论了动态："
+                              text={item.postContentPreview}
+                              contentWarning={item.postContentWarning}
+                              className="min-w-0 font-medium text-ink-secondary truncate"
+                            />
+                            <span className="shrink-0">
+                              {formatRelativeTime(item.createdAt)}
                             </span>
                           </div>
-                          <span className="shrink-0 text-xs text-ink-muted">
-                            {formatRelativeTime(item.createdAt)}
-                          </span>
-                        </div>
+                          <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
+                            {item.content}
+                          </p>
+                        </KeyboardActivatableActivityItem>
+                      ))}
+                    </ul>
+                    <ActivityLoadMoreFooter pagination={activityPagination} />
+                  </div>
+                )}
+              </Tabs.Content>
 
-                        <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
-                          {item.content}
-                        </p>
+              <Tabs.Content value="replies">
+                {activity.items.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
+                    还没有回复记录
+                  </div>
+                ) : (
+                  <div>
+                    <ul className="space-y-2.5">
+                      {(activity.items as ReplyActivityItem[]).map((item) => (
+                        <KeyboardActivatableActivityItem
+                          key={item.id}
+                          onActivate={() => onOpenPost(item.postId)}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={cn(
+                                  'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
+                                  item.direction === 'sent'
+                                    ? 'border-info-border bg-info-bg text-info-fg'
+                                    : 'border-success-border bg-success-bg text-success-fg',
+                                )}
+                              >
+                                {item.direction === 'sent' ? (
+                                  <ArrowUpRight className="h-3 w-3" />
+                                ) : (
+                                  <ArrowDownLeft className="h-3 w-3" />
+                                )}
+                                {item.direction === 'sent'
+                                  ? '发出回复'
+                                  : '收到回复'}
+                              </span>
+                              <span className="truncate text-xs font-medium text-ink-secondary">
+                                {item.author.nickname}
+                                {item.replyToUser
+                                  ? ` 回复 @${item.replyToUser.nickname}`
+                                  : ''}
+                              </span>
+                            </div>
+                            <span className="shrink-0 text-xs text-ink-muted">
+                              {formatRelativeTime(item.createdAt)}
+                            </span>
+                          </div>
 
-                        <div className="mt-2.5 rounded-xl bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
-                          <span className="line-clamp-1">
-                            原评论：{item.parentCommentContent}
-                          </span>
-                          <ProtectedSummaryText
-                            prefix="来源动态："
-                            text={item.postContentPreview}
-                            contentWarning={item.postContentWarning}
-                            className="mt-0.5 block font-medium text-ink-primary truncate"
-                          />
-                        </div>
-                      </KeyboardActivatableActivityItem>
-                    ))}
-                  </ul>
-                  <ActivityLoadMoreFooter pagination={activityPagination} />
-                </div>
-              )}
-            </Tabs.Content>
-          </>
-        )}
-      </Tabs.Root>
+                          <p className="mt-2 text-sm text-ink-primary whitespace-pre-wrap">
+                            {item.content}
+                          </p>
+
+                          <div className="mt-2.5 rounded-xl bg-surface-subtle px-3 py-2 text-xs text-ink-secondary">
+                            <span className="line-clamp-1">
+                              原评论：{item.parentCommentContent}
+                            </span>
+                            <ProtectedSummaryText
+                              prefix="来源动态："
+                              text={item.postContentPreview}
+                              contentWarning={item.postContentWarning}
+                              className="mt-0.5 block font-medium text-ink-primary truncate"
+                            />
+                          </div>
+                        </KeyboardActivatableActivityItem>
+                      ))}
+                    </ul>
+                    <ActivityLoadMoreFooter pagination={activityPagination} />
+                  </div>
+                )}
+              </Tabs.Content>
+            </>
+          )}
+        </Tabs.Root>
+      )}
 
       {/* Following / Followers Modal */}
       <Dialog
@@ -2630,6 +2696,11 @@ export function ProfileView({
                     ...prev,
                     isBlockedByMe: true,
                     isFollowing: false,
+                    postsCount: 0,
+                    mediaCount: 0,
+                    likesCount: 0,
+                    commentsCount: 0,
+                    repliesCount: 0,
                     followersCount: res.followersCount,
                     followingCount: res.followingCount,
                   }
@@ -2687,7 +2758,18 @@ export function ProfileView({
         }}
         onQuickBlocked={() => {
           setProfile((prev) =>
-            prev ? { ...prev, isBlockedByMe: true, isFollowing: false } : prev,
+            prev
+              ? {
+                  ...prev,
+                  isBlockedByMe: true,
+                  isFollowing: false,
+                  postsCount: 0,
+                  mediaCount: 0,
+                  likesCount: 0,
+                  commentsCount: 0,
+                  repliesCount: 0,
+                }
+              : prev,
           );
         }}
       />
