@@ -172,6 +172,7 @@ export interface PostItem {
   likedByMe: boolean;
   bookmarkedByMe: boolean;
   repostedByMe?: boolean;
+  isThreadMuted?: boolean;
   isPinned?: boolean;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
@@ -594,8 +595,37 @@ export interface NotificationItem {
     imageUrl: string;
     contentWarning?: string;
     isSensitive?: boolean;
+    threadRootId?: string | null;
+    threadCount?: number;
   } | null;
+  isThreadMuted?: boolean;
   commentId: string | null;
+}
+
+export interface MutedThreadItem {
+  rootPostId: string;
+  mutedAt: string;
+  contentPreview: string;
+  imageUrl: string;
+  contentWarning?: string;
+  isSensitive?: boolean;
+  threadCount: number;
+  postCreatedAt: string;
+  author: PostAuthor;
+}
+
+export interface MuteThreadResponse {
+  ok: true;
+  rootPostId: string;
+  isThreadMuted: boolean;
+  unreadCount: number;
+  unreadByType: UnreadByType;
+}
+
+export interface MutedThreadsListResponse {
+  threads: MutedThreadItem[];
+  total: number;
+  hasMore: boolean;
 }
 
 export type ApiErrorKind =
@@ -1806,6 +1836,29 @@ export const api = {
       `/api/users/me/muted-words/${encodeURIComponent(ruleId)}`,
       { method: 'DELETE' },
     ),
+
+  muteThread: (postId: string) =>
+    requestJson<MuteThreadResponse>(
+      `/api/posts/${encodeURIComponent(postId)}/mute-thread`,
+      { method: 'POST' },
+    ),
+
+  unmuteThread: (postId: string) =>
+    requestJson<MuteThreadResponse>(
+      `/api/posts/${encodeURIComponent(postId)}/mute-thread`,
+      { method: 'DELETE' },
+    ),
+
+  listMutedThreads: (params?: { limit?: number; offset?: number }) => {
+    const query = new URLSearchParams();
+    if (params?.limit !== undefined) query.set('limit', String(params.limit));
+    if (params?.offset !== undefined)
+      query.set('offset', String(params.offset));
+    const qs = query.toString();
+    return requestJson<MutedThreadsListResponse>(
+      `/api/safety/muted-threads${qs ? `?${qs}` : ''}`,
+    );
+  },
 
   pinMyPost: (postId: string) =>
     requestJson<{ ok: true; pinnedPostId: string }>(

@@ -17,6 +17,7 @@ import { messageRoutes } from './routes/messages';
 import { notificationRoutes } from './routes/notifications';
 import { postRoutes } from './routes/posts';
 import { reportRoutes } from './routes/reports';
+import { safetyRoutes } from './routes/safety';
 import { scheduledPostRoutes } from './routes/scheduled-posts';
 import {
   isNoIndexPath,
@@ -99,6 +100,7 @@ app.route('/api/bookmark-collections', bookmarkCollectionRoutes);
 app.route('/api/messages', messageRoutes);
 app.route('/api/notifications', notificationRoutes);
 app.route('/api/reports', reportRoutes);
+app.route('/api/safety', safetyRoutes);
 app.route('/api/discover', discoverRoutes);
 app.route('/api/link-preview', linkPreviewRoutes);
 app.route('/api', signalsRoutes);

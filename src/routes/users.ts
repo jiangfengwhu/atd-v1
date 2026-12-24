@@ -2284,6 +2284,7 @@ userRoutes.get('/:id/activity', async (c) => {
       c.env.DB.prepare(bookmarksQuery).bind(
         viewerId,
         viewerId,
+        viewerId,
         ...filterParams,
         limit,
         offset,
@@ -2374,6 +2375,7 @@ ${buildPostSelectQuery({
             sessionUser.id,
             sessionUser.id,
             sessionUser.id,
+            sessionUser.id,
             ...mutedWords.params,
             limit,
             offset,
@@ -2386,6 +2388,7 @@ ${buildPostSelectQuery({
             targetId,
             targetId,
             targetId,
+            sessionUser.id,
             sessionUser.id,
             sessionUser.id,
             sessionUser.id,
@@ -2444,6 +2447,7 @@ ${buildPostSelectQuery({
           sessionUser.id,
           sessionUser.id,
           sessionUser.id,
+          sessionUser.id,
           ...mediaFilterParams,
           limit,
           offset,
@@ -2496,6 +2500,7 @@ ${buildPostSelectQuery({
     });
     const listStmt = sessionUser
       ? c.env.DB.prepare(likesListSql).bind(
+          sessionUser.id,
           sessionUser.id,
           sessionUser.id,
           sessionUser.id,

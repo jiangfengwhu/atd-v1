@@ -174,6 +174,7 @@ describe('posts-query helper', () => {
       likedByMe: true,
       bookmarkedByMe: false,
       repostedByMe: false,
+      isThreadMuted: false,
       isPinned: false,
       quotedPost: null,
       replyPolicy: 'everyone',

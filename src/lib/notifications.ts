@@ -7,8 +7,10 @@ import { projectProtectedContent } from './content-protection';
 import { pushUserEvent } from './realtime';
 import {
   buildNotificationMutedWordsFilter,
+  buildNotificationThreadMuteFilter,
   buildNotificationVisibilityFilter,
   hasActiveMutedWords,
+  isThreadMutedForUser,
   shouldSuppressNotification,
   shouldSuppressNotificationByMutedWords,
 } from './safety';
@@ -183,6 +185,9 @@ export interface NotificationRow {
   post_image_url: string | null;
   post_content_warning?: string | null;
   post_is_sensitive?: number | boolean | null;
+  post_thread_root_id?: string | null;
+  post_thread_count?: number | null;
+  is_thread_muted?: number | boolean | null;
 }
 
 export function serializeNotification(row: NotificationRow) {
@@ -228,8 +233,17 @@ export function serializeNotification(row: NotificationRow) {
               ? { contentWarning: projection.contentWarning }
               : {}),
             ...(projection.isSensitive ? { isSensitive: true } : {}),
+            ...(row.post_thread_root_id
+              ? { threadRootId: row.post_thread_root_id }
+              : {}),
+            ...(row.post_thread_count !== undefined &&
+            row.post_thread_count !== null &&
+            Number(row.post_thread_count) > 1
+              ? { threadCount: Number(row.post_thread_count) }
+              : {}),
           }
         : null,
+    isThreadMuted: Boolean(row.is_thread_muted),
     commentId: row.comment_id ?? null,
   };
 }
@@ -281,8 +295,9 @@ export function buildNotificationsUnreadByTypeQuery(
     userId,
     nowIso,
   );
-  const clauses = [...safety.clauses];
-  const params = [userId, ...safety.params];
+  const threadMute = buildNotificationThreadMuteFilter('n', 'p', userId);
+  const clauses = [...safety.clauses, ...threadMute.clauses];
+  const params = [userId, ...safety.params, ...threadMute.params];
   if (hasMutedWordRules) {
     const mutedWords = buildNotificationMutedWordsFilter(
       'n',
@@ -293,9 +308,7 @@ export function buildNotificationsUnreadByTypeQuery(
     clauses.push(...mutedWords.clauses);
     params.push(...mutedWords.params);
   }
-  const fromSql = hasMutedWordRules
-    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
-    : 'FROM notifications n';
+  const fromSql = 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id';
   const sql = `SELECT n.type, COUNT(*) AS cnt
        ${fromSql}
        WHERE n.recipient_id = ? AND n.is_read = 0
@@ -357,7 +370,10 @@ export async function fetchSerializedNotification(
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
               p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
               COALESCE(p.content_warning, '') AS post_content_warning,
-              COALESCE(p.is_sensitive, 0) AS post_is_sensitive
+              COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+              p.thread_root_id AS post_thread_root_id,
+              CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
+              0 AS is_thread_muted
        FROM notifications n
        JOIN users u ON u.id = n.actor_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -420,6 +436,12 @@ export async function createOrUpdateNotification(
   const commentId = params.commentId ?? null;
   const contentPreview = (params.contentPreview ?? '').slice(0, 160);
   const nowIso = new Date().toISOString();
+
+  if (type !== 'follow' && postId) {
+    if (await isThreadMutedForUser(env.DB, recipientId, postId, { type })) {
+      return;
+    }
+  }
 
   let notificationId: string | null = null;
 

@@ -560,6 +560,101 @@ export function buildNotificationVisibilityFilter(
 }
 
 /**
+ * Returns true if the thread containing postId (normalized via COALESCE(thread_root_id, id))
+ * is muted by userId. For 'quote' notifications, also checks the quoted post's thread root.
+ */
+export async function isThreadMutedForUser(
+  db: D1Database,
+  userId: string,
+  postId: string | null | undefined,
+  options?: { type?: string },
+): Promise<boolean> {
+  if (!userId || !postId) return false;
+  if (options?.type === 'quote') {
+    const row = await db
+      .prepare(
+        `SELECT 1 AS ok
+         FROM posts p
+         LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+         WHERE p.id = ?
+           AND (
+             EXISTS (
+               SELECT 1
+               FROM user_muted_threads umt
+               WHERE umt.user_id = ?
+                 AND umt.root_post_id = COALESCE(p.thread_root_id, p.id)
+             )
+             OR (
+               qp.id IS NOT NULL
+               AND EXISTS (
+                 SELECT 1
+                 FROM user_muted_threads umt
+                 WHERE umt.user_id = ?
+                   AND umt.root_post_id = COALESCE(qp.thread_root_id, qp.id)
+               )
+             )
+           )
+         LIMIT 1`,
+      )
+      .bind(postId, userId, userId)
+      .first<{ ok: number }>();
+    return Boolean(row?.ok);
+  }
+
+  const row = await db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM posts p
+       WHERE p.id = ?
+         AND EXISTS (
+           SELECT 1
+           FROM user_muted_threads umt
+           WHERE umt.user_id = ?
+             AND umt.root_post_id = COALESCE(p.thread_root_id, p.id)
+         )
+       LIMIT 1`,
+    )
+    .bind(postId, userId)
+    .first<{ ok: number }>();
+  return Boolean(row?.ok);
+}
+
+/**
+ * Builds a constant-parameter SQL clause excluding notifications belonging to
+ * threads muted by recipientId. Leaves post-less notifications (e.g. follow) untouched.
+ * Expects postAlias to be LEFT JOINed on notifications.post_id.
+ */
+export function buildNotificationThreadMuteFilter(
+  notifAlias: string,
+  postAlias: string,
+  recipientId: string,
+): { clauses: string[]; params: string[] } {
+  return {
+    clauses: [
+      `(${notifAlias}.post_id IS NULL OR NOT EXISTS (
+        SELECT 1
+        FROM user_muted_threads umt
+        WHERE umt.user_id = ?
+          AND (
+            umt.root_post_id = COALESCE(${postAlias}.thread_root_id, ${postAlias}.id, ${notifAlias}.post_id)
+            OR (
+              ${notifAlias}.type = 'quote'
+              AND ${postAlias}.quoted_post_id IS NOT NULL
+              AND umt.root_post_id = (
+                SELECT COALESCE(qp.thread_root_id, qp.id)
+                FROM posts qp
+                WHERE qp.id = ${postAlias}.quoted_post_id
+                LIMIT 1
+              )
+            )
+          )
+      ))`,
+    ],
+    params: [recipientId],
+  };
+}
+
+/**
  * Deletes a comment (or comment reply) and updates post comment counters.
  * Leaves content_reports intact so moderation audit snapshots remain preserved.
  */
