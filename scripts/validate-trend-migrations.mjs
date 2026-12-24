@@ -7,6 +7,21 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '..', 'migrations');
 
 export const LEGACY_BASELINE_PREFIX = 37;
+export const LANGUAGE_REQUIRED_AFTER_PREFIX = 61;
+export const SUPPORTED_POST_LANGUAGES = new Set([
+  'zh',
+  'en',
+  'ja',
+  'ko',
+  'fr',
+  'de',
+  'es',
+  'ru',
+  'pt',
+  'it',
+  'ar',
+  'vi',
+]);
 export const MAX_POST_IMAGES = 4;
 export const MIN_COVER_WIDTH = 1200;
 export const DEFAULT_LIVE_COVER_TIMEOUT_MS = 10_000;
@@ -567,6 +582,7 @@ export function validateTrendMigrations(options = {}) {
   const {
     migrationsDir = DEFAULT_MIGRATIONS_DIR,
     legacyBaselinePrefix = LEGACY_BASELINE_PREFIX,
+    languageRequiredAfterPrefix = LANGUAGE_REQUIRED_AFTER_PREFIX,
     legacyBaselineFiles = LEGACY_BASELINE_FILES,
     legacyConflictPrefixes = LEGACY_CONFLICT_PREFIXES,
     legacyDuplicateRefAllowlist = LEGACY_DUPLICATE_REF_ALLOWLIST,
@@ -618,6 +634,7 @@ export function validateTrendMigrations(options = {}) {
   const postToFile = new Map();
   const topicToFile = new Map();
   const clearedCoverPostIds = new Set();
+  const languageFlaggedPostIds = new Set();
   let pass1Failed = false;
 
   try {
@@ -665,9 +682,45 @@ export function validateTrendMigrations(options = {}) {
       }
 
       if (tableExists(db, 'posts')) {
+        const hasLanguageColumnNow = tableHasColumn(db, 'posts', 'language');
+        const newlyInsertedPostIds = [];
         for (const row of db.prepare('SELECT id FROM posts').all()) {
           if (!beforePosts.has(row.id)) {
             postToFile.set(row.id, file);
+            newlyInsertedPostIds.push(row.id);
+          }
+        }
+        if (
+          TREND_MIGRATION_RE.test(file) &&
+          hasLanguageColumnNow &&
+          newlyInsertedPostIds.length > 0
+        ) {
+          const parsedPrefix = parseMigrationPrefix(file);
+          if (
+            parsedPrefix !== null &&
+            parsedPrefix.num > languageRequiredAfterPrefix
+          ) {
+            const stmt = db.prepare(
+              'SELECT id, language FROM posts WHERE id = ?',
+            );
+            for (const postId of newlyInsertedPostIds) {
+              const row = stmt.get(postId);
+              const rawLang =
+                typeof row?.language === 'string' ? row.language : '';
+              if (
+                !rawLang ||
+                rawLang !== rawLang.trim() ||
+                !SUPPORTED_POST_LANGUAGES.has(rawLang)
+              ) {
+                languageFlaggedPostIds.add(postId);
+                errors.push({
+                  rule: 'post-language',
+                  file,
+                  postId,
+                  message: `Post "${postId}" in ${file} must specify a non-empty supported language (${Array.from(SUPPORTED_POST_LANGUAGES).join(', ')}); got ${JSON.stringify(row?.language ?? null)}.`,
+                });
+              }
+            }
           }
         }
         if (!TREND_MIGRATION_RE.test(file)) {
@@ -750,14 +803,42 @@ export function validateTrendMigrations(options = {}) {
     const refUrlOccurrences = new Map();
     const imgUrlOccurrences = new Map();
 
+    const hasLanguageColumn =
+      tableExists(db, 'posts') && tableHasColumn(db, 'posts', 'language');
     const posts = tableExists(db, 'posts')
       ? db
-          .prepare('SELECT id, content, image_url, images_json FROM posts')
+          .prepare(
+            hasLanguageColumn
+              ? 'SELECT id, author_id, content, image_url, images_json, language FROM posts'
+              : 'SELECT id, author_id, content, image_url, images_json, NULL AS language FROM posts',
+          )
           .all()
       : [];
 
     for (const post of posts) {
       const originFile = postToFile.get(post.id);
+
+      if (
+        hasLanguageColumn &&
+        post.author_id === 'official_trends' &&
+        !languageFlaggedPostIds.has(post.id)
+      ) {
+        const rawLang = typeof post.language === 'string' ? post.language : '';
+        if (
+          !rawLang ||
+          rawLang !== rawLang.trim() ||
+          !SUPPORTED_POST_LANGUAGES.has(rawLang)
+        ) {
+          languageFlaggedPostIds.add(post.id);
+          errors.push({
+            rule: 'post-language',
+            file: originFile ?? 'migrations',
+            postId: post.id,
+            message: `official_trends post "${post.id}" (${originFile ?? 'unknown migration'}) must have a non-empty supported language after all migrations (${Array.from(SUPPORTED_POST_LANGUAGES).join(', ')}); got ${JSON.stringify(post.language ?? null)}.`,
+          });
+        }
+      }
+
       if (!originFile || !TREND_MIGRATION_RE.test(originFile)) continue;
 
       const parsedPrefix = parseMigrationPrefix(originFile);

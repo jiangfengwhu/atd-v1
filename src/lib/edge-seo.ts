@@ -1,6 +1,11 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import { FEED_PAGE_SIZE } from '../../shared/feed';
+import {
+  DEFAULT_SEO_HTML_LANG,
+  DEFAULT_SEO_OG_LOCALE,
+  getSeoLanguageMetadata,
+} from '../../shared/languages';
 import { extractPostHeadline } from '../../shared/post-headline';
 import { EXTERNAL_LINK_REL, splitTextByUrls } from '../../shared/urls';
 import type { AppEnv } from '../types';
@@ -88,6 +93,8 @@ export interface SeoDocument {
   ogType?: 'website' | 'article' | 'profile';
   ogSiteName: string;
   ogLocale?: string;
+  htmlLang?: string;
+  contentLanguage?: string;
   ogImage?: string | null;
   ogImageAlt?: string;
   articlePublishedTime?: string;
@@ -132,6 +139,7 @@ interface SeoPostDetailRow {
   image_url: string;
   images_json?: string | null;
   tags_json: string;
+  language?: string | null;
   likes_count: number;
   comments_count: number;
   created_at: string;
@@ -452,6 +460,7 @@ const NON_INDEXABLE_FEED_FILTER_PARAMS = [
   'since',
   'until',
   'listId',
+  'lang',
 ] as const;
 
 export function hasNonIndexableFeedQuery(
@@ -560,6 +569,7 @@ const NON_INDEXABLE_TOPICS_INDEX_PARAMS = [
   'since',
   'until',
   'listId',
+  'lang',
 ] as const;
 
 export function parseTopicsIndexSeoPage(
@@ -964,7 +974,7 @@ export async function buildPostSeoDocument(
     db
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
-                p.likes_count, p.comments_count, p.created_at,
+                p.language, p.likes_count, p.comments_count, p.created_at,
                 p.updated_at, p.edited_at, p.visibility, p.quoted_post_id,
                 qp.id AS quoted_id,
                 qp.content AS quoted_content,
@@ -1115,6 +1125,9 @@ export async function buildPostSeoDocument(
   const editedAt = post.edited_at?.trim() || null;
   const updatedAt = post.updated_at?.trim() || null;
   const modifiedAt = editedAt || updatedAt || null;
+  const postLanguageSeo = getSeoLanguageMetadata(post.language);
+  const htmlLang = postLanguageSeo?.bcp47 ?? DEFAULT_SEO_HTML_LANG;
+  const ogLocale = postLanguageSeo?.ogLocale ?? DEFAULT_SEO_OG_LOCALE;
 
   const hasQuotedPost = Boolean(
     post.quoted_id &&
@@ -1154,6 +1167,9 @@ export async function buildPostSeoDocument(
     ],
   };
 
+  if (postLanguageSeo) {
+    jsonLd.inLanguage = postLanguageSeo.bcp47;
+  }
   if (modifiedAt) {
     jsonLd.dateModified = modifiedAt;
   }
@@ -1319,10 +1335,14 @@ export async function buildPostSeoDocument(
           ].join('')
         : '';
 
+    const articleOpenTag = postLanguageSeo
+      ? `<article lang="${escapeHtml(postLanguageSeo.bcp47)}">`
+      : '<article>';
+
     fallbackHtml = [
       '<main data-edge-seo="post">',
       breadcrumbHtml,
-      '<article>',
+      articleOpenTag,
       `<header><h1>${escapeHtml(headline)}</h1><p>作者：<a href="${escapeHtml(authorPath)}">${escapeHtml(post.author_nickname)}</a>${badgeHtml} · <time datetime="${escapeHtml(post.created_at)}">${escapeHtml(post.created_at)}</time>${editedHtml}</p></header>`,
       renderParagraphsHtml(post.content),
       quotedPostHtml,
@@ -1348,7 +1368,9 @@ export async function buildPostSeoDocument(
     robots: isUnlisted ? NOINDEX_ROBOTS : undefined,
     ogType: 'article',
     ogSiteName: siteName,
-    ogLocale: 'zh_CN',
+    ogLocale,
+    htmlLang,
+    contentLanguage: htmlLang,
     ogImage: postImageUrl,
     ogImageAlt: postImageAlt,
     articlePublishedTime: post.created_at,
@@ -2218,7 +2240,7 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
   }
 
   if (doc.ogType && doc.canonicalUrl) {
-    const ogLocale = doc.ogLocale?.trim() || 'zh_CN';
+    const ogLocale = doc.ogLocale?.trim() || DEFAULT_SEO_OG_LOCALE;
     tags.push(
       `<meta property="og:site_name" content="${escapeHtml(doc.ogSiteName)}" />`,
     );
@@ -2342,9 +2364,12 @@ export function applySeoRewriter(
   options?: ApplySeoRewriterOptions,
 ): Response {
   const injectFallbackHtml = options?.injectFallbackHtml ?? false;
+  const htmlLang = doc.htmlLang?.trim() || DEFAULT_SEO_HTML_LANG;
+  const contentLanguage = doc.contentLanguage?.trim() || htmlLang;
   const headers = new Headers(baseResponse.headers);
   appendVaryHeader(headers, 'User-Agent');
   headers.set('Content-Type', 'text/html; charset=utf-8');
+  headers.set('Content-Language', contentLanguage);
   headers.set('Cache-Control', doc.cacheControl);
   if (options?.cacheStatus) {
     headers.set('X-Edge-Seo-Cache', options.cacheStatus);
@@ -2370,6 +2395,11 @@ export function applySeoRewriter(
   });
 
   let rewriter = new HTMLRewriter()
+    .on('html', {
+      element(element) {
+        element.setAttribute('lang', htmlLang);
+      },
+    })
     .on('title', {
       element(element) {
         element.setInnerContent(doc.title);

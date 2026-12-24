@@ -1852,6 +1852,7 @@ interface MockPostDetailRow {
   created_at: string;
   updated_at: string | null;
   edited_at: string | null;
+  language?: string | null;
   quoted_post_id: string | null;
   quoted_id: string | null;
   quoted_content: string | null;
@@ -5909,6 +5910,341 @@ describe('Edge SSR internal linking fixes and /topics directory hub', () => {
           .bind(activeUserId, deactivatedUserId),
       ]);
       await proxy.dispose();
+    }
+  });
+});
+
+describe('multilingual SEO filter guards and dynamic post language metadata', () => {
+  it('treats non-empty lang as non-indexable on home, topic, and topics index while ignoring whitespace-only lang', () => {
+    assert.equal(
+      hasNonIndexableFeedQuery(new URLSearchParams('lang=en')),
+      true,
+    );
+    assert.equal(
+      hasNonIndexableFeedQuery(new URLSearchParams('lang=%20%20%20')),
+      false,
+    );
+    assert.equal(
+      hasNonIndexableTopicsIndexQuery(new URLSearchParams('lang=en')),
+      true,
+    );
+    assert.equal(
+      hasNonIndexableTopicsIndexQuery(new URLSearchParams('lang=%20%20')),
+      false,
+    );
+
+    // Legacy /?tag=AI&lang=en must not 301-redirect and drop lang=en
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=AI&lang=en'),
+      ),
+      null,
+    );
+    assert.equal(
+      resolveLegacyHomeTagRedirectUrl(
+        new URL('https://dev.example.com/?tag=AI&lang=%20%20'),
+      ),
+      'https://dev.example.com/topics/AI',
+    );
+
+    // Edge cache keys isolate ?lang= requests with __filtered=1
+    const homeFilteredKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/?lang=en&page=2'),
+      { kind: 'home' },
+      'crawler',
+    );
+    assert.equal(
+      homeFilteredKey?.url,
+      'https://dev.example.com/?page=2&__filtered=1&__seo_visitor=crawler',
+    );
+
+    const topicFilteredKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/topics/AI?lang=ja'),
+      { kind: 'topic', tag: 'AI' },
+      'browser',
+    );
+    assert.equal(
+      topicFilteredKey?.url,
+      'https://dev.example.com/topics/AI?__filtered=1&__seo_visitor=browser',
+    );
+
+    const topicsIndexFilteredKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/topics?lang=en'),
+      { kind: 'topics_index' },
+      'crawler',
+    );
+    assert.equal(
+      topicsIndexFilteredKey?.url,
+      'https://dev.example.com/topics?__filtered=1&__seo_visitor=crawler',
+    );
+  });
+
+  it('converges canonical URLs, omits rel=prev/next, and sets noindex, follow when ?lang= is present', async () => {
+    const homeMock = createMockHomeDb({
+      siteName: 'dev社区',
+      totalPosts: HOME_SEO_PAGE_SIZE * 3,
+      posts: [],
+    });
+    const homeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('lang=en&page=2'),
+    );
+    assert.equal(homeDoc.robots, 'noindex, follow');
+    assert.equal(homeDoc.canonicalUrl, 'https://dev.example.com/');
+    assert.equal(homeDoc.prevUrl, undefined);
+    assert.equal(homeDoc.nextUrl, undefined);
+
+    const topicMock = createTopicMockD1({
+      siteName: 'dev社区',
+      totalPosts: HOME_SEO_PAGE_SIZE * 3,
+      topicStats: [
+        {
+          tag: 'AI',
+          posts_count: HOME_SEO_PAGE_SIZE * 3,
+          heat_score: 100,
+          updated_at: '2026-12-24T00:00:00.000Z',
+        },
+      ],
+      posts: [],
+    });
+    const topicDoc = await buildTopicSeoDocument(
+      topicMock.db,
+      'https://dev.example.com',
+      'AI',
+      new URLSearchParams('lang=ja&page=2'),
+    );
+    assert.equal(topicDoc.robots, 'noindex, follow');
+    assert.equal(topicDoc.canonicalUrl, 'https://dev.example.com/topics/AI');
+    assert.equal(topicDoc.prevUrl, undefined);
+    assert.equal(topicDoc.nextUrl, undefined);
+  });
+
+  it('emits dynamic html[lang], Content-Language (GET/HEAD), og:locale, inLanguage, and <article lang> for posts with valid language and falls back safely otherwise', async () => {
+    type Handler = {
+      element(el: {
+        setAttribute(name: string, value: string): void;
+        setInnerContent(content: string, opts?: { html?: boolean }): void;
+        append(content: string, opts?: { html?: boolean }): void;
+        remove(): void;
+      }): void;
+    };
+
+    class LangAwareMockHTMLRewriter {
+      private handlers: Array<{ selector: string; handler: Handler }> = [];
+
+      on(selector: string, handler: Handler) {
+        this.handlers.push({ selector, handler });
+        return this;
+      }
+
+      transform(response: Response): Response {
+        const handlers = this.handlers;
+        const transformedStream = response.text().then((rawHtml) => {
+          let html = rawHtml;
+          for (const { selector, handler } of handlers) {
+            if (selector === 'html') {
+              handler.element({
+                setAttribute(name: string, value: string) {
+                  if (name === 'lang') {
+                    html = html.replace(
+                      /<html[^>]*>/,
+                      `<html lang="${escapeHtml(value)}">`,
+                    );
+                  }
+                },
+                setInnerContent() {},
+                append() {},
+                remove() {},
+              });
+            } else if (selector === 'title') {
+              handler.element({
+                setAttribute() {},
+                setInnerContent(content: string) {
+                  html = html.replace(
+                    /<title>[\s\S]*?<\/title>/,
+                    `<title>${escapeHtml(content)}</title>`,
+                  );
+                },
+                append() {},
+                remove() {},
+              });
+            } else if (selector === 'head') {
+              handler.element({
+                setAttribute() {},
+                setInnerContent() {},
+                append(content: string) {
+                  html = html.replace('</head>', `${content}</head>`);
+                },
+                remove() {},
+              });
+            } else if (selector === '#root') {
+              handler.element({
+                setAttribute() {},
+                setInnerContent(content: string) {
+                  html = html.replace(
+                    '<div id="root"></div>',
+                    `<div id="root">${content}</div>`,
+                  );
+                },
+                append() {},
+                remove() {},
+              });
+            }
+          }
+          return html;
+        });
+
+        const stream = new ReadableStream({
+          async start(controller) {
+            const text = await transformedStream;
+            controller.enqueue(new TextEncoder().encode(text));
+            controller.close();
+          },
+        });
+
+        return new Response(stream, {
+          status: response.status,
+          headers: response.headers,
+        });
+      }
+    }
+
+    const globalObj = globalThis as unknown as { HTMLRewriter?: unknown };
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    globalObj.HTMLRewriter = LangAwareMockHTMLRewriter;
+
+    try {
+      const baseHtml =
+        '<!doctype html><html lang="zh-CN"><head><title>dev社区</title></head><body><div id="root"></div></body></html>';
+
+      // 1. English post
+      const enMock = createPostMockD1({
+        siteName: 'dev社区',
+        post: makeBasePostRow({
+          id: 'post-en-1',
+          content: 'Building fast edge SEO pipelines with Cloudflare Workers.',
+          language: 'en',
+        }),
+      });
+      const enDoc = await buildPostSeoDocument(
+        enMock.db,
+        'https://dev.example.com',
+        'post-en-1',
+        { visitorMode: 'crawler' },
+      );
+      const enPostQuery = enMock.queries.find((q) =>
+        q.includes('FROM posts p'),
+      );
+      assert.ok(enPostQuery?.includes('p.language'));
+      assert.equal(enDoc.htmlLang, 'en');
+      assert.equal(enDoc.contentLanguage, 'en');
+      assert.equal(enDoc.ogLocale, 'en_US');
+      assert.equal(enDoc.jsonLd?.inLanguage, 'en');
+      assert.equal(enDoc.fallbackHtml.includes('<article lang="en">'), true);
+
+      const enGetRes = applySeoRewriter(new Response(baseHtml), enDoc, 'GET', {
+        injectFallbackHtml: true,
+      });
+      assert.equal(enGetRes.headers.get('Content-Language'), 'en');
+      const enHtml = await enGetRes.text();
+      assert.equal(enHtml.includes('<html lang="en">'), true);
+      assert.equal(
+        enHtml.includes('<meta property="og:locale" content="en_US" />'),
+        true,
+      );
+      assert.equal(enHtml.includes('"inLanguage":"en"'), true);
+      assert.equal(enHtml.includes('<article lang="en">'), true);
+
+      const enHeadRes = applySeoRewriter(new Response(baseHtml), enDoc, 'HEAD');
+      assert.equal(enHeadRes.headers.get('Content-Language'), 'en');
+      assert.equal(await enHeadRes.text(), '');
+
+      // 2. Japanese post
+      const jaMock = createPostMockD1({
+        siteName: 'dev社区',
+        post: makeBasePostRow({
+          id: 'post-ja-1',
+          content: 'Cloudflare Workersで多言語SEOを最適化する実践メモ。',
+          language: 'ja',
+        }),
+      });
+      const jaDoc = await buildPostSeoDocument(
+        jaMock.db,
+        'https://dev.example.com',
+        'post-ja-1',
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(jaDoc.htmlLang, 'ja');
+      assert.equal(jaDoc.contentLanguage, 'ja');
+      assert.equal(jaDoc.ogLocale, 'ja_JP');
+      assert.equal(jaDoc.jsonLd?.inLanguage, 'ja');
+      assert.equal(jaDoc.fallbackHtml.includes('<article lang="ja">'), true);
+
+      const jaGetRes = applySeoRewriter(new Response(baseHtml), jaDoc, 'GET', {
+        injectFallbackHtml: true,
+      });
+      assert.equal(jaGetRes.headers.get('Content-Language'), 'ja');
+      const jaHtml = await jaGetRes.text();
+      assert.equal(jaHtml.includes('<html lang="ja">'), true);
+      assert.equal(
+        jaHtml.includes('<meta property="og:locale" content="ja_JP" />'),
+        true,
+      );
+      assert.equal(jaHtml.includes('"inLanguage":"ja"'), true);
+      assert.equal(jaHtml.includes('<article lang="ja">'), true);
+
+      const jaHeadRes = applySeoRewriter(new Response(baseHtml), jaDoc, 'HEAD');
+      assert.equal(jaHeadRes.headers.get('Content-Language'), 'ja');
+
+      // 3. NULL or unrecognized language falls back cleanly to zh-CN / zh_CN without inLanguage or <article lang>
+      for (const rawLanguage of [null, '   ', 'xx-INVALID'] as const) {
+        const fallbackMock = createPostMockD1({
+          siteName: 'dev社区',
+          post: makeBasePostRow({
+            id: 'post-null-1',
+            language: rawLanguage,
+          }),
+        });
+        const fallbackDoc = await buildPostSeoDocument(
+          fallbackMock.db,
+          'https://dev.example.com',
+          'post-null-1',
+          { visitorMode: 'crawler' },
+        );
+        assert.equal(fallbackDoc.htmlLang, 'zh-CN');
+        assert.equal(fallbackDoc.contentLanguage, 'zh-CN');
+        assert.equal(fallbackDoc.ogLocale, 'zh_CN');
+        assert.equal('inLanguage' in (fallbackDoc.jsonLd ?? {}), false);
+        assert.equal(fallbackDoc.fallbackHtml.includes('<article>'), true);
+        assert.equal(
+          fallbackDoc.fallbackHtml.includes('<article lang='),
+          false,
+        );
+
+        const fallbackRes = applySeoRewriter(
+          new Response(baseHtml),
+          fallbackDoc,
+          'GET',
+          { injectFallbackHtml: true },
+        );
+        assert.equal(fallbackRes.headers.get('Content-Language'), 'zh-CN');
+        const fallbackHtml = await fallbackRes.text();
+        assert.equal(fallbackHtml.includes('<html lang="zh-CN">'), true);
+        assert.equal(
+          fallbackHtml.includes(
+            '<meta property="og:locale" content="zh_CN" />',
+          ),
+          true,
+        );
+        assert.equal(fallbackHtml.includes('"inLanguage"'), false);
+      }
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
     }
   });
 });
