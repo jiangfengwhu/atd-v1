@@ -380,6 +380,7 @@ export function LinkPreview({
               src={coverImageUrl}
               alt={displayTitle}
               loading="lazy"
+              referrerPolicy="no-referrer"
               onLoad={() => setImgLoaded(true)}
               onError={() => {
                 setImgLoaded(false);

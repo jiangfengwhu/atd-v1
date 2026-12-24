@@ -5,8 +5,13 @@ import path from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  extractExplicitWidthParam,
   isLowQualityCoverUrl,
   normalizeUrl,
+  parseCliArgs,
+  parseImageDimensions,
+  probeLiveCoverUrl,
+  validateLiveTrendCovers,
   validateTrendMigrations,
 } from '../scripts/validate-trend-migrations.mjs';
 
@@ -180,6 +185,180 @@ describe('validate-trend-migrations helpers', () => {
       ),
       false,
     );
+  });
+
+  test('isLowQualityCoverUrl blocks narrow width query params (< 1200) and allows >= 1200', () => {
+    assert.equal(
+      extractExplicitWidthParam(
+        'https://techcrunch.com/wp-content/uploads/2026/11/hero.jpg?w=594',
+      ),
+      594,
+    );
+    assert.equal(
+      isLowQualityCoverUrl(
+        'https://techcrunch.com/wp-content/uploads/2026/11/hero.jpg?w=594',
+      ),
+      true,
+    );
+    assert.equal(
+      isLowQualityCoverUrl('https://cdn.example.com/hero.jpg?width=800'),
+      true,
+    );
+    assert.equal(
+      isLowQualityCoverUrl('https://cdn.example.com/hero.jpg?resize=1000,600'),
+      true,
+    );
+    assert.equal(
+      isLowQualityCoverUrl('https://cdn.example.com/hero.jpg?w=1200'),
+      false,
+    );
+    assert.equal(
+      isLowQualityCoverUrl('https://cdn.example.com/hero.jpg?resize=1200,628'),
+      false,
+    );
+    assert.equal(
+      isLowQualityCoverUrl('https://cdn.example.com/hero.jpg?width=1920'),
+      false,
+    );
+  });
+
+  test('parseCliArgs parses --check-live-covers and --files options', () => {
+    const parsed = parseCliArgs([
+      '--check-live-covers',
+      '--files',
+      'migrations/0049_seed_trends_20261224_1200.sql,migrations/0054_fix_broken_trend_covers.sql',
+      '--concurrency',
+      '6',
+      '--timeout-ms',
+      '8000',
+      '--retries',
+      '1',
+    ]);
+    assert.equal(parsed.checkLiveCovers, true);
+    assert.deepEqual(parsed.files, [
+      'migrations/0049_seed_trends_20261224_1200.sql',
+      'migrations/0054_fix_broken_trend_covers.sql',
+    ]);
+    assert.equal(parsed.concurrency, 6);
+    assert.equal(parsed.timeoutMs, 8000);
+    assert.equal(parsed.maxRetries, 1);
+  });
+});
+
+function makePngBytes(width, height) {
+  const buf = new Uint8Array(24);
+  buf.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+  // IHDR length = 13
+  buf.set([0x00, 0x00, 0x00, 0x0d], 8);
+  // 'IHDR'
+  buf.set([0x49, 0x48, 0x44, 0x52], 12);
+  const view = new DataView(buf.buffer);
+  view.setUint32(16, width, false);
+  view.setUint32(20, height, false);
+  return buf;
+}
+
+function makeJpegBytes(width, height) {
+  // SOI + APP0 (length 4) + SOF0 (length 11) + EOI
+  const buf = new Uint8Array(2 + 6 + 13 + 2);
+  let i = 0;
+  buf[i++] = 0xff;
+  buf[i++] = 0xd8;
+  // APP0
+  buf[i++] = 0xff;
+  buf[i++] = 0xe0;
+  buf[i++] = 0x00;
+  buf[i++] = 0x04;
+  buf[i++] = 0x00;
+  buf[i++] = 0x00;
+  // SOF0
+  buf[i++] = 0xff;
+  buf[i++] = 0xc0;
+  buf[i++] = 0x00;
+  buf[i++] = 0x0b;
+  buf[i++] = 0x08; // precision
+  buf[i++] = (height >> 8) & 0xff;
+  buf[i++] = height & 0xff;
+  buf[i++] = (width >> 8) & 0xff;
+  buf[i++] = width & 0xff;
+  buf[i++] = 0x03; // components
+  buf[i++] = 0x01;
+  buf[i++] = 0x11;
+  buf[i++] = 0x00;
+  // EOI
+  buf[i++] = 0xff;
+  buf[i++] = 0xd9;
+  return buf;
+}
+
+function makeWebpVp8xBytes(width, height) {
+  const buf = new Uint8Array(30);
+  // 'RIFF'
+  buf.set([0x52, 0x49, 0x46, 0x46], 0);
+  // 'WEBP'
+  buf.set([0x57, 0x45, 0x42, 0x50], 8);
+  // 'VP8X'
+  buf.set([0x56, 0x50, 0x38, 0x58], 12);
+  const wMinus1 = width - 1;
+  const hMinus1 = height - 1;
+  buf[24] = wMinus1 & 0xff;
+  buf[25] = (wMinus1 >> 8) & 0xff;
+  buf[26] = (wMinus1 >> 16) & 0xff;
+  buf[27] = hMinus1 & 0xff;
+  buf[28] = (hMinus1 >> 8) & 0xff;
+  buf[29] = (hMinus1 >> 16) & 0xff;
+  return buf;
+}
+
+function makeAvifBytes(width, height) {
+  const ascii = (s) => [...s].map((c) => c.charCodeAt(0));
+  const box = (type, payload) => {
+    const out = new Uint8Array(8 + payload.length);
+    const view = new DataView(out.buffer);
+    view.setUint32(0, out.length, false);
+    out.set(ascii(type), 4);
+    out.set(payload, 8);
+    return out;
+  };
+  const ftyp = box('ftyp', new Uint8Array([...ascii('avif'), 0, 0, 0, 0]));
+  const ispePayload = new Uint8Array(12);
+  const ispeView = new DataView(ispePayload.buffer);
+  ispeView.setUint32(4, width, false);
+  ispeView.setUint32(8, height, false);
+  const ispe = box('ispe', ispePayload);
+  const ipco = box('ipco', ispe);
+  const iprp = box('iprp', ipco);
+  const metaPayload = new Uint8Array(4 + iprp.length);
+  metaPayload.set(iprp, 4);
+  const meta = box('meta', metaPayload);
+  const full = new Uint8Array(ftyp.length + meta.length);
+  full.set(ftyp, 0);
+  full.set(meta, ftyp.length);
+  return full;
+}
+
+describe('parseImageDimensions', () => {
+  test('parses PNG, JPEG, WebP (VP8X), and AVIF dimensions', () => {
+    assert.deepEqual(parseImageDimensions(makePngBytes(1600, 900)), {
+      width: 1600,
+      height: 900,
+      format: 'png',
+    });
+    assert.deepEqual(parseImageDimensions(makeJpegBytes(1440, 810)), {
+      width: 1440,
+      height: 810,
+      format: 'jpeg',
+    });
+    assert.deepEqual(parseImageDimensions(makeWebpVp8xBytes(1280, 720)), {
+      width: 1280,
+      height: 720,
+      format: 'webp',
+    });
+    assert.deepEqual(parseImageDimensions(makeAvifBytes(1200, 675)), {
+      width: 1200,
+      height: 675,
+      format: 'avif',
+    });
   });
 });
 
@@ -507,5 +686,200 @@ describe('validateTrendMigrations', () => {
     assert.ok(
       nonMonotonicResult.errors.some((e) => e.rule === 'prefix-monotonicity'),
     );
+  });
+
+  test('rejects narrow width query param (?w=594) in new trend migration', () => {
+    const dir = createFixtureDir({
+      '0001_init.sql': BASE_SCHEMA_SQL,
+      '0034_seed_trends_narrow_cover.sql': buildTrendSeedSql({
+        postId: 'trend_narrow_1',
+        topicId: 'tt_narrow_1',
+        refUrl: 'https://news.example.com/narrow-cover',
+        imageUrl: 'https://cdn.example.com/2026/12/hero.jpg?w=594',
+        imagesJson: JSON.stringify([
+          {
+            url: 'https://cdn.example.com/2026/12/hero.jpg?w=594',
+            alt: '窄宽度封面图拦截测试',
+          },
+        ]),
+      }),
+    });
+
+    const result = validateTrendMigrations({
+      migrationsDir: dir,
+      legacyBaselinePrefix: 33,
+      legacyBaselineFiles: new Set(['0001_init.sql']),
+      legacyConflictPrefixes: new Set(),
+      legacyDuplicateRefAllowlist: new Map(),
+      legacyDuplicateImageAllowlist: new Map(),
+      legacyNarrowCoverAllowlist: new Map(),
+    });
+
+    assert.equal(result.ok, false);
+    assert.ok(
+      result.errors.some(
+        (e) => e.rule === 'cover-quality' && e.postId === 'trend_narrow_1',
+      ),
+    );
+  });
+});
+
+describe('validateLiveTrendCovers', () => {
+  test('enforces HTTP 200, image/* MIME, width >= 1200px, Referer hotlink warning, and allow-cover-url exemption', async () => {
+    const okPngUrl = 'https://cdn.example.com/live/ok-1600x900.png';
+    const hotlinkUrl = 'https://hotlink.example.com/live/hero-1440x810.jpg';
+    const forbiddenUrl = 'https://blocked.example.com/live/403.jpg';
+    const notFoundUrl = 'https://missing.example.com/live/404.jpg';
+    const badMimeUrl = 'https://cdn.example.com/live/binary.webp';
+    const smallWidthUrl = 'https://cdn.example.com/live/small-800x600.png';
+    const allowlistedUrl =
+      'https://exempt.example.com/live/allowlisted-403.jpg';
+    const transientUrl = 'https://flaky.example.com/live/timeout.jpg';
+
+    const dir = createFixtureDir({
+      '0001_init.sql': BASE_SCHEMA_SQL,
+      '0034_seed_trends_live_ok.sql': buildTrendSeedSql({
+        extraHeader: `-- allow-cover-url: ${allowlistedUrl}\n`,
+        postId: 'trend_live_ok',
+        topicId: 'tt_live_ok',
+        refUrl: 'https://news.example.com/live-ok',
+        imageUrl: okPngUrl,
+        imagesJson: JSON.stringify([
+          { url: okPngUrl, alt: '高清封面图测试' },
+          { url: hotlinkUrl, alt: '防盗链域名封面图测试' },
+          { url: allowlistedUrl, alt: '白名单豁免封面图测试' },
+          { url: transientUrl, alt: '瞬时抖动封面图测试' },
+        ]),
+      }),
+      '0035_seed_trends_live_bad.sql': buildTrendSeedSql({
+        postId: 'trend_live_bad',
+        topicId: 'tt_live_bad',
+        refUrl: 'https://news.example.com/live-bad',
+        imageUrl: forbiddenUrl,
+        imagesJson: JSON.stringify([
+          { url: forbiddenUrl, alt: '403 封面图测试' },
+          { url: notFoundUrl, alt: '404 封面图测试' },
+          { url: badMimeUrl, alt: '非图片类型测试' },
+          { url: smallWidthUrl, alt: '低宽封面图测试' },
+        ]),
+      }),
+    });
+
+    const mockFetch = async (input, init = {}) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const headers = new Headers(init.headers);
+      const hasReferer = Boolean(headers.get('referer'));
+
+      if (url === okPngUrl) {
+        return new Response(makePngBytes(1600, 900), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url === hotlinkUrl) {
+        if (hasReferer) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        return new Response(makeJpegBytes(1440, 810), {
+          status: 200,
+          headers: { 'content-type': 'image/jpeg' },
+        });
+      }
+      if (url === forbiddenUrl || url === allowlistedUrl) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      if (url === notFoundUrl) {
+        return new Response('Not Found', { status: 404 });
+      }
+      if (url === badMimeUrl) {
+        return new Response(makeWebpVp8xBytes(1600, 900), {
+          status: 200,
+          headers: { 'content-type': 'application/octet-stream' },
+        });
+      }
+      if (url === smallWidthUrl) {
+        return new Response(makePngBytes(800, 600), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      if (url === transientUrl) {
+        return new Response('Service Unavailable', { status: 503 });
+      }
+      return new Response('Not Found', { status: 404 });
+    };
+
+    // 1. Passing file with >=1200px image, hotlink Referer warning, allow-cover-url exemption, and transient 503
+    const okRes = await validateLiveTrendCovers({
+      migrationsDir: dir,
+      files: ['migrations/0034_seed_trends_live_ok.sql'],
+      fetchImpl: mockFetch,
+      maxRetries: 1,
+      retryDelayMs: 0,
+    });
+
+    assert.equal(
+      okRes.ok,
+      true,
+      `Expected live ok fixture to pass, got errors: ${JSON.stringify(okRes.errors)}`,
+    );
+    assert.equal(okRes.allowlistedUrls, 1);
+    assert.equal(okRes.checkedUrls, 3);
+    assert.ok(
+      okRes.warnings.some(
+        (w) => w.rule === 'live-cover-hotlink-referer' && w.url === hotlinkUrl,
+      ),
+      'Expected hotlink Referer warning for hotlinkUrl',
+    );
+    assert.ok(
+      okRes.warnings.some(
+        (w) => w.rule === 'live-cover-transient' && w.url === transientUrl,
+      ),
+      'Expected transient warning for 503 URL without hard failure',
+    );
+
+    // 2. Failing file with 403, 404, application/octet-stream, and width < 1200px
+    const badRes = await validateLiveTrendCovers({
+      migrationsDir: dir,
+      files: ['0035_seed_trends_live_bad.sql'],
+      fetchImpl: mockFetch,
+      maxRetries: 0,
+      retryDelayMs: 0,
+    });
+
+    assert.equal(badRes.ok, false);
+    assert.ok(
+      badRes.errors.some(
+        (e) => e.rule === 'live-cover-unreachable' && e.url === forbiddenUrl,
+      ),
+    );
+    assert.ok(
+      badRes.errors.some(
+        (e) => e.rule === 'live-cover-unreachable' && e.url === notFoundUrl,
+      ),
+    );
+    assert.ok(
+      badRes.errors.some(
+        (e) => e.rule === 'live-cover-content-type' && e.url === badMimeUrl,
+      ),
+    );
+    assert.ok(
+      badRes.errors.some(
+        (e) => e.rule === 'live-cover-width' && e.url === smallWidthUrl,
+      ),
+    );
+
+    // 3. Direct probeLiveCoverUrl with AVIF >= 1200px passes cleanly
+    const avifRes = await probeLiveCoverUrl('https://cdn.example.com/a.avif', {
+      fetchImpl: async () =>
+        new Response(makeAvifBytes(1200, 675), {
+          status: 200,
+          headers: { 'content-type': 'image/avif' },
+        }),
+      retryDelayMs: 0,
+    });
+    assert.equal(avifRes.ok, true);
+    assert.equal(avifRes.width, 1200);
+    assert.equal(avifRes.format, 'avif');
   });
 });

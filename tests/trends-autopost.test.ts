@@ -805,7 +805,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     <item>
       <title>TypeScript 6 Compiler</title>
       <ht:approx_traffic>120,000+</ht:approx_traffic>
-      <ht:picture>https://encrypted-tbn0.gstatic.com/images?q=tbn:ts6-main</ht:picture>
+      <ht:picture>https://cdn.example.com/images/ts6-main.jpg</ht:picture>
       <ht:news_item>
         <ht:news_item_title>TypeScript 6 preview released</ht:news_item_title>
         <ht:news_item_url>https://example.com/ts6-preview</ht:news_item_url>
@@ -864,7 +864,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
 
     assert.equal(
       tsPost1?.image_url,
-      'https://encrypted-tbn0.gstatic.com/images?q=tbn:ts6-main',
+      'https://cdn.example.com/images/ts6-main.jpg',
     );
     assert.ok(tsPost1?.content.includes('https://example.com/ts6-preview'));
     assert.equal(k8sPost1?.image_url, '');
@@ -890,7 +890,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       <ht:news_item>
         <ht:news_item_title>Kubernetes gateway API reaches GA</ht:news_item_title>
         <ht:news_item_url>https://example.com/k8s-gateway</ht:news_item_url>
-        <ht:news_item_picture>https://encrypted-tbn1.gstatic.com/images?q=tbn:k8s-backfill</ht:news_item_picture>
+        <ht:news_item_picture>https://cdn.example.com/images/k8s-backfill.jpg</ht:news_item_picture>
         <ht:news_item_source>CNCF</ht:news_item_source>
       </ht:news_item>
     </item>
@@ -922,12 +922,12 @@ describe('Google Trends RSS cron & auto-post loop', () => {
 
     assert.equal(
       tsPost2?.image_url,
-      'https://encrypted-tbn0.gstatic.com/images?q=tbn:ts6-main',
+      'https://cdn.example.com/images/ts6-main.jpg',
       'Existing image_url must not be cleared when upstream RSS loses picture',
     );
     assert.equal(
       k8sPost2?.image_url,
-      'https://encrypted-tbn1.gstatic.com/images?q=tbn:k8s-backfill',
+      'https://cdn.example.com/images/k8s-backfill.jpg',
       'Empty image_url must be backfilled on idempotent update',
     );
 
@@ -938,7 +938,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     <item>
       <title>Kubernetes Edge Gateway</title>
       <ht:approx_traffic>180,000+</ht:approx_traffic>
-      <ht:picture>https://encrypted-tbn2.gstatic.com/images?q=tbn:k8s-new-pic</ht:picture>
+      <ht:picture>https://cdn.example.com/images/k8s-new-pic.jpg</ht:picture>
       <ht:news_item>
         <ht:news_item_title>Kubernetes gateway API reaches GA</ht:news_item_title>
         <ht:news_item_url>https://example.com/k8s-gateway</ht:news_item_url>
@@ -967,7 +967,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       .first<{ image_url: string }>();
     assert.equal(
       k8sPost3?.image_url,
-      'https://encrypted-tbn1.gstatic.com/images?q=tbn:k8s-backfill',
+      'https://cdn.example.com/images/k8s-backfill.jpg',
       'Non-empty image_url must not be overwritten by subsequent updates',
     );
 
@@ -1002,7 +1002,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       .first<{ image_url: string }>();
     assert.equal(
       k8sPost4?.image_url,
-      'https://encrypted-tbn2.gstatic.com/images?q=tbn:k8s-new-pic',
+      'https://cdn.example.com/images/k8s-new-pic.jpg',
       'existingByKey idempotent update must also backfill empty image_url',
     );
   });
@@ -1316,11 +1316,11 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     );
     assert.equal(
       pgPost1?.image_url,
-      'https://encrypted-tbn1.gstatic.com/images?q=tbn:pg-fallback',
-      'Article fetch failure must gracefully fall back to RSS <ht:picture>',
+      '',
+      'Article fetch failure must not fall back to low-res encrypted-tbn RSS thumbnail',
     );
 
-    // Run 2: pg-vector now returns HD twitter:image -> upgrades encrypted-tbn to HD;
+    // Run 2: pg-vector now returns HD twitter:image -> upgrades empty cover to HD;
     // cf-ai-gateway already has HD image -> must NOT be overwritten even if upstream changes.
     let cfFetchedOnRun2 = false;
     const mockFetchRun2: typeof fetch = async (input) => {
@@ -1405,7 +1405,8 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       '[]',
     );
 
-    // Direct resolveTrendCoverImage fallback test with <ht:news_item_picture>
+    // Direct resolveTrendCoverImage fallback test with encrypted-tbn <ht:news_item_picture>
+    // Must return empty imageUrl instead of leaking low-res encrypted-tbn thumbnail
     const fallbackResult = await resolveTrendCoverImage(
       {
         picture: '',
@@ -1424,11 +1425,32 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         fetchImpl: async () => new Response('Not Found', { status: 404 }),
       },
     );
-    assert.equal(
-      fallbackResult.imageUrl,
-      'https://encrypted-tbn2.gstatic.com/images?q=tbn:news-item-fallback',
-    );
+    assert.equal(fallbackResult.imageUrl, '');
     assert.equal(fallbackResult.isHdCover, false);
+
+    // Non-low-res HTTPS RSS fallback is still accepted as HD cover
+    const hdRssFallbackResult = await resolveTrendCoverImage(
+      {
+        picture: 'https://cdn.example.com/rss-hd-cover-1600x900.jpg',
+        newsItems: [
+          {
+            title: 'Broken article with HD RSS picture',
+            url: 'https://news.example.com/broken-hd',
+            source: 'Test',
+            snippet: '',
+            picture: '',
+          },
+        ],
+      },
+      {
+        fetchImpl: async () => new Response('Not Found', { status: 404 }),
+      },
+    );
+    assert.equal(
+      hdRssFallbackResult.imageUrl,
+      'https://cdn.example.com/rss-hd-cover-1600x900.jpg',
+    );
+    assert.equal(hdRssFallbackResult.isHdCover, true);
   });
 
   it('13. Migration 0014 upgrades all 5 seeded 2026-12-22 trend posts to verified HTTPS HD cover images', async () => {
@@ -2072,11 +2094,10 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       .all<{ image_url: string }>();
     assert.equal(posts.results?.length, 6);
     for (const row of posts.results ?? []) {
-      assert.ok(
-        row.image_url.startsWith(
-          'https://encrypted-tbn0.gstatic.com/images?q=tbn:budget-',
-        ),
-        `Expected RSS thumbnail fallback after budget abort, got ${row.image_url}`,
+      assert.equal(
+        row.image_url,
+        '',
+        `Expected empty cover instead of low-res encrypted-tbn thumbnail after budget abort, got ${row.image_url}`,
       );
     }
   });
