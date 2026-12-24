@@ -1,6 +1,7 @@
 import { Check, Hash, Loader2, PenSquare, Plus, Rss } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { buildTopicRssHref } from '@/lib/routes';
+import type { RelatedTopicItem } from '@/lib/api';
+import { buildFeedHref, buildTopicRssHref } from '@/lib/routes';
 
 export interface TopicContextBannerProps {
   tag: string;
@@ -10,7 +11,9 @@ export interface TopicContextBannerProps {
   isAuthenticated: boolean;
   isFollowing?: boolean;
   followPending?: boolean;
+  relatedTopics?: RelatedTopicItem[];
   onToggleFollow?: () => void;
+  onSelectTopic?: (tag: string) => void;
   onComposeInTopic: () => void;
   onClearTopic: () => void;
 }
@@ -23,7 +26,9 @@ export function TopicContextBanner({
   isAuthenticated,
   isFollowing = false,
   followPending = false,
+  relatedTopics = [],
   onToggleFollow,
+  onSelectTopic,
   onComposeInTopic,
   onClearTopic,
 }: TopicContextBannerProps) {
@@ -33,85 +38,125 @@ export function TopicContextBanner({
     <section
       aria-label={`话题 #${tag}`}
       data-testid="topic-context-banner"
-      className="mb-3 flex flex-col gap-2.5 rounded-2xl border border-accent/30 bg-accent-soft/30 px-4 py-3 shadow-card sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+      className="mb-3 flex flex-col gap-2.5 rounded-2xl border border-accent/30 bg-accent-soft/30 px-4 py-3 shadow-card"
     >
-      <div className="min-w-0 sm:flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent-text">
-            <Hash className="h-3 w-3" />
-            话题
-          </span>
-          <h2 className="min-w-0 break-words text-sm font-bold text-ink-primary sm:truncate">
-            #{tag}
-          </h2>
-          {!loading && !error && (
-            <span
-              data-testid="topic-post-count"
-              className="shrink-0 text-xs text-ink-secondary tabular-nums"
-            >
-              {total > 0 ? `· 共 ${total} 条动态` : '· 暂无动态'}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+        <div className="min-w-0 sm:flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent/15 px-2 py-0.5 text-[11px] font-semibold text-accent-text">
+              <Hash className="h-3 w-3" />
+              话题
             </span>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        {onToggleFollow && (
-          <Button
-            type="button"
-            variant={isFollowing ? 'default' : 'gradient'}
-            size="sm"
-            data-testid="topic-follow-btn"
-            aria-pressed={isFollowing}
-            disabled={followPending}
-            onClick={onToggleFollow}
-            className="h-8 shrink-0 px-3 text-xs font-semibold"
-          >
-            {followPending ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : isFollowing ? (
-              <Check className="h-3.5 w-3.5" />
-            ) : (
-              <Plus className="h-3.5 w-3.5" />
+            <h2 className="min-w-0 break-words text-sm font-bold text-ink-primary sm:truncate">
+              #{tag}
+            </h2>
+            {!loading && !error && (
+              <span
+                data-testid="topic-post-count"
+                className="shrink-0 text-xs text-ink-secondary tabular-nums"
+              >
+                {total > 0 ? `· 共 ${total} 条动态` : '· 暂无动态'}
+              </span>
             )}
-            <span>{isFollowing ? '已关注' : '关注话题'}</span>
-          </Button>
-        )}
-        <a
-          href={rssHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          data-testid="topic-rss-link"
-          title={`订阅 #${tag} 话题 RSS`}
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-line-subtle bg-surface px-2.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-accent/40 hover:bg-surface-subtle hover:text-accent-text"
-        >
-          <Rss className="h-3.5 w-3.5" />
-          <span>订阅话题 RSS</span>
-        </a>
-        {isAuthenticated && (
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {onToggleFollow && (
+            <Button
+              type="button"
+              variant={isFollowing ? 'default' : 'gradient'}
+              size="sm"
+              data-testid="topic-follow-btn"
+              aria-pressed={isFollowing}
+              disabled={followPending}
+              onClick={onToggleFollow}
+              className="h-8 shrink-0 px-3 text-xs font-semibold"
+            >
+              {followPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isFollowing ? (
+                <Check className="h-3.5 w-3.5" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" />
+              )}
+              <span>{isFollowing ? '已关注' : '关注话题'}</span>
+            </Button>
+          )}
+          <a
+            href={rssHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="topic-rss-link"
+            title={`订阅 #${tag} 话题 RSS`}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-line-subtle bg-surface px-2.5 text-xs font-semibold text-ink-secondary transition-colors hover:border-accent/40 hover:bg-surface-subtle hover:text-accent-text"
+          >
+            <Rss className="h-3.5 w-3.5" />
+            <span>订阅话题 RSS</span>
+          </a>
+          {isAuthenticated && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="topic-compose-btn"
+              onClick={onComposeInTopic}
+              className="h-8 shrink-0 px-2.5 text-xs"
+            >
+              <PenSquare className="h-3.5 w-3.5" />
+              在此话题发帖
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
             size="sm"
-            data-testid="topic-compose-btn"
-            onClick={onComposeInTopic}
+            data-testid="topic-back-btn"
+            onClick={onClearTopic}
             className="h-8 shrink-0 px-2.5 text-xs"
           >
-            <PenSquare className="h-3.5 w-3.5" />
-            在此话题发帖
+            返回全部
           </Button>
-        )}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          data-testid="topic-back-btn"
-          onClick={onClearTopic}
-          className="h-8 shrink-0 px-2.5 text-xs"
-        >
-          返回全部
-        </Button>
+        </div>
       </div>
+
+      {relatedTopics.length > 0 && (
+        <nav
+          aria-label="相关话题"
+          data-testid="topic-related-tags"
+          className="flex flex-wrap items-center gap-1.5 border-t border-accent/15 pt-2"
+        >
+          <span className="shrink-0 text-[11px] font-medium text-ink-muted">
+            相关话题
+          </span>
+          {relatedTopics.map((item) => (
+            <a
+              key={item.tag}
+              href={buildFeedHref({ tag: item.tag })}
+              data-testid="topic-related-tag-chip"
+              onClick={(e) => {
+                if (
+                  onSelectTopic &&
+                  !e.metaKey &&
+                  !e.ctrlKey &&
+                  !e.shiftKey &&
+                  !e.altKey &&
+                  e.button === 0
+                ) {
+                  e.preventDefault();
+                  onSelectTopic(item.tag);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/90 px-2.5 py-0.5 text-xs font-medium text-ink-secondary transition-colors hover:border-accent/50 hover:bg-surface hover:text-accent-text"
+            >
+              <span>#{item.tag}</span>
+              <span className="text-[10px] text-ink-muted tabular-nums">
+                {item.postsCount}
+              </span>
+            </a>
+          ))}
+        </nav>
+      )}
     </section>
   );
 }

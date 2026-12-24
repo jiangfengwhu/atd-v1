@@ -95,6 +95,7 @@ import {
   type PostItem,
   type QuotedPostSummary,
   type RecommendedUserItem,
+  type RelatedTopicItem,
   resetUnauthorizedThrottle,
   type SavedSearchItem,
   subscribeUnauthorized,
@@ -399,6 +400,9 @@ export function CommunityPage() {
   const [langFilter, setLangFilter] = React.useState(initialRoute.lang);
   const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false);
   const [activeTag, setActiveTag] = React.useState(initialRoute.activeTag);
+  const [relatedTopics, setRelatedTopics] = React.useState<RelatedTopicItem[]>(
+    [],
+  );
   const [activeListId, setActiveListId] = React.useState(initialRoute.listId);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
   const [page, setPage] = React.useState(initialRoute.page);
@@ -1323,6 +1327,32 @@ export function CommunityPage() {
     viewingUserId,
     user,
   ]);
+
+  React.useEffect(() => {
+    const trimmedTag = activeTag.trim();
+    if (!trimmedTag) {
+      setRelatedTopics([]);
+      return;
+    }
+
+    let cancelled = false;
+    setRelatedTopics([]);
+    api
+      .getRelatedTopics(trimmedTag, 8)
+      .then((res) => {
+        if (cancelled) return;
+        setRelatedTopics(Array.isArray(res.topics) ? res.topics : []);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRelatedTopics([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTag]);
 
   React.useEffect(() => {
     if (!user?.id) {
@@ -3852,11 +3882,13 @@ export function CommunityPage() {
                           isAuthenticated={Boolean(user)}
                           isFollowing={isTopicFollowed(activeTag)}
                           followPending={isTopicFollowPending(activeTag)}
+                          relatedTopics={relatedTopics}
                           onToggleFollow={() => {
                             void toggleTopicFollow(activeTag, {
                               postsCount: total,
                             });
                           }}
+                          onSelectTopic={(nextTag) => selectTopicTag(nextTag)}
                           onComposeInTopic={() => {
                             setQuotingPost(null);
                             handleOpenCompose();
