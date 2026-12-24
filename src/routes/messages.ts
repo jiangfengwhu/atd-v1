@@ -709,7 +709,6 @@ messageRoutes.get('/with/:peerId', async (c) => {
     blockedByMeRes,
     hasBlockedMeRes,
     peerFollowsMeRes,
-    readRes,
     countRes,
     rowsRes,
     reactionsRes,
@@ -736,9 +735,6 @@ messageRoutes.get('/with/:peerId', async (c) => {
     c.env.DB.prepare(
       'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
     ).bind(peerId, user.id),
-    c.env.DB.prepare(
-      'UPDATE direct_messages SET is_read = 1 WHERE conversation_key = ? AND receiver_id = ? AND is_read = 0 AND deleted_by_receiver = 0',
-    ).bind(convKey, user.id),
     c.env.DB.prepare(
       `SELECT COUNT(*) AS total
        FROM direct_messages
@@ -834,29 +830,6 @@ messageRoutes.get('/with/:peerId', async (c) => {
   const peer = (peerRes?.results?.[0] as PeerRow | undefined) ?? null;
   if (!peer) {
     return c.json({ error: '用户不存在' }, 404);
-  }
-
-  if (readRes?.meta?.changes && readRes.meta.changes > 0) {
-    const readAt = new Date().toISOString();
-    runInBackground(
-      c,
-      async () => {
-        const totalUnread = await getMessagesUnreadCount(c.env.DB, user.id);
-        await Promise.all([
-          pushUserEvent(c.env, user.id, {
-            type: 'dm:read',
-            peerId,
-            totalUnread,
-          }),
-          pushUserEvent(c.env, peerId, {
-            type: 'dm:peer_read',
-            peerId: user.id,
-            readAt,
-          }),
-        ]);
-      },
-      'dm-open-read-sync',
-    );
   }
 
   const blockState = {

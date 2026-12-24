@@ -1141,7 +1141,7 @@ describe('waitUntil notification & realtime push offloading', () => {
     assert.ok(pushedUsers.has(authorId));
     assert.ok(pushedUsers.has(actorId));
 
-    // 2. GET /api/messages/with/:peerId (author opens unread thread with actor)
+    // 2. GET /api/messages/with/:peerId is strictly read-only (no UPDATE, no background dm:read push)
     realtime.reset();
     const getStats = createD1Stats();
     const getRes = await fetchWithResponseSnapshot(
@@ -1162,60 +1162,21 @@ describe('waitUntil notification & realtime push offloading', () => {
     };
     assert.ok(getJson.total >= 1);
     assert.ok(
-      getJson.messages.some((m) => m.id === sendJson.message.id && m.isRead),
+      getJson.messages.some((m) => m.id === sendJson.message.id && !m.isRead),
     );
     assert.equal(realtime.getResponsePathFetchCalls(), 0);
     assert.equal(
-      getStats.sqls.some((s) =>
-        /WHERE\s+receiver_id\s*=\s*\?\s+AND\s+is_read\s*=\s*0/i.test(s),
-      ),
+      getStats.sqls.some((s) => /\bUPDATE\b/i.test(s)),
       false,
-      'Must not query unread count synchronously before scheduling dm-open-read-sync',
+      'GET /api/messages/with/:peerId must not execute UPDATE statements',
     );
-    assert.equal(exec.pending.length, 1);
-
-    await exec.flush();
-    assert.equal(realtime.getFetchCalls(), 1);
-    assert.equal(realtime.pushes[0].userId, authorId);
-    assert.deepEqual(realtime.pushes[0].event, {
-      type: 'dm:read',
-      peerId: actorId,
-      totalUnread: 0,
-    });
-
-    // Re-opening thread with 0 unread messages schedules 0 background tasks
-    realtime.reset();
-    const getAgainRes = await app.fetch(
-      new Request(`http://127.0.0.1/api/messages/with/${actorId}`, {
-        method: 'GET',
-        headers: { cookie: authorCookie },
-      }),
-      { DB: rawDb, USER_REALTIME: realtime.namespace } as never,
-      exec.ctx as never,
-    );
-    assert.equal(getAgainRes.status, 200);
     assert.equal(
       exec.pending.length,
       0,
-      'Opening an already-read thread must not schedule a background dm:read sync',
+      'Read-only GET /api/messages/with/:peerId must not schedule background dm:read pushes',
     );
 
-    // 3. POST /api/messages/with/:peerId/read
-    // Send another unread DM from actor -> author first
-    const send2Res = await app.fetch(
-      new Request(`http://127.0.0.1/api/messages/with/${authorId}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          cookie: actorCookie,
-        },
-        body: JSON.stringify({ content: 'Second DM for read endpoint' }),
-      }),
-      { DB: rawDb, USER_REALTIME: realtime.namespace } as never,
-      exec.ctx as never,
-    );
-    assert.equal(send2Res.status, 201);
-    await exec.flush();
+    // 3. POST /api/messages/with/:peerId/read marks unread as read and offloads dm:read + dm:peer_read
     realtime.reset();
 
     const readStats = createD1Stats();
@@ -1236,13 +1197,21 @@ describe('waitUntil notification & realtime push offloading', () => {
     assert.equal(exec.pending.length, 1);
 
     await exec.flush();
-    assert.equal(realtime.getFetchCalls(), 1);
-    assert.equal(realtime.pushes[0].userId, authorId);
-    assert.deepEqual(realtime.pushes[0].event, {
+    const readPush = realtime.pushes.find((p) => p.event.type === 'dm:read');
+    assert.ok(readPush);
+    assert.equal(readPush.userId, authorId);
+    assert.deepEqual(readPush.event, {
       type: 'dm:read',
       peerId: actorId,
       totalUnread: 0,
     });
+    const peerReadPush = realtime.pushes.find(
+      (p) => p.event.type === 'dm:peer_read',
+    );
+    assert.ok(peerReadPush);
+    assert.equal(peerReadPush.userId, actorId);
+    assert.equal(peerReadPush.event.type, 'dm:peer_read');
+    assert.equal(peerReadPush.event.peerId, authorId);
   });
 
   it('POST /api/notifications/read offloads pushUserEvent across type, ids, and all branches', async () => {

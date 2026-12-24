@@ -53,6 +53,7 @@ import {
   resolveIncomingMessagesScrollState,
   shouldFetchDmPrivacy,
   shouldInsertSyntheticConversation,
+  shouldMarkThreadRead,
   shouldRefreshConversationsAfterThreadLoad,
 } from '@/lib/dm-state';
 import { getPerfHook } from '@/lib/perfHook';
@@ -241,6 +242,8 @@ export function MessagesView({
   const messagesRef = React.useRef<DirectMessageItem[]>([]);
   messagesRef.current = messages;
   const isMountedRef = React.useRef(true);
+  const currentUserIdRef = React.useRef(currentUser.id);
+  currentUserIdRef.current = currentUser.id;
   const activePeerIdRef = React.useRef<string | null>(activePeerId);
   activePeerIdRef.current = activePeerId;
   const activePeerRef = React.useRef<PeerSummary | null>(activePeer);
@@ -516,22 +519,70 @@ export function MessagesView({
               messagesRef.current.length < res.total,
           ),
         );
-        // Clear unread badge for this conversation locally and update global unread count
+        // Explicitly confirm read status via POST /api/messages/with/:peerId/read
+        // only when unread incoming messages exist and the user is actively viewing this thread.
         const deduper = conversationsDeduperRef.current;
-        deduper.markPeerReadWhileInFlight(peerId);
-        const localRead = markConversationReadLocally(
-          conversationsRef.current,
-          peerId,
+        const foundInConversations = conversationsRef.current.some(
+          (c) => c.peer.id === peerId,
         );
-        if (localRead.found) {
-          if (localRead.unreadCleared) {
-            conversationsRef.current = localRead.conversations;
-            setConversations(localRead.conversations);
+        const isDocumentVisible =
+          typeof document === 'undefined'
+            ? true
+            : document.visibilityState !== 'hidden';
+        const shouldMarkRead = shouldMarkThreadRead({
+          peerId,
+          activePeerId: activePeerIdRef.current,
+          currentUserId: currentUser.id,
+          messages: res.messages,
+          conversations: conversationsRef.current,
+          silent,
+          isDocumentVisible,
+        });
+
+        if (shouldMarkRead) {
+          deduper.markPeerReadWhileInFlight(peerId);
+          const localRead = markConversationReadLocally(
+            conversationsRef.current,
+            peerId,
+          );
+          if (localRead.found) {
+            if (localRead.unreadCleared) {
+              conversationsRef.current = localRead.conversations;
+              setConversations(localRead.conversations);
+            }
+            onUnreadUpdated(localRead.totalUnread);
+          } else if (
+            shouldRefreshConversationsAfterThreadLoad({
+              foundInConversations: localRead.found,
+              messagesCount: res.messages.length,
+              hasInFlightConversations: deduper.isInFlight(),
+            })
+          ) {
+            void loadConversations(true);
           }
-          onUnreadUpdated(localRead.totalUnread);
+
+          const requestUserId = currentUser.id;
+          void api
+            .markConversationRead(peerId)
+            .then((readRes) => {
+              if (
+                !isMountedRef.current ||
+                currentUserIdRef.current !== requestUserId
+              ) {
+                return;
+              }
+              setConversations((prev) => {
+                const updated = markConversationReadLocally(prev, peerId);
+                if (!updated.unreadCleared) return prev;
+                conversationsRef.current = updated.conversations;
+                return updated.conversations;
+              });
+              onUnreadUpdated(readRes.totalUnread);
+            })
+            .catch(() => {});
         } else if (
           shouldRefreshConversationsAfterThreadLoad({
-            foundInConversations: localRead.found,
+            foundInConversations,
             messagesCount: res.messages.length,
             hasInFlightConversations: deduper.isInFlight(),
           })
