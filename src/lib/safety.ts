@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
 
 export type ReportTargetType = 'post' | 'comment' | 'user' | 'message';
@@ -169,6 +172,30 @@ export async function getActiveMutedWords(
 }
 
 /**
+ * Builds an index-backed statement checking whether a user has at least one active muted word rule.
+ */
+export function buildHasActiveMutedWordsStatement(
+  db: D1Database,
+  userId: string,
+  options?: { nowIso?: string; onlyMuteNotifications?: boolean },
+): D1PreparedStatement {
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const notifClause = options?.onlyMuteNotifications
+    ? 'AND mute_notifications = 1'
+    : '';
+  return db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM user_muted_words
+       WHERE user_id = ?
+         ${notifClause}
+         AND (expires_at IS NULL OR expires_at > ?)
+       LIMIT 1`,
+    )
+    .bind(userId, nowIso);
+}
+
+/**
  * Fast index-backed check for whether a user has at least one active muted word rule.
  * Allows feed and notification queries to skip extra SQL clauses when no rules exist.
  */
@@ -178,21 +205,11 @@ export async function hasActiveMutedWords(
   options?: { nowIso?: string; onlyMuteNotifications?: boolean },
 ): Promise<boolean> {
   if (!userId) return false;
-  const nowIso = options?.nowIso ?? new Date().toISOString();
-  const notifClause = options?.onlyMuteNotifications
-    ? 'AND mute_notifications = 1'
-    : '';
-  const row = await db
-    .prepare(
-      `SELECT 1 AS ok
-       FROM user_muted_words
-       WHERE user_id = ?
-         ${notifClause}
-         AND (expires_at IS NULL OR expires_at > ?)
-       LIMIT 1`,
-    )
-    .bind(userId, nowIso)
-    .first<{ ok: number }>();
+  const row = await buildHasActiveMutedWordsStatement(
+    db,
+    userId,
+    options,
+  ).first<{ ok: number }>();
   return Boolean(row?.ok);
 }
 
@@ -303,16 +320,20 @@ export async function shouldSuppressNotificationByMutedWords(
     postId?: string | null;
     contentPreview?: string;
     nowIso?: string;
+    hasMutedWordRules?: boolean;
   },
 ): Promise<boolean> {
   const { recipientId, actorId } = params;
   if (!recipientId || !actorId || recipientId === actorId) return false;
 
   const nowIso = params.nowIso ?? new Date().toISOString();
-  const hasRules = await hasActiveMutedWords(db, recipientId, {
-    nowIso,
-    onlyMuteNotifications: true,
-  });
+  const hasRules =
+    typeof params.hasMutedWordRules === 'boolean'
+      ? params.hasMutedWordRules
+      : await hasActiveMutedWords(db, recipientId, {
+          nowIso,
+          onlyMuteNotifications: true,
+        });
   if (!hasRules) return false;
 
   const postId = params.postId ?? null;
@@ -487,17 +508,16 @@ export async function getBlockStateBetween(
 }
 
 /**
- * Returns true if a notification from actorId to recipientId must be suppressed
- * due to bidirectional block or active mute with mute_notifications enabled.
+ * Builds a statement checking whether a notification from actorId to recipientId
+ * must be suppressed due to bidirectional block or active mute with mute_notifications = 1.
  */
-export async function shouldSuppressNotification(
+export function buildNotificationSuppressionStatement(
   db: D1Database,
   recipientId: string,
   actorId: string,
   nowIso: string = new Date().toISOString(),
-): Promise<boolean> {
-  if (!recipientId || !actorId || recipientId === actorId) return false;
-  const row = await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
        UNION ALL
@@ -516,8 +536,26 @@ export async function shouldSuppressNotification(
       recipientId,
       actorId,
       nowIso,
-    )
-    .first<{ ok: number }>();
+    );
+}
+
+/**
+ * Returns true if a notification from actorId to recipientId must be suppressed
+ * due to bidirectional block or active mute with mute_notifications enabled.
+ */
+export async function shouldSuppressNotification(
+  db: D1Database,
+  recipientId: string,
+  actorId: string,
+  nowIso: string = new Date().toISOString(),
+): Promise<boolean> {
+  if (!recipientId || !actorId || recipientId === actorId) return false;
+  const row = await buildNotificationSuppressionStatement(
+    db,
+    recipientId,
+    actorId,
+    nowIso,
+  ).first<{ ok: number }>();
   return Boolean(row?.ok);
 }
 
@@ -560,18 +598,34 @@ export function buildNotificationVisibilityFilter(
 }
 
 /**
- * Returns true if the thread containing postId (normalized via COALESCE(thread_root_id, id))
- * is muted by userId. For 'quote' notifications, also checks the quoted post's thread root.
+ * Builds an index-backed statement checking whether a user has at least one muted thread.
  */
-export async function isThreadMutedForUser(
+export function buildHasMutedThreadsStatement(
   db: D1Database,
   userId: string,
-  postId: string | null | undefined,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM user_muted_threads
+       WHERE user_id = ?
+       LIMIT 1`,
+    )
+    .bind(userId);
+}
+
+/**
+ * Builds a statement checking whether the thread containing postId (normalized via COALESCE(thread_root_id, id))
+ * is muted by userId. For 'quote' notifications, also checks the quoted post's thread root.
+ */
+export function buildIsThreadMutedStatement(
+  db: D1Database,
+  userId: string,
+  postId: string,
   options?: { type?: string },
-): Promise<boolean> {
-  if (!userId || !postId) return false;
+): D1PreparedStatement {
   if (options?.type === 'quote') {
-    const row = await db
+    return db
       .prepare(
         `SELECT 1 AS ok
          FROM posts p
@@ -596,12 +650,10 @@ export async function isThreadMutedForUser(
            )
          LIMIT 1`,
       )
-      .bind(postId, userId, userId)
-      .first<{ ok: number }>();
-    return Boolean(row?.ok);
+      .bind(postId, userId, userId);
   }
 
-  const row = await db
+  return db
     .prepare(
       `SELECT 1 AS ok
        FROM posts p
@@ -614,8 +666,26 @@ export async function isThreadMutedForUser(
          )
        LIMIT 1`,
     )
-    .bind(postId, userId)
-    .first<{ ok: number }>();
+    .bind(postId, userId);
+}
+
+/**
+ * Returns true if the thread containing postId (normalized via COALESCE(thread_root_id, id))
+ * is muted by userId. For 'quote' notifications, also checks the quoted post's thread root.
+ */
+export async function isThreadMutedForUser(
+  db: D1Database,
+  userId: string,
+  postId: string | null | undefined,
+  options?: { type?: string },
+): Promise<boolean> {
+  if (!userId || !postId) return false;
+  const row = await buildIsThreadMutedStatement(
+    db,
+    userId,
+    postId,
+    options,
+  ).first<{ ok: number }>();
   return Boolean(row?.ok);
 }
 

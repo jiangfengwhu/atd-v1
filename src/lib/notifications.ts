@@ -6,12 +6,14 @@ import type { Bindings } from '../types';
 import { projectProtectedContent } from './content-protection';
 import { pushUserEvent } from './realtime';
 import {
+  buildHasActiveMutedWordsStatement,
+  buildHasMutedThreadsStatement,
+  buildIsThreadMutedStatement,
   buildNotificationMutedWordsFilter,
+  buildNotificationSuppressionStatement,
   buildNotificationThreadMuteFilter,
   buildNotificationVisibilityFilter,
   hasActiveMutedWords,
-  isThreadMutedForUser,
-  shouldSuppressNotification,
   shouldSuppressNotificationByMutedWords,
 } from './safety';
 
@@ -434,11 +436,11 @@ export function sumUnreadByType(unreadByType: UnreadByType): number {
   );
 }
 
-export async function fetchSerializedNotification(
+export function buildSerializedNotificationStatement(
   db: D1Database,
   notificationId: string,
-) {
-  const row = await db
+): D1PreparedStatement {
+  return db
     .prepare(
       `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
               n.content_preview, n.is_read, n.created_at,
@@ -462,8 +464,17 @@ export async function fetchSerializedNotification(
        WHERE n.id = ?
        LIMIT 1`,
     )
-    .bind(notificationId)
-    .first<NotificationRow>();
+    .bind(notificationId);
+}
+
+export async function fetchSerializedNotification(
+  db: D1Database,
+  notificationId: string,
+) {
+  const row = await buildSerializedNotificationStatement(
+    db,
+    notificationId,
+  ).first<NotificationRow>();
   return row ? serializeNotification(row) : null;
 }
 
@@ -486,26 +497,73 @@ export async function createOrUpdateNotification(
     return;
   }
 
-  if (await shouldSuppressNotification(env.DB, recipientId, actorId)) {
-    return;
-  }
+  const postId = params.postId ?? null;
+  const commentId = params.commentId ?? null;
+  const contentPreview = (params.contentPreview ?? '').slice(0, 160);
+  const nowIso = new Date().toISOString();
 
-  const [prefRes, followRes] = await env.DB.batch([
+  const precheckStatements: D1PreparedStatement[] = [
+    buildNotificationSuppressionStatement(env.DB, recipientId, actorId, nowIso),
     env.DB.prepare(
       `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following
-       FROM user_notification_preferences
-       WHERE user_id = ?
-       LIMIT 1`,
+         FROM user_notification_preferences
+         WHERE user_id = ?
+         LIMIT 1`,
     ).bind(recipientId),
     env.DB.prepare(
       'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
     ).bind(recipientId, actorId),
-  ]);
+    buildHasActiveMutedWordsStatement(env.DB, recipientId, {
+      nowIso,
+      onlyMuteNotifications: true,
+    }),
+    buildHasMutedThreadsStatement(env.DB, recipientId),
+  ];
 
-  const prefRow = prefRes.results?.[0] as
+  let threadMutedIndex: number | null = null;
+  if (type !== 'follow' && type !== 'follow_request' && postId) {
+    threadMutedIndex = precheckStatements.length;
+    precheckStatements.push(
+      buildIsThreadMutedStatement(env.DB, recipientId, postId, { type }),
+    );
+  }
+
+  let existingUnreadIndex: number | null = null;
+  if ((type === 'like' || type === 'repost') && postId) {
+    existingUnreadIndex = precheckStatements.length;
+    precheckStatements.push(
+      env.DB.prepare(
+        `SELECT id FROM notifications
+           WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND is_read = 0
+           LIMIT 1`,
+      ).bind(recipientId, actorId, type, postId),
+    );
+  } else if (type === 'follow' || type === 'follow_request') {
+    existingUnreadIndex = precheckStatements.length;
+    precheckStatements.push(
+      env.DB.prepare(
+        `SELECT id FROM notifications
+           WHERE recipient_id = ? AND actor_id = ? AND type = ? AND is_read = 0
+           LIMIT 1`,
+      ).bind(recipientId, actorId, type),
+    );
+  }
+
+  const precheckResults = await env.DB.batch(precheckStatements);
+
+  const suppressedByBlockOrMute = Boolean(
+    (precheckResults[0]?.results?.[0] as { ok?: number } | undefined)?.ok,
+  );
+  if (suppressedByBlockOrMute) {
+    return;
+  }
+
+  const prefRow = precheckResults[1]?.results?.[0] as
     | NotificationPreferencesRow
     | undefined;
-  const followRow = followRes.results?.[0] as { ok: number } | undefined;
+  const followRow = precheckResults[2]?.results?.[0] as
+    | { ok?: number }
+    | undefined;
   const prefs = rowToNotificationPreferences(prefRow);
   const recipientFollowsActor = Boolean(followRow?.ok);
 
@@ -513,54 +571,42 @@ export async function createOrUpdateNotification(
     return;
   }
 
-  const postId = params.postId ?? null;
-  const commentId = params.commentId ?? null;
-  const contentPreview = (params.contentPreview ?? '').slice(0, 160);
-  const nowIso = new Date().toISOString();
-
-  if (type !== 'follow' && type !== 'follow_request' && postId) {
-    if (await isThreadMutedForUser(env.DB, recipientId, postId, { type })) {
-      return;
-    }
+  const isThreadMuted =
+    threadMutedIndex !== null &&
+    Boolean(
+      (
+        precheckResults[threadMutedIndex]?.results?.[0] as
+          | { ok?: number }
+          | undefined
+      )?.ok,
+    );
+  if (isThreadMuted) {
+    return;
   }
 
-  let notificationId: string | null = null;
+  const hasMutedWordRules = Boolean(
+    (precheckResults[3]?.results?.[0] as { ok?: number } | undefined)?.ok,
+  );
+  const hasMutedThreads = Boolean(
+    (precheckResults[4]?.results?.[0] as { ok?: number } | undefined)?.ok,
+  );
 
-  if ((type === 'like' || type === 'repost') && postId) {
-    const existing = await env.DB.prepare(
-      `SELECT id FROM notifications
-       WHERE recipient_id = ? AND actor_id = ? AND type = ? AND post_id = ? AND is_read = 0
-       LIMIT 1`,
-    )
-      .bind(recipientId, actorId, type, postId)
-      .first<{ id: string }>();
-    if (existing) {
-      notificationId = existing.id;
-      await env.DB.prepare(
-        'UPDATE notifications SET content_preview = ?, created_at = ? WHERE id = ?',
-      )
-        .bind(contentPreview, nowIso, notificationId)
-        .run();
-    }
-  } else if (type === 'follow' || type === 'follow_request') {
-    const existing = await env.DB.prepare(
-      `SELECT id FROM notifications
-       WHERE recipient_id = ? AND actor_id = ? AND type = ? AND is_read = 0
-       LIMIT 1`,
-    )
-      .bind(recipientId, actorId, type)
-      .first<{ id: string }>();
-    if (existing) {
-      notificationId = existing.id;
-      await env.DB.prepare(
-        'UPDATE notifications SET content_preview = ?, created_at = ? WHERE id = ?',
-      )
-        .bind(contentPreview, nowIso, notificationId)
-        .run();
-    }
-  }
+  const existingUnreadRow =
+    existingUnreadIndex !== null
+      ? (precheckResults[existingUnreadIndex]?.results?.[0] as
+          | { id?: string }
+          | undefined)
+      : undefined;
 
-  if (!notificationId) {
+  let notificationId: string;
+  if (existingUnreadRow?.id) {
+    notificationId = existingUnreadRow.id;
+    await env.DB.prepare(
+      'UPDATE notifications SET content_preview = ?, created_at = ? WHERE id = ?',
+    )
+      .bind(contentPreview, nowIso, notificationId)
+      .run();
+  } else {
     notificationId = crypto.randomUUID();
     await env.DB.prepare(
       `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
@@ -580,22 +626,34 @@ export async function createOrUpdateNotification(
   }
 
   if (
-    await shouldSuppressNotificationByMutedWords(env.DB, {
+    hasMutedWordRules &&
+    (await shouldSuppressNotificationByMutedWords(env.DB, {
       recipientId,
       actorId,
       recipientFollowsActor,
       postId,
       contentPreview,
       nowIso,
-    })
+      hasMutedWordRules: true,
+    }))
   ) {
     return;
   }
 
-  const [notification, unreadByType] = await Promise.all([
-    fetchSerializedNotification(env.DB, notificationId),
-    getNotificationsUnreadByType(env.DB, recipientId),
+  const [notifRes, unreadRes] = await env.DB.batch([
+    buildSerializedNotificationStatement(env.DB, notificationId),
+    buildNotificationsUnreadByTypeStatement(env.DB, recipientId, {
+      nowIso,
+      hasMutedWordRules,
+      hasMutedThreads,
+    }),
   ]);
+
+  const notifRow = notifRes.results?.[0] as NotificationRow | undefined;
+  const notification = notifRow ? serializeNotification(notifRow) : null;
+  const unreadByType = mapUnreadByTypeRows(
+    unreadRes.results as UnreadByTypeRow[] | undefined,
+  );
 
   if (notification) {
     await pushUserEvent(env, recipientId, {
