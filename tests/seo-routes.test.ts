@@ -1388,6 +1388,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       assert.ok(siteXml.includes('&amp; &lt;突破&gt; 🚀'));
       assert.ok(!siteXml.includes(privateEmail));
 
+      assert.equal(RSS_FEED_LIMIT, 100);
       const itemCount = (siteXml.match(/<item>/g) ?? []).length;
       assert.ok(itemCount >= 2 && itemCount <= RSS_FEED_LIMIT);
 

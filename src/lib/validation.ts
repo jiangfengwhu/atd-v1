@@ -1,6 +1,7 @@
 import {
   extractHashtagsFromContent,
   HASHTAG_PATTERN,
+  isValidHashtag,
   MAX_HASHTAG_LENGTH,
   MAX_HASHTAGS_PER_POST,
 } from '../../shared/hashtags';
@@ -19,6 +20,7 @@ import {
 export {
   extractHashtagsFromContent,
   HASHTAG_PATTERN,
+  isValidHashtag,
   MAX_HASHTAG_LENGTH,
   MAX_HASHTAGS_PER_POST,
   MAX_PROFILE_LINK_LABEL_LENGTH,
@@ -264,7 +266,7 @@ export function mergePostTags(content: string, extraTags: string[]): string[] {
   const out: string[] = [];
   for (const tag of [...extractHashtagsFromContent(content), ...extraTags]) {
     const clean = tag.trim().replace(/^#+/, '').slice(0, MAX_HASHTAG_LENGTH);
-    if (!clean || seen.has(clean)) continue;
+    if (!clean || !isValidHashtag(clean) || seen.has(clean)) continue;
     seen.add(clean);
     out.push(clean);
     if (out.length >= MAX_HASHTAGS_PER_POST) break;
@@ -286,7 +288,7 @@ export function sanitizeTags(raw: unknown): string[] | null {
   for (const item of raw) {
     if (typeof item !== 'string') return null;
     const clean = item.trim().replace(/^#+/, '').slice(0, MAX_HASHTAG_LENGTH);
-    if (!clean) continue;
+    if (!clean || !isValidHashtag(clean)) continue;
     if (!seen.has(clean)) {
       seen.add(clean);
       out.push(clean);
