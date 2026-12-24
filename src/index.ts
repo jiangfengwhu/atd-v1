@@ -39,16 +39,17 @@ export { UserRealtimeHub } from './realtime/user-hub';
 
 export const app = new Hono<AppEnv>();
 
-function isSameOriginWebSocketRequest(
+export function isSameOriginWebSocketRequest(
   reqUrlStr: string,
   originHeader: string,
-  hostHeader?: string,
 ): boolean {
   try {
     const reqUrl = new URL(reqUrlStr);
     const originUrl = new URL(originHeader);
-    const expectedHost = (hostHeader || reqUrl.host).toLowerCase();
-    return originUrl.host.toLowerCase() === expectedHost;
+    if (originUrl.origin === 'null' || reqUrl.origin === 'null') {
+      return false;
+    }
+    return originUrl.origin === reqUrl.origin;
   } catch {
     return false;
   }
@@ -118,17 +119,14 @@ app.get('/api/ws', async (c) => {
     return c.json({ error: '请先登录' }, 401);
   }
 
-  const originHeader = c.req.header('origin');
-  if (originHeader) {
-    const hostHeader = c.req.header('x-forwarded-host') || c.req.header('host');
-    if (!isSameOriginWebSocketRequest(c.req.url, originHeader, hostHeader)) {
-      return c.json({ error: '禁止跨站 WebSocket 连接' }, 403);
-    }
+  const upgradeHeader = c.req.header('upgrade');
+  if (upgradeHeader?.toLowerCase() !== 'websocket') {
+    return c.json({ error: 'Expected Upgrade: websocket' }, 426);
   }
 
-  const upgradeHeader = c.req.header('upgrade');
-  if (!upgradeHeader || upgradeHeader.toLowerCase() !== 'websocket') {
-    return c.json({ error: 'Expected Upgrade: websocket' }, 426);
+  const originHeader = c.req.header('origin');
+  if (!originHeader || !isSameOriginWebSocketRequest(c.req.url, originHeader)) {
+    return c.json({ error: '禁止跨站 WebSocket 连接' }, 403);
   }
 
   if (!c.env.USER_REALTIME) {

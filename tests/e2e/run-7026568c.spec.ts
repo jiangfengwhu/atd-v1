@@ -342,6 +342,56 @@ test.describe
         });
         expect([403, 426]).toContain(crossOriginRes.status());
 
+        // 携带 Upgrade: websocket 的严格同源回归校验：跨站 Origin、伪造 X-Forwarded-Host、协议不匹配、缺失 Origin 均必须返回 403
+        const wsCrossOriginRes = await page.request.get('/api/ws', {
+          headers: {
+            Upgrade: 'websocket',
+            Origin: 'https://evil-attacker.example',
+          },
+        });
+        expect(
+          wsCrossOriginRes.status(),
+          '跨站 Origin 的 WebSocket 升级请求必须返回 403',
+        ).toBe(403);
+
+        const wsSpoofedForwardedHostRes = await page.request.get('/api/ws', {
+          headers: {
+            Upgrade: 'websocket',
+            Origin: 'https://example.invalid',
+            'X-Forwarded-Host': 'example.invalid',
+          },
+        });
+        expect(
+          wsSpoofedForwardedHostRes.status(),
+          '搭配伪造 X-Forwarded-Host 的跨站 WebSocket 升级请求必须返回 403',
+        ).toBe(403);
+
+        const currentUrl = new URL(nonUpgradeRes.url());
+        // 使用同 host:port 但不同协议（ws:// vs http://）验证协议严格校验；
+        // 注：Wrangler 4 本地开发 ProxyWorker 会将匹配当前 host 的 https:// 请求头改写为 http://，
+        // https:// vs http:// 场景已在 tests/ws-same-origin.test.ts 中直接针对 Worker app.fetch 验证。
+        const mismatchedSchemeOrigin = `ws://${currentUrl.host}`;
+        const wsSchemeMismatchRes = await page.request.get('/api/ws', {
+          headers: {
+            Upgrade: 'websocket',
+            Origin: mismatchedSchemeOrigin,
+          },
+        });
+        expect(
+          wsSchemeMismatchRes.status(),
+          'Origin 协议不匹配的 WebSocket 升级请求必须返回 403',
+        ).toBe(403);
+
+        const wsMissingOriginRes = await page.request.get('/api/ws', {
+          headers: {
+            Upgrade: 'websocket',
+          },
+        });
+        expect(
+          wsMissingOriginRes.status(),
+          '缺失 Origin 头的 WebSocket 升级请求必须返回 403',
+        ).toBe(403);
+
         const postRes = await page.request.post('/api/posts', {
           data: {
             title: `WS推送测试帖-${Date.now()}`,
