@@ -34,6 +34,7 @@ import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import { AuthGateCard } from '@/components/AuthGateCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import type { DiscoverCardsProps } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import {
   FeedFilterTrigger,
@@ -120,6 +121,15 @@ import {
   useSafetySync,
 } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
+
+const FEED_SORT_LINKS: ReadonlyArray<{
+  sort: Extract<FeedSort, 'latest' | 'hot'>;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}> = [
+  { sort: 'latest', label: '最新', icon: Clock },
+  { sort: 'hot', label: '最热', icon: Flame },
+];
 
 const AuthDialog = React.lazy(() =>
   import('@/components/AuthDialog').then((m) => ({ default: m.AuthDialog })),
@@ -2402,6 +2412,102 @@ export function CommunityPage() {
   const isMobileImmersiveChat =
     activeNav === 'messages' && Boolean(user) && hasActiveMessagePeer;
 
+  const handleDiscoverFollowChanged = React.useCallback(() => {
+    if (activeNav === 'feed' && sort === 'following') {
+      feedLoadedKeyRef.current = null;
+      void loadPosts();
+    }
+  }, [activeNav, sort, loadPosts]);
+
+  const sharedDiscoverCardProps: DiscoverCardsProps = {
+    currentUser: user,
+    activeTag,
+    sort,
+    refreshKey: discoverRefreshKey,
+    topics: discoverTopics,
+    topicsLoading: discoverTopicsLoading,
+    topicsError: discoverTopicsError,
+    onReloadTopics: loadDiscoverTopics,
+    followedTopics,
+    followedTopicsLoading,
+    followedTopicsError,
+    onReloadFollowedTopics: () => {
+      void reloadFollowedTopics();
+    },
+    isTopicFollowed,
+    isTopicFollowPending,
+    onToggleTopicFollow: (tag, opts) => {
+      void toggleTopicFollow(tag, opts);
+    },
+    users: discoverUsers,
+    usersLoading: discoverUsersLoading,
+    usersError: discoverUsersError,
+    onReloadUsers: loadDiscoverUsers,
+    onUsersChange: setDiscoverUsers,
+    onSelectTag: selectTopicTag,
+    onOpenUserProfile: goUserProfile,
+    onOpenStarterPacks: openStarterPacksEntry,
+    onRequireAuth: handleRequireAuth,
+    onToast: showToast,
+    onFollowChanged: handleDiscoverFollowChanged,
+  };
+
+  const primaryNavItems: ReadonlyArray<{
+    key: Extract<
+      ActiveNav,
+      'feed' | 'bookmarks' | 'notifications' | 'messages' | 'profile'
+    >;
+    href: string;
+    label: string;
+    icon: React.ComponentType<{
+      className?: string;
+      'aria-hidden'?: boolean | 'true' | 'false';
+    }>;
+    onSelect: () => void;
+    unreadCount?: number;
+    unreadSrText?: string;
+  }> = [
+    {
+      key: 'feed',
+      href: '/',
+      label: '动态',
+      icon: Compass,
+      onSelect: () => goFeed(),
+    },
+    {
+      key: 'bookmarks',
+      href: '/bookmarks',
+      label: '收藏',
+      icon: Bookmark,
+      onSelect: goBookmarks,
+    },
+    {
+      key: 'notifications',
+      href: '/notifications',
+      label: '通知',
+      icon: Bell,
+      onSelect: goNotifications,
+      unreadCount: notificationsUnread,
+      unreadSrText: `（${notificationsUnread} 条未读通知）`,
+    },
+    {
+      key: 'messages',
+      href: '/messages',
+      label: '私信',
+      icon: MessageSquare,
+      onSelect: () => goMessages(),
+      unreadCount: messagesUnread,
+      unreadSrText: `（${messagesUnread} 条未读私信）`,
+    },
+    {
+      key: 'profile',
+      href: '/profile',
+      label: '主页',
+      icon: UserIcon,
+      onSelect: goMyProfile,
+    },
+  ];
+
   return (
     <div
       ref={shellRef}
@@ -2443,121 +2549,40 @@ export function CommunityPage() {
 
             {/* Primary Navigation */}
             <nav aria-label="主导航" className="space-y-1">
-              <a
-                href="/"
-                aria-current={activeNav === 'feed' ? 'page' : undefined}
-                onClick={(e) => handleClientNavigation(e, () => goFeed())}
-                className={cn(
-                  'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
-                  activeNav === 'feed'
-                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
-                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
-                )}
-              >
-                <Compass
-                  className={cn(
-                    'h-5 w-5',
-                    activeNav === 'feed' && 'text-accent-text',
-                  )}
-                />
-                <span>动态</span>
-              </a>
-
-              <a
-                href="/bookmarks"
-                aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
-                onClick={(e) => handleClientNavigation(e, goBookmarks)}
-                className={cn(
-                  'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
-                  activeNav === 'bookmarks'
-                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
-                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
-                )}
-              >
-                <Bookmark
-                  className={cn(
-                    'h-5 w-5',
-                    activeNav === 'bookmarks' && 'text-accent-text',
-                  )}
-                />
-                <span>收藏</span>
-              </a>
-
-              <a
-                href="/notifications"
-                aria-current={
-                  activeNav === 'notifications' ? 'page' : undefined
-                }
-                onClick={(e) => handleClientNavigation(e, goNotifications)}
-                className={cn(
-                  'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
-                  activeNav === 'notifications'
-                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
-                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
-                )}
-              >
-                <span className="flex items-center gap-3.5">
-                  <Bell
+              {primaryNavItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeNav === item.key;
+                const unreadCount = item.unreadCount ?? 0;
+                return (
+                  <a
+                    key={item.key}
+                    href={item.href}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={(e) => handleClientNavigation(e, item.onSelect)}
                     className={cn(
-                      'h-5 w-5',
-                      activeNav === 'notifications' && 'text-accent-text',
+                      'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
+                      isActive
+                        ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
+                        : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
                     )}
-                  />
-                  <span>通知</span>
-                </span>
-                {notificationsUnread > 0 && (
-                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold text-white">
-                    {notificationsUnread > 99 ? '99+' : notificationsUnread}
-                  </span>
-                )}
-              </a>
-
-              <a
-                href="/messages"
-                aria-current={activeNav === 'messages' ? 'page' : undefined}
-                onClick={(e) => handleClientNavigation(e, () => goMessages())}
-                className={cn(
-                  'flex w-full items-center justify-between rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
-                  activeNav === 'messages'
-                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
-                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
-                )}
-              >
-                <span className="flex items-center gap-3.5">
-                  <MessageSquare
-                    className={cn(
-                      'h-5 w-5',
-                      activeNav === 'messages' && 'text-accent-text',
+                  >
+                    <span className="flex items-center gap-3.5">
+                      <Icon
+                        className={cn(
+                          'h-5 w-5',
+                          isActive && 'text-accent-text',
+                        )}
+                      />
+                      <span>{item.label}</span>
+                    </span>
+                    {unreadCount > 0 && (
+                      <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold text-white">
+                        {unreadCount > 99 ? '99+' : unreadCount}
+                      </span>
                     )}
-                  />
-                  <span>私信</span>
-                </span>
-                {messagesUnread > 0 && (
-                  <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold text-white">
-                    {messagesUnread > 99 ? '99+' : messagesUnread}
-                  </span>
-                )}
-              </a>
-
-              <a
-                href="/profile"
-                aria-current={activeNav === 'profile' ? 'page' : undefined}
-                onClick={(e) => handleClientNavigation(e, goMyProfile)}
-                className={cn(
-                  'flex w-full items-center gap-3.5 rounded-full px-4 py-2.5 text-[15px] font-semibold transition',
-                  activeNav === 'profile'
-                    ? 'bg-surface-elevated text-ink-primary shadow-card ring-1 ring-line-subtle font-bold'
-                    : 'text-ink-secondary hover:bg-surface/80 hover:text-ink-primary',
-                )}
-              >
-                <UserIcon
-                  className={cn(
-                    'h-5 w-5',
-                    activeNav === 'profile' && 'text-accent-text',
-                  )}
-                />
-                <span>主页</span>
-              </a>
+                  </a>
+                );
+              })}
             </nav>
 
             {/* Compose CTA */}
@@ -2913,64 +2938,40 @@ export function CommunityPage() {
                           aria-label="动态流排序"
                           className="grid min-w-0 flex-1 grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
                         >
-                          <a
-                            href={buildFeedHref({
-                              tag: activeTag,
-                              sort: 'latest',
-                              q: activeQuery,
-                              author: authorFilter,
-                              since: sinceFilter,
-                              until: untilFilter,
-                            })}
-                            aria-current={
-                              !activeListId && sort === 'latest'
-                                ? 'page'
-                                : undefined
-                            }
-                            onClick={(e) =>
-                              handleClientNavigation(e, () =>
-                                changeFeedSort('latest'),
-                              )
-                            }
-                            className={cn(
-                              'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                              !activeListId && sort === 'latest'
-                                ? 'bg-accent text-accent-foreground shadow-sm'
-                                : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                            )}
-                          >
-                            <Clock className="h-3.5 w-3.5" />
-                            <span>最新</span>
-                          </a>
-                          <a
-                            href={buildFeedHref({
-                              tag: activeTag,
-                              sort: 'hot',
-                              q: activeQuery,
-                              author: authorFilter,
-                              since: sinceFilter,
-                              until: untilFilter,
-                            })}
-                            aria-current={
-                              !activeListId && sort === 'hot'
-                                ? 'page'
-                                : undefined
-                            }
-                            onClick={(e) =>
-                              handleClientNavigation(e, () =>
-                                changeFeedSort('hot'),
-                              )
-                            }
-                            className={cn(
-                              'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
-                              !activeListId && sort === 'hot'
-                                ? 'bg-accent text-accent-foreground shadow-sm'
-                                : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                            )}
-                          >
-                            <Flame className="h-3.5 w-3.5" />
-                            <span>最热</span>
-                          </a>
+                          {FEED_SORT_LINKS.map(
+                            ({ sort: sortKey, label, icon: Icon }) => {
+                              const isActive =
+                                !activeListId && sort === sortKey;
+                              return (
+                                <a
+                                  key={sortKey}
+                                  href={buildFeedHref({
+                                    tag: activeTag,
+                                    sort: sortKey,
+                                    q: activeQuery,
+                                    author: authorFilter,
+                                    since: sinceFilter,
+                                    until: untilFilter,
+                                  })}
+                                  aria-current={isActive ? 'page' : undefined}
+                                  onClick={(e) =>
+                                    handleClientNavigation(e, () =>
+                                      changeFeedSort(sortKey),
+                                    )
+                                  }
+                                  className={cn(
+                                    'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                                    isActive
+                                      ? 'bg-accent text-accent-foreground shadow-sm'
+                                      : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                                  )}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                  <span>{label}</span>
+                                </a>
+                              );
+                            },
+                          )}
                           <button
                             type="button"
                             aria-pressed={!activeListId && sort === 'following'}
@@ -4059,31 +4060,8 @@ export function CommunityPage() {
                   }
                 >
                   <DiscoverSidebar
+                    {...sharedDiscoverCardProps}
                     hidden={activeNav !== 'feed'}
-                    currentUser={user}
-                    activeTag={activeTag}
-                    sort={sort}
-                    refreshKey={discoverRefreshKey}
-                    topics={discoverTopics}
-                    topicsLoading={discoverTopicsLoading}
-                    topicsError={discoverTopicsError}
-                    onReloadTopics={loadDiscoverTopics}
-                    followedTopics={followedTopics}
-                    followedTopicsLoading={followedTopicsLoading}
-                    followedTopicsError={followedTopicsError}
-                    onReloadFollowedTopics={() => {
-                      void reloadFollowedTopics();
-                    }}
-                    isTopicFollowed={isTopicFollowed}
-                    isTopicFollowPending={isTopicFollowPending}
-                    onToggleTopicFollow={(tag, opts) => {
-                      void toggleTopicFollow(tag, opts);
-                    }}
-                    users={discoverUsers}
-                    usersLoading={discoverUsersLoading}
-                    usersError={discoverUsersError}
-                    onReloadUsers={loadDiscoverUsers}
-                    onUsersChange={setDiscoverUsers}
                     searchInput={searchInput}
                     activeQuery={activeQuery}
                     authorFilter={authorFilter}
@@ -4093,17 +4071,6 @@ export function CommunityPage() {
                     onSearchSubmit={handleSearchSubmit}
                     onClearSearch={handleClearSearch}
                     onApplyStructuredFilters={applyStructuredFilters}
-                    onSelectTag={selectTopicTag}
-                    onOpenUserProfile={goUserProfile}
-                    onOpenStarterPacks={openStarterPacksEntry}
-                    onRequireAuth={() => requireAuthThen()}
-                    onToast={showToast}
-                    onFollowChanged={() => {
-                      if (activeNav === 'feed' && sort === 'following') {
-                        feedLoadedKeyRef.current = null;
-                        void loadPosts();
-                      }
-                    }}
                   />
                 </React.Suspense>
               </ErrorBoundary>
@@ -4118,94 +4085,35 @@ export function CommunityPage() {
           aria-label="移动端导航"
           className="fixed inset-x-0 bottom-0 z-30 flex items-center justify-around border-t border-line-subtle bg-surface/95 pt-2 pb-safe-2 backdrop-blur-xl md:hidden"
         >
-          <a
-            href="/"
-            aria-current={activeNav === 'feed' ? 'page' : undefined}
-            onClick={(e) => handleClientNavigation(e, () => goFeed())}
-            className={cn(
-              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-              activeNav === 'feed' ? 'text-accent-text' : 'text-ink-secondary',
-            )}
-          >
-            <Compass className="h-4 w-4" />
-            <span>动态</span>
-          </a>
-          <a
-            href="/bookmarks"
-            aria-current={activeNav === 'bookmarks' ? 'page' : undefined}
-            onClick={(e) => handleClientNavigation(e, goBookmarks)}
-            className={cn(
-              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-              activeNav === 'bookmarks'
-                ? 'text-accent-text'
-                : 'text-ink-secondary',
-            )}
-          >
-            <Bookmark className="h-4 w-4" />
-            <span>收藏</span>
-          </a>
-          <a
-            href="/notifications"
-            aria-current={activeNav === 'notifications' ? 'page' : undefined}
-            onClick={(e) => handleClientNavigation(e, goNotifications)}
-            className={cn(
-              'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-              activeNav === 'notifications'
-                ? 'text-accent-text'
-                : 'text-ink-secondary',
-            )}
-          >
-            <Bell className="h-4 w-4" aria-hidden="true" />
-            <span>通知</span>
-            {notificationsUnread > 0 && (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
-                />
-                <span className="sr-only">
-                  （{notificationsUnread} 条未读通知）
-                </span>
-              </>
-            )}
-          </a>
-          <a
-            href="/messages"
-            aria-current={activeNav === 'messages' ? 'page' : undefined}
-            onClick={(e) => handleClientNavigation(e, () => goMessages())}
-            className={cn(
-              'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-              activeNav === 'messages'
-                ? 'text-accent-text'
-                : 'text-ink-secondary',
-            )}
-          >
-            <MessageSquare className="h-4 w-4" aria-hidden="true" />
-            <span>私信</span>
-            {messagesUnread > 0 && (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
-                />
-                <span className="sr-only">（{messagesUnread} 条未读私信）</span>
-              </>
-            )}
-          </a>
-          <a
-            href="/profile"
-            aria-current={activeNav === 'profile' ? 'page' : undefined}
-            onClick={(e) => handleClientNavigation(e, goMyProfile)}
-            className={cn(
-              'flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
-              activeNav === 'profile'
-                ? 'text-accent-text'
-                : 'text-ink-secondary',
-            )}
-          >
-            <UserIcon className="h-4 w-4" />
-            <span>主页</span>
-          </a>
+          {primaryNavItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeNav === item.key;
+            const unreadCount = item.unreadCount ?? 0;
+            return (
+              <a
+                key={item.key}
+                href={item.href}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={(e) => handleClientNavigation(e, item.onSelect)}
+                className={cn(
+                  'relative flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-semibold',
+                  isActive ? 'text-accent-text' : 'text-ink-secondary',
+                )}
+              >
+                <Icon className="h-4 w-4" aria-hidden="true" />
+                <span>{item.label}</span>
+                {unreadCount > 0 && item.unreadSrText && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-1.5 top-0.5 h-2 w-2 rounded-full bg-danger"
+                    />
+                    <span className="sr-only">{item.unreadSrText}</span>
+                  </>
+                )}
+              </a>
+            );
+          })}
         </nav>
       )}
 
@@ -4566,43 +4474,9 @@ export function CommunityPage() {
         >
           <React.Suspense fallback={<DialogLoadingFallback />}>
             <MobileDiscoverDrawer
+              {...sharedDiscoverCardProps}
               open={discoverDrawerOpen}
               onOpenChange={setDiscoverDrawerOpen}
-              currentUser={user}
-              activeTag={activeTag}
-              sort={sort}
-              refreshKey={discoverRefreshKey}
-              topics={discoverTopics}
-              topicsLoading={discoverTopicsLoading}
-              topicsError={discoverTopicsError}
-              onReloadTopics={loadDiscoverTopics}
-              followedTopics={followedTopics}
-              followedTopicsLoading={followedTopicsLoading}
-              followedTopicsError={followedTopicsError}
-              onReloadFollowedTopics={() => {
-                void reloadFollowedTopics();
-              }}
-              isTopicFollowed={isTopicFollowed}
-              isTopicFollowPending={isTopicFollowPending}
-              onToggleTopicFollow={(tag, opts) => {
-                void toggleTopicFollow(tag, opts);
-              }}
-              users={discoverUsers}
-              usersLoading={discoverUsersLoading}
-              usersError={discoverUsersError}
-              onReloadUsers={loadDiscoverUsers}
-              onUsersChange={setDiscoverUsers}
-              onSelectTag={selectTopicTag}
-              onOpenUserProfile={goUserProfile}
-              onOpenStarterPacks={openStarterPacksEntry}
-              onRequireAuth={() => requireAuthThen()}
-              onToast={showToast}
-              onFollowChanged={() => {
-                if (activeNav === 'feed' && sort === 'following') {
-                  feedLoadedKeyRef.current = null;
-                  void loadPosts();
-                }
-              }}
             />
           </React.Suspense>
         </ErrorBoundary>
