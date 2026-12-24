@@ -334,6 +334,9 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
   if (normalized === '/profile') {
     return { kind: 'private', label: '个人主页' };
   }
+  if (normalized === '/settings' || normalized.startsWith('/settings/')) {
+    return { kind: 'private', label: '设置中心' };
+  }
 
   if (normalized.startsWith('/posts/')) {
     const rest = normalized.slice('/posts/'.length);

@@ -491,10 +491,10 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
   postSync?: PostSyncState | null;
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
-  onOpenSafetyLists?: () => void;
-  onOpenAccountSecurity?: (
-    tab?: 'privacy' | 'sessions' | 'email' | 'lifecycle',
+  onOpenSafetyLists?: (
+    tab?: 'privacy' | 'blocks' | 'mutes' | 'words' | 'threads',
   ) => void;
+  onOpenAccountSecurity?: (tab?: 'sessions' | 'email' | 'lifecycle') => void;
   onOpenDataExport?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
@@ -538,7 +538,7 @@ export function ProfileView({
   onRequireAuth,
   onOpenEditProfile,
   onOpenSafetyLists,
-  onOpenAccountSecurity,
+  onOpenAccountSecurity: _onOpenAccountSecurity,
   onOpenDataExport,
   onOpenPost,
   onOpenUserProfile,
@@ -1684,7 +1684,7 @@ export function ProfileView({
                     variant="outline"
                     size="sm"
                     data-testid="profile-follow-requests-btn"
-                    onClick={() => onOpenAccountSecurity?.('privacy')}
+                    onClick={() => onOpenSafetyLists?.('privacy')}
                     className="h-9 px-3.5"
                   >
                     <Lock className="h-3.5 w-3.5" />
@@ -1705,11 +1705,11 @@ export function ProfileView({
                     variant="outline"
                     size="sm"
                     data-testid="profile-safety-lists-btn"
-                    onClick={() => onOpenSafetyLists?.()}
+                    onClick={() => onOpenSafetyLists?.('blocks')}
                     className="h-9 px-3.5"
                   >
                     <Shield className="h-3.5 w-3.5" />
-                    隐私与安全
+                    隐私与屏蔽
                   </Button>
                   <Button
                     type="button"

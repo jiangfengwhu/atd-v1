@@ -926,6 +926,7 @@ seoRoutes.get('/robots.txt', (c) => {
     'Disallow: /notifications',
     'Disallow: /messages',
     'Disallow: /profile',
+    'Disallow: /settings',
     '',
     `Sitemap: ${origin}/sitemap.xml`,
     '',

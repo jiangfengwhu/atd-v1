@@ -2,6 +2,7 @@ import * as React from 'react';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import { NetworkStatusBanner } from '@/components/NetworkStatusBanner';
 import { ToastProvider } from '@/components/ui/toast-context';
+import { APP_NAVIGATE_EVENT } from '@/lib/navigation';
 
 const AdminPage = React.lazy(() =>
   import('@/pages/AdminPage').then((m) => ({ default: m.AdminPage })),
@@ -9,9 +10,16 @@ const AdminPage = React.lazy(() =>
 const CommunityPage = React.lazy(() =>
   import('@/pages/CommunityPage').then((m) => ({ default: m.CommunityPage })),
 );
+const SettingsPage = React.lazy(() =>
+  import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
+);
 
 function isAdminPath(pathname: string): boolean {
   return pathname === '/admin' || pathname === '/admin/';
+}
+
+function isSettingsPath(pathname: string): boolean {
+  return pathname === '/settings' || pathname.startsWith('/settings/');
 }
 
 function RouteFallback() {
@@ -32,9 +40,13 @@ export function App() {
   );
 
   React.useEffect(() => {
-    const onPopState = () => setPathname(window.location.pathname);
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    const syncPath = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', syncPath);
+    window.addEventListener(APP_NAVIGATE_EVENT, syncPath);
+    return () => {
+      window.removeEventListener('popstate', syncPath);
+      window.removeEventListener(APP_NAVIGATE_EVENT, syncPath);
+    };
   }, []);
 
   return (
@@ -43,7 +55,13 @@ export function App() {
       <ErrorBoundary variant="page" resetKeys={[pathname]}>
         <ToastProvider>
           <React.Suspense fallback={<RouteFallback />}>
-            {isAdminPath(pathname) ? <AdminPage /> : <CommunityPage />}
+            {isAdminPath(pathname) ? (
+              <AdminPage />
+            ) : isSettingsPath(pathname) ? (
+              <SettingsPage pathname={pathname} />
+            ) : (
+              <CommunityPage />
+            )}
           </React.Suspense>
         </ToastProvider>
       </ErrorBoundary>

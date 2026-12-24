@@ -7,6 +7,7 @@ import {
   Hash,
   Layers,
   Loader2,
+  Lock,
   Pencil,
   Plus,
   Shield,
@@ -18,6 +19,7 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { MUTE_DURATION_OPTIONS } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
+import { PrivacyAccountSection } from '@/components/PrivacyAccountSection';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -37,6 +39,7 @@ import {
   type MutedWordActorScope,
   type MutedWordItem,
   type MutedWordTarget,
+  type UserProfile,
 } from '@/lib/api';
 import {
   downloadCategoryCsv,
@@ -88,26 +91,46 @@ function inferDurationHours(expiresAt: string | null): number | null {
   return finiteOptions[finiteOptions.length - 1]?.hours ?? 24 * 30;
 }
 
-interface SafetyListsDialogProps {
+export type SafetyListsTab =
+  'privacy' | 'blocks' | 'mutes' | 'words' | 'threads';
+
+export interface SafetyListsPanelProps {
+  active: boolean;
+  user?: UserProfile | null;
+  initialTab?: SafetyListsTab;
+  onRequestClose?: () => void;
+  onOpenUser?: (userId: string) => void;
+  onOpenPost?: (postId: string) => void;
+  onOpenDataExport?: () => void;
+  onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
+}
+
+export interface SafetyListsDialogProps {
   open: boolean;
+  user?: UserProfile | null;
+  initialTab?: SafetyListsTab;
   onOpenChange: (open: boolean) => void;
   onOpenUser?: (userId: string) => void;
   onOpenPost?: (postId: string) => void;
   onOpenDataExport?: () => void;
-  onChanged?: (message: string) => void;
+  onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
-export function SafetyListsDialog({
-  open,
-  onOpenChange,
+export function SafetyListsPanel({
+  active,
+  user = null,
+  initialTab = 'blocks',
+  onRequestClose,
   onOpenUser,
   onOpenPost,
   onOpenDataExport,
+  onPrivacyUpdated,
   onChanged,
-}: SafetyListsDialogProps) {
-  const [tab, setTab] = React.useState<
-    'blocks' | 'mutes' | 'words' | 'threads'
-  >('blocks');
+}: SafetyListsPanelProps) {
+  const [tab, setTab] = React.useState<SafetyListsTab>(initialTab);
+  const [followRequestsTotal, setFollowRequestsTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
   const [exportingCsv, setExportingCsv] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -190,13 +213,14 @@ export function SafetyListsDialog({
   }, []);
 
   React.useEffect(() => {
-    if (open) {
+    if (active) {
+      setTab(initialTab);
       resetWordForm();
       void loadLists();
     } else {
       resetWordForm();
     }
-  }, [open, loadLists, resetWordForm]);
+  }, [active, initialTab, loadLists, resetWordForm]);
 
   const handleUnblock = async (user: BlockedUserItem) => {
     if (busyId) return;
@@ -401,7 +425,7 @@ export function SafetyListsDialog({
   };
 
   const handleExportActiveTabCsv = async () => {
-    if (exportingCsv || tab === 'threads') return;
+    if (exportingCsv || tab === 'threads' || tab === 'privacy') return;
     const categoryMap: Record<
       'blocks' | 'mutes' | 'words',
       { category: ExportCsvCategory; label: string }
@@ -437,6 +461,611 @@ export function SafetyListsDialog({
   };
 
   return (
+    <div className="space-y-4">
+      {tab !== 'threads' && tab !== 'privacy' && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
+          <span className="text-[11px] text-ink-secondary">
+            支持导出 UTF-8 CSV 名单用于本地备份或迁移
+          </span>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="safety-export-csv-btn"
+              disabled={exportingCsv || loading}
+              onClick={() => void handleExportActiveTabCsv()}
+              className="h-7 px-2.5 text-xs"
+            >
+              {exportingCsv ? (
+                <>
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  导出中
+                </>
+              ) : (
+                <>
+                  <Download className="h-3 w-3" />
+                  导出当前 CSV
+                </>
+              )}
+            </Button>
+            {onOpenDataExport && (
+              <button
+                type="button"
+                data-testid="safety-open-export-center-btn"
+                onClick={() => {
+                  onRequestClose?.();
+                  onOpenDataExport();
+                }}
+                className="text-xs font-semibold text-accent-text transition hover:underline"
+              >
+                导出中心
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <Tabs.Root
+        value={tab}
+        onValueChange={(v) => setTab(v as SafetyListsTab)}
+        className="space-y-3"
+      >
+        <Tabs.List className="flex flex-wrap gap-1.5 rounded-xl border border-line-subtle bg-surface-subtle p-1">
+          {user && (
+            <Tabs.Trigger
+              value="privacy"
+              data-testid="safety-tab-privacy"
+              className={cn(
+                'inline-flex flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+                'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+                'data-[state=inactive]:text-ink-secondary',
+              )}
+            >
+              <Lock className="h-3.5 w-3.5 shrink-0" />
+              <span>私密与审批</span>
+              {followRequestsTotal > 0 && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-accent-foreground">
+                  {followRequestsTotal > 99 ? '99+' : followRequestsTotal}
+                </span>
+              )}
+            </Tabs.Trigger>
+          )}
+          <Tabs.Trigger
+            value="blocks"
+            data-testid="safety-tab-blocks"
+            className={cn(
+              'inline-flex flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+              'data-[state=inactive]:text-ink-secondary',
+            )}
+          >
+            <Ban className="h-3.5 w-3.5 shrink-0" />
+            拉黑 ({blocks.length})
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="mutes"
+            data-testid="safety-tab-mutes"
+            className={cn(
+              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+              'data-[state=inactive]:text-ink-secondary',
+            )}
+          >
+            <VolumeX className="h-3.5 w-3.5 shrink-0" />
+            屏蔽名单 ({mutes.length})
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="words"
+            data-testid="safety-tab-words"
+            className={cn(
+              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+              'data-[state=inactive]:text-ink-secondary',
+            )}
+          >
+            <Hash className="h-3.5 w-3.5 shrink-0" />
+            屏蔽词 ({mutedWords.length})
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="threads"
+            data-testid="safety-tab-threads"
+            className={cn(
+              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+              'data-[state=inactive]:text-ink-secondary',
+            )}
+          >
+            <BellOff className="h-3.5 w-3.5 shrink-0" />
+            已静音对话 ({mutedThreadsTotal})
+          </Tabs.Trigger>
+        </Tabs.List>
+
+        {error && <Banner variant="danger">{error}</Banner>}
+
+        {loading ? (
+          <div className="flex items-center justify-center py-10">
+            <Loader2 className="h-5 w-5 animate-spin text-accent" />
+          </div>
+        ) : (
+          <>
+            <Tabs.Content value="blocks">
+              {blocks.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
+                  当前没有拉黑任何用户
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {blocks.map((u) => (
+                    <li
+                      key={u.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRequestClose?.();
+                          onOpenUser?.(u.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <AvatarBadge
+                          nickname={u.nickname}
+                          seed={u.avatarSeed}
+                          avatarUrl={u.avatarUrl}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-ink-primary">
+                            {u.nickname}
+                          </p>
+                          <p className="text-[11px] text-ink-muted">
+                            拉黑于 {formatRelativeTime(u.blockedAt)}
+                          </p>
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busyId === u.id}
+                        onClick={() => handleUnblock(u)}
+                        className="h-7 shrink-0 px-2.5 text-xs"
+                      >
+                        {busyId === u.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          '解除拉黑'
+                        )}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Tabs.Content>
+
+            <Tabs.Content value="mutes">
+              {mutes.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
+                  当前没有屏蔽任何用户
+                </p>
+              ) : (
+                <ul className="space-y-2">
+                  {mutes.map((u) => (
+                    <li
+                      key={u.id}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRequestClose?.();
+                          onOpenUser?.(u.id);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <AvatarBadge
+                          nickname={u.nickname}
+                          seed={u.avatarSeed}
+                          avatarUrl={u.avatarUrl}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p className="truncate text-xs font-bold text-ink-primary">
+                              {u.nickname}
+                            </p>
+                            {u.isOfficial && (
+                              <OfficialBadge label={u.officialBadge} />
+                            )}
+                          </div>
+                          <p className="text-[11px] text-ink-muted">
+                            {u.muteNotifications ? '已静音通知' : '保留通知'}
+                            {u.expiresAt
+                              ? ` · 到期 ${new Date(u.expiresAt).toLocaleDateString('zh-CN')}`
+                              : ' · 永久'}
+                          </p>
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busyId === u.id}
+                        onClick={() => handleUnmute(u)}
+                        className="h-7 shrink-0 px-2.5 text-xs"
+                      >
+                        {busyId === u.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          '解除屏蔽'
+                        )}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </Tabs.Content>
+
+            <Tabs.Content value="words" className="space-y-3">
+              <form
+                onSubmit={handleAddMutedWord}
+                data-testid="muted-word-form"
+                className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3"
+              >
+                <div className="flex gap-2">
+                  <input
+                    ref={wordInputRef}
+                    type="text"
+                    value={wordInput}
+                    onChange={(e) => {
+                      setWordInput(e.target.value);
+                      if (wordFormError) setWordFormError(null);
+                    }}
+                    placeholder="输入关键词或 #话题（如：剧透、#热搜）"
+                    data-testid="muted-word-input"
+                    aria-label="屏蔽词或话题"
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-line-strong bg-surface px-2.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                  />
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={wordSubmitting}
+                    data-testid="muted-word-submit-btn"
+                    className="h-8 shrink-0 gap-1 px-3 text-xs"
+                  >
+                    {wordSubmitting ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : isUpdatingExistingWord ? (
+                      <Check className="h-3.5 w-3.5" />
+                    ) : (
+                      <Plus className="h-3.5 w-3.5" />
+                    )}
+                    {isUpdatingExistingWord ? '更新规则' : '添加'}
+                  </Button>
+                  {editingRuleId && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={wordSubmitting}
+                      onClick={resetWordForm}
+                      data-testid="muted-word-cancel-edit-btn"
+                      className="h-8 shrink-0 gap-1 px-2.5 text-xs"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      取消
+                    </Button>
+                  )}
+                </div>
+
+                {matchedExistingRule && (
+                  <div
+                    role="status"
+                    data-testid="muted-word-overwrite-hint"
+                    className="rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-[11px] text-warning-fg"
+                  >
+                    {editingRuleId && matchedExistingRule.id === editingRuleId
+                      ? `正在编辑规则「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交后将更新当前配置。`
+                      : `已存在屏蔽词「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交将覆盖更新原有规则配置。`}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <select
+                    value={wordTarget}
+                    onChange={(e) =>
+                      setWordTarget(e.target.value as MutedWordTarget)
+                    }
+                    data-testid="muted-word-target-select"
+                    aria-label="匹配目标"
+                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                  >
+                    <option value="both">正文与话题</option>
+                    <option value="content">仅正文</option>
+                    <option value="tag">仅话题标签</option>
+                  </select>
+
+                  <select
+                    value={wordActorScope}
+                    onChange={(e) =>
+                      setWordActorScope(e.target.value as MutedWordActorScope)
+                    }
+                    data-testid="muted-word-scope-select"
+                    aria-label="用户范围"
+                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                  >
+                    <option value="all">全部用户</option>
+                    <option value="exclude_following">排除已关注用户</option>
+                  </select>
+
+                  <select
+                    value={
+                      wordDurationHours === null
+                        ? 'permanent'
+                        : String(wordDurationHours)
+                    }
+                    onChange={(e) =>
+                      setWordDurationHours(
+                        e.target.value === 'permanent'
+                          ? null
+                          : Number(e.target.value),
+                      )
+                    }
+                    data-testid="muted-word-duration-select"
+                    aria-label="有效期"
+                    className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                  >
+                    {MUTE_DURATION_OPTIONS.map((opt) => (
+                      <option
+                        key={opt.hours ?? 'permanent'}
+                        value={
+                          opt.hours === null ? 'permanent' : String(opt.hours)
+                        }
+                      >
+                        {opt.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
+                    <input
+                      type="checkbox"
+                      checked={wordMuteNotifications}
+                      onChange={(e) =>
+                        setWordMuteNotifications(e.target.checked)
+                      }
+                      data-testid="muted-word-notifications-checkbox"
+                      className="h-3.5 w-3.5 rounded border-line-strong accent-accent"
+                    />
+                    同时静音相关通知
+                  </label>
+                  <span className="text-[11px] text-ink-muted">
+                    已生效 {mutedWords.length} / {maxMutedWords}
+                  </span>
+                </div>
+
+                {wordFormError && (
+                  <Banner
+                    variant="danger"
+                    role="alert"
+                    data-testid="muted-word-form-error"
+                  >
+                    {wordFormError}
+                  </Banner>
+                )}
+              </form>
+
+              <div>
+                {mutedWords.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-line-strong py-8 text-center text-xs text-ink-muted">
+                    当前没有设置屏蔽词或话题规则
+                  </p>
+                ) : (
+                  <ul className="space-y-2" data-testid="muted-words-list">
+                    {mutedWords.map((rule) => (
+                      <li
+                        key={rule.id}
+                        data-testid="muted-word-item"
+                        className={cn(
+                          'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors',
+                          editingRuleId === rule.id
+                            ? 'border-accent bg-accent-soft/40'
+                            : 'border-line-subtle bg-surface-subtle',
+                        )}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="truncate text-xs font-bold text-ink-primary">
+                            {rule.target === 'tag'
+                              ? `#${rule.keyword}`
+                              : rule.keyword}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
+                            <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
+                              {TARGET_LABELS[rule.target]}
+                            </span>
+                            <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
+                              {ACTOR_SCOPE_LABELS[rule.actorScope]}
+                            </span>
+                            {rule.muteNotifications && (
+                              <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-warning-fg">
+                                静音通知
+                              </span>
+                            )}
+                            <span>
+                              · {formatRemainingExpiry(rule.expiresAt)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busyId === rule.id || wordSubmitting}
+                            onClick={() => handleStartEditMutedWord(rule)}
+                            data-testid="muted-word-edit-btn"
+                            className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            编辑
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busyId === rule.id}
+                            onClick={() => handleDeleteMutedWord(rule)}
+                            data-testid="muted-word-delete-btn"
+                            className="h-7 shrink-0 gap-1 px-2.5 text-xs"
+                          >
+                            {busyId === rule.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <>
+                                <Trash2 className="h-3 w-3" />
+                                删除
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </Tabs.Content>
+
+            <Tabs.Content value="threads" className="space-y-2">
+              {mutedThreads.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
+                  当前没有静音任何对话
+                </p>
+              ) : (
+                <>
+                  <ul className="space-y-2.5" data-testid="muted-threads-list">
+                    {mutedThreads.map((thread) => (
+                      <li
+                        key={thread.rootPostId}
+                        data-testid="muted-thread-item"
+                        className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3.5"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <button
+                            type="button"
+                            data-testid="muted-thread-open-post-btn"
+                            onClick={() => {
+                              onRequestClose?.();
+                              onOpenPost?.(thread.rootPostId);
+                            }}
+                            className="min-w-0 flex-1 text-left transition hover:text-accent-text"
+                          >
+                            <p className="line-clamp-2 text-xs font-medium leading-relaxed text-ink-primary">
+                              {thread.contentWarning?.trim()
+                                ? `内容提示：${thread.contentWarning.trim()}`
+                                : thread.contentPreview || '（无正文内容）'}
+                            </p>
+                          </button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-testid="unmute-thread-btn"
+                            disabled={busyId === thread.rootPostId}
+                            onClick={() => void handleUnmuteThread(thread)}
+                            className="h-7 shrink-0 px-2.5 text-xs"
+                          >
+                            {busyId === thread.rootPostId ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              '取消静音'
+                            )}
+                          </Button>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                          <div className="flex items-center gap-1.5">
+                            <span>作者：{thread.author.nickname}</span>
+                            {thread.author.isOfficial && (
+                              <OfficialBadge
+                                label={thread.author.officialBadge}
+                              />
+                            )}
+                            <span>·</span>
+                            <span>
+                              静音于 {formatRelativeTime(thread.mutedAt)}
+                            </span>
+                          </div>
+                          {thread.threadCount > 1 && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
+                              <Layers className="h-2.5 w-2.5" />
+                              串联 · 共 {thread.threadCount} 条
+                            </span>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                  {mutedThreadsHasMore && (
+                    <div className="flex justify-center pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loadingMoreThreads}
+                        onClick={() => void handleLoadMoreMutedThreads()}
+                        className="h-7 px-3 text-xs"
+                      >
+                        {loadingMoreThreads ? (
+                          <>
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                            加载中
+                          </>
+                        ) : (
+                          '加载更多'
+                        )}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </Tabs.Content>
+          </>
+        )}
+
+        {user && (
+          <Tabs.Content value="privacy" className="space-y-4">
+            <PrivacyAccountSection
+              active={active}
+              user={user}
+              onPrivacyUpdated={onPrivacyUpdated}
+              onFollowRequestsCountChange={setFollowRequestsTotal}
+              onOpenUserProfile={(targetUserId) => {
+                onRequestClose?.();
+                onOpenUser?.(targetUserId);
+              }}
+              onNotify={(msg, tone) => onChanged?.(msg, tone)}
+            />
+          </Tabs.Content>
+        )}
+      </Tabs.Root>
+    </div>
+  );
+}
+
+export function SafetyListsDialog({
+  open,
+  user = null,
+  initialTab = 'blocks',
+  onOpenChange,
+  onOpenUser,
+  onOpenPost,
+  onOpenDataExport,
+  onPrivacyUpdated,
+  onChanged,
+}: SafetyListsDialogProps) {
+  return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent
         data-testid="safety-lists-dialog"
@@ -447,581 +1076,25 @@ export function SafetyListsDialog({
             <Shield className="h-5 w-5" />
           </div>
           <DialogHeader className="min-w-0 flex-1 space-y-1">
-            <DialogTitle>隐私与安全名单</DialogTitle>
+            <DialogTitle>隐私与屏蔽</DialogTitle>
             <DialogDescription>
-              随时管理已拉黑用户、已屏蔽用户、屏蔽词规则以及已静音的对话通知。
+              管理私密账号与关注审批，以及已拉黑用户、已屏蔽用户、屏蔽词规则与静音对话。
             </DialogDescription>
           </DialogHeader>
         </div>
 
-        <SettingsDialogBody className="mt-4 space-y-4">
-          {tab !== 'threads' && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
-              <span className="text-[11px] text-ink-secondary">
-                支持导出 UTF-8 CSV 名单用于本地备份或迁移
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="safety-export-csv-btn"
-                  disabled={exportingCsv || loading}
-                  onClick={() => void handleExportActiveTabCsv()}
-                  className="h-7 px-2.5 text-xs"
-                >
-                  {exportingCsv ? (
-                    <>
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      导出中
-                    </>
-                  ) : (
-                    <>
-                      <Download className="h-3 w-3" />
-                      导出当前 CSV
-                    </>
-                  )}
-                </Button>
-                {onOpenDataExport && (
-                  <button
-                    type="button"
-                    data-testid="safety-open-export-center-btn"
-                    onClick={() => {
-                      onOpenChange(false);
-                      onOpenDataExport();
-                    }}
-                    className="text-xs font-semibold text-accent-text transition hover:underline"
-                  >
-                    导出中心
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-
-          <Tabs.Root
-            value={tab}
-            onValueChange={(v) =>
-              setTab(v as 'blocks' | 'mutes' | 'words' | 'threads')
-            }
-            className="space-y-3"
-          >
-            <Tabs.List className="grid grid-cols-2 gap-1.5 rounded-xl border border-line-subtle bg-surface-subtle p-1 sm:grid-cols-4">
-              <Tabs.Trigger
-                value="blocks"
-                data-testid="safety-tab-blocks"
-                className={cn(
-                  'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-                  'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-                  'data-[state=inactive]:text-ink-secondary',
-                )}
-              >
-                <Ban className="h-3.5 w-3.5 shrink-0" />
-                拉黑名单 ({blocks.length})
-              </Tabs.Trigger>
-              <Tabs.Trigger
-                value="mutes"
-                data-testid="safety-tab-mutes"
-                className={cn(
-                  'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-                  'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-                  'data-[state=inactive]:text-ink-secondary',
-                )}
-              >
-                <VolumeX className="h-3.5 w-3.5 shrink-0" />
-                屏蔽名单 ({mutes.length})
-              </Tabs.Trigger>
-              <Tabs.Trigger
-                value="words"
-                data-testid="safety-tab-words"
-                className={cn(
-                  'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-                  'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-                  'data-[state=inactive]:text-ink-secondary',
-                )}
-              >
-                <Hash className="h-3.5 w-3.5 shrink-0" />
-                屏蔽词 ({mutedWords.length})
-              </Tabs.Trigger>
-              <Tabs.Trigger
-                value="threads"
-                data-testid="safety-tab-threads"
-                className={cn(
-                  'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-                  'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-                  'data-[state=inactive]:text-ink-secondary',
-                )}
-              >
-                <BellOff className="h-3.5 w-3.5 shrink-0" />
-                已静音对话 ({mutedThreadsTotal})
-              </Tabs.Trigger>
-            </Tabs.List>
-
-            {error && <Banner variant="danger">{error}</Banner>}
-
-            {loading ? (
-              <div className="flex items-center justify-center py-10">
-                <Loader2 className="h-5 w-5 animate-spin text-accent" />
-              </div>
-            ) : (
-              <>
-                <Tabs.Content value="blocks">
-                  {blocks.length === 0 ? (
-                    <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
-                      当前没有拉黑任何用户
-                    </p>
-                  ) : (
-                    <ul className="space-y-2">
-                      {blocks.map((u) => (
-                        <li
-                          key={u.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onOpenChange(false);
-                              onOpenUser?.(u.id);
-                            }}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                          >
-                            <AvatarBadge
-                              nickname={u.nickname}
-                              seed={u.avatarSeed}
-                              avatarUrl={u.avatarUrl}
-                              size="sm"
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate text-xs font-bold text-ink-primary">
-                                {u.nickname}
-                              </p>
-                              <p className="text-[11px] text-ink-muted">
-                                拉黑于 {formatRelativeTime(u.blockedAt)}
-                              </p>
-                            </div>
-                          </button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busyId === u.id}
-                            onClick={() => handleUnblock(u)}
-                            className="h-7 shrink-0 px-2.5 text-xs"
-                          >
-                            {busyId === u.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              '解除拉黑'
-                            )}
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Tabs.Content>
-
-                <Tabs.Content value="mutes">
-                  {mutes.length === 0 ? (
-                    <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
-                      当前没有屏蔽任何用户
-                    </p>
-                  ) : (
-                    <ul className="space-y-2">
-                      {mutes.map((u) => (
-                        <li
-                          key={u.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onOpenChange(false);
-                              onOpenUser?.(u.id);
-                            }}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                          >
-                            <AvatarBadge
-                              nickname={u.nickname}
-                              seed={u.avatarSeed}
-                              avatarUrl={u.avatarUrl}
-                              size="sm"
-                            />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <p className="truncate text-xs font-bold text-ink-primary">
-                                  {u.nickname}
-                                </p>
-                                {u.isOfficial && (
-                                  <OfficialBadge label={u.officialBadge} />
-                                )}
-                              </div>
-                              <p className="text-[11px] text-ink-muted">
-                                {u.muteNotifications
-                                  ? '已静音通知'
-                                  : '保留通知'}
-                                {u.expiresAt
-                                  ? ` · 到期 ${new Date(u.expiresAt).toLocaleDateString('zh-CN')}`
-                                  : ' · 永久'}
-                              </p>
-                            </div>
-                          </button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={busyId === u.id}
-                            onClick={() => handleUnmute(u)}
-                            className="h-7 shrink-0 px-2.5 text-xs"
-                          >
-                            {busyId === u.id ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              '解除屏蔽'
-                            )}
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </Tabs.Content>
-
-                <Tabs.Content value="words" className="space-y-3">
-                  <form
-                    onSubmit={handleAddMutedWord}
-                    data-testid="muted-word-form"
-                    className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3"
-                  >
-                    <div className="flex gap-2">
-                      <input
-                        ref={wordInputRef}
-                        type="text"
-                        value={wordInput}
-                        onChange={(e) => {
-                          setWordInput(e.target.value);
-                          if (wordFormError) setWordFormError(null);
-                        }}
-                        placeholder="输入关键词或 #话题（如：剧透、#热搜）"
-                        data-testid="muted-word-input"
-                        aria-label="屏蔽词或话题"
-                        className="h-8 min-w-0 flex-1 rounded-lg border border-line-strong bg-surface px-2.5 text-xs text-ink-primary placeholder:text-ink-muted focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                      />
-                      <Button
-                        type="submit"
-                        size="sm"
-                        disabled={wordSubmitting}
-                        data-testid="muted-word-submit-btn"
-                        className="h-8 shrink-0 gap-1 px-3 text-xs"
-                      >
-                        {wordSubmitting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : isUpdatingExistingWord ? (
-                          <Check className="h-3.5 w-3.5" />
-                        ) : (
-                          <Plus className="h-3.5 w-3.5" />
-                        )}
-                        {isUpdatingExistingWord ? '更新规则' : '添加'}
-                      </Button>
-                      {editingRuleId && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={wordSubmitting}
-                          onClick={resetWordForm}
-                          data-testid="muted-word-cancel-edit-btn"
-                          className="h-8 shrink-0 gap-1 px-2.5 text-xs"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                          取消
-                        </Button>
-                      )}
-                    </div>
-
-                    {matchedExistingRule && (
-                      <div
-                        role="status"
-                        data-testid="muted-word-overwrite-hint"
-                        className="rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-[11px] text-warning-fg"
-                      >
-                        {editingRuleId &&
-                        matchedExistingRule.id === editingRuleId
-                          ? `正在编辑规则「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交后将更新当前配置。`
-                          : `已存在屏蔽词「${matchedExistingRule.target === 'tag' ? `#${matchedExistingRule.keyword}` : matchedExistingRule.keyword}」，提交将覆盖更新原有规则配置。`}
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <select
-                        value={wordTarget}
-                        onChange={(e) =>
-                          setWordTarget(e.target.value as MutedWordTarget)
-                        }
-                        data-testid="muted-word-target-select"
-                        aria-label="匹配目标"
-                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                      >
-                        <option value="both">正文与话题</option>
-                        <option value="content">仅正文</option>
-                        <option value="tag">仅话题标签</option>
-                      </select>
-
-                      <select
-                        value={wordActorScope}
-                        onChange={(e) =>
-                          setWordActorScope(
-                            e.target.value as MutedWordActorScope,
-                          )
-                        }
-                        data-testid="muted-word-scope-select"
-                        aria-label="用户范围"
-                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                      >
-                        <option value="all">全部用户</option>
-                        <option value="exclude_following">
-                          排除已关注用户
-                        </option>
-                      </select>
-
-                      <select
-                        value={
-                          wordDurationHours === null
-                            ? 'permanent'
-                            : String(wordDurationHours)
-                        }
-                        onChange={(e) =>
-                          setWordDurationHours(
-                            e.target.value === 'permanent'
-                              ? null
-                              : Number(e.target.value),
-                          )
-                        }
-                        data-testid="muted-word-duration-select"
-                        aria-label="有效期"
-                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
-                      >
-                        {MUTE_DURATION_OPTIONS.map((opt) => (
-                          <option
-                            key={opt.hours ?? 'permanent'}
-                            value={
-                              opt.hours === null
-                                ? 'permanent'
-                                : String(opt.hours)
-                            }
-                          >
-                            {opt.shortLabel}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
-                      <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-ink-secondary">
-                        <input
-                          type="checkbox"
-                          checked={wordMuteNotifications}
-                          onChange={(e) =>
-                            setWordMuteNotifications(e.target.checked)
-                          }
-                          data-testid="muted-word-notifications-checkbox"
-                          className="h-3.5 w-3.5 rounded border-line-strong accent-accent"
-                        />
-                        同时静音相关通知
-                      </label>
-                      <span className="text-[11px] text-ink-muted">
-                        已生效 {mutedWords.length} / {maxMutedWords}
-                      </span>
-                    </div>
-
-                    {wordFormError && (
-                      <Banner
-                        variant="danger"
-                        role="alert"
-                        data-testid="muted-word-form-error"
-                      >
-                        {wordFormError}
-                      </Banner>
-                    )}
-                  </form>
-
-                  <div>
-                    {mutedWords.length === 0 ? (
-                      <p className="rounded-xl border border-dashed border-line-strong py-8 text-center text-xs text-ink-muted">
-                        当前没有设置屏蔽词或话题规则
-                      </p>
-                    ) : (
-                      <ul className="space-y-2" data-testid="muted-words-list">
-                        {mutedWords.map((rule) => (
-                          <li
-                            key={rule.id}
-                            data-testid="muted-word-item"
-                            className={cn(
-                              'flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors',
-                              editingRuleId === rule.id
-                                ? 'border-accent bg-accent-soft/40'
-                                : 'border-line-subtle bg-surface-subtle',
-                            )}
-                          >
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <p className="truncate text-xs font-bold text-ink-primary">
-                                {rule.target === 'tag'
-                                  ? `#${rule.keyword}`
-                                  : rule.keyword}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-                                <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
-                                  {TARGET_LABELS[rule.target]}
-                                </span>
-                                <span className="rounded-md bg-surface px-1.5 py-0.5 text-ink-secondary">
-                                  {ACTOR_SCOPE_LABELS[rule.actorScope]}
-                                </span>
-                                {rule.muteNotifications && (
-                                  <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-warning-fg">
-                                    静音通知
-                                  </span>
-                                )}
-                                <span>
-                                  · {formatRemainingExpiry(rule.expiresAt)}
-                                </span>
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1.5">
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={busyId === rule.id || wordSubmitting}
-                                onClick={() => handleStartEditMutedWord(rule)}
-                                data-testid="muted-word-edit-btn"
-                                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                              >
-                                <Pencil className="h-3 w-3" />
-                                编辑
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={busyId === rule.id}
-                                onClick={() => handleDeleteMutedWord(rule)}
-                                data-testid="muted-word-delete-btn"
-                                className="h-7 shrink-0 gap-1 px-2.5 text-xs"
-                              >
-                                {busyId === rule.id ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <>
-                                    <Trash2 className="h-3 w-3" />
-                                    删除
-                                  </>
-                                )}
-                              </Button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </Tabs.Content>
-
-                <Tabs.Content value="threads" className="space-y-2">
-                  {mutedThreads.length === 0 ? (
-                    <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
-                      当前没有静音任何对话
-                    </p>
-                  ) : (
-                    <>
-                      <ul
-                        className="space-y-2.5"
-                        data-testid="muted-threads-list"
-                      >
-                        {mutedThreads.map((thread) => (
-                          <li
-                            key={thread.rootPostId}
-                            data-testid="muted-thread-item"
-                            className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3.5"
-                          >
-                            <div className="flex items-start justify-between gap-3">
-                              <button
-                                type="button"
-                                data-testid="muted-thread-open-post-btn"
-                                onClick={() => {
-                                  onOpenChange(false);
-                                  onOpenPost?.(thread.rootPostId);
-                                }}
-                                className="min-w-0 flex-1 text-left transition hover:text-accent-text"
-                              >
-                                <p className="line-clamp-2 text-xs font-medium leading-relaxed text-ink-primary">
-                                  {thread.contentWarning?.trim()
-                                    ? `内容提示：${thread.contentWarning.trim()}`
-                                    : thread.contentPreview || '（无正文内容）'}
-                                </p>
-                              </button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                data-testid="unmute-thread-btn"
-                                disabled={busyId === thread.rootPostId}
-                                onClick={() => void handleUnmuteThread(thread)}
-                                className="h-7 shrink-0 px-2.5 text-xs"
-                              >
-                                {busyId === thread.rootPostId ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  '取消静音'
-                                )}
-                              </Button>
-                            </div>
-                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
-                              <div className="flex items-center gap-1.5">
-                                <span>作者：{thread.author.nickname}</span>
-                                {thread.author.isOfficial && (
-                                  <OfficialBadge
-                                    label={thread.author.officialBadge}
-                                  />
-                                )}
-                                <span>·</span>
-                                <span>
-                                  静音于 {formatRelativeTime(thread.mutedAt)}
-                                </span>
-                              </div>
-                              {thread.threadCount > 1 && (
-                                <span className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
-                                  <Layers className="h-2.5 w-2.5" />
-                                  串联 · 共 {thread.threadCount} 条
-                                </span>
-                              )}
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                      {mutedThreadsHasMore && (
-                        <div className="flex justify-center pt-1">
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={loadingMoreThreads}
-                            onClick={() => void handleLoadMoreMutedThreads()}
-                            className="h-7 px-3 text-xs"
-                          >
-                            {loadingMoreThreads ? (
-                              <>
-                                <Loader2 className="h-3 w-3 animate-spin" />
-                                加载中
-                              </>
-                            ) : (
-                              '加载更多'
-                            )}
-                          </Button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </Tabs.Content>
-              </>
-            )}
-          </Tabs.Root>
+        <SettingsDialogBody className="mt-4">
+          <SafetyListsPanel
+            active={open}
+            user={user}
+            initialTab={initialTab}
+            onRequestClose={() => onOpenChange(false)}
+            onOpenUser={onOpenUser}
+            onOpenPost={onOpenPost}
+            onOpenDataExport={onOpenDataExport}
+            onPrivacyUpdated={onPrivacyUpdated}
+            onChanged={onChanged}
+          />
         </SettingsDialogBody>
       </SettingsDialogContent>
     </Dialog>
