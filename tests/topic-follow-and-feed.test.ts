@@ -12,16 +12,11 @@ import {
   applyOptimisticTopicFollow,
   isTagFollowed,
   normalizeTopicKey,
-  syncTrendingTopicsFollowingState,
 } from '../client/src/lib/topic-follow-state';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import { invalidatePublicApiCache } from '../src/lib/public-api-cache';
-import {
-  MAX_FOLLOWED_TOPICS,
-  normalizeTopicTag,
-  normalizeTopicTagKey,
-} from '../src/lib/topics';
+import { MAX_FOLLOWED_TOPICS, normalizeTopicTag } from '../src/lib/topics';
 import { discoverRoutes } from '../src/routes/discover';
 import { postRoutes } from '../src/routes/posts';
 import { TOPIC_QUERIES, topicRoutes } from '../src/routes/topics';
@@ -43,10 +38,9 @@ describe('topic tag normalization & frontend optimistic state pure unit tests', 
     assert.equal(normalizeTopicTag('a'.repeat(21)), null);
     assert.equal(normalizeTopicTag('bad tag with spaces'), null);
     assert.equal(normalizeTopicTag('bad/tag'), null);
-    assert.equal(normalizeTopicTagKey(' #TypeScript '), 'typescript');
   });
 
-  it('applies optimistic follow, unfollow, rollback, and case-insensitive sync in frontend state', () => {
+  it('applies optimistic follow, unfollow, and rollback in frontend state', () => {
     const initial = [
       {
         tag: 'TypeScript',
@@ -85,17 +79,6 @@ describe('topic tag normalization & frontend optimistic state pure unit tests', 
     );
     assert.equal(afterUnfollow.length, 1);
     assert.equal(afterUnfollow[0].tag, 'Rust');
-
-    // Syncing trending topics reflects followed state accurately
-    const synced = syncTrendingTopicsFollowingState(
-      [
-        { tag: 'TypeScript', postsCount: 12, heatScore: 100 },
-        { tag: 'Rust', postsCount: 5, heatScore: 50 },
-      ],
-      afterUnfollow,
-    );
-    assert.equal(synced[0].isFollowing, false);
-    assert.equal(synced[1].isFollowing, true);
   });
 });
 

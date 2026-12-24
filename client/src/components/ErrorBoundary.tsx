@@ -2,8 +2,6 @@ import * as React from 'react';
 import { isChunkLoadError } from '@/lib/chunkError';
 import { reportClientError } from '@/lib/errorReporter';
 
-export { isChunkLoadError };
-
 export type ErrorBoundaryVariant = 'page' | 'section' | 'dialog';
 
 export interface ErrorBoundaryProps {

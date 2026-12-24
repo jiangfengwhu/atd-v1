@@ -7,7 +7,6 @@ import { runScheduledPostsBatch } from './scheduled-posts';
 import { runTrendsSync } from './trends';
 
 export const SCHEDULED_POSTS_CRON = '*/5 * * * *';
-export const TRENDS_SYNC_CRON = '0 */4 * * *';
 
 export interface ScheduledCronDeps {
   runTrends?: typeof runTrendsSync;

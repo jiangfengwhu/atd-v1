@@ -21,7 +21,3 @@ export function normalizeTopicTag(raw: string): string | null {
   }
   return cleaned;
 }
-
-export function normalizeTopicTagKey(tag: string): string {
-  return tag.trim().replace(/^#+/, '').trim().toLowerCase();
-}

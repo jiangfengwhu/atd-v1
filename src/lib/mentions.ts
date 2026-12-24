@@ -4,20 +4,11 @@ import type {
 } from '@cloudflare/workers-types';
 import {
   extractMentionTokens,
-  MAX_MENTIONS_PER_POST,
-  MENTION_PATTERN,
   OFFICIAL_FEEDBACK_ALIASES,
-  URL_MASK_PATTERN,
 } from '../../shared/mentions';
 import { OFFICIAL_FEEDBACK_USER_ID } from './official';
 
-export {
-  extractMentionTokens,
-  MAX_MENTIONS_PER_POST,
-  MENTION_PATTERN,
-  OFFICIAL_FEEDBACK_ALIASES,
-  URL_MASK_PATTERN,
-};
+export { extractMentionTokens };
 
 const D1_IN_CLAUSE_CHUNK_SIZE = 50;
 const D1_OFFICIAL_IN_CLAUSE_CHUNK_SIZE = 40;

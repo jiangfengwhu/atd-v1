@@ -526,14 +526,6 @@ function buildFeedSeoUrl(
   return `${normalizeOrigin(origin)}${buildFeedSeoPath(basePath, sort, page)}`;
 }
 
-export function buildHomeSeoUrl(
-  origin: string,
-  sort: HomeSeoSort,
-  page: number,
-): string {
-  return buildFeedSeoUrl(origin, '/', sort, page);
-}
-
 export function parseUserSeoPage(searchParams?: URLSearchParams): number {
   const rawPage = searchParams?.get('page');
   if (rawPage && /^\d+$/.test(rawPage)) {

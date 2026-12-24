@@ -55,7 +55,7 @@ import {
 } from './safety';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
-export type { PollSummary, PostImageItem, PostVisibility, QuotePolicy };
+export type { PostImageItem };
 
 const QUERY_CHUNK_SIZE = 50;
 

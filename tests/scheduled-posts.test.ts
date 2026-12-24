@@ -13,7 +13,6 @@ import { sha256Hex } from '../src/lib/crypto';
 import {
   dispatchScheduledCron,
   SCHEDULED_POSTS_CRON,
-  TRENDS_SYNC_CRON,
 } from '../src/lib/scheduled-cron';
 import {
   CRON_SCHEDULED_POSTS_BATCH_LIMIT,
@@ -206,7 +205,7 @@ describe('scheduled-posts pure unit tests', () => {
     let scheduledPostsCalls = 0;
 
     dispatchScheduledCron(
-      { cron: TRENDS_SYNC_CRON, scheduledTime: Date.now() },
+      { cron: '0 */4 * * *', scheduledTime: Date.now() },
       fakeEnv,
       ctx,
       {
