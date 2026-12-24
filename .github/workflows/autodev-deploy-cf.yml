@@ -65,15 +65,21 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TARGET_REPO: ${{ github.repository }}
+          TARGET_BRANCH: ${{ inputs.target_branch || github.ref_name || 'main' }}
         shell: bash
         run: |
+          if [[ ! "${TARGET_BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${TARGET_BRANCH}" == -* ]] || [[ "${TARGET_BRANCH}" == *".."* ]]; then
+            echo "::error::Invalid target branch name: ${TARGET_BRANCH}"
+            exit 1
+          fi
           if [ -z "${CLOUDFLARE_API_TOKEN}" ] || [ -z "${CLOUDFLARE_ACCOUNT_ID}" ]; then
             echo "::error::Missing CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID in GitHub Repository Secrets."
-            echo "Please configure both secrets at: https://github.com/${{ github.repository }}/settings/secrets/actions"
+            echo "Please configure both secrets at: https://github.com/${TARGET_REPO}/settings/secrets/actions"
             exit 1
           fi
           if [ ! -f "wrangler.toml" ] && [ ! -f "wrangler.jsonc" ] && [ ! -f "wrangler.json" ]; then
-            echo "::error::No wrangler.toml / wrangler.jsonc found on branch ${{ inputs.target_branch || github.ref_name || 'main' }}."
+            echo "::error::No wrangler.toml / wrangler.jsonc found on branch ${TARGET_BRANCH}."
             exit 1
           fi
 
@@ -152,10 +158,15 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WORKER_NAME: ${{ inputs.worker_name }}
         shell: bash
         run: |
-          if [ -n "${{ inputs.worker_name }}" ]; then
-            npx --yes wrangler deploy --name "${{ inputs.worker_name }}"
+          if [ -n "${WORKER_NAME}" ]; then
+            if [[ ! "${WORKER_NAME}" =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]]; then
+              echo "::error::Invalid Cloudflare Worker name: ${WORKER_NAME}"
+              exit 1
+            fi
+            npx --yes wrangler deploy --name "${WORKER_NAME}"
           else
             npx --yes wrangler deploy
           fi
