@@ -60,6 +60,7 @@ import {
   deletePostDraftFromList,
   formatInitialTagPrefix,
   getPostDraftStorageKey,
+  getPostDraftsV2StorageKey,
   hasPostDraftContent,
   MAX_DRAFT_CONTENT_LENGTH,
   MAX_SAVED_DRAFTS,
@@ -68,12 +69,14 @@ import {
   POST_DRAFT_SYNC_EVENT,
   type PostDraft,
   type PostDraftInput,
+  type PostDraftPoll,
   type PostDraftSyncDetail,
   readPostDraft,
   readPostDraftList,
   type SavedPostDraft,
   savePostDraftToList,
   switchActivePostDraft,
+  type ThreadPostDraftItem,
   writePostDraft,
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
@@ -90,6 +93,7 @@ import {
 } from '@/lib/mentions';
 import {
   getDefaultPostVisibility,
+  getPostVisibilityOption,
   POST_VISIBILITY_OPTIONS,
 } from '@/lib/postVisibility';
 import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
@@ -167,11 +171,66 @@ interface ComposerPostItem {
   sensitiveManualOverride: boolean;
 }
 
+interface DraftItemConfig {
+  poll?: PostDraftPoll;
+  cwEnabled?: boolean;
+  contentWarning?: string;
+  isSensitive?: boolean;
+}
+
+function resolveDraftItemConfig(
+  item: ThreadPostDraftItem,
+  draft: PostDraft,
+  idx: number,
+): DraftItemConfig {
+  if (idx !== 0) {
+    return {
+      poll: item.poll,
+      cwEnabled: item.cwEnabled,
+      contentWarning: item.contentWarning,
+      isSensitive: item.isSensitive,
+    };
+  }
+  const poll = item.poll ?? draft.poll;
+  const cwEnabled = Boolean(item.cwEnabled ?? draft.cwEnabled);
+  const contentWarning = item.cwEnabled
+    ? (item.contentWarning ?? '')
+    : (item.contentWarning ?? draft.contentWarning ?? '');
+  const isSensitive = Boolean(item.isSensitive ?? draft.isSensitive);
+  return {
+    poll,
+    cwEnabled,
+    contentWarning: cwEnabled ? contentWarning : '',
+    isSensitive,
+  };
+}
+
+function hasExtraComposerConfig(
+  posts: ComposerPostItem[],
+  visibility: PostVisibility,
+  defaultVisibility: PostVisibility,
+  replyPolicy: ReplyPolicy,
+  quotePolicy: QuotePolicy,
+): boolean {
+  return (
+    posts.some(
+      (p) =>
+        p.pollEnabled ||
+        p.cwEnabled ||
+        p.contentWarning.trim().length > 0 ||
+        p.isSensitive,
+    ) ||
+    visibility !== defaultVisibility ||
+    replyPolicy !== 'everyone' ||
+    quotePolicy !== 'everyone'
+  );
+}
+
 let composerPostSeq = 0;
 function createComposerPostItem(
   content = '',
   dismissedImageUrls: string[] = [],
-  draftConfig?: PostDraft | null,
+  draftConfig?: DraftItemConfig | null,
 ): ComposerPostItem {
   composerPostSeq += 1;
   return {
@@ -203,7 +262,7 @@ function createComposerPostsFromDraft(draft: PostDraft): {
           createComposerPostItem(
             p.content,
             p.dismissedImageUrls,
-            idx === 0 ? draft : null,
+            resolveDraftItemConfig(p, draft, idx),
           ),
         )
       : [
@@ -270,7 +329,7 @@ function formatDraftTimestamp(ts: number): string {
 }
 
 function createPollOptionsFromDraft(
-  draft: PostDraft | null | undefined,
+  draft: DraftItemConfig | null | undefined,
 ): ComposerPollOptionItem[] {
   if (draft?.poll?.enabled && draft.poll.options.length >= MIN_POLL_OPTIONS) {
     return draft.poll.options
@@ -288,7 +347,9 @@ export interface ComposerUnsavedMediaState {
   hasPollConfig: boolean;
   hasContentWarning: boolean;
   hasSensitiveFlag: boolean;
+  hasNonDefaultVisibility: boolean;
   hasNonDefaultReplyPolicy: boolean;
+  hasNonDefaultQuotePolicy: boolean;
   draftSaveFailed: boolean;
 }
 
@@ -348,6 +409,10 @@ export function PostComposer({
     let saved: PostDraft | null = null;
     let activeDraftId: string | null = null;
     let savedDrafts: SavedPostDraft[] = [];
+    const fallbackVisibility: PostVisibility =
+      quotedPost?.visibility === 'followers'
+        ? 'followers'
+        : getDefaultPostVisibility(currentUser?.id);
 
     if (isMultiDraftMode && userId) {
       const store = readPostDraftList(userId);
@@ -367,6 +432,10 @@ export function PostComposer({
       return {
         posts: savedPosts,
         activeIndex: savedActiveIdx,
+        visibility:
+          quotedPost?.visibility === 'followers'
+            ? ('followers' as PostVisibility)
+            : (saved.visibility ?? fallbackVisibility),
         replyPolicy: saved.replyPolicy ?? ('everyone' as ReplyPolicy),
         quotePolicy: saved.quotePolicy ?? ('everyone' as QuotePolicy),
         restored: true,
@@ -379,6 +448,7 @@ export function PostComposer({
       return {
         posts: [createComposerPostItem(initialTagPrefix, [])],
         activeIndex: 0,
+        visibility: fallbackVisibility,
         replyPolicy: 'everyone' as ReplyPolicy,
         quotePolicy: 'everyone' as QuotePolicy,
         restored: false,
@@ -390,6 +460,7 @@ export function PostComposer({
     return {
       posts: [createComposerPostItem('', [])],
       activeIndex: 0,
+      visibility: fallbackVisibility,
       replyPolicy: 'everyone' as ReplyPolicy,
       quotePolicy: 'everyone' as QuotePolicy,
       restored: false,
@@ -642,10 +713,13 @@ export function PostComposer({
     ? restoredQuotedPost
     : (propQuotedPostSummary ?? restoredQuotedPost);
   const isQuotingFollowersOnly = activeQuotedPost?.visibility === 'followers';
-  const [visibility, setVisibility] = React.useState<PostVisibility>(() =>
-    quotedPost?.visibility === 'followers'
-      ? 'followers'
-      : getDefaultPostVisibility(currentUser?.id),
+  const defaultVisibility = React.useMemo<PostVisibility>(
+    () =>
+      isQuotingFollowersOnly ? 'followers' : getDefaultPostVisibility(userId),
+    [isQuotingFollowersOnly, userId],
+  );
+  const [visibility, setVisibility] = React.useState<PostVisibility>(
+    initialDraftBootstrap.visibility,
   );
   React.useEffect(() => {
     if (isQuotingFollowersOnly) {
@@ -755,6 +829,8 @@ export function PostComposer({
     activeDraftId,
     threadPosts,
     activePostIndex: safeActiveIndex,
+    visibility,
+    defaultVisibility,
     replyPolicy,
     quotePolicy,
   });
@@ -765,6 +841,8 @@ export function PostComposer({
     activeDraftId,
     threadPosts,
     activePostIndex: safeActiveIndex,
+    visibility,
+    defaultVisibility,
     replyPolicy,
     quotePolicy,
   };
@@ -777,6 +855,11 @@ export function PostComposer({
       if (!draft) {
         setThreadPosts([createComposerPostItem('', [])]);
         setActivePostIndex(0);
+        setVisibility(
+          isQuotingFollowersOnly
+            ? 'followers'
+            : getDefaultPostVisibility(userId),
+        );
         setReplyPolicy('everyone');
         setQuotePolicy('everyone');
         return;
@@ -784,10 +867,15 @@ export function PostComposer({
       const { posts, activeIndex } = createComposerPostsFromDraft(draft);
       setThreadPosts(posts);
       setActivePostIndex(activeIndex);
+      setVisibility(
+        isQuotingFollowersOnly
+          ? 'followers'
+          : (draft.visibility ?? getDefaultPostVisibility(userId)),
+      );
       setReplyPolicy(draft.replyPolicy ?? 'everyone');
       setQuotePolicy(draft.quotePolicy ?? 'everyone');
     },
-    [disposeAllQueues],
+    [disposeAllQueues, isQuotingFollowersOnly, userId],
   );
 
   const buildDraftPayloadFromRef = React.useCallback((): PostDraftInput => {
@@ -799,6 +887,17 @@ export function PostComposer({
       posts: s.threadPosts.map((p) => ({
         content: p.content,
         dismissedImageUrls: p.dismissedImageUrls,
+        poll: p.pollEnabled
+          ? {
+              enabled: true,
+              options: p.pollOptions.map((o) => o.label),
+              multiple: p.pollMultiple,
+              durationSeconds: p.pollDurationSeconds,
+            }
+          : undefined,
+        cwEnabled: p.cwEnabled,
+        contentWarning: p.cwEnabled ? p.contentWarning : '',
+        isSensitive: p.isSensitive,
       })),
       activeIndex: s.activePostIndex,
       poll: primary.pollEnabled
@@ -812,6 +911,7 @@ export function PostComposer({
       cwEnabled: primary.cwEnabled,
       contentWarning: primary.cwEnabled ? primary.contentWarning : '',
       isSensitive: primary.isSensitive,
+      visibility: s.visibility,
       replyPolicy: s.replyPolicy,
       quotePolicy: s.quotePolicy,
     };
@@ -893,13 +993,13 @@ export function PostComposer({
       const s = draftStateRef.current;
       const payload = buildDraftPayloadFromRef();
       const primary = s.threadPosts[0];
-      const hasExtraConfig =
-        Boolean(primary?.pollEnabled) ||
-        Boolean(primary?.cwEnabled) ||
-        Boolean(primary?.contentWarning.trim().length) ||
-        Boolean(primary?.isSensitive) ||
-        s.replyPolicy !== 'everyone' ||
-        s.quotePolicy !== 'everyone';
+      const hasExtraConfig = hasExtraComposerConfig(
+        s.threadPosts,
+        s.visibility,
+        s.defaultVisibility,
+        s.replyPolicy,
+        s.quotePolicy,
+      );
 
       if (
         s.threadPosts.length === 1 &&
@@ -911,10 +1011,10 @@ export function PostComposer({
       }
 
       if (!s.draftKey) {
-        return !hasPostDraftContent(payload);
+        return !hasPostDraftContent(payload, s.defaultVisibility);
       }
 
-      if (!hasPostDraftContent(payload)) {
+      if (!hasPostDraftContent(payload, s.defaultVisibility)) {
         if (s.isMultiDraftMode && s.userId) {
           if (s.activeDraftId) {
             const res = deletePostDraftFromList(
@@ -1006,6 +1106,9 @@ export function PostComposer({
       autoPrefilledTextRef.current = initialTagPrefix;
       setThreadPosts([createComposerPostItem(initialTagPrefix, [])]);
       setActivePostIndex(0);
+      setVisibility(
+        isQuotingFollowersOnly ? 'followers' : getDefaultPostVisibility(userId),
+      );
       setReplyPolicy('everyone');
       setQuotePolicy('everyone');
       setRestoredDraft(false);
@@ -1022,6 +1125,7 @@ export function PostComposer({
     draftKey,
     userId,
     isMultiDraftMode,
+    isQuotingFollowersOnly,
     initialTagPrefix,
     autoFocus,
     flushPendingDraftSave,
@@ -1034,14 +1138,13 @@ export function PostComposer({
     prevInitialTagPrefixRef.current = initialTagPrefix;
 
     const currentPosts = threadPostsRef.current;
-    const primary = currentPosts[0];
-    const hasExtraConfig =
-      Boolean(primary?.pollEnabled) ||
-      Boolean(primary?.cwEnabled) ||
-      Boolean(primary?.contentWarning.trim().length) ||
-      Boolean(primary?.isSensitive) ||
-      replyPolicy !== 'everyone' ||
-      quotePolicy !== 'everyone';
+    const hasExtraConfig = hasExtraComposerConfig(
+      currentPosts,
+      visibility,
+      defaultVisibility,
+      replyPolicy,
+      quotePolicy,
+    );
     const isEmptyOrUnmodifiedPrefill =
       !hasExtraConfig &&
       currentPosts.length === 1 &&
@@ -1065,6 +1168,8 @@ export function PostComposer({
     }
   }, [
     initialTagPrefix,
+    visibility,
+    defaultVisibility,
     replyPolicy,
     quotePolicy,
     autoFocus,
@@ -1076,25 +1181,22 @@ export function PostComposer({
     () =>
       JSON.stringify({
         activeIndex: safeActiveIndex,
+        visibility,
         replyPolicy,
         quotePolicy,
-        posts: threadPosts.map((p, idx) => ({
+        posts: threadPosts.map((p) => ({
           content: p.content,
           dismissedImageUrls: p.dismissedImageUrls,
-          ...(idx === 0
-            ? {
-                pollEnabled: p.pollEnabled,
-                pollOptions: p.pollOptions.map((o) => o.label),
-                pollMultiple: p.pollMultiple,
-                pollDurationSeconds: p.pollDurationSeconds,
-                cwEnabled: p.cwEnabled,
-                contentWarning: p.cwEnabled ? p.contentWarning : '',
-                isSensitive: p.isSensitive,
-              }
-            : {}),
+          pollEnabled: p.pollEnabled,
+          pollOptions: p.pollOptions.map((o) => o.label),
+          pollMultiple: p.pollMultiple,
+          pollDurationSeconds: p.pollDurationSeconds,
+          cwEnabled: p.cwEnabled,
+          contentWarning: p.cwEnabled ? p.contentWarning : '',
+          isSensitive: p.isSensitive,
         })),
       }),
-    [threadPosts, safeActiveIndex, replyPolicy, quotePolicy],
+    [threadPosts, safeActiveIndex, visibility, replyPolicy, quotePolicy],
   );
 
   // Debounced autosave to localStorage
@@ -1111,14 +1213,13 @@ export function PostComposer({
     if (!draftKey) return;
 
     const latestPosts = threadPostsRef.current;
-    const primary = latestPosts[0];
-    const hasExtraConfig =
-      Boolean(primary?.pollEnabled) ||
-      Boolean(primary?.cwEnabled) ||
-      Boolean(primary?.contentWarning.trim().length) ||
-      Boolean(primary?.isSensitive) ||
-      replyPolicy !== 'everyone' ||
-      quotePolicy !== 'everyone';
+    const hasExtraConfig = hasExtraComposerConfig(
+      latestPosts,
+      visibility,
+      defaultVisibility,
+      replyPolicy,
+      quotePolicy,
+    );
 
     if (
       latestPosts.length === 1 &&
@@ -1132,7 +1233,7 @@ export function PostComposer({
     autoPrefilledTextRef.current = null;
 
     const currentPayload = buildDraftPayloadFromRef();
-    if (!hasPostDraftContent(currentPayload)) {
+    if (!hasPostDraftContent(currentPayload, defaultVisibility)) {
       cancelPendingDraftSave();
       setRestoredDraft(false);
       setDraftSaveFailed(false);
@@ -1183,6 +1284,8 @@ export function PostComposer({
     userId,
     isMultiDraftMode,
     activeDraftId,
+    visibility,
+    defaultVisibility,
     replyPolicy,
     quotePolicy,
     draftSignature,
@@ -1203,9 +1306,86 @@ export function PostComposer({
     };
   }, [flushPendingDraftSave]);
 
-  // Keep simultaneously mounted composers (inline + dialog) synchronized
+  // Keep simultaneously mounted composers (inline + dialog) and other tabs synchronized
   React.useEffect(() => {
     if (!draftKey) return;
+
+    const syncComposerFromDraft = (
+      draft: PostDraft | null,
+      nextDraftId?: string | null,
+      nextDrafts?: SavedPostDraft[],
+    ) => {
+      cancelPendingDraftSave();
+      skipNextPersistRef.current = true;
+      autoPrefilledTextRef.current = null;
+      if (Array.isArray(nextDrafts)) {
+        setSavedDrafts(nextDrafts);
+      }
+      if (nextDraftId !== undefined) {
+        draftStateRef.current.activeDraftId = nextDraftId;
+        setActiveDraftId(nextDraftId);
+      }
+      if (!draft) {
+        applyDraftFields(null);
+        setRestoredDraft(false);
+        setDraftSaveFailed(false);
+        return;
+      }
+
+      const syncedPosts =
+        draft.posts && draft.posts.length > 0
+          ? draft.posts.map((p, idx) => {
+              const existing = threadPostsRef.current[idx];
+              const itemConfig = resolveDraftItemConfig(p, draft, idx);
+              const base = existing
+                ? {
+                    ...existing,
+                    content: p.content,
+                    dismissedImageUrls: p.dismissedImageUrls,
+                  }
+                : createComposerPostItem(p.content, p.dismissedImageUrls);
+              return {
+                ...base,
+                pollEnabled: Boolean(itemConfig.poll?.enabled),
+                pollOptions: createPollOptionsFromDraft(itemConfig),
+                pollMultiple: Boolean(itemConfig.poll?.multiple),
+                pollDurationSeconds: itemConfig.poll?.durationSeconds ?? 86400,
+                cwEnabled: Boolean(itemConfig.cwEnabled),
+                contentWarning: itemConfig.contentWarning ?? '',
+                isSensitive: Boolean(itemConfig.isSensitive),
+                sensitiveManualOverride: true,
+              };
+            })
+          : [
+              {
+                ...(threadPostsRef.current[0] ?? createComposerPostItem()),
+                content: draft.content,
+                dismissedImageUrls: draft.dismissedImageUrls,
+                pollEnabled: Boolean(draft.poll?.enabled),
+                pollOptions: createPollOptionsFromDraft(draft),
+                pollMultiple: Boolean(draft.poll?.multiple),
+                pollDurationSeconds: draft.poll?.durationSeconds ?? 86400,
+                cwEnabled: Boolean(draft.cwEnabled),
+                contentWarning: draft.contentWarning ?? '',
+                isSensitive: Boolean(draft.isSensitive),
+                sensitiveManualOverride: true,
+              },
+            ];
+      setThreadPosts(syncedPosts);
+      if (typeof draft.activeIndex === 'number') {
+        setActivePostIndex(
+          Math.max(0, Math.min(draft.activeIndex, syncedPosts.length - 1)),
+        );
+      }
+      setVisibility(
+        isQuotingFollowersOnly
+          ? 'followers'
+          : (draft.visibility ?? getDefaultPostVisibility(userId)),
+      );
+      setReplyPolicy(draft.replyPolicy ?? 'everyone');
+      setQuotePolicy(draft.quotePolicy ?? 'everyone');
+    };
+
     const handleDraftSync = (event: Event) => {
       const customEvent = event as CustomEvent<PostDraftSyncDetail>;
       const detail = customEvent.detail;
@@ -1216,78 +1396,40 @@ export function PostComposer({
       ) {
         return;
       }
-      cancelPendingDraftSave();
-      skipNextPersistRef.current = true;
-      autoPrefilledTextRef.current = null;
-      if (Array.isArray(detail.drafts)) {
-        setSavedDrafts(detail.drafts);
-      }
-      if (detail.draftId !== undefined) {
-        draftStateRef.current.activeDraftId = detail.draftId;
-        setActiveDraftId(detail.draftId);
-      }
-      if (!detail.draft) {
-        applyDraftFields(null);
-        setRestoredDraft(false);
-        setDraftSaveFailed(false);
-      } else {
-        const draft = detail.draft;
-        const syncedPosts =
-          draft.posts && draft.posts.length > 0
-            ? draft.posts.map((p, idx) => {
-                const existing = threadPostsRef.current[idx];
-                const base = existing
-                  ? {
-                      ...existing,
-                      content: p.content,
-                      dismissedImageUrls: p.dismissedImageUrls,
-                    }
-                  : createComposerPostItem(p.content, p.dismissedImageUrls);
-                if (idx === 0) {
-                  return {
-                    ...base,
-                    pollEnabled: Boolean(draft.poll?.enabled),
-                    pollOptions: createPollOptionsFromDraft(draft),
-                    pollMultiple: Boolean(draft.poll?.multiple),
-                    pollDurationSeconds: draft.poll?.durationSeconds ?? 86400,
-                    cwEnabled: Boolean(draft.cwEnabled),
-                    contentWarning: draft.contentWarning ?? '',
-                    isSensitive: Boolean(draft.isSensitive),
-                    sensitiveManualOverride: true,
-                  };
-                }
-                return base;
-              })
-            : [
-                {
-                  ...(threadPostsRef.current[0] ?? createComposerPostItem()),
-                  content: draft.content,
-                  dismissedImageUrls: draft.dismissedImageUrls,
-                  pollEnabled: Boolean(draft.poll?.enabled),
-                  pollOptions: createPollOptionsFromDraft(draft),
-                  pollMultiple: Boolean(draft.poll?.multiple),
-                  pollDurationSeconds: draft.poll?.durationSeconds ?? 86400,
-                  cwEnabled: Boolean(draft.cwEnabled),
-                  contentWarning: draft.contentWarning ?? '',
-                  isSensitive: Boolean(draft.isSensitive),
-                  sensitiveManualOverride: true,
-                },
-              ];
-        setThreadPosts(syncedPosts);
-        if (typeof draft.activeIndex === 'number') {
-          setActivePostIndex(
-            Math.max(0, Math.min(draft.activeIndex, syncedPosts.length - 1)),
-          );
-        }
-        setReplyPolicy(draft.replyPolicy ?? 'everyone');
-        setQuotePolicy(draft.quotePolicy ?? 'everyone');
-      }
+      syncComposerFromDraft(detail.draft, detail.draftId, detail.drafts);
     };
+
+    const handleStorageSync = (event: StorageEvent) => {
+      if (isMultiDraftMode && userId) {
+        const v2Key = getPostDraftsV2StorageKey(userId);
+        if (event.key !== null && event.key !== v2Key) return;
+        const store = readPostDraftList(userId);
+        const active = store.activeDraftId
+          ? (store.drafts.find((d) => d.id === store.activeDraftId) ?? null)
+          : null;
+        syncComposerFromDraft(active, active?.id ?? null, store.drafts);
+        return;
+      }
+      if (event.key !== null && event.key !== draftKey) return;
+      const nextDraft = readPostDraft(draftKey);
+      syncComposerFromDraft(nextDraft);
+    };
+
     window.addEventListener(POST_DRAFT_SYNC_EVENT, handleDraftSync);
+    window.addEventListener('storage', handleStorageSync);
     return () => {
       window.removeEventListener(POST_DRAFT_SYNC_EVENT, handleDraftSync);
+      window.removeEventListener('storage', handleStorageSync);
     };
-  }, [draftKey, instanceId, cancelPendingDraftSave, applyDraftFields]);
+  }, [
+    draftKey,
+    userId,
+    isMultiDraftMode,
+    isQuotingFollowersOnly,
+    instanceId,
+    cancelPendingDraftSave,
+    applyDraftFields,
+  ]);
 
   // Compute dirty state for close guard and beforeunload protection
   const cropOpen = Boolean(cropTargetId);
@@ -1305,6 +1447,8 @@ export function PostComposer({
     (p) => p.cwEnabled || p.contentWarning.trim().length > 0,
   );
   const hasSensitiveFlag = threadPosts.some((p) => p.isSensitive);
+  const hasNonDefaultVisibility =
+    !isQuotingFollowersOnly && visibility !== defaultVisibility;
   const hasNonDefaultReplyPolicy = replyPolicy !== 'everyone';
   const hasNonDefaultQuotePolicy = quotePolicy !== 'everyone';
   const hasDraftChanges =
@@ -1312,6 +1456,7 @@ export function PostComposer({
     hasPollConfig ||
     hasContentWarning ||
     hasSensitiveFlag ||
+    hasNonDefaultVisibility ||
     hasNonDefaultReplyPolicy ||
     hasNonDefaultQuotePolicy;
 
@@ -1340,7 +1485,9 @@ export function PostComposer({
       hasPollConfig,
       hasContentWarning,
       hasSensitiveFlag,
+      hasNonDefaultVisibility,
       hasNonDefaultReplyPolicy,
+      hasNonDefaultQuotePolicy,
       draftSaveFailed,
     });
   }, [
@@ -1353,7 +1500,9 @@ export function PostComposer({
     hasPollConfig,
     hasContentWarning,
     hasSensitiveFlag,
+    hasNonDefaultVisibility,
     hasNonDefaultReplyPolicy,
+    hasNonDefaultQuotePolicy,
     draftSaveFailed,
   ]);
 
@@ -1368,7 +1517,9 @@ export function PostComposer({
         hasPollConfig: false,
         hasContentWarning: false,
         hasSensitiveFlag: false,
+        hasNonDefaultVisibility: false,
         hasNonDefaultReplyPolicy: false,
+        hasNonDefaultQuotePolicy: false,
         draftSaveFailed: false,
       });
     };
@@ -1602,7 +1753,9 @@ export function PostComposer({
     setImageNotice(null);
     setCropTargetId(null);
     setVisibility(
-      quotedPost?.visibility === 'followers' ? 'followers' : 'public',
+      quotedPost?.visibility === 'followers'
+        ? 'followers'
+        : getDefaultPostVisibility(userId),
     );
     setRestoredQuotedPost(null);
     setScheduleEnabled(false);
@@ -1639,6 +1792,11 @@ export function PostComposer({
     setDraftSaveFailed(false);
     setDraftActionNotice(null);
     setRestoredQuotedPost(null);
+    setVisibility(
+      quotedPost?.visibility === 'followers'
+        ? 'followers'
+        : getDefaultPostVisibility(userId),
+    );
     setError(null);
     resetMentionState();
     if (isMultiDraftMode && userId) {
@@ -1663,6 +1821,7 @@ export function PostComposer({
     cancelPendingDraftSave,
     applyDraftFields,
     resetMentionState,
+    quotedPost?.visibility,
     isMultiDraftMode,
     userId,
     instanceId,
@@ -2664,6 +2823,20 @@ export function PostComposer({
                         {savedDrafts.map((item) => {
                           const isCurrent = item.id === activeDraftId;
                           const preview = item.content.trim();
+                          const draftPoll = item.poll?.enabled
+                            ? item.poll
+                            : item.posts?.find((p) => p.poll?.enabled)?.poll;
+                          const hasDraftCw =
+                            Boolean(item.cwEnabled) ||
+                            Boolean(item.posts?.some((p) => p.cwEnabled));
+                          const hasDraftSensitive =
+                            Boolean(item.isSensitive) ||
+                            Boolean(item.posts?.some((p) => p.isSensitive));
+                          const visibilityBadge =
+                            item.visibility && item.visibility !== 'public'
+                              ? getPostVisibilityOption(item.visibility)
+                                  .badgeLabel
+                              : null;
                           const policyBadge =
                             item.replyPolicy && item.replyPolicy !== 'everyone'
                               ? getReplyPolicyOption(item.replyPolicy)
@@ -2703,17 +2876,22 @@ export function PostComposer({
                                   <span>
                                     {formatDraftTimestamp(item.updatedAt)}
                                   </span>
-                                  {item.poll?.enabled && (
+                                  {visibilityBadge && (
                                     <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">
-                                      投票 · {item.poll.options.length}项
+                                      {visibilityBadge}
                                     </span>
                                   )}
-                                  {item.cwEnabled && (
+                                  {draftPoll?.enabled && (
+                                    <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">
+                                      投票 · {draftPoll.options.length}项
+                                    </span>
+                                  )}
+                                  {hasDraftCw && (
                                     <span className="rounded-full bg-warning-bg px-1.5 py-0.5 font-medium text-warning-fg">
                                       内容警告
                                     </span>
                                   )}
-                                  {item.isSensitive && (
+                                  {hasDraftSensitive && (
                                     <span className="rounded-full bg-danger-bg px-1.5 py-0.5 font-medium text-danger-fg">
                                       敏感图
                                     </span>

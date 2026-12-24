@@ -532,3 +532,171 @@ test('multi-post thread drafts: roundtrip, activeIndex clamping, and legacy sing
     assert.equal(legacy.activeIndex, 0);
   });
 });
+
+test('visibility & per-post thread configs: roundtrip, secondary-only non-empty detection, and legacy v2 compatibility', () => {
+  const storage = new MemoryStorage();
+  withMockWindow(storage, () => {
+    const userId = 'user-thread-v2-ext';
+    const key = getPostDraftStorageKey(userId);
+    assert.ok(key);
+
+    // 1. Visibility-only and secondary-post-config-only drafts are detected as non-empty
+    assert.equal(
+      hasPostDraftContent({ content: '', visibility: 'followers' }),
+      true,
+    );
+    assert.equal(
+      hasPostDraftContent({ content: '', visibility: 'unlisted' }),
+      true,
+    );
+    assert.equal(
+      hasPostDraftContent({ content: '', visibility: 'public' }),
+      false,
+    );
+    assert.equal(
+      hasPostDraftContent(
+        { content: '', visibility: 'followers' },
+        'followers',
+      ),
+      false,
+    );
+    assert.equal(
+      hasPostDraftContent({
+        content: '',
+        posts: [
+          { content: '' },
+          {
+            content: '',
+            poll: {
+              enabled: true,
+              options: ['次帖选项1', '次帖选项2'],
+              multiple: false,
+              durationSeconds: 86400,
+            },
+          },
+        ],
+      }),
+      true,
+    );
+    assert.equal(
+      hasPostDraftContent({
+        content: '',
+        posts: [
+          { content: '' },
+          { content: '', cwEnabled: true, contentWarning: '次帖警告' },
+        ],
+      }),
+      true,
+    );
+    assert.equal(
+      hasPostDraftContent({
+        content: '',
+        posts: [{ content: '' }, { content: '', isSensitive: true }],
+      }),
+      true,
+    );
+
+    // 2. Full 3-post thread draft with visibility + post #2 poll + post #3 CW & sensitive flag
+    const saved = savePostDraftToList(userId, {
+      content: '主帖正文',
+      visibility: 'followers',
+      replyPolicy: 'following',
+      quotePolicy: 'nobody',
+      activeIndex: 1,
+      posts: [
+        { content: '主帖正文', dismissedImageUrls: [] },
+        {
+          content: '第二条带投票',
+          dismissedImageUrls: [],
+          poll: {
+            enabled: true,
+            options: ['选项A', '选项B', '选项C'],
+            multiple: true,
+            durationSeconds: 259200,
+          },
+        },
+        {
+          content: '第三条带警告和敏感图 https://example.com/3.png',
+          dismissedImageUrls: [],
+          cwEnabled: true,
+          contentWarning: '剧透预警',
+          isSensitive: true,
+        },
+      ],
+      updatedAt: 1700000200000,
+    });
+    assert.equal(saved.ok, true);
+    assert.ok(saved.draft);
+
+    const store = readPostDraftList(userId);
+    assert.equal(store.drafts.length, 1);
+    const restored = store.drafts[0];
+    assert.equal(restored.visibility, 'followers');
+    assert.equal(restored.replyPolicy, 'following');
+    assert.equal(restored.quotePolicy, 'nobody');
+    assert.equal(restored.activeIndex, 1);
+    assert.equal(restored.posts?.length, 3);
+    assert.equal(restored.posts?.[0]?.poll, undefined);
+    assert.equal(restored.posts?.[1]?.poll?.enabled, true);
+    assert.deepEqual(restored.posts?.[1]?.poll?.options, [
+      '选项A',
+      '选项B',
+      '选项C',
+    ]);
+    assert.equal(restored.posts?.[1]?.poll?.multiple, true);
+    assert.equal(restored.posts?.[1]?.poll?.durationSeconds, 259200);
+    assert.equal(restored.posts?.[2]?.cwEnabled, true);
+    assert.equal(restored.posts?.[2]?.contentWarning, '剧透预警');
+    assert.equal(restored.posts?.[2]?.isSensitive, true);
+
+    // 3. Invalid visibility falls back to undefined safely
+    writePostDraft(key, {
+      content: '非法可见范围回退测试',
+      visibility: 'invalid_scope',
+    });
+    const invalidVisDraft = readPostDraft(key);
+    assert.ok(invalidVisDraft);
+    assert.equal(invalidVisDraft.content, '非法可见范围回退测试');
+    assert.equal(invalidVisDraft.visibility, undefined);
+
+    // 4. Legacy v2 draft JSON without `visibility` or per-post fields still restores primary config safely
+    storage.setItem(
+      key,
+      JSON.stringify({
+        content: '旧版 v2 首帖',
+        dismissedImageUrls: [],
+        posts: [
+          { content: '旧版 v2 首帖', dismissedImageUrls: [] },
+          { content: '旧版 v2 次帖', dismissedImageUrls: [] },
+        ],
+        activeIndex: 0,
+        poll: {
+          enabled: true,
+          options: ['旧A', '旧B'],
+          multiple: false,
+          durationSeconds: 3600,
+        },
+        cwEnabled: true,
+        contentWarning: '旧版警告',
+        isSensitive: true,
+        updatedAt: 1700000300000,
+      }),
+    );
+    const legacyV2 = readPostDraft(key);
+    assert.ok(legacyV2);
+    assert.equal(legacyV2.visibility, undefined);
+    assert.equal(legacyV2.content, '旧版 v2 首帖');
+    assert.equal(legacyV2.poll?.enabled, true);
+    assert.deepEqual(legacyV2.poll?.options, ['旧A', '旧B']);
+    assert.equal(legacyV2.cwEnabled, true);
+    assert.equal(legacyV2.contentWarning, '旧版警告');
+    assert.equal(legacyV2.isSensitive, true);
+    assert.equal(legacyV2.posts?.length, 2);
+    assert.equal(legacyV2.posts?.[0]?.poll?.enabled, true);
+    assert.equal(legacyV2.posts?.[0]?.cwEnabled, true);
+    assert.equal(legacyV2.posts?.[0]?.contentWarning, '旧版警告');
+    assert.equal(legacyV2.posts?.[0]?.isSensitive, true);
+    assert.equal(legacyV2.posts?.[1]?.content, '旧版 v2 次帖');
+    assert.equal(legacyV2.posts?.[1]?.poll, undefined);
+  });
+});

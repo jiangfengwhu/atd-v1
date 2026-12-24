@@ -535,4 +535,251 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(confirmDialog).toBeHidden();
     await expect(dialog).toBeHidden();
   });
+
+  test('Thread draft preserves visibility and per-post poll/CW/sensitive across draft switch, reload, and two-tab sync', async ({
+    context,
+    page,
+  }) => {
+    await loginUser(
+      page.request,
+      makeEmail('draft-thread-vis'),
+      '串联草稿作者',
+    );
+    await page.route('https://example.com/thread-3.png', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: Buffer.from(TINY_PNG_BASE64, 'base64'),
+      }),
+    );
+
+    await page.goto('/');
+    const inlineTextarea = page.locator('#inline-post-content');
+    await expect(inlineTextarea).toBeVisible();
+
+    // Open a second tab to verify cross-tab sync
+    const page2 = await context.newPage();
+    await page2.route('https://example.com/thread-3.png', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: Buffer.from(TINY_PNG_BASE64, 'base64'),
+      }),
+    );
+    await page2.goto('/');
+    await expect(page2.locator('#inline-post-content')).toBeVisible();
+
+    // Post #1: followers visibility + text
+    await page
+      .getByTestId('composer-visibility-select')
+      .selectOption('followers');
+    await inlineTextarea.fill('串联主帖仅关注者可见');
+
+    // Post #2: poll config
+    await page.getByTestId('composer-add-thread-post-button').click();
+    await inlineTextarea.fill('串联第二条投票内容');
+    await page.getByTestId('composer-poll-toggle-button').click();
+    await page.getByTestId('composer-poll-option-0').fill('次帖选项甲');
+    await page.getByTestId('composer-poll-option-1').fill('次帖选项乙');
+    await page.getByTestId('composer-poll-multiple-toggle').click();
+
+    // Post #3: CW + external image + sensitive flag
+    await page.getByTestId('composer-add-thread-post-button').click();
+    await inlineTextarea.fill(
+      '串联第三条含敏感图 https://example.com/thread-3.png',
+    );
+    await page.getByTestId('composer-cw-toggle-button').click();
+    await page.getByTestId('composer-cw-input').fill('第三条内容警告');
+    const sensitiveCheckbox = page.getByTestId('composer-sensitive-checkbox');
+    await expect(sensitiveCheckbox).toBeVisible();
+    await sensitiveCheckbox.check();
+    await expect(sensitiveCheckbox).toBeChecked();
+
+    // Wait for autosave
+    const draftsToggleBtn = page.getByTestId('composer-drafts-toggle-btn');
+    await expect(draftsToggleBtn).toContainText('草稿箱 (1)');
+
+    // 1. Verify two-tab sync on page2
+    await expect(page2.getByTestId('composer-visibility-select')).toHaveValue(
+      'followers',
+    );
+    await expect(page2.locator('#inline-post-content')).toHaveValue(
+      '串联第三条含敏感图 https://example.com/thread-3.png',
+    );
+    await expect(page2.getByTestId('composer-cw-input')).toHaveValue(
+      '第三条内容警告',
+    );
+    await expect(
+      page2.getByTestId('composer-sensitive-checkbox'),
+    ).toBeChecked();
+    await page2.getByRole('button', { name: '切换到第 2 条串联' }).click();
+    await expect(page2.getByTestId('composer-poll-option-0')).toHaveValue(
+      '次帖选项甲',
+    );
+    await expect(page2.getByTestId('composer-poll-option-1')).toHaveValue(
+      '次帖选项乙',
+    );
+    await expect(
+      page2.getByTestId('composer-poll-multiple-toggle'),
+    ).toHaveAttribute('aria-checked', 'true');
+    await page2.close();
+
+    // 2. Switch to a blank draft and back via Drafts panel
+    await draftsToggleBtn.click();
+    await page.getByTestId('composer-new-draft-btn').click();
+    await expect(inlineTextarea).toHaveValue('');
+    await expect(page.getByTestId('composer-visibility-select')).toHaveValue(
+      'public',
+    );
+
+    await draftsToggleBtn.click();
+    await page
+      .getByTestId('composer-draft-select-btn')
+      .filter({ hasText: '串联主帖仅关注者可见' })
+      .click();
+
+    await expect(page.getByTestId('composer-visibility-select')).toHaveValue(
+      'followers',
+    );
+    await expect(inlineTextarea).toHaveValue('串联第二条投票内容');
+    await expect(page.getByTestId('composer-poll-option-0')).toHaveValue(
+      '次帖选项甲',
+    );
+    await expect(page.getByTestId('composer-poll-option-1')).toHaveValue(
+      '次帖选项乙',
+    );
+    await expect(
+      page.getByTestId('composer-poll-multiple-toggle'),
+    ).toHaveAttribute('aria-checked', 'true');
+
+    await page.getByRole('button', { name: '切换到第 3 条串联' }).click();
+    await expect(page.getByTestId('composer-cw-input')).toHaveValue(
+      '第三条内容警告',
+    );
+    await expect(page.getByTestId('composer-sensitive-checkbox')).toBeChecked();
+
+    // 3. Reload page and verify all 3 posts and visibility are restored intact
+    await page.reload();
+    await expect(page.getByTestId('composer-visibility-select')).toHaveValue(
+      'followers',
+    );
+    await expect(page.getByTestId('composer-cw-input')).toHaveValue(
+      '第三条内容警告',
+    );
+    await expect(page.getByTestId('composer-sensitive-checkbox')).toBeChecked();
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/draft-thread-visibility-restored.png',
+        fullPage: false,
+      });
+    }
+
+    await page.getByRole('button', { name: '切换到第 2 条串联' }).click();
+    await expect(inlineTextarea).toHaveValue('串联第二条投票内容');
+    await expect(page.getByTestId('composer-poll-option-0')).toHaveValue(
+      '次帖选项甲',
+    );
+    await expect(page.getByTestId('composer-poll-option-1')).toHaveValue(
+      '次帖选项乙',
+    );
+    await expect(
+      page.getByTestId('composer-poll-multiple-toggle'),
+    ).toHaveAttribute('aria-checked', 'true');
+
+    await page.getByRole('button', { name: '切换到第 1 条串联' }).click();
+    await expect(inlineTextarea).toHaveValue('串联主帖仅关注者可见');
+  });
+
+  test('Default visibility preference is preserved after publish and manual clear', async ({
+    page,
+  }) => {
+    const user = await loginUser(
+      page.request,
+      makeEmail('draft-default-vis'),
+      '默认仅关注者作者',
+    );
+    await page.goto('/');
+
+    // Configure user default post visibility to 'followers'
+    await page.evaluate((uid) => {
+      window.localStorage.setItem(
+        `atd_default_post_visibility:${uid}`,
+        'followers',
+      );
+    }, user.id);
+    await page.reload();
+
+    const visibilitySelect = page.getByTestId('composer-visibility-select');
+    const inlineTextarea = page.locator('#inline-post-content');
+    await expect(visibilitySelect).toHaveValue('followers');
+
+    // Publish a post -> form resets but visibility remains 'followers'
+    const postText = `默认仅关注者发帖后重置验证 ${Date.now()}`;
+    await inlineTextarea.fill(postText);
+    const inlineForm = page.locator('form[data-testid="post-composer-form"]');
+    await inlineForm.getByRole('button', { name: '发布', exact: true }).click();
+    await expect(inlineTextarea).toHaveValue('');
+    await expect(visibilitySelect).toHaveValue('followers');
+
+    // Type draft, switch to unlisted, reload to restore, then clear draft -> visibility returns to user default 'followers'
+    await inlineTextarea.fill('准备清空的草稿');
+    await visibilitySelect.selectOption('unlisted');
+    await expect(page.getByTestId('composer-drafts-toggle-btn')).toBeVisible();
+    await page.reload();
+    await expect(visibilitySelect).toHaveValue('unlisted');
+    await expect(page.getByTestId('composer-clear-draft-btn')).toBeVisible();
+    await page.getByTestId('composer-clear-draft-btn').click();
+    await expect(inlineTextarea).toHaveValue('');
+    await expect(visibilitySelect).toHaveValue('followers');
+  });
+
+  test('ComposeDialog close guard reports quotePolicy and visibility when storage is blocked', async ({
+    page,
+  }) => {
+    await loginUser(
+      page.request,
+      makeEmail('draft-guard-quote-vis'),
+      '引用与可见范围拦截用户',
+    );
+
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('Storage disabled', 'SecurityError');
+        },
+      });
+    });
+
+    await page.goto('/');
+    await expect(page.locator('#inline-post-content')).toBeVisible();
+    await page.getByRole('button', { name: '发布动态' }).first().click();
+
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+
+    await dialog
+      .getByTestId('composer-visibility-select')
+      .selectOption('followers');
+    await dialog
+      .getByTestId('composer-quote-policy-select')
+      .selectOption('nobody');
+
+    await page.keyboard.press('Escape');
+    const confirmDialog = page.getByTestId('compose-discard-media-dialog');
+    await expect(confirmDialog).toBeVisible();
+    await expect(confirmDialog).toContainText('可见范围设置');
+    await expect(confirmDialog).toContainText('引用权限设置');
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/close-guard-quote-visibility.png',
+        fullPage: false,
+      });
+    }
+
+    await confirmDialog.getByRole('button', { name: '放弃内容并关闭' }).click();
+    await expect(dialog).toBeHidden();
+  });
 });
