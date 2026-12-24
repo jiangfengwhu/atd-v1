@@ -69,7 +69,11 @@ test.describe
     }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       const loginRes = await page.request.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: {
+          password:
+            process.env.ADMIN_INITIAL_PASSWORD ||
+            'e2e-test-admin-password-2026',
+        },
       });
       expect(loginRes.status()).toBe(200);
 

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import { ensureAdminConfig } from '../src/lib/admin-config';
 import {
   ADMIN_SESSION_COOKIE,
   MAX_VAULT_SESSIONS,
@@ -11,6 +12,7 @@ import {
   USER_SESSION_COOKIE,
   USER_SESSION_VAULT_COOKIE,
 } from '../src/lib/cookies';
+import { hashPasswordPBKDF2 } from '../src/lib/crypto';
 import { adminRoutes } from '../src/routes/admin';
 import { authRoutes } from '../src/routes/auth';
 import type { AppEnv, Bindings } from '../src/types';
@@ -423,61 +425,92 @@ describe('hono/cookie migration', () => {
   });
 
   it('supports admin login, session check, and logout cookie clearing', async () => {
-    const loginRes = await app.request(
-      'http://127.0.0.1:8787/api/admin/login',
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ password: 'admin' }),
-      },
-      env,
-    );
-    assert.equal(loginRes.status, 200);
-    const loginCookies = getSetCookies(loginRes);
-    assert.equal(loginCookies.length, 1);
-    assert.ok(loginCookies[0].startsWith(`${ADMIN_SESSION_COOKIE}=`));
-    assert.match(loginCookies[0], /Path=\//);
-    assert.match(loginCookies[0], /HttpOnly/);
-    assert.match(loginCookies[0], /SameSite=Lax/);
-    assert.match(loginCookies[0], /Max-Age=86400/);
+    const testAdminPassword = 'CookieMigrationAdminPwd2026!';
+    const existingCfg = await env.DB.prepare(
+      'SELECT password_hash, is_default_password FROM admin_config WHERE id = 1',
+    ).first<{ password_hash: string; is_default_password: number }>();
 
-    const adminCookieHeader = buildCookieHeader(loginCookies);
+    await ensureAdminConfig(env.DB, testAdminPassword);
+    await env.DB.prepare(
+      'UPDATE admin_config SET password_hash = ?, is_default_password = 0, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1',
+    )
+      .bind(
+        await hashPasswordPBKDF2(testAdminPassword),
+        new Date().toISOString(),
+      )
+      .run();
 
-    const meRes = await app.request(
-      'http://127.0.0.1:8787/api/admin/me',
-      { headers: { cookie: adminCookieHeader } },
-      env,
-    );
-    assert.equal(meRes.status, 200);
-    const meData = (await meRes.json()) as { authenticated: boolean };
-    assert.equal(meData.authenticated, true);
-
-    const logoutRes = await app.request(
-      'http://127.0.0.1:8787/api/admin/logout',
-      {
-        method: 'POST',
-        headers: {
-          cookie: adminCookieHeader,
-          'x-forwarded-proto': 'https',
+    try {
+      const loginRes = await app.request(
+        'http://127.0.0.1:8787/api/admin/login',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ password: testAdminPassword }),
         },
-      },
-      env,
-    );
-    assert.equal(logoutRes.status, 200);
-    const clearCookies = getSetCookies(logoutRes);
-    assert.equal(clearCookies.length, 1);
-    assert.ok(clearCookies[0].startsWith(`${ADMIN_SESSION_COOKIE}=;`));
-    assert.match(clearCookies[0], /Max-Age=0/);
-    assert.match(clearCookies[0], /Path=\//);
-    assert.match(clearCookies[0], /HttpOnly/);
-    assert.match(clearCookies[0], /SameSite=Lax/);
-    assert.match(clearCookies[0], /Secure/);
+        env,
+      );
+      assert.equal(loginRes.status, 200);
+      const loginCookies = getSetCookies(loginRes);
+      assert.equal(loginCookies.length, 1);
+      assert.ok(loginCookies[0].startsWith(`${ADMIN_SESSION_COOKIE}=`));
+      assert.match(loginCookies[0], /Path=\//);
+      assert.match(loginCookies[0], /HttpOnly/);
+      assert.match(loginCookies[0], /SameSite=Lax/);
+      assert.match(loginCookies[0], /Max-Age=86400/);
 
-    const meAfterLogout = await app.request(
-      'http://127.0.0.1:8787/api/admin/me',
-      { headers: { cookie: adminCookieHeader } },
-      env,
-    );
-    assert.deepEqual(await meAfterLogout.json(), { authenticated: false });
+      const adminCookieHeader = buildCookieHeader(loginCookies);
+
+      const meRes = await app.request(
+        'http://127.0.0.1:8787/api/admin/me',
+        { headers: { cookie: adminCookieHeader } },
+        env,
+      );
+      assert.equal(meRes.status, 200);
+      const meData = (await meRes.json()) as { authenticated: boolean };
+      assert.equal(meData.authenticated, true);
+
+      const logoutRes = await app.request(
+        'http://127.0.0.1:8787/api/admin/logout',
+        {
+          method: 'POST',
+          headers: {
+            cookie: adminCookieHeader,
+            'x-forwarded-proto': 'https',
+          },
+        },
+        env,
+      );
+      assert.equal(logoutRes.status, 200);
+      const clearCookies = getSetCookies(logoutRes);
+      assert.equal(clearCookies.length, 1);
+      assert.ok(clearCookies[0].startsWith(`${ADMIN_SESSION_COOKIE}=;`));
+      assert.match(clearCookies[0], /Max-Age=0/);
+      assert.match(clearCookies[0], /Path=\//);
+      assert.match(clearCookies[0], /HttpOnly/);
+      assert.match(clearCookies[0], /SameSite=Lax/);
+      assert.match(clearCookies[0], /Secure/);
+
+      const meAfterLogout = await app.request(
+        'http://127.0.0.1:8787/api/admin/me',
+        { headers: { cookie: adminCookieHeader } },
+        env,
+      );
+      assert.deepEqual(await meAfterLogout.json(), { authenticated: false });
+    } finally {
+      if (existingCfg) {
+        await env.DB.prepare(
+          'UPDATE admin_config SET password_hash = ?, is_default_password = ?, updated_at = ? WHERE id = 1',
+        )
+          .bind(
+            existingCfg.password_hash,
+            existingCfg.is_default_password,
+            new Date().toISOString(),
+          )
+          .run();
+      } else {
+        await env.DB.prepare('DELETE FROM admin_config WHERE id = 1').run();
+      }
+    }
   });
 });

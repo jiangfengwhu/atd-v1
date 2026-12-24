@@ -168,7 +168,11 @@ test.describe
 
       // 管理员工单状态下拉框 focus-visible 焦点环
       const adminLoginRes = await page.request.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: {
+          password:
+            process.env.ADMIN_INITIAL_PASSWORD ||
+            'e2e-test-admin-password-2026',
+        },
       });
       expect(adminLoginRes.status()).toBe(200);
       await page.reload();

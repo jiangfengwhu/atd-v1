@@ -1,5 +1,8 @@
 import { expect, test } from '@playwright/test';
 
+const ADMIN_TEST_PASSWORD =
+  process.env.ADMIN_INITIAL_PASSWORD || 'e2e-test-admin-password-2026';
+
 function parseRgbChannels(color: string): [number, number, number] {
   const match = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
   if (!match) {
@@ -40,7 +43,7 @@ test.describe('Admin Tabbed Workbench & Responsive/Contrast Refactor', () => {
 
     await page.setViewportSize({ width: 1280, height: 800 });
     const loginRes = await page.request.post('/api/admin/login', {
-      data: { password: 'admin' },
+      data: { password: ADMIN_TEST_PASSWORD },
     });
     expect(loginRes.status()).toBe(200);
 
@@ -149,28 +152,44 @@ test.describe('Admin Tabbed Workbench & Responsive/Contrast Refactor', () => {
     expect(pageErrors).toEqual([]);
   });
 
-  test('2. Default password warning banner shortcut switches to settings tab and focuses #cur-pwd', async ({
+  test('2. Forced password rotation screen skips loadDashboard, hides tabs, and focuses #cur-pwd', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
-    const loginRes = await page.request.post('/api/admin/login', {
-      data: { password: 'admin' },
+
+    const privilegedRequests: string[] = [];
+    await page.route('**/api/admin/me', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authenticated: true,
+          mustChangeDefaultPassword: true,
+        }),
+      });
     });
-    expect(loginRes.status()).toBe(200);
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (
+        url.pathname.startsWith('/api/admin/') &&
+        url.pathname !== '/api/admin/me' &&
+        url.pathname !== '/api/admin/password'
+      ) {
+        privilegedRequests.push(url.pathname);
+      }
+    });
 
     await page.goto('/admin');
+    const forcePanel = page.getByTestId('admin-force-password-change-panel');
     const pwdBanner = page.getByTestId('admin-default-pwd-banner');
-    const pwdCta = page.getByTestId('admin-default-pwd-cta');
-    await expect(pwdBanner).toBeVisible({ timeout: 10000 });
-    await expect(pwdCta).toBeVisible();
-
-    await pwdCta.click();
-    await expect(page).toHaveURL(/\/admin\?tab=settings$/);
-    await expect(page.getByTestId('admin-settings-section')).toBeVisible();
+    await expect(forcePanel).toBeVisible({ timeout: 10000 });
+    await expect(pwdBanner).toBeVisible();
     await expect(page.locator('#cur-pwd')).toBeFocused();
+    await expect(page.getByTestId('admin-tabs-nav')).toHaveCount(0);
+    expect(privilegedRequests).toEqual([]);
 
     await page.screenshot({
-      path: '/tmp/admin-workbench-settings-focus.png',
+      path: '/tmp/admin-force-password-change.png',
       animations: 'disabled',
     });
   });
@@ -179,7 +198,7 @@ test.describe('Admin Tabbed Workbench & Responsive/Contrast Refactor', () => {
     page,
   }) => {
     const loginRes = await page.request.post('/api/admin/login', {
-      data: { password: 'admin' },
+      data: { password: ADMIN_TEST_PASSWORD },
     });
     expect(loginRes.status()).toBe(200);
 
@@ -227,7 +246,7 @@ test.describe('Admin Tabbed Workbench & Responsive/Contrast Refactor', () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     const loginRes = await page.request.post('/api/admin/login', {
-      data: { password: 'admin' },
+      data: { password: ADMIN_TEST_PASSWORD },
     });
     expect(loginRes.status()).toBe(200);
 

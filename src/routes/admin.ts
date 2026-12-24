@@ -1,6 +1,8 @@
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import {
+  ADMIN_PASSWORD_MAX_LENGTH,
+  ADMIN_PASSWORD_MIN_LENGTH,
   ensureAdminConfig,
   invalidateSiteNameCache,
 } from '../lib/admin-config';
@@ -68,10 +70,47 @@ export async function isValidAdminSession(
   return Boolean(row);
 }
 
+export async function isConfiguredAdminSession(
+  c: Context<AppEnv>,
+): Promise<boolean> {
+  const authed = await isValidAdminSession(c);
+  if (!authed) return false;
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
+  return Boolean(config.password_hash) && !config.is_default_password;
+}
+
 const requireAdminAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
   const authed = await isValidAdminSession(c);
   if (!authed) {
     return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+  await next();
+};
+
+const requireConfiguredAdminSession: MiddlewareHandler<AppEnv> = async (
+  c,
+  next,
+) => {
+  const authed = await isValidAdminSession(c);
+  if (!authed) {
+    return c.json({ error: '未授权访问管理后台' }, 401);
+  }
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
+  if (!config.password_hash || Boolean(config.is_default_password)) {
+    return c.json(
+      {
+        error:
+          '当前仍在使用默认管理员密码，请先修改为高强度密码后再访问管理接口',
+        code: 'DEFAULT_PASSWORD_CHANGE_REQUIRED',
+      },
+      403,
+    );
   }
   await next();
 };
@@ -111,7 +150,19 @@ adminRoutes.post('/login', async (c) => {
     return c.json({ error: '请输入管理员密码' }, 400);
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
+  if (!config.password_hash) {
+    return c.json(
+      {
+        error:
+          '管理员密码尚未初始化，请先在服务端配置至少 12 位的 ADMIN_INITIAL_PASSWORD 密钥',
+      },
+      503,
+    );
+  }
   if (
     config.locked_until &&
     new Date(config.locked_until).getTime() > Date.now()
@@ -154,7 +205,10 @@ adminRoutes.get('/me', async (c) => {
   if (!authed) {
     return c.json({ authenticated: false });
   }
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
   return c.json({
     authenticated: true,
     mustChangeDefaultPassword: Boolean(config.is_default_password),
@@ -179,10 +233,7 @@ adminRoutes.post('/logout', async (c) => {
   return c.json({ ok: true });
 });
 
-const protectedAdmin = new Hono<AppEnv>();
-protectedAdmin.use('*', requireAdminAuth);
-
-protectedAdmin.post('/password', async (c) => {
+adminRoutes.post('/password', requireAdminAuth, async (c) => {
   const body = await c.req
     .json<{ currentPassword?: unknown; newPassword?: unknown }>()
     .catch(() => null);
@@ -197,11 +248,31 @@ protectedAdmin.post('/password', async (c) => {
   if (newPassword === 'admin') {
     return c.json({ error: '新密码不能设置为默认密码 admin' }, 400);
   }
-  if (newPassword.length < 6 || newPassword.length > 128) {
-    return c.json({ error: '新密码长度需在 6 到 128 个字符之间' }, 400);
+  if (
+    newPassword.length < ADMIN_PASSWORD_MIN_LENGTH ||
+    newPassword.length > ADMIN_PASSWORD_MAX_LENGTH
+  ) {
+    return c.json(
+      {
+        error: `新密码长度需在 ${ADMIN_PASSWORD_MIN_LENGTH} 到 ${ADMIN_PASSWORD_MAX_LENGTH} 个字符之间`,
+      },
+      400,
+    );
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
+  if (!config.password_hash) {
+    return c.json(
+      {
+        error:
+          '管理员密码尚未初始化，请先在服务端配置至少 12 位的 ADMIN_INITIAL_PASSWORD 密钥',
+      },
+      503,
+    );
+  }
   const validCurrent = await verifyPasswordPBKDF2(
     currentPassword,
     config.password_hash,
@@ -226,8 +297,14 @@ protectedAdmin.post('/password', async (c) => {
   return c.json({ ok: true });
 });
 
+const protectedAdmin = new Hono<AppEnv>();
+protectedAdmin.use('*', requireConfiguredAdminSession);
+
 protectedAdmin.get('/settings', async (c) => {
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
   const [usersRow, postsRow, commentsRow] = await Promise.all([
     c.env.DB.prepare('SELECT COUNT(*) AS count FROM users').first<{
       count: number;
@@ -267,7 +344,10 @@ protectedAdmin.put('/settings', async (c) => {
     return c.json({ error: '请求体格式错误' }, 400);
   }
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
 
   let nextApiKey = config.resend_api_key;
   if (body.resendApiKey !== undefined) {

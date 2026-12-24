@@ -1,5 +1,8 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
 
+const ADMIN_TEST_PASSWORD =
+  process.env.ADMIN_INITIAL_PASSWORD || 'e2e-test-admin-password-2026';
+
 function makeEmail(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `${prefix}-${Date.now()}-${rand}@example.com`;
@@ -31,7 +34,7 @@ test.describe
     }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       const loginRes = await page.request.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: { password: ADMIN_TEST_PASSWORD },
       });
       expect(loginRes.status()).toBe(200);
 
@@ -117,9 +120,18 @@ test.describe
     }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       const loginRes = await page.request.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: { password: ADMIN_TEST_PASSWORD },
       });
       expect(loginRes.status()).toBe(200);
+
+      // 验证硬编码默认密码 'admin' 无法登录
+      const hardcodedAdminLoginRes = await page.request.post(
+        '/api/admin/login',
+        {
+          data: { password: 'admin' },
+        },
+      );
+      expect(hardcodedAdminLoginRes.status()).not.toBe(200);
 
       const pwdRequests: string[] = [];
       page.on('request', (req) => {
@@ -141,7 +153,7 @@ test.describe
       );
 
       // 确认密码留空 -> 阻止提交并显示明确中文提示
-      await page.fill('#cur-pwd', 'admin');
+      await page.fill('#cur-pwd', ADMIN_TEST_PASSWORD);
       await page.fill('#new-pwd', 'StrongPass123!');
       await page.fill('#confirm-pwd', '');
       await page.getByRole('button', { name: '更新管理员密码' }).click();
@@ -152,6 +164,15 @@ test.describe
       await page.fill('#confirm-pwd', 'DifferentPass123!');
       await page.getByRole('button', { name: '更新管理员密码' }).click();
       await expect(page.getByText('两次输入的新密码不一致')).toBeVisible();
+      expect(pwdRequests).toEqual([]);
+
+      // 短于 12 位 -> 前端拦截
+      await page.fill('#new-pwd', 'Short12345!');
+      await page.fill('#confirm-pwd', 'Short12345!');
+      await page.getByRole('button', { name: '更新管理员密码' }).click();
+      await expect(
+        page.getByText('新密码长度需在 12 到 128 个字符之间'),
+      ).toBeVisible();
       expect(pwdRequests).toEqual([]);
 
       // 尝试将新密码设为 admin -> 前端拦截
@@ -165,7 +186,7 @@ test.describe
 
       // 后端直连 POST /api/admin/password 提交 newPassword: "admin" 返回 400
       const apiRes = await page.request.post('/api/admin/password', {
-        data: { currentPassword: 'admin', newPassword: 'admin' },
+        data: { currentPassword: ADMIN_TEST_PASSWORD, newPassword: 'admin' },
       });
       expect(apiRes.status()).toBe(400);
     });
@@ -175,7 +196,7 @@ test.describe
     }) => {
       await page.setViewportSize({ width: 1280, height: 900 });
       const loginRes = await page.request.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: { password: ADMIN_TEST_PASSWORD },
       });
       expect(loginRes.status()).toBe(200);
 
@@ -255,7 +276,7 @@ test.describe
         }
 
         const loginRes = await page.request.post('/api/admin/login', {
-          data: { password: 'admin' },
+          data: { password: ADMIN_TEST_PASSWORD },
         });
         expect(loginRes.status()).toBe(200);
 

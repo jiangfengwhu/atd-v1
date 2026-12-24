@@ -12,6 +12,7 @@ export interface Bindings {
   ASSETS?: Fetcher;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
+  ADMIN_INITIAL_PASSWORD?: string;
   ALLOW_DEV_OTP_FALLBACK?: string;
   AUTODEV_STUDIO_URL?: string;
   AUTODEV_INGEST_TOKEN?: string;

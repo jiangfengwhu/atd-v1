@@ -6,7 +6,7 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { ensureAdminConfig } from '../src/lib/admin-config';
 import { ADMIN_SESSION_COOKIE } from '../src/lib/cookies';
-import { sha256Hex } from '../src/lib/crypto';
+import { hashPasswordPBKDF2, sha256Hex } from '../src/lib/crypto';
 import { adminRoutes } from '../src/routes/admin';
 import type { AppEnv } from '../src/types';
 
@@ -18,8 +18,10 @@ describe('Admin security hardening and offset-paginated post search', () => {
   let db: D1Database;
   let originalPasswordHash = '';
   let originalIsDefaultPassword = 1;
+  let hadOriginalAdminConfig = false;
 
   const prefix = `admsec_${Date.now()}`;
+  const initialAdminPassword = 'InitialStrongPassword123!';
   const adminToken = `${prefix}_admin_token`;
   const userAId = `${prefix}_user_a`;
   const userBId = `${prefix}_user_b`;
@@ -36,6 +38,7 @@ describe('Admin security hardening and offset-paginated post search', () => {
       body?: unknown;
       authenticated?: boolean;
       cookieToken?: string;
+      initialPassword?: string;
     },
   ) {
     const headers = new Headers();
@@ -55,7 +58,12 @@ describe('Admin security hardening and offset-paginated post search', () => {
         ? { body: JSON.stringify(options.body) }
         : {}),
     });
-    return app.fetch(req, { DB: db } as AppEnv['Bindings']);
+    return app.fetch(req, {
+      DB: db,
+      ...(options?.initialPassword !== undefined
+        ? { ADMIN_INITIAL_PASSWORD: options.initialPassword }
+        : {}),
+    } as AppEnv['Bindings']);
   }
 
   before(async () => {
@@ -66,11 +74,26 @@ describe('Admin security hardening and offset-paginated post search', () => {
     disposeProxy = proxy.dispose;
     db = proxy.env.DB;
 
-    const cfg = await ensureAdminConfig(db);
-    originalPasswordHash = cfg.password_hash;
-    originalIsDefaultPassword = cfg.is_default_password;
+    const existingCfg = await db
+      .prepare(
+        'SELECT password_hash, is_default_password FROM admin_config WHERE id = 1',
+      )
+      .first<{ password_hash: string; is_default_password: number }>();
+    if (existingCfg) {
+      hadOriginalAdminConfig = true;
+      originalPasswordHash = existingCfg.password_hash;
+      originalIsDefaultPassword = existingCfg.is_default_password;
+    }
 
     const now = new Date().toISOString();
+    const initialHash = await hashPasswordPBKDF2(initialAdminPassword);
+    await ensureAdminConfig(db, initialAdminPassword);
+    await db
+      .prepare(
+        'UPDATE admin_config SET password_hash = ?, is_default_password = 0, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1',
+      )
+      .bind(initialHash, now)
+      .run();
     const expiresAt = new Date(Date.now() + 3600_000).toISOString();
     const tokenHash = await sha256Hex(adminToken);
 
@@ -142,10 +165,10 @@ describe('Admin security hardening and offset-paginated post search', () => {
         .prepare('DELETE FROM admin_sessions WHERE id = ?')
         .bind(`${prefix}_sess`)
         .run();
-      if (originalPasswordHash) {
+      if (hadOriginalAdminConfig) {
         await db
           .prepare(
-            'UPDATE admin_config SET password_hash = ?, is_default_password = ?, updated_at = ? WHERE id = 1',
+            'UPDATE admin_config SET password_hash = ?, is_default_password = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1',
           )
           .bind(
             originalPasswordHash,
@@ -153,16 +176,252 @@ describe('Admin security hardening and offset-paginated post search', () => {
             new Date().toISOString(),
           )
           .run();
+      } else {
+        await db.prepare('DELETE FROM admin_config WHERE id = 1').run();
       }
     } finally {
       await disposeProxy();
     }
   });
 
+  it('ensureAdminConfig fails closed without ADMIN_INITIAL_PASSWORD and bootstraps when secret is valid', async () => {
+    const savedCfg = await db
+      .prepare(
+        'SELECT password_hash, is_default_password FROM admin_config WHERE id = 1',
+      )
+      .first<{ password_hash: string; is_default_password: number }>();
+
+    try {
+      // Fresh unconfigured database without ADMIN_INITIAL_PASSWORD
+      await db.prepare('DELETE FROM admin_config WHERE id = 1').run();
+      const unconfigured = await ensureAdminConfig(db);
+      assert.equal(unconfigured.password_hash, '');
+      assert.equal(unconfigured.is_default_password, 1);
+      assert.equal(unconfigured.site_name, 'dev社区');
+
+      // Login with hardcoded 'admin' must fail closed with 503
+      const loginUnconfiguredRes = await requestAdmin('/api/admin/login', {
+        method: 'POST',
+        authenticated: false,
+        body: { password: 'admin' },
+      });
+      assert.equal(loginUnconfiguredRes.status, 503);
+
+      // Invalid ADMIN_INITIAL_PASSWORD ('admin' or < 12 chars) must still fail closed with 503
+      const loginWeakEnvRes = await requestAdmin('/api/admin/login', {
+        method: 'POST',
+        authenticated: false,
+        body: { password: 'admin' },
+        initialPassword: 'admin',
+      });
+      assert.equal(loginWeakEnvRes.status, 503);
+
+      const loginShortEnvRes = await requestAdmin('/api/admin/login', {
+        method: 'POST',
+        authenticated: false,
+        body: { password: 'short123456' },
+        initialPassword: 'short123456',
+      });
+      assert.equal(loginShortEnvRes.status, 503);
+
+      // Valid ADMIN_INITIAL_PASSWORD (>= 12 chars) bootstraps the empty password_hash with is_default_password = 0
+      const bootstrapSecret = 'BootstrapSecretPassword2026!';
+      const loginBootstrappedRes = await requestAdmin('/api/admin/login', {
+        method: 'POST',
+        authenticated: false,
+        body: { password: bootstrapSecret },
+        initialPassword: bootstrapSecret,
+      });
+      assert.equal(loginBootstrappedRes.status, 200);
+      const bootstrapJson = (await loginBootstrappedRes.json()) as {
+        ok: boolean;
+        mustChangeDefaultPassword: boolean;
+      };
+      assert.equal(bootstrapJson.ok, true);
+      assert.equal(bootstrapJson.mustChangeDefaultPassword, false);
+
+      const setCookieHeader =
+        loginBootstrappedRes.headers.get('set-cookie') ?? '';
+      const tokenMatch = setCookieHeader.match(
+        new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`),
+      );
+      const bootstrappedToken = tokenMatch?.[1];
+      assert.ok(bootstrappedToken);
+
+      const settingsRes = await requestAdmin('/api/admin/settings', {
+        cookieToken: bootstrappedToken,
+      });
+      assert.equal(settingsRes.status, 200);
+
+      await requestAdmin('/api/admin/logout', {
+        method: 'POST',
+        cookieToken: bootstrappedToken,
+      });
+    } finally {
+      if (savedCfg) {
+        await db
+          .prepare(
+            'UPDATE admin_config SET password_hash = ?, is_default_password = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1',
+          )
+          .bind(
+            savedCfg.password_hash,
+            savedCfg.is_default_password,
+            new Date().toISOString(),
+          )
+          .run();
+      }
+    }
+  });
+
+  it('legacy default password session is blocked with 403 on all privileged routes until rotated via /password', async () => {
+    const savedCfg = await db
+      .prepare(
+        'SELECT password_hash, is_default_password FROM admin_config WHERE id = 1',
+      )
+      .first<{ password_hash: string; is_default_password: number }>();
+
+    try {
+      // Simulate legacy deployment row initialized with 'admin' and is_default_password = 1
+      const legacyAdminHash = await hashPasswordPBKDF2('admin');
+      await db
+        .prepare(
+          'UPDATE admin_config SET password_hash = ?, is_default_password = 1, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1',
+        )
+        .bind(legacyAdminHash, new Date().toISOString())
+        .run();
+
+      const loginRes = await requestAdmin('/api/admin/login', {
+        method: 'POST',
+        authenticated: false,
+        body: { password: 'admin' },
+      });
+      assert.equal(loginRes.status, 200);
+      const loginJson = (await loginRes.json()) as {
+        ok: boolean;
+        mustChangeDefaultPassword: boolean;
+      };
+      assert.equal(loginJson.ok, true);
+      assert.equal(loginJson.mustChangeDefaultPassword, true);
+
+      const setCookieHeader = loginRes.headers.get('set-cookie') ?? '';
+      const tokenMatch = setCookieHeader.match(
+        new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`),
+      );
+      const legacyToken = tokenMatch?.[1];
+      assert.ok(legacyToken);
+
+      // /api/admin/me remains accessible so UI can detect mustChangeDefaultPassword
+      const meRes = await requestAdmin('/api/admin/me', {
+        cookieToken: legacyToken,
+      });
+      assert.equal(meRes.status, 200);
+      assert.deepEqual(await meRes.json(), {
+        authenticated: true,
+        mustChangeDefaultPassword: true,
+      });
+
+      // All privileged admin routes must return 403 while is_default_password = 1
+      const privilegedEndpoints: Array<{ method: string; path: string }> = [
+        { method: 'GET', path: '/api/admin/settings' },
+        { method: 'PUT', path: '/api/admin/settings' },
+        { method: 'GET', path: '/api/admin/posts' },
+        { method: 'DELETE', path: '/api/admin/posts/nonexistent' },
+        { method: 'GET', path: '/api/admin/feedback-tickets' },
+        {
+          method: 'POST',
+          path: '/api/admin/feedback-tickets/nonexistent/reply',
+        },
+        { method: 'GET', path: '/api/admin/trends/status' },
+        { method: 'PUT', path: '/api/admin/trends/config' },
+        { method: 'POST', path: '/api/admin/trends/sync' },
+        { method: 'GET', path: '/api/admin/reports' },
+        { method: 'PATCH', path: '/api/admin/reports/nonexistent' },
+      ];
+      for (const ep of privilegedEndpoints) {
+        const res = await requestAdmin(ep.path, {
+          method: ep.method,
+          cookieToken: legacyToken,
+        });
+        assert.equal(
+          res.status,
+          403,
+          `Expected 403 for legacy default-password session on ${ep.method} ${ep.path}`,
+        );
+      }
+
+      // Reject resetting back to 'admin' or < 12 chars
+      const resetAdminRes = await requestAdmin('/api/admin/password', {
+        method: 'POST',
+        cookieToken: legacyToken,
+        body: { currentPassword: 'admin', newPassword: 'admin' },
+      });
+      assert.equal(resetAdminRes.status, 400);
+
+      const shortPwdRes = await requestAdmin('/api/admin/password', {
+        method: 'POST',
+        cookieToken: legacyToken,
+        body: { currentPassword: 'admin', newPassword: 'Short12345!' },
+      });
+      assert.equal(shortPwdRes.status, 400);
+
+      // Rotating to a strong 12+ char password succeeds and unlocks privileged routes
+      const rotateRes = await requestAdmin('/api/admin/password', {
+        method: 'POST',
+        cookieToken: legacyToken,
+        body: {
+          currentPassword: 'admin',
+          newPassword: 'RotatedStrongPassword2026!',
+        },
+      });
+      assert.equal(rotateRes.status, 200);
+      const rotatedCookie = rotateRes.headers.get('set-cookie') ?? '';
+      const rotatedToken = rotatedCookie.match(
+        new RegExp(`${ADMIN_SESSION_COOKIE}=([^;]+)`),
+      )?.[1];
+      assert.ok(rotatedToken);
+
+      const settingsAfterRotate = await requestAdmin('/api/admin/settings', {
+        cookieToken: rotatedToken,
+      });
+      assert.equal(settingsAfterRotate.status, 200);
+
+      await requestAdmin('/api/admin/logout', {
+        method: 'POST',
+        cookieToken: rotatedToken,
+      });
+    } finally {
+      if (savedCfg) {
+        await db
+          .prepare(
+            'UPDATE admin_config SET password_hash = ?, is_default_password = ?, failed_attempts = 0, locked_until = NULL, updated_at = ? WHERE id = 1',
+          )
+          .bind(
+            savedCfg.password_hash,
+            savedCfg.is_default_password,
+            new Date().toISOString(),
+          )
+          .run();
+      }
+      // Restore test suite's shared adminToken session (deleted by password rotation)
+      const tokenHash = await sha256Hex(adminToken);
+      await db
+        .prepare(
+          'INSERT OR REPLACE INTO admin_sessions (id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?)',
+        )
+        .bind(
+          `${prefix}_sess`,
+          tokenHash,
+          new Date(Date.now() + 3600_000).toISOString(),
+          new Date().toISOString(),
+        )
+        .run();
+    }
+  });
+
   it('POST /api/admin/password rejects default password "admin" and invalid lengths', async () => {
     const restoreDefaultRes = await requestAdmin('/api/admin/password', {
       method: 'POST',
-      body: { currentPassword: 'admin', newPassword: 'admin' },
+      body: { currentPassword: initialAdminPassword, newPassword: 'admin' },
     });
     assert.equal(restoreDefaultRes.status, 400);
     const restoreDefaultJson = (await restoreDefaultRes.json()) as {
@@ -172,13 +431,19 @@ describe('Admin security hardening and offset-paginated post search', () => {
 
     const shortRes = await requestAdmin('/api/admin/password', {
       method: 'POST',
-      body: { currentPassword: 'admin', newPassword: '12345' },
+      body: {
+        currentPassword: initialAdminPassword,
+        newPassword: '12345678901',
+      },
     });
     assert.equal(shortRes.status, 400);
 
     const longRes = await requestAdmin('/api/admin/password', {
       method: 'POST',
-      body: { currentPassword: 'admin', newPassword: 'a'.repeat(129) },
+      body: {
+        currentPassword: initialAdminPassword,
+        newPassword: 'a'.repeat(129),
+      },
     });
     assert.equal(longRes.status, 400);
 
@@ -192,7 +457,10 @@ describe('Admin security hardening and offset-paginated post search', () => {
   it('POST /api/admin/password updates password and always sets is_default_password = 0', async () => {
     const okRes = await requestAdmin('/api/admin/password', {
       method: 'POST',
-      body: { currentPassword: 'admin', newPassword: 'NewStrongPassword123!' },
+      body: {
+        currentPassword: initialAdminPassword,
+        newPassword: 'NewStrongPassword123!',
+      },
     });
     assert.equal(okRes.status, 200);
 

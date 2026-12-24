@@ -132,7 +132,7 @@ import {
   sanitizeTags,
 } from '../lib/validation';
 import type { AppEnv } from '../types';
-import { isValidAdminSession } from './admin';
+import { isConfiguredAdminSession } from './admin';
 import { getSessionUser, getSessionUserForFeed } from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
 import { tryPushToAutoDevStudio } from './signals';
@@ -1079,7 +1079,9 @@ postRoutes.get('/', async (c) => {
 
       if (!intersected || intersected.size === 0) {
         const siteName =
-          prefetchedSiteName ?? (await ensureAdminConfig(c.env.DB)).site_name;
+          prefetchedSiteName ??
+          (await ensureAdminConfig(c.env.DB, c.env.ADMIN_INITIAL_PASSWORD))
+            .site_name;
         c.header('Vary', 'Cookie');
         c.header('Cache-Control', PRIVATE_FEED_CACHE_CONTROL);
         return c.json({
@@ -1619,7 +1621,9 @@ postRoutes.get('/', async (c) => {
         siteName = adminConfigRow.site_name;
         setCachedSiteName(siteName);
       } else {
-        siteName = (await ensureAdminConfig(c.env.DB)).site_name;
+        siteName = (
+          await ensureAdminConfig(c.env.DB, c.env.ADMIN_INITIAL_PASSWORD)
+        ).site_name;
       }
     }
 
@@ -4758,7 +4762,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
 postRoutes.post('/:id/comments', async (c) => {
   const [user, isAdmin] = await Promise.all([
     getSessionUser(c),
-    isValidAdminSession(c),
+    isConfiguredAdminSession(c),
   ]);
 
   const body = await c.req
@@ -5193,7 +5197,7 @@ postRoutes.post('/:id/comments/:commentId/replies', async (c) => {
 postRoutes.delete('/:id/comments/:commentId', async (c) => {
   const [user, isAdmin] = await Promise.all([
     getSessionUser(c),
-    isValidAdminSession(c),
+    isConfiguredAdminSession(c),
   ]);
 
   if (!user && !isAdmin) {
@@ -5254,7 +5258,7 @@ postRoutes.delete('/:id/comments/:commentId', async (c) => {
 postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
   const [user, isAdmin] = await Promise.all([
     getSessionUser(c),
-    isValidAdminSession(c),
+    isConfiguredAdminSession(c),
   ]);
 
   if (!user && !isAdmin) {

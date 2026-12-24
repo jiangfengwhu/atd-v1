@@ -39,9 +39,12 @@ async function loginUser(
   return verifyJson.user;
 }
 
+const ADMIN_TEST_PASSWORD =
+  process.env.ADMIN_INITIAL_PASSWORD || 'e2e-test-admin-password-2026';
+
 async function loginAdmin(request: APIRequestContext): Promise<void> {
   const res = await request.post('/api/admin/login', {
-    data: { password: 'admin' },
+    data: { password: ADMIN_TEST_PASSWORD },
   });
   expect(res.status(), 'admin login 应返回 200').toBe(200);
 }
@@ -390,7 +393,7 @@ test.describe
       try {
         await adminPage.setViewportSize({ width: 1440, height: 900 });
         await adminPage.goto('/admin?tab=tickets');
-        await adminPage.locator('#admin-password').fill('admin');
+        await adminPage.locator('#admin-password').fill(ADMIN_TEST_PASSWORD);
         await adminPage.getByRole('button', { name: '进入后台' }).click();
 
         const ticketCard = adminPage.getByTestId(`admin-ticket-${ticketId}`);

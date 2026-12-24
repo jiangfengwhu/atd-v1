@@ -298,7 +298,11 @@ test.describe('Admin Report Moderation Workbench & Dashboard Resilience', () => 
 
       // 登录管理员，并短暂延迟 /api/admin/reports 以验证首次加载骨架屏
       const loginRes = await page.request.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: {
+          password:
+            process.env.ADMIN_INITIAL_PASSWORD ||
+            'e2e-test-admin-password-2026',
+        },
       });
       expect(loginRes.status()).toBe(200);
 
@@ -497,7 +501,11 @@ test.describe('Admin Report Moderation Workbench & Dashboard Resilience', () => 
       reportId = (await repRes.json()).report.id as string;
 
       const loginRes = await page.request.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: {
+          password:
+            process.env.ADMIN_INITIAL_PASSWORD ||
+            'e2e-test-admin-password-2026',
+        },
       });
       expect(loginRes.status()).toBe(200);
 
