@@ -45,7 +45,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
 };
 
 const PREFERENCE_TYPE_ITEMS: Array<{
-  key: NotificationType;
+  key: Exclude<NotificationType, 'follow_request'>;
   label: string;
   description: string;
   icon: typeof AtSign;

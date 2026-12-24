@@ -48,6 +48,7 @@ interface UserRow {
   banner_url?: string | null;
   links_json?: string | null;
   dm_policy?: string | null;
+  is_private?: number | null;
   status?: string | null;
   created_at: string;
 }
@@ -89,6 +90,7 @@ function mapUserRow(row: UserRow): AuthUser {
     bannerUrl: row.banner_url ?? '',
     links: parseProfileLinksJson(row.links_json),
     dmPolicy: normalizeDmPolicy(row.dm_policy),
+    isPrivate: Boolean(row.is_private),
     createdAt: row.created_at,
   };
 }
@@ -148,6 +150,7 @@ async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
 
   const rows = await c.env.DB.prepare(
     `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+              COALESCE(u.is_private, 0) AS is_private,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               COALESCE(up.banner_url, '') AS banner_url,
@@ -205,6 +208,7 @@ function serializeAccountSummaries(
     bannerUrl: e.user.bannerUrl,
     links: e.user.links,
     dmPolicy: e.user.dmPolicy ?? 'everyone',
+    isPrivate: Boolean(e.user.isPrivate),
     createdAt: e.user.createdAt,
     isActive: e.user.id === activeUserId,
   }));
@@ -282,6 +286,7 @@ export async function getSessionUser(
   const row = await c.env.DB.prepare(
     `SELECT s.id AS session_id, s.last_active_at,
             u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+            COALESCE(u.is_private, 0) AS is_private,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
             COALESCE(up.banner_url, '') AS banner_url,
@@ -324,6 +329,7 @@ export async function getSessionUserForFeed(
   const sessionStmt = c.env.DB.prepare(
     `SELECT s.id AS session_id, s.last_active_at,
             u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+            COALESCE(u.is_private, 0) AS is_private,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
             COALESCE(up.banner_url, '') AS banner_url,
@@ -396,6 +402,7 @@ export async function getSessionUserForNotifications(
 
   const row = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+              COALESCE(u.is_private, 0) AS is_private,
               COALESCE(up.avatar_url, '') AS avatar_url,
               COALESCE(up.bio, '') AS bio,
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
@@ -726,6 +733,7 @@ authRoutes.post('/verify-code', async (c) => {
   let reactivated = false;
   let user = await c.env.DB.prepare(
     `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.status, u.created_at,
+            COALESCE(u.is_private, 0) AS is_private,
             COALESCE(up.avatar_url, '') AS avatar_url,
             COALESCE(up.bio, '') AS bio,
             COALESCE(up.banner_url, '') AS banner_url,
@@ -864,6 +872,7 @@ authRoutes.get('/me', async (c) => {
       bannerUrl: user.bannerUrl,
       links: user.links,
       dmPolicy: user.dmPolicy ?? 'everyone',
+      isPrivate: Boolean(user.isPrivate),
       createdAt: user.createdAt,
     },
   });
@@ -1136,6 +1145,7 @@ authRoutes.patch('/profile', async (c) => {
       bannerUrl: nextBannerUrl,
       links: nextLinks,
       dmPolicy: user.dmPolicy ?? 'everyone',
+      isPrivate: Boolean(user.isPrivate),
       createdAt: user.createdAt,
     },
   });
@@ -1441,6 +1451,7 @@ authRoutes.post('/email/confirm', async (c) => {
       avatarUrl: user.avatarUrl,
       bio: user.bio,
       dmPolicy: user.dmPolicy ?? 'everyone',
+      isPrivate: Boolean(user.isPrivate),
       createdAt: user.createdAt,
     },
   });
