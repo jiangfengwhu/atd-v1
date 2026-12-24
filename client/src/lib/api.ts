@@ -550,6 +550,8 @@ export interface SharedPostSummary {
   unavailable: boolean;
   contentPreview: string;
   imageUrl: string;
+  contentWarning?: string;
+  isSensitive?: boolean;
   author: PostAuthor | null;
   createdAt: string | null;
 }

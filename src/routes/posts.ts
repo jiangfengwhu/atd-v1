@@ -125,7 +125,6 @@ import { parsePostSearchQuery } from '../lib/search-query';
 import {
   escapeSqlLike,
   isValidImageUrl,
-  makeContentPreview,
   mergePostTags,
   sanitizeContentWarning,
   sanitizeIsSensitive,
@@ -4418,6 +4417,7 @@ postRoutes.post('/:id/share-dm', async (c) => {
   const [postRow, recipientRows] = await Promise.all([
     c.env.DB.prepare(
       `SELECT p.id, p.content, p.image_url, p.created_at,
+              p.visibility, p.content_warning, p.is_sensitive,
               u.id AS author_id, u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -4435,6 +4435,9 @@ postRoutes.post('/:id/share-dm', async (c) => {
         content: string;
         image_url: string;
         created_at: string;
+        visibility: string | null;
+        content_warning: string | null;
+        is_sensitive: number | null;
         author_id: string;
         author_nickname: string;
         author_avatar_seed: string;
@@ -4451,6 +4454,23 @@ postRoutes.post('/:id/share-dm', async (c) => {
 
   if (!postRow) {
     return c.json({ error: '动态不存在或已被删除' }, 404);
+  }
+
+  const postVisibility = normalizePostVisibility(postRow.visibility);
+
+  if (user.id !== postRow.author_id) {
+    const [senderBlockedWithAuthor, senderCanViewPost] = await Promise.all([
+      hasBlockBetween(c.env.DB, user.id, postRow.author_id),
+      checkPostViewAccess(c.env.DB, {
+        postId: postRow.id,
+        postAuthorId: postRow.author_id,
+        visibility: postVisibility,
+        viewerId: user.id,
+      }),
+    ]);
+    if (senderBlockedWithAuthor || !senderCanViewPost) {
+      return c.json({ error: '由于隐私或权限限制，暂时无法分享该动态' }, 403);
+    }
   }
 
   const recipientNameMap = new Map<string, string>();
@@ -4490,12 +4510,118 @@ postRoutes.post('/:id/share-dm', async (c) => {
     );
   }
 
+  const nonAuthorRecipients = uniqueRecipients.filter(
+    (id) => id !== postRow.author_id,
+  );
+  if (nonAuthorRecipients.length > 0) {
+    const nonAuthorPlaceholders = nonAuthorRecipients.map(() => '?').join(', ');
+    const accessChecks = [
+      c.env.DB.prepare(
+        `SELECT blocker_id, blocked_id
+         FROM user_blocks
+         WHERE (blocker_id = ? AND blocked_id IN (${nonAuthorPlaceholders}))
+            OR (blocked_id = ? AND blocker_id IN (${nonAuthorPlaceholders}))`,
+      ).bind(
+        postRow.author_id,
+        ...nonAuthorRecipients,
+        postRow.author_id,
+        ...nonAuthorRecipients,
+      ),
+    ];
+
+    if (postVisibility === 'followers') {
+      accessChecks.push(
+        c.env.DB.prepare(
+          `SELECT follower_id
+           FROM user_follows
+           WHERE following_id = ? AND follower_id IN (${nonAuthorPlaceholders})`,
+        ).bind(postRow.author_id, ...nonAuthorRecipients),
+        c.env.DB.prepare(
+          `SELECT mentioned_user_id
+           FROM post_mentions
+           WHERE post_id = ? AND mentioned_user_id IN (${nonAuthorPlaceholders})`,
+        ).bind(postRow.id, ...nonAuthorRecipients),
+      );
+    }
+
+    const accessResults = await c.env.DB.batch(accessChecks);
+    const blockedWithAuthorSet = new Set<string>();
+    for (const row of (accessResults[0]?.results ?? []) as Array<{
+      blocker_id: string;
+      blocked_id: string;
+    }>) {
+      if (row.blocker_id === postRow.author_id) {
+        blockedWithAuthorSet.add(row.blocked_id);
+      } else if (row.blocked_id === postRow.author_id) {
+        blockedWithAuthorSet.add(row.blocker_id);
+      }
+    }
+
+    const followsAuthorSet = new Set<string>();
+    const mentionedSet = new Set<string>();
+    if (postVisibility === 'followers') {
+      for (const row of (accessResults[1]?.results ?? []) as Array<{
+        follower_id: string;
+      }>) {
+        followsAuthorSet.add(row.follower_id);
+      }
+      for (const row of (accessResults[2]?.results ?? []) as Array<{
+        mentioned_user_id: string;
+      }>) {
+        mentionedSet.add(row.mentioned_user_id);
+      }
+    }
+
+    const restrictedRecipients = nonAuthorRecipients
+      .filter((recipientId) => {
+        if (blockedWithAuthorSet.has(recipientId)) {
+          return true;
+        }
+        if (postVisibility === 'followers') {
+          return (
+            !followsAuthorSet.has(recipientId) && !mentionedSet.has(recipientId)
+          );
+        }
+        return false;
+      })
+      .map((id) => ({
+        id,
+        nickname: recipientNameMap.get(id) ?? id,
+      }));
+
+    if (restrictedRecipients.length > 0) {
+      const blockedRecipientIds = restrictedRecipients.map((r) => r.id);
+      const errorMessage =
+        restrictedRecipients.length === 1
+          ? '由于隐私或权限限制，暂时无法将该动态分享给该好友'
+          : `由于隐私或权限限制，暂时无法将该动态分享给以下好友：${restrictedRecipients.map((r) => r.nickname).join('、')}`;
+      return c.json(
+        {
+          error: errorMessage,
+          blockedRecipientIds,
+        },
+        403,
+      );
+    }
+  }
+
   const authorIsOfficial = Boolean(postRow.author_is_official);
+  const projection = projectProtectedContent({
+    content: postRow.content,
+    imageUrl: postRow.image_url,
+    contentWarning: postRow.content_warning,
+    isSensitive: postRow.is_sensitive,
+    maxLength: 140,
+  });
   const sharedPost: SharedPostSummary = {
     id: postRow.id,
     unavailable: false,
-    contentPreview: makeContentPreview(postRow.content, 140),
-    imageUrl: postRow.image_url ?? '',
+    contentPreview: projection.summaryText,
+    imageUrl: projection.imageUrl,
+    ...(projection.hasContentWarning
+      ? { contentWarning: projection.contentWarning }
+      : {}),
+    ...(projection.isSensitive ? { isSensitive: true } : {}),
     author: {
       id: postRow.author_id,
       nickname: postRow.author_nickname,

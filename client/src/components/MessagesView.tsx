@@ -28,6 +28,10 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import {
+  ProtectedSummaryText,
+  ProtectedThumbnail,
+} from '@/components/ContentProtectionPrimitives';
 import { NewDmDialog } from '@/components/NewDmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
@@ -2024,16 +2028,27 @@ export function MessagesView({
 
                                   {msg.sharedPost &&
                                     (msg.sharedPost.unavailable ? (
-                                      <div className="flex max-w-[320px] items-center gap-2 rounded-2xl border border-dashed border-line-strong bg-surface-muted/80 px-3.5 py-2.5 text-xs text-ink-secondary">
+                                      <div
+                                        data-testid={`dm-shared-post-unavailable-${msg.id}`}
+                                        aria-disabled="true"
+                                        className="flex max-w-[320px] select-none items-center gap-2 rounded-2xl border border-dashed border-line-strong bg-surface-muted/80 px-3.5 py-2.5 text-xs text-ink-secondary"
+                                      >
                                         <AlertCircle className="h-4 w-4 shrink-0 text-ink-muted" />
                                         <span>该动态已被删除或不可查看</span>
                                       </div>
                                     ) : (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          onOpenPost(msg.sharedPost!.id)
-                                        }
+                                        data-testid={`dm-shared-post-card-${msg.id}`}
+                                        onClick={() => {
+                                          if (
+                                            !msg.sharedPost ||
+                                            msg.sharedPost.unavailable
+                                          ) {
+                                            return;
+                                          }
+                                          onOpenPost(msg.sharedPost.id);
+                                        }}
                                         className="group w-full max-w-[300px] sm:max-w-[340px] rounded-2xl border border-line-subtle bg-surface-elevated p-3 text-left shadow-sm transition hover:border-accent/50 hover:shadow-md"
                                       >
                                         <div className="flex items-center justify-between gap-2">
@@ -2073,16 +2088,41 @@ export function MessagesView({
                                             <ExternalLink className="h-3 w-3" />
                                           </span>
                                         </div>
-                                        <p className="mt-2 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
-                                          {msg.sharedPost.contentPreview}
-                                        </p>
+                                        {(msg.sharedPost.contentWarning?.trim() ||
+                                          msg.sharedPost.contentPreview) && (
+                                          <div className="mt-2">
+                                            <ProtectedSummaryText
+                                              variant={
+                                                msg.sharedPost.contentWarning?.trim()
+                                                  ? 'box'
+                                                  : 'inline'
+                                              }
+                                              text={
+                                                msg.sharedPost.contentPreview
+                                              }
+                                              contentWarning={
+                                                msg.sharedPost.contentWarning
+                                              }
+                                              className={
+                                                msg.sharedPost.contentWarning?.trim()
+                                                  ? undefined
+                                                  : 'block line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary'
+                                              }
+                                            />
+                                          </div>
+                                        )}
                                         {msg.sharedPost.imageUrl && (
-                                          <div className="mt-2 overflow-hidden rounded-xl border border-line-subtle bg-surface-muted">
-                                            <img
+                                          <div className="mt-2">
+                                            <ProtectedThumbnail
                                               src={msg.sharedPost.imageUrl}
                                               alt="分享动态配图"
-                                              loading="lazy"
-                                              className="max-h-36 w-full object-cover"
+                                              isSensitive={Boolean(
+                                                msg.sharedPost.isSensitive,
+                                              )}
+                                              hasContentWarning={Boolean(
+                                                msg.sharedPost.contentWarning?.trim(),
+                                              )}
+                                              className="h-36 w-full"
                                             />
                                           </div>
                                         )}

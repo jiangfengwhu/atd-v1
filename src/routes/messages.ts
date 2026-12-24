@@ -8,12 +8,17 @@ import {
   isWithinDmRecallWindow,
 } from '../../shared/dm';
 import { runInBackground } from '../lib/background';
+import { projectProtectedContent } from '../lib/content-protection';
 import {
   checkDmPermission,
   evaluateDmPermission,
   isValidDmPolicy,
   normalizeDmPolicy,
 } from '../lib/dm-privacy';
+import {
+  canViewPostVisibility,
+  normalizePostVisibility,
+} from '../lib/post-visibility';
 import {
   type DmReactionItem,
   pushUserEvent,
@@ -23,7 +28,6 @@ import { getBlockStateBetween } from '../lib/safety';
 import {
   escapeSqlLike,
   isValidUploadPath,
-  makeContentPreview,
   sanitizeDmImages,
 } from '../lib/validation';
 import type { AppEnv } from '../types';
@@ -171,6 +175,9 @@ interface DmThreadRow {
   post_exists_id: string | null;
   post_content: string | null;
   post_image_url: string | null;
+  post_visibility: string | null;
+  post_content_warning: string | null;
+  post_is_sensitive: number | null;
   post_created_at: string | null;
   post_author_id: string | null;
   post_author_nickname: string | null;
@@ -178,6 +185,9 @@ interface DmThreadRow {
   post_author_avatar_url: string | null;
   post_author_is_official: number | null;
   post_author_official_badge: string | null;
+  post_author_blocked: number | null;
+  post_viewer_follows_author: number | null;
+  post_viewer_is_mentioned: number | null;
 }
 
 function parseDmImagesJson(raw: string | null | undefined): string[] {
@@ -224,25 +234,59 @@ export function buildConversationKey(userA: string, userB: string): string {
   return userA < userB ? `${userA}:${userB}` : `${userB}:${userA}`;
 }
 
-function serializeSharedPost(row: DmThreadRow): SharedPostSummary | null {
+function serializeSharedPost(
+  row: DmThreadRow,
+  viewerUserId: string,
+): SharedPostSummary | null {
   if (!row.shared_post_id) return null;
+
+  const unavailableSummary: SharedPostSummary = {
+    id: row.shared_post_id,
+    unavailable: true,
+    contentPreview: '',
+    imageUrl: '',
+    author: null,
+    createdAt: null,
+  };
+
   if (!row.post_exists_id || !row.post_author_id) {
-    return {
-      id: row.shared_post_id,
-      unavailable: true,
-      contentPreview: '',
-      imageUrl: '',
-      author: null,
-      createdAt: null,
-    };
+    return unavailableSummary;
   }
+
+  if (row.post_author_blocked) {
+    return unavailableSummary;
+  }
+
+  const visibility = normalizePostVisibility(row.post_visibility);
+  const canView = canViewPostVisibility({
+    visibility,
+    postAuthorId: row.post_author_id,
+    viewerId: viewerUserId,
+    viewerFollowsAuthor: Boolean(row.post_viewer_follows_author),
+    viewerIsMentioned: Boolean(row.post_viewer_is_mentioned),
+  });
+  if (!canView) {
+    return unavailableSummary;
+  }
+
+  const projection = projectProtectedContent({
+    content: row.post_content ?? '',
+    imageUrl: row.post_image_url,
+    contentWarning: row.post_content_warning,
+    isSensitive: row.post_is_sensitive,
+    maxLength: 140,
+  });
 
   const isOfficial = Boolean(row.post_author_is_official);
   return {
     id: row.shared_post_id,
     unavailable: false,
-    contentPreview: makeContentPreview(row.post_content ?? '', 140),
-    imageUrl: row.post_image_url ?? '',
+    contentPreview: projection.summaryText,
+    imageUrl: projection.imageUrl,
+    ...(projection.hasContentWarning
+      ? { contentWarning: projection.contentWarning }
+      : {}),
+    ...(projection.isSensitive ? { isSensitive: true } : {}),
     author: {
       id: row.post_author_id,
       nickname: row.post_author_nickname ?? '',
@@ -709,13 +753,43 @@ messageRoutes.get('/with/:peerId', async (c) => {
               p.id AS post_exists_id,
               p.content AS post_content,
               p.image_url AS post_image_url,
+              p.visibility AS post_visibility,
+              p.content_warning AS post_content_warning,
+              p.is_sensitive AS post_is_sensitive,
               p.created_at AS post_created_at,
               pu.id AS post_author_id,
               pu.nickname AS post_author_nickname,
               pu.avatar_seed AS post_author_avatar_seed,
               COALESCE(pup.avatar_url, '') AS post_author_avatar_url,
               CASE WHEN poa.user_id IS NOT NULL THEN 1 ELSE 0 END AS post_author_is_official,
-              COALESCE(poa.badge_label, '') AS post_author_official_badge
+              COALESCE(poa.badge_label, '') AS post_author_official_badge,
+              CASE
+                WHEN p.id IS NOT NULL AND p.author_id != ? AND (
+                  EXISTS (
+                    SELECT 1 FROM user_blocks ub
+                    WHERE ub.blocker_id = ? AND ub.blocked_id = p.author_id
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM user_blocks ub
+                    WHERE ub.blocker_id = p.author_id AND ub.blocked_id = ?
+                  )
+                ) THEN 1
+                ELSE 0
+              END AS post_author_blocked,
+              CASE
+                WHEN p.id IS NOT NULL AND p.visibility = 'followers' AND p.author_id != ? AND EXISTS (
+                  SELECT 1 FROM user_follows uf
+                  WHERE uf.follower_id = ? AND uf.following_id = p.author_id
+                ) THEN 1
+                ELSE 0
+              END AS post_viewer_follows_author,
+              CASE
+                WHEN p.id IS NOT NULL AND p.visibility = 'followers' AND p.author_id != ? AND EXISTS (
+                  SELECT 1 FROM post_mentions pm
+                  WHERE pm.post_id = p.id AND pm.mentioned_user_id = ?
+                ) THEN 1
+                ELSE 0
+              END AS post_viewer_is_mentioned
        FROM direct_messages dm
        LEFT JOIN direct_message_post_shares dmps ON dmps.message_id = dm.id
        LEFT JOIN posts p ON p.id = dmps.post_id
@@ -727,7 +801,20 @@ messageRoutes.get('/with/:peerId', async (c) => {
          AND NOT (dm.receiver_id = ? AND dm.deleted_by_receiver = 1)
        ORDER BY dm.created_at DESC, dm.id DESC
        LIMIT ? OFFSET ?`,
-    ).bind(convKey, user.id, user.id, limit, offset),
+    ).bind(
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      user.id,
+      convKey,
+      user.id,
+      user.id,
+      limit,
+      offset,
+    ),
     c.env.DB.prepare(
       `SELECT r.message_id, r.emoji, r.user_id
        FROM direct_message_reactions r
@@ -837,7 +924,7 @@ messageRoutes.get('/with/:peerId', async (c) => {
         receiverId: m.receiver_id,
         content: isRecalled ? '' : m.content,
         images: isRecalled ? [] : parseDmImagesJson(m.images_json),
-        sharedPost: isRecalled ? null : serializeSharedPost(m),
+        sharedPost: isRecalled ? null : serializeSharedPost(m, user.id),
         recalledAt: m.recalled_at ?? null,
         reactions: isRecalled
           ? []
