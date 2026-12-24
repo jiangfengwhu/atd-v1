@@ -17,7 +17,7 @@ export const REPLY_POLICY_OPTIONS: readonly ReplyPolicyOption[] = [
   {
     value: 'following',
     label: '仅我关注的人',
-    badgeLabel: '仅关注者可评论',
+    badgeLabel: '仅作者关注的人可评论',
     disabledReason: '作者仅允许所关注的用户评论',
   },
   {

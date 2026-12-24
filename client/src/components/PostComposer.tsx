@@ -19,6 +19,7 @@ import {
   Plus,
   Quote,
   Save,
+  SlidersHorizontal,
   Trash2,
   UserCheck,
   Users,
@@ -26,6 +27,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ComposerPublishSettingsPopover } from '@/components/ComposerPublishSettingsPopover';
 import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostImageAltEditor } from '@/components/PostImageAltEditor';
@@ -94,15 +96,13 @@ import {
 import {
   getDefaultPostVisibility,
   getPostVisibilityOption,
-  POST_VISIBILITY_OPTIONS,
 } from '@/lib/postVisibility';
-import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
-import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
+import { getQuotePolicyOption } from '@/lib/quotePolicy';
+import { getReplyPolicyOption } from '@/lib/replyPolicy';
 import {
   formatScheduledLocalTime,
   getDefaultScheduledDate,
   getLocalTimeZoneLabel,
-  getSchedulePresets,
   toDateTimeLocalValue,
   validateClientScheduledAt,
 } from '@/lib/scheduledPosts';
@@ -734,11 +734,18 @@ export function PostComposer({
   );
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [publishSettingsOpen, setPublishSettingsOpen] = React.useState(false);
+  const publishSettingsTriggerRef = React.useRef<HTMLButtonElement | null>(
+    null,
+  );
   const [scheduleEnabled, setScheduleEnabled] = React.useState(false);
-  const [schedulePanelOpen, setSchedulePanelOpen] = React.useState(false);
   const [scheduledAtLocal, setScheduledAtLocal] = React.useState(() =>
     toDateTimeLocalValue(getDefaultScheduledDate()),
   );
+  const [suspendedSchedule, setSuspendedSchedule] = React.useState<{
+    scheduledAtLocal: string;
+    editingScheduledId: string | null;
+  } | null>(null);
   const [scheduledQueueOpen, setScheduledQueueOpen] = React.useState(false);
   const [scheduledCounts, setScheduledCounts] = React.useState({
     pending: 0,
@@ -767,13 +774,21 @@ export function PostComposer({
     void refreshScheduledCounts();
   }, [refreshScheduledCounts]);
 
+  // Defensive fallback: if thread mode is entered while schedule is active (e.g. draft restore),
+  // preserve the previous schedule for one-click recovery instead of silently clearing it.
   React.useEffect(() => {
     if (isThreadMode && scheduleEnabled) {
+      setSuspendedSchedule(
+        (prev) =>
+          prev ?? {
+            scheduledAtLocal,
+            editingScheduledId,
+          },
+      );
       setScheduleEnabled(false);
-      setSchedulePanelOpen(false);
       setEditingScheduledId(null);
     }
-  }, [isThreadMode, scheduleEnabled]);
+  }, [isThreadMode, scheduleEnabled, scheduledAtLocal, editingScheduledId]);
 
   const handleToggleSchedule = () => {
     if (isThreadMode) {
@@ -782,19 +797,35 @@ export function PostComposer({
     }
     setError(null);
     setScheduleSuccessNotice(null);
+    setSuspendedSchedule(null);
     if (!scheduleEnabled) {
       setScheduledAtLocal(toDateTimeLocalValue(getDefaultScheduledDate()));
       setScheduleEnabled(true);
-      setSchedulePanelOpen(true);
     } else {
-      setSchedulePanelOpen((prev) => !prev);
+      handleDisableSchedule();
     }
   };
 
   const handleDisableSchedule = () => {
     setScheduleEnabled(false);
-    setSchedulePanelOpen(false);
     setEditingScheduledId(null);
+    setSuspendedSchedule(null);
+  };
+
+  const handleRestoreSuspendedSchedule = () => {
+    if (!suspendedSchedule) return;
+    const extras = threadPosts.slice(1);
+    for (const extra of extras) {
+      threadQueues.disposePost(extra.id);
+    }
+    const primaryPost = threadPosts[0] ?? createComposerPostItem('', []);
+    setThreadPosts([primaryPost]);
+    setActivePostIndex(0);
+    setScheduledAtLocal(suspendedSchedule.scheduledAtLocal);
+    setEditingScheduledId(suspendedSchedule.editingScheduledId);
+    setScheduleEnabled(true);
+    setSuspendedSchedule(null);
+    setError(null);
   };
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
     Map<string, MentionCandidateItem>
@@ -966,7 +997,8 @@ export function PostComposer({
       setQuotePolicy(item.quotePolicy ?? 'everyone');
       setEditingScheduledId(item.id);
       setScheduleEnabled(true);
-      setSchedulePanelOpen(true);
+      setSuspendedSchedule(null);
+      setPublishSettingsOpen(true);
       const existingMs = Date.parse(item.scheduledAt);
       const nextDate =
         Number.isFinite(existingMs) && existingMs > Date.now() + 5 * 60 * 1000
@@ -1759,8 +1791,9 @@ export function PostComposer({
     );
     setRestoredQuotedPost(null);
     setScheduleEnabled(false);
-    setSchedulePanelOpen(false);
     setEditingScheduledId(null);
+    setSuspendedSchedule(null);
+    setPublishSettingsOpen(false);
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
@@ -1792,6 +1825,8 @@ export function PostComposer({
     setDraftSaveFailed(false);
     setDraftActionNotice(null);
     setRestoredQuotedPost(null);
+    setSuspendedSchedule(null);
+    setPublishSettingsOpen(false);
     setVisibility(
       quotedPost?.visibility === 'followers'
         ? 'followers'
@@ -1951,6 +1986,15 @@ export function PostComposer({
       compressingImage
     ) {
       return;
+    }
+    if (scheduleEnabled) {
+      setSuspendedSchedule({
+        scheduledAtLocal,
+        editingScheduledId,
+      });
+      setScheduleEnabled(false);
+      setEditingScheduledId(null);
+      setPublishSettingsOpen(false);
     }
     resetMentionState();
     setCropTargetId(null);
@@ -3676,421 +3720,458 @@ export function PostComposer({
                 );
               })}
 
-            <div className="space-y-2 pt-0.5">
-              <p className="text-[11px] leading-relaxed text-ink-muted">
-                支持 @提及 · 图片（最多 {MAX_POST_IMAGES} 张）或投票（2–4
-                项，二者互斥）· 粘贴外链自动识别 · #话题
-              </p>
-
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    multiple
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    onChange={handleFileSelect}
-                    disabled={submitting || isAtImageLimit || pollEnabled}
-                    aria-label="选择图片"
-                    className="sr-only"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={submitting || isAtImageLimit || pollEnabled}
-                    title={pollEnabled ? '图片与投票不可同时添加' : undefined}
-                    data-testid="composer-image-picker-button"
-                    aria-label="添加图片"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    {uploadingImages ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                    ) : (
-                      <ImagePlus className="h-3.5 w-3.5 text-ink-secondary" />
+            {suspendedSchedule && isThreadMode && (
+              <div
+                role="status"
+                aria-live="polite"
+                data-testid="composer-thread-schedule-notice"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg px-3 py-2 text-xs text-warning-fg"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                  <span className="leading-relaxed">
+                    串联动态暂不支持定时发布，已自动取消定时（原预约：
+                    {formatScheduledLocalTime(
+                      suspendedSchedule.scheduledAtLocal,
                     )}
-                    <span>
-                      添加图片
-                      {images.length > 0
-                        ? ` (${images.length}/${MAX_POST_IMAGES})`
-                        : ''}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="composer-cw-toggle-button"
-                    aria-pressed={cwEnabled}
-                    aria-expanded={cwEnabled}
-                    aria-label="切换内容警告"
-                    disabled={submitting}
-                    onClick={() => {
-                      setCwEnabled((prev) => {
-                        const next = !prev;
-                        if (!next) {
-                          setContentWarning('');
-                        }
-                        return next;
-                      });
-                    }}
-                    className={cn(
-                      'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50',
-                      cwEnabled
-                        ? 'border-warning-border bg-warning-bg text-warning-fg'
-                        : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
-                    )}
-                  >
-                    <AlertTriangle
-                      className={cn(
-                        'h-3.5 w-3.5',
-                        cwEnabled ? 'text-warning-fg' : 'text-ink-secondary',
-                      )}
-                    />
-                    <span>CW / 内容警告</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (images.length > 0) {
-                        setError('图片与投票不可同时添加，请先移除已选图片');
-                        return;
-                      }
-                      setError(null);
-                      setPollEnabled((prev) => {
-                        const next = !prev;
-                        if (next) {
-                          threadQueues.resetPost(activePost.id, []);
-                          if (editingAltId === '__auto__') {
-                            setEditingAltId(null);
-                          }
-                        }
-                        return next;
-                      });
-                    }}
-                    disabled={
-                      submitting || uploadingImages || images.length > 0
-                    }
-                    title={
-                      images.length > 0
-                        ? '图片与投票不可同时添加'
-                        : !pollEnabled && autoImageUrl
-                          ? '自动识别的图片链接与投票互斥，开启投票将停用封面图预览'
-                          : undefined
-                    }
-                    data-testid="composer-poll-toggle-button"
-                    aria-label={pollEnabled ? '收起投票' : '添加投票'}
-                    aria-pressed={pollEnabled}
-                    className={cn(
-                      'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50',
-                      pollEnabled
-                        ? 'border-accent bg-accent-soft text-accent-text'
-                        : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
-                    )}
-                  >
-                    <BarChart3 className="h-3.5 w-3.5" />
-                    <span>{pollEnabled ? '已添加投票' : '添加投票'}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleAddThreadPost}
-                    disabled={
-                      submitting ||
-                      compressingImage ||
-                      threadPosts.length >= MAX_THREAD_POSTS
-                    }
-                    title={
-                      threadPosts.length >= MAX_THREAD_POSTS
-                        ? `单次串联最多支持 ${MAX_THREAD_POSTS} 条`
-                        : '添加下一条串联动态'
-                    }
-                    data-testid="composer-add-thread-post-button"
-                    aria-label="添加下一条串联"
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:border-accent/50 hover:bg-accent-soft hover:text-accent-text active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>
-                      添加下一条串联
-                      {isThreadMode
-                        ? ` (${threadPosts.length}/${MAX_THREAD_POSTS})`
-                        : ''}
-                    </span>
-                  </button>
-
-                  {userId && (
-                    <button
-                      type="button"
-                      onClick={handleToggleSchedule}
-                      disabled={submitting || isThreadMode}
-                      title={
-                        isThreadMode
-                          ? '串联动态暂不支持定时发布'
-                          : '预约在未来时间自动发布'
-                      }
-                      data-testid="composer-schedule-toggle-button"
-                      aria-pressed={scheduleEnabled}
-                      aria-expanded={schedulePanelOpen}
-                      className={cn(
-                        'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50',
-                        scheduleEnabled
-                          ? 'border-accent bg-accent-soft text-accent-text'
-                          : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
-                      )}
-                    >
-                      <Clock className="h-3.5 w-3.5" />
-                      <span>
-                        {scheduleEnabled
-                          ? editingScheduledId
-                            ? '编辑预约'
-                            : '已开启定时'
-                          : '定时发布'}
-                      </span>
-                    </button>
-                  )}
-
-                  <label
-                    title={
-                      isQuotingFollowersOnly
-                        ? '引用仅关注者动态时，可见范围自动锁定为“仅关注者”'
-                        : POST_VISIBILITY_OPTIONS.find(
-                            (opt) => opt.value === visibility,
-                          )?.description
-                    }
-                    className={cn(
-                      'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
-                      visibility === 'followers'
-                        ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
-                        : visibility === 'unlisted'
-                          ? 'border-line-strong bg-surface-subtle text-ink-primary'
-                          : 'border-line-subtle',
-                    )}
-                  >
-                    {visibility === 'public' ? (
-                      <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                    ) : visibility === 'unlisted' ? (
-                      <EyeOff className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                    ) : (
-                      <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-                    )}
-                    <select
-                      aria-label="可见范围"
-                      data-testid="composer-visibility-select"
-                      value={isQuotingFollowersOnly ? 'followers' : visibility}
-                      onChange={(e) =>
-                        setVisibility(e.target.value as PostVisibility)
-                      }
-                      disabled={submitting || isQuotingFollowersOnly}
-                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-70"
-                    >
-                      {POST_VISIBILITY_OPTIONS.map((opt) => (
-                        <option
-                          key={opt.value}
-                          value={opt.value}
-                          disabled={
-                            isQuotingFollowersOnly && opt.value !== 'followers'
-                          }
-                        >
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
-                    {replyPolicy === 'everyone' ? (
-                      <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                    ) : replyPolicy === 'following' ? (
-                      <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-                    ) : replyPolicy === 'mentioned' ? (
-                      <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-                    ) : (
-                      <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
-                    )}
-                    <select
-                      aria-label="评论权限"
-                      data-testid="composer-reply-policy-select"
-                      value={replyPolicy}
-                      onChange={(e) =>
-                        setReplyPolicy(e.target.value as ReplyPolicy)
-                      }
-                      disabled={submitting}
-                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {REPLY_POLICY_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label
-                    className={cn(
-                      'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
-                      quotePolicy === 'followers'
-                        ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
-                        : quotePolicy === 'nobody'
-                          ? 'border-warning-border bg-warning-bg/60 text-warning-fg'
-                          : 'border-line-subtle',
-                    )}
-                  >
-                    {quotePolicy === 'everyone' ? (
-                      <Quote className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-                    ) : quotePolicy === 'followers' ? (
-                      <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-                    ) : (
-                      <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
-                    )}
-                    <select
-                      aria-label="引用权限"
-                      data-testid="composer-quote-policy-select"
-                      value={quotePolicy}
-                      onChange={(e) =>
-                        setQuotePolicy(e.target.value as QuotePolicy)
-                      }
-                      disabled={submitting}
-                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {QUOTE_POLICY_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                <div className="ml-auto flex shrink-0 items-center gap-2">
-                  <span className="text-[11px] text-ink-muted tabular-nums">
-                    {content.length}/5000
+                    ）
                   </span>
-                  {onCancel && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={onCancel}
-                      disabled={submitting}
-                    >
-                      取消
-                    </Button>
-                  )}
-                  <Button
-                    type="submit"
-                    variant="gradient"
-                    size={compact ? 'sm' : 'default'}
-                    disabled={
-                      submitting ||
-                      uploadingImages ||
-                      hasFailedImages ||
-                      hasAnyEmptyThreadPost
-                    }
-                    className={cn(
-                      compact ? 'h-8 px-4 text-xs' : 'h-9 px-5 text-sm',
-                    )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="composer-restore-schedule-button"
+                    disabled={submitting}
+                    onClick={handleRestoreSuspendedSchedule}
+                    className="rounded-full border border-current/30 bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-warning-fg transition hover:bg-warning-bg disabled:opacity-50"
                   >
-                    {submitting || uploadingImages ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        {submitting
-                          ? scheduleEnabled
-                            ? '预约中...'
-                            : '发布中...'
-                          : '图片上传中...'}
-                      </>
-                    ) : hasFailedImages ? (
-                      '请先处理失败图片'
-                    ) : scheduleEnabled ? (
-                      editingScheduledId ? (
-                        '保存预约'
-                      ) : (
-                        '预约发布'
-                      )
-                    ) : isThreadMode ? (
-                      `发布串联（${threadPosts.length} 条）`
-                    ) : (
-                      submitLabel
-                    )}
-                  </Button>
+                    切回单条并恢复定时
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="关闭定时取消提示"
+                    onClick={() => setSuspendedSchedule(null)}
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-warning-fg/80 transition hover:bg-warning-fg/10 hover:text-warning-fg"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
                 </div>
               </div>
+            )}
 
-              {scheduleEnabled && schedulePanelOpen && (
-                <div
-                  data-testid="composer-schedule-panel"
-                  className="rounded-xl border border-accent/30 bg-accent-soft/30 p-3 space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-accent-text">
-                      <CalendarClock className="h-3.5 w-3.5 shrink-0" />
-                      <span>
-                        {editingScheduledId
-                          ? '重新编辑定时动态'
-                          : '定时发布时间'}
-                      </span>
-                      <span className="font-normal text-ink-muted">
-                        · 本地时区：{localTimeZoneLabel}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setScheduledQueueOpen(true)}
-                        className="text-[11px] font-medium text-accent-text hover:underline"
-                      >
-                        管理定时队列
-                        {scheduledTotalCount > 0
-                          ? ` (${scheduledTotalCount})`
-                          : ''}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="composer-schedule-disable-button"
-                        onClick={handleDisableSchedule}
-                        className="text-[11px] font-medium text-ink-muted hover:text-ink-primary"
-                      >
-                        改为立即发布
-                      </button>
-                    </div>
-                  </div>
+            {(() => {
+              const effectiveVisibility: PostVisibility = isQuotingFollowersOnly
+                ? 'followers'
+                : visibility;
+              const isNonDefaultVisibility = effectiveVisibility !== 'public';
+              const isNonDefaultReply = replyPolicy !== 'everyone';
+              const isNonDefaultQuote = quotePolicy !== 'everyone';
+              const isScheduleActive = Boolean(userId) && scheduleEnabled;
+              const activeSettingsCount =
+                Number(isNonDefaultVisibility) +
+                Number(isNonDefaultReply) +
+                Number(isNonDefaultQuote) +
+                Number(isScheduleActive);
 
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {getSchedulePresets().map((preset) => (
+              return (
+                <div className="relative space-y-2 pt-0.5">
+                  {activeSettingsCount > 0 && (
+                    <div
+                      data-testid="composer-active-settings-summary"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {isNonDefaultVisibility && (
+                        <button
+                          type="button"
+                          data-testid="composer-summary-visibility"
+                          onClick={() => setPublishSettingsOpen(true)}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
+                            effectiveVisibility === 'followers'
+                              ? 'border-accent/40 bg-accent-soft/60 text-accent-text'
+                              : 'border-line-strong bg-surface-subtle text-ink-secondary',
+                          )}
+                        >
+                          {effectiveVisibility === 'unlisted' ? (
+                            <EyeOff className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <Users className="h-3 w-3 shrink-0" />
+                          )}
+                          <span>
+                            {
+                              getPostVisibilityOption(effectiveVisibility)
+                                .badgeLabel
+                            }
+                          </span>
+                          {isQuotingFollowersOnly && (
+                            <Lock className="h-2.5 w-2.5 shrink-0 opacity-80" />
+                          )}
+                        </button>
+                      )}
+
+                      {isNonDefaultReply && (
+                        <button
+                          type="button"
+                          data-testid="composer-summary-reply-policy"
+                          onClick={() => setPublishSettingsOpen(true)}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
+                            replyPolicy === 'none'
+                              ? 'border-warning-border bg-warning-bg/70 text-warning-fg'
+                              : 'border-accent/40 bg-accent-soft/60 text-accent-text',
+                          )}
+                        >
+                          {replyPolicy === 'following' ? (
+                            <UserCheck className="h-3 w-3 shrink-0" />
+                          ) : replyPolicy === 'mentioned' ? (
+                            <AtSign className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <Lock className="h-3 w-3 shrink-0" />
+                          )}
+                          <span>
+                            {getReplyPolicyOption(replyPolicy).badgeLabel}
+                          </span>
+                        </button>
+                      )}
+
+                      {isNonDefaultQuote && (
+                        <button
+                          type="button"
+                          data-testid="composer-summary-quote-policy"
+                          onClick={() => setPublishSettingsOpen(true)}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:opacity-90',
+                            quotePolicy === 'nobody'
+                              ? 'border-warning-border bg-warning-bg/70 text-warning-fg'
+                              : 'border-accent/40 bg-accent-soft/60 text-accent-text',
+                          )}
+                        >
+                          {quotePolicy === 'followers' ? (
+                            <Quote className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <Lock className="h-3 w-3 shrink-0" />
+                          )}
+                          <span>
+                            {getQuotePolicyOption(quotePolicy).badgeLabel}
+                          </span>
+                        </button>
+                      )}
+
+                      {isScheduleActive && (
+                        <span
+                          data-testid="composer-summary-schedule"
+                          className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent-soft/60 pl-2 pr-1 py-0.5 text-[11px] font-medium text-accent-text"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setPublishSettingsOpen(true)}
+                            className="inline-flex items-center gap-1 hover:underline"
+                          >
+                            <CalendarClock className="h-3 w-3 shrink-0" />
+                            <span>
+                              {editingScheduledId ? '编辑预约：' : '定时：'}
+                              {formatScheduledLocalTime(scheduledAtLocal)}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="取消定时发布"
+                            onClick={handleDisableSchedule}
+                            className="inline-flex h-4 w-4 items-center justify-center rounded-full text-accent-text/80 transition hover:bg-accent/15 hover:text-accent-text"
+                          >
+                            <X className="h-2.5 w-2.5" />
+                          </button>
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <div
+                    data-testid="composer-primary-toolbar"
+                    className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2"
+                  >
+                    <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        multiple
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={handleFileSelect}
+                        disabled={submitting || isAtImageLimit || pollEnabled}
+                        aria-label="选择图片"
+                        className="sr-only"
+                      />
                       <button
-                        key={preset.id}
                         type="button"
-                        data-testid={`composer-schedule-preset-${preset.id}`}
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={submitting || isAtImageLimit || pollEnabled}
+                        title={
+                          pollEnabled
+                            ? '图片与投票不可同时添加'
+                            : `添加图片（最多 ${MAX_POST_IMAGES} 张）`
+                        }
+                        data-testid="composer-image-picker-button"
+                        aria-label="添加图片"
+                        className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border border-line-subtle bg-surface px-2 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5"
+                      >
+                        {uploadingImages ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                        ) : (
+                          <ImagePlus className="h-3.5 w-3.5 text-ink-secondary" />
+                        )}
+                        <span className="sr-only sm:not-sr-only">
+                          <span className="sr-only">添加</span>图片
+                          {images.length > 0
+                            ? ` (${images.length}/${MAX_POST_IMAGES})`
+                            : ''}
+                        </span>
+                        {images.length > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="text-[10px] font-semibold tabular-nums text-accent-text sm:hidden"
+                          >
+                            {images.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => {
-                          setScheduledAtLocal(
-                            toDateTimeLocalValue(preset.getDate()),
-                          );
+                          if (images.length > 0) {
+                            setError(
+                              '图片与投票不可同时添加，请先移除已选图片',
+                            );
+                            return;
+                          }
                           setError(null);
+                          setPollEnabled((prev) => {
+                            const next = !prev;
+                            if (next) {
+                              threadQueues.resetPost(activePost.id, []);
+                              if (editingAltId === '__auto__') {
+                                setEditingAltId(null);
+                              }
+                            }
+                            return next;
+                          });
                         }}
-                        className="rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/50 hover:text-accent-text"
+                        disabled={
+                          submitting || uploadingImages || images.length > 0
+                        }
+                        title={
+                          images.length > 0
+                            ? '图片与投票不可同时添加'
+                            : !pollEnabled && autoImageUrl
+                              ? '自动识别的图片链接与投票互斥，开启投票将停用封面图预览'
+                              : pollEnabled
+                                ? '收起投票'
+                                : '添加投票'
+                        }
+                        data-testid="composer-poll-toggle-button"
+                        aria-label={pollEnabled ? '收起投票' : '添加投票'}
+                        aria-pressed={pollEnabled}
+                        className={cn(
+                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          pollEnabled
+                            ? 'border-accent bg-accent-soft text-accent-text'
+                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
+                        )}
                       >
-                        {preset.label}
+                        <BarChart3 className="h-3.5 w-3.5" />
+                        <span className="sr-only sm:not-sr-only">
+                          {pollEnabled ? '已添投票' : '投票'}
+                        </span>
                       </button>
-                    ))}
+
+                      <button
+                        type="button"
+                        data-testid="composer-cw-toggle-button"
+                        aria-pressed={cwEnabled}
+                        aria-expanded={cwEnabled}
+                        aria-label="切换内容警告"
+                        title="内容警告 (CW)"
+                        disabled={submitting}
+                        onClick={() => {
+                          setCwEnabled((prev) => {
+                            const next = !prev;
+                            if (!next) {
+                              setContentWarning('');
+                            }
+                            return next;
+                          });
+                        }}
+                        className={cn(
+                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          cwEnabled
+                            ? 'border-warning-border bg-warning-bg text-warning-fg'
+                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
+                        )}
+                      >
+                        <AlertTriangle
+                          className={cn(
+                            'h-3.5 w-3.5',
+                            cwEnabled
+                              ? 'text-warning-fg'
+                              : 'text-ink-secondary',
+                          )}
+                        />
+                        <span className="sr-only sm:not-sr-only">CW</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleAddThreadPost}
+                        disabled={
+                          submitting ||
+                          compressingImage ||
+                          threadPosts.length >= MAX_THREAD_POSTS
+                        }
+                        title={
+                          threadPosts.length >= MAX_THREAD_POSTS
+                            ? `单次串联最多支持 ${MAX_THREAD_POSTS} 条`
+                            : '添加下一条串联动态'
+                        }
+                        data-testid="composer-add-thread-post-button"
+                        aria-label="添加下一条串联"
+                        className={cn(
+                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          isThreadMode
+                            ? 'border-accent/50 bg-accent-soft/60 text-accent-text'
+                            : 'border-line-subtle bg-surface text-ink-primary hover:border-accent/50 hover:bg-accent-soft hover:text-accent-text',
+                        )}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span className="sr-only sm:not-sr-only">串联</span>
+                        {isThreadMode && (
+                          <span className="text-[10px] font-semibold tabular-nums">
+                            {threadPosts.length}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                      <button
+                        ref={publishSettingsTriggerRef}
+                        type="button"
+                        onClick={() => setPublishSettingsOpen((prev) => !prev)}
+                        disabled={submitting}
+                        data-testid="composer-publish-settings-button"
+                        aria-label="发帖设置"
+                        aria-haspopup="dialog"
+                        aria-expanded={publishSettingsOpen}
+                        title="发布设置（可见范围、评论与引用权限、定时发布）"
+                        className={cn(
+                          'inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-full border px-2 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 sm:px-2.5',
+                          publishSettingsOpen || activeSettingsCount > 0
+                            ? 'border-accent/50 bg-accent-soft/70 text-accent-text'
+                            : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
+                        )}
+                      >
+                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                        <span className="sr-only sm:not-sr-only">
+                          <span className="sr-only">发帖</span>设置
+                        </span>
+                        {activeSettingsCount > 0 && (
+                          <span
+                            data-testid="composer-publish-settings-count"
+                            className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold tabular-nums text-accent-foreground"
+                          >
+                            {activeSettingsCount}
+                          </span>
+                        )}
+                      </button>
+
+                      {(!isThreadMode || content.length > 0) && (
+                        <span className="hidden text-[11px] text-ink-muted tabular-nums sm:inline">
+                          {content.length}/5000
+                        </span>
+                      )}
+                      {onCancel && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={onCancel}
+                          disabled={submitting}
+                          className="h-8 px-2.5 text-xs"
+                        >
+                          取消
+                        </Button>
+                      )}
+                      <Button
+                        type="submit"
+                        variant="gradient"
+                        size={compact ? 'sm' : 'default'}
+                        disabled={
+                          submitting ||
+                          uploadingImages ||
+                          hasFailedImages ||
+                          hasAnyEmptyThreadPost
+                        }
+                        className={cn(
+                          'whitespace-nowrap',
+                          compact
+                            ? 'h-8 px-3 text-xs sm:px-4'
+                            : 'h-8 px-3.5 text-xs sm:h-9 sm:px-5 sm:text-sm',
+                        )}
+                      >
+                        {submitting || uploadingImages ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            {submitting
+                              ? scheduleEnabled
+                                ? '预约中...'
+                                : '发布中...'
+                              : '图片上传中...'}
+                          </>
+                        ) : hasFailedImages ? (
+                          '请先处理失败图片'
+                        ) : scheduleEnabled ? (
+                          editingScheduledId ? (
+                            '保存预约'
+                          ) : (
+                            '预约发布'
+                          )
+                        ) : isThreadMode ? (
+                          `发布串联（${threadPosts.length} 条）`
+                        ) : (
+                          submitLabel
+                        )}
+                      </Button>
+                    </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <input
-                      type="datetime-local"
-                      aria-label="选择定时发布日期和时间"
-                      data-testid="composer-schedule-datetime-input"
-                      value={scheduledAtLocal}
-                      onChange={(e) => {
-                        setScheduledAtLocal(e.target.value);
-                        setError(null);
-                      }}
-                      className="rounded-lg border border-line-subtle bg-surface px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
-                    />
-                    <span className="text-[11px] text-ink-muted">
-                      需晚于当前时间至少 5 分钟，不超过未来 1 年
-                    </span>
-                  </div>
+                  <ComposerPublishSettingsPopover
+                    open={publishSettingsOpen}
+                    onClose={() => setPublishSettingsOpen(false)}
+                    triggerRef={publishSettingsTriggerRef}
+                    compact={compact}
+                    submitting={submitting}
+                    userId={userId}
+                    visibility={visibility}
+                    onVisibilityChange={setVisibility}
+                    isQuotingFollowersOnly={isQuotingFollowersOnly}
+                    replyPolicy={replyPolicy}
+                    onReplyPolicyChange={setReplyPolicy}
+                    quotePolicy={quotePolicy}
+                    onQuotePolicyChange={setQuotePolicy}
+                    isThreadMode={isThreadMode}
+                    scheduleEnabled={scheduleEnabled}
+                    editingScheduledId={editingScheduledId}
+                    scheduledAtLocal={scheduledAtLocal}
+                    onScheduledAtLocalChange={setScheduledAtLocal}
+                    localTimeZoneLabel={localTimeZoneLabel}
+                    scheduledTotalCount={scheduledTotalCount}
+                    onToggleSchedule={handleToggleSchedule}
+                    onDisableSchedule={handleDisableSchedule}
+                    onOpenScheduledQueue={() => setScheduledQueueOpen(true)}
+                    onClearError={() => setError(null)}
+                  />
                 </div>
-              )}
-            </div>
+              );
+            })()}
           </div>
         </div>
       </form>
