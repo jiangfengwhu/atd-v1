@@ -1,8 +1,6 @@
 import type { PostLanguageCode } from '@shared/languages';
 import type { ProfileLink } from '@shared/profile-links';
 
-export type { PostLanguageCode, ProfileLink };
-
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
 export type QuotePolicy = 'everyone' | 'followers' | 'nobody';

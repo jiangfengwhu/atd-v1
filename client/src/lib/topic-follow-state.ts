@@ -6,13 +6,6 @@ export interface FollowedTopicStateItem {
   isFollowing: true;
 }
 
-export interface TrendingTopicStateItem {
-  tag: string;
-  postsCount: number;
-  heatScore: number;
-  isFollowing?: boolean;
-}
-
 export function normalizeTopicKey(tag: string): string {
   return tag.trim().replace(/^#+/, '').trim().toLowerCase();
 }
@@ -67,19 +60,4 @@ export function applyOptimisticTopicFollow<
     isFollowing: true,
   };
   return [nextItem, ...followedTopics];
-}
-
-export function syncTrendingTopicsFollowingState<
-  T extends TrendingTopicStateItem = TrendingTopicStateItem,
->(
-  topics: readonly T[],
-  followedTopics: readonly FollowedTopicStateItem[],
-): Array<T & { isFollowing: boolean }> {
-  const followedKeys = new Set(
-    followedTopics.map((item) => normalizeTopicKey(item.tag)),
-  );
-  return topics.map((topic) => ({
-    ...topic,
-    isFollowing: followedKeys.has(normalizeTopicKey(topic.tag)),
-  }));
 }

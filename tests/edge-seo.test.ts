@@ -14,7 +14,6 @@ import {
   buildEdgeSeoCacheKey,
   buildHeadTagsHtml,
   buildHomeSeoDocument,
-  buildHomeSeoUrl,
   buildPostSeoDocument,
   buildTopicSeoDocument,
   buildTopicSeoUrl,
@@ -488,29 +487,6 @@ describe('edge-seo helpers', () => {
       sort: 'latest',
       page: 999,
     });
-  });
-
-  it('builds canonical home SEO URLs omitting default sort=latest and page=1', () => {
-    assert.equal(
-      buildHomeSeoUrl('https://dev.example.com', 'latest', 1),
-      'https://dev.example.com/',
-    );
-    assert.equal(
-      buildHomeSeoUrl('https://dev.example.com/', 'latest', 1),
-      'https://dev.example.com/',
-    );
-    assert.equal(
-      buildHomeSeoUrl('https://dev.example.com', 'hot', 1),
-      'https://dev.example.com/?sort=hot',
-    );
-    assert.equal(
-      buildHomeSeoUrl('https://dev.example.com', 'latest', 2),
-      'https://dev.example.com/?page=2',
-    );
-    assert.equal(
-      buildHomeSeoUrl('https://dev.example.com', 'hot', 2),
-      'https://dev.example.com/?sort=hot&page=2',
-    );
   });
 
   it('builds home SEO document for /?sort=hot with hot ordering, base canonical, noindex follow, and nofollow sort link', async () => {

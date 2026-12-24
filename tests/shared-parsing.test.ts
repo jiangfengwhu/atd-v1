@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isClientNoiseError as sharedIsClientNoiseError } from '@shared/clientErrorNoise';
 import {
-  HASHTAG_PATTERN,
   MAX_HASHTAG_LENGTH,
   MAX_HASHTAGS_PER_POST,
   extractHashtagsFromContent as sharedExtractHashtags,
@@ -10,10 +9,8 @@ import {
 } from '@shared/hashtags';
 import {
   MAX_MENTIONS_PER_POST,
-  MENTION_PATTERN,
   extractMentionTokens as sharedExtractMentionTokens,
   OFFICIAL_FEEDBACK_ALIASES as sharedOfficialAliases,
-  URL_MASK_PATTERN,
 } from '@shared/mentions';
 import {
   EXTERNAL_LINK_REL,
@@ -38,22 +35,11 @@ import { parsePostContent } from '@/lib/postTextParser';
 import {
   extractUrlsFromContent as clientExtractUrls,
   getPrimaryPreviewUrl as clientGetPrimaryPreviewUrl,
-  normalizeExternalUrl as clientNormalizeExternalUrl,
-  splitTextByUrls as clientSplitTextByUrls,
 } from '@/lib/urlParser';
-import {
-  extractMentionTokens as backendExtractMentionTokens,
-  MAX_MENTIONS_PER_POST as backendMaxMentions,
-  MENTION_PATTERN as backendMentionPattern,
-  URL_MASK_PATTERN as backendUrlMaskPattern,
-} from '../src/lib/mentions';
+import { extractMentionTokens as backendExtractMentionTokens } from '../src/lib/mentions';
 import { OFFICIAL_FEEDBACK_ALIASES as backendOfficialAliases } from '../src/lib/official';
 import {
-  extractHashtagsFromContent as backendExtractHashtags,
-  HASHTAG_PATTERN as backendHashtagPattern,
-  isValidHashtag as backendIsValidHashtag,
   MAX_HASHTAG_LENGTH as backendMaxHashtagLength,
-  MAX_HASHTAGS_PER_POST as backendMaxHashtags,
   mergePostTags,
   sanitizeTags,
 } from '../src/lib/validation';
@@ -62,9 +48,6 @@ import { isClientNoiseError as backendIsClientNoiseError } from '../src/routes/s
 test('mentions: frontend, backend, and shared modules expose identical rules and outputs', () => {
   assert.equal(backendExtractMentionTokens, sharedExtractMentionTokens);
   assert.equal(clientExtractMentionTokens, sharedExtractMentionTokens);
-  assert.equal(backendUrlMaskPattern, URL_MASK_PATTERN);
-  assert.equal(backendMentionPattern, MENTION_PATTERN);
-  assert.equal(backendMaxMentions, MAX_MENTIONS_PER_POST);
   assert.equal(backendOfficialAliases, sharedOfficialAliases);
   assert.deepEqual(
     Array.from(OFFICIAL_MENTION_ALIASES),
@@ -109,10 +92,7 @@ test('mentions: frontend, backend, and shared modules expose identical rules and
 });
 
 test('hashtags: frontend, backend, and shared modules expose identical rules and outputs', () => {
-  assert.equal(backendExtractHashtags, sharedExtractHashtags);
   assert.equal(clientExtractHashtags, sharedExtractHashtags);
-  assert.equal(backendHashtagPattern, HASHTAG_PATTERN);
-  assert.equal(backendMaxHashtags, MAX_HASHTAGS_PER_POST);
   assert.equal(backendMaxHashtagLength, MAX_HASHTAG_LENGTH);
 
   const longTag = 'a'.repeat(30);
@@ -120,14 +100,13 @@ test('hashtags: frontend, backend, and shared modules expose identical rules and
   const expected = ['React', '前端开发', 'a'.repeat(MAX_HASHTAG_LENGTH)];
 
   assert.deepEqual(sharedExtractHashtags(sample), expected);
-  assert.deepEqual(backendExtractHashtags(sample), expected);
   assert.deepEqual(clientExtractHashtags(sample), expected);
 
   const manyTags = Array.from({ length: 12 }, (_, i) => `#tag_${i}`).join(' ');
   assert.equal(sharedExtractHashtags(manyTags).length, MAX_HASHTAGS_PER_POST);
   assert.deepEqual(
     clientExtractHashtags(manyTags),
-    backendExtractHashtags(manyTags),
+    sharedExtractHashtags(manyTags),
   );
 
   const segments = splitContentByHashtags(`Hello #${longTag} world`);
@@ -136,7 +115,6 @@ test('hashtags: frontend, backend, and shared modules expose identical rules and
   assert.equal(tagSegment.value, 'a'.repeat(MAX_HASHTAG_LENGTH));
 
   // Reject pure numeric, symbol-only, and bracket-prefixed noise tags while preserving valid tech tags
-  assert.equal(backendIsValidHashtag, sharedIsValidHashtag);
   assert.equal(sharedIsValidHashtag('106'), false);
   assert.equal(sharedIsValidHashtag('#2026'), false);
   assert.equal(sharedIsValidHashtag('123-456'), false);
@@ -155,7 +133,6 @@ test('hashtags: frontend, backend, and shared modules expose identical rules and
     'TypeScript',
   ];
   assert.deepEqual(sharedExtractHashtags(noisyContent), expectedClean);
-  assert.deepEqual(backendExtractHashtags(noisyContent), expectedClean);
   assert.deepEqual(clientExtractHashtags(noisyContent), expectedClean);
 
   // mergePostTags and sanitizeTags also strip pure numeric and symbol-only extra tags
@@ -264,8 +241,6 @@ test('errorReporter: drops Script error. before calling fetch and reports real e
 });
 
 test('urls: shared/urls and client urlParser expose identical safe URL parsing and ugc nofollow rel', () => {
-  assert.equal(clientNormalizeExternalUrl, sharedNormalizeExternalUrl);
-  assert.equal(clientSplitTextByUrls, sharedSplitTextByUrls);
   assert.equal(clientExtractUrls, sharedExtractUrls);
   assert.equal(clientGetPrimaryPreviewUrl, sharedGetPrimaryPreviewUrl);
   assert.equal(EXTERNAL_LINK_REL, 'ugc nofollow noopener noreferrer');

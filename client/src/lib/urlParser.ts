@@ -2,19 +2,11 @@ import {
   extractUrlsFromContent,
   getPrimaryPreviewUrl,
   normalizeExternalUrl,
-  splitTextByUrls,
   stripTrailingPunctuation,
   URL_PATTERN,
-  type UrlTextPart,
 } from '@shared/urls';
 
-export {
-  extractUrlsFromContent,
-  getPrimaryPreviewUrl,
-  normalizeExternalUrl,
-  splitTextByUrls,
-  type UrlTextPart,
-};
+export { extractUrlsFromContent, getPrimaryPreviewUrl };
 
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
 const IMAGE_FORMAT_VALUES = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif']);
