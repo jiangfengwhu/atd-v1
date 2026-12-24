@@ -32,7 +32,9 @@ const INITIAL_GUARD_STATE: ComposerCloseGuardState = {
   hasPollConfig: false,
   hasContentWarning: false,
   hasSensitiveFlag: false,
+  hasNonDefaultVisibility: false,
   hasNonDefaultReplyPolicy: false,
+  hasNonDefaultQuotePolicy: false,
   draftSaveFailed: false,
 };
 
@@ -42,7 +44,9 @@ function buildUnsavedItemsSummary(state: ComposerCloseGuardState): string {
   if (state.hasPollConfig) parts.push('投票配置');
   if (state.hasContentWarning) parts.push('内容警告');
   if (state.hasSensitiveFlag) parts.push('敏感图片标记');
+  if (state.hasNonDefaultVisibility) parts.push('可见范围设置');
   if (state.hasNonDefaultReplyPolicy) parts.push('评论权限设置');
+  if (state.hasNonDefaultQuotePolicy) parts.push('引用权限设置');
   return parts.length > 0 ? parts.join('、') : '发帖配置';
 }
 

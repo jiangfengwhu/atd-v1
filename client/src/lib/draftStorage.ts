@@ -1,5 +1,10 @@
 import { MAX_HASHTAG_LENGTH } from '@shared/hashtags';
-import type { CreatePollPayload, QuotePolicy, ReplyPolicy } from '@/lib/api';
+import type {
+  CreatePollPayload,
+  PostVisibility,
+  QuotePolicy,
+  ReplyPolicy,
+} from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 
 export const MAX_DRAFT_CONTENT_LENGTH = 5000;
@@ -27,6 +32,12 @@ const VALID_QUOTE_POLICIES = new Set<QuotePolicy>([
   'nobody',
 ]);
 
+const VALID_VISIBILITIES = new Set<PostVisibility>([
+  'public',
+  'unlisted',
+  'followers',
+]);
+
 const VALID_POLL_DURATIONS = new Set<CreatePollPayload['durationSeconds']>([
   3600, 86400, 259200, 604800,
 ]);
@@ -41,6 +52,24 @@ export interface PostDraftPoll {
 export interface ThreadPostDraftItem {
   content: string;
   dismissedImageUrls: string[];
+  poll?: PostDraftPoll;
+  cwEnabled?: boolean;
+  contentWarning?: string;
+  isSensitive?: boolean;
+}
+
+export interface ThreadPostDraftItemInput {
+  content: string;
+  dismissedImageUrls?: string[];
+  poll?: {
+    enabled?: boolean;
+    options?: string[];
+    multiple?: boolean;
+    durationSeconds?: number;
+  } | null;
+  cwEnabled?: boolean;
+  contentWarning?: string;
+  isSensitive?: boolean;
 }
 
 export interface PostDraft {
@@ -52,6 +81,7 @@ export interface PostDraft {
   cwEnabled?: boolean;
   contentWarning?: string;
   isSensitive?: boolean;
+  visibility?: PostVisibility;
   replyPolicy?: ReplyPolicy;
   quotePolicy?: QuotePolicy;
   updatedAt: number;
@@ -60,7 +90,7 @@ export interface PostDraft {
 export interface PostDraftInput {
   content?: string;
   dismissedImageUrls?: string[];
-  posts?: Array<{ content: string; dismissedImageUrls?: string[] }>;
+  posts?: ThreadPostDraftItemInput[];
   activeIndex?: number;
   poll?: {
     enabled?: boolean;
@@ -71,6 +101,7 @@ export interface PostDraftInput {
   cwEnabled?: boolean;
   contentWarning?: string;
   isSensitive?: boolean;
+  visibility?: string;
   replyPolicy?: string;
   quotePolicy?: string;
   updatedAt?: number;
@@ -246,6 +277,16 @@ function sanitizeDraftPoll(raw: unknown): PostDraftPoll | undefined {
   };
 }
 
+function sanitizeVisibility(value: unknown): PostVisibility | undefined {
+  if (
+    typeof value === 'string' &&
+    VALID_VISIBILITIES.has(value as PostVisibility)
+  ) {
+    return value as PostVisibility;
+  }
+  return undefined;
+}
+
 function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
   if (!Array.isArray(rawPosts)) return [];
   const out: ThreadPostDraftItem[] = [];
@@ -254,9 +295,20 @@ function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const rec = item as Record<string, unknown>;
     if (typeof rec.content !== 'string') continue;
+    const poll = sanitizeDraftPoll(rec.poll);
+    const rawCw =
+      typeof rec.contentWarning === 'string'
+        ? rec.contentWarning.slice(0, MAX_DRAFT_CONTENT_WARNING_LENGTH)
+        : '';
+    const cwEnabled = Boolean(rec.cwEnabled) || rawCw.trim().length > 0;
+    const contentWarning = cwEnabled ? rawCw : '';
+    const isSensitive = Boolean(rec.isSensitive);
     out.push({
       content: rec.content.slice(0, MAX_DRAFT_CONTENT_LENGTH),
       dismissedImageUrls: sanitizeDismissedImageUrls(rec.dismissedImageUrls),
+      ...(poll ? { poll } : {}),
+      ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
+      ...(isSensitive ? { isSensitive: true } : {}),
     });
   }
   return out;
@@ -267,6 +319,7 @@ function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
  */
 export function hasPostDraftContent(
   draft: Partial<PostDraft> | PostDraftInput | null | undefined,
+  defaultVisibility: PostVisibility = 'public',
 ): boolean {
   if (!draft) return false;
   if (typeof draft.content === 'string' && draft.content.trim().length > 0) {
@@ -275,7 +328,13 @@ export function hasPostDraftContent(
   if (
     Array.isArray(draft.posts) &&
     draft.posts.some(
-      (p) => typeof p?.content === 'string' && p.content.trim().length > 0,
+      (p) =>
+        (typeof p?.content === 'string' && p.content.trim().length > 0) ||
+        Boolean(p?.poll?.enabled) ||
+        Boolean(p?.cwEnabled) ||
+        (typeof p?.contentWarning === 'string' &&
+          p.contentWarning.trim().length > 0) ||
+        Boolean(p?.isSensitive),
     )
   ) {
     return true;
@@ -291,6 +350,10 @@ export function hasPostDraftContent(
     return true;
   }
   if (draft.isSensitive) {
+    return true;
+  }
+  const visibility = sanitizeVisibility(draft.visibility);
+  if (visibility && visibility !== defaultVisibility) {
     return true;
   }
   const policy = sanitizeReplyPolicy(draft.replyPolicy);
@@ -317,12 +380,39 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
 
+  const topPoll = sanitizeDraftPoll(record.poll);
+  const topRawCw =
+    typeof record.contentWarning === 'string'
+      ? record.contentWarning.slice(0, MAX_DRAFT_CONTENT_WARNING_LENGTH)
+      : '';
+  const topCwEnabled = Boolean(record.cwEnabled) || topRawCw.trim().length > 0;
+  const topContentWarning = topCwEnabled ? topRawCw : '';
+  const topIsSensitive = Boolean(record.isSensitive);
+
   let posts: ThreadPostDraftItem[];
   let activeIndex = 0;
 
   if (Array.isArray(record.posts)) {
     posts = sanitizeThreadDraftItems(record.posts);
     if (posts.length === 0) return null;
+    // Backwards compatibility: legacy v2 drafts stored first-post poll/CW/isSensitive only at top level.
+    const first = posts[0];
+    const mergedPoll = first.poll ?? topPoll;
+    const mergedCwEnabled = Boolean(first.cwEnabled) || topCwEnabled;
+    const mergedContentWarning = first.cwEnabled
+      ? (first.contentWarning ?? '')
+      : topContentWarning;
+    const mergedIsSensitive = Boolean(first.isSensitive) || topIsSensitive;
+    posts[0] = {
+      content: first.content,
+      dismissedImageUrls: first.dismissedImageUrls,
+      ...(mergedPoll ? { poll: mergedPoll } : {}),
+      ...(mergedCwEnabled
+        ? { cwEnabled: true, contentWarning: mergedContentWarning }
+        : {}),
+      ...(mergedIsSensitive ? { isSensitive: true } : {}),
+    };
+
     const rawActive =
       typeof record.activeIndex === 'number' &&
       Number.isInteger(record.activeIndex)
@@ -335,20 +425,28 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     const dismissedImageUrls = sanitizeDismissedImageUrls(
       record.dismissedImageUrls,
     );
-    posts = [{ content, dismissedImageUrls }];
+    posts = [
+      {
+        content,
+        dismissedImageUrls,
+        ...(topPoll ? { poll: topPoll } : {}),
+        ...(topCwEnabled
+          ? { cwEnabled: true, contentWarning: topContentWarning }
+          : {}),
+        ...(topIsSensitive ? { isSensitive: true } : {}),
+      },
+    ];
     activeIndex = 0;
   }
 
-  const content = posts[0].content;
-  const dismissedImageUrls = posts[0].dismissedImageUrls;
-  const poll = sanitizeDraftPoll(record.poll);
-  const rawCw =
-    typeof record.contentWarning === 'string'
-      ? record.contentWarning.slice(0, MAX_DRAFT_CONTENT_WARNING_LENGTH)
-      : '';
-  const cwEnabled = Boolean(record.cwEnabled) || rawCw.trim().length > 0;
-  const contentWarning = cwEnabled ? rawCw : '';
-  const isSensitive = Boolean(record.isSensitive);
+  const primary = posts[0];
+  const content = primary.content;
+  const dismissedImageUrls = primary.dismissedImageUrls;
+  const poll = primary.poll;
+  const cwEnabled = Boolean(primary.cwEnabled);
+  const contentWarning = cwEnabled ? (primary.contentWarning ?? '') : '';
+  const isSensitive = Boolean(primary.isSensitive);
+  const visibility = sanitizeVisibility(record.visibility);
   const replyPolicy = sanitizeReplyPolicy(record.replyPolicy);
   const quotePolicy =
     typeof record.quotePolicy === 'string' &&
@@ -368,6 +466,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     ...(poll ? { poll } : {}),
     ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
     ...(isSensitive ? { isSensitive: true } : {}),
+    ...(visibility ? { visibility } : {}),
     ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
     ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),
     updatedAt,
