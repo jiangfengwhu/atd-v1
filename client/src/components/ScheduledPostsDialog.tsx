@@ -368,6 +368,18 @@ export function ScheduledPostsDialog({
                         <>
                           <button
                             type="button"
+                            data-testid="scheduled-edit-btn"
+                            disabled={isBusy || isPublishing}
+                            onClick={() => {
+                              onEditItem(item);
+                              onClose();
+                            }}
+                            className="rounded-lg border border-line-subtle bg-surface px-3 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle disabled:opacity-50"
+                          >
+                            编辑
+                          </button>
+                          <button
+                            type="button"
                             data-testid="scheduled-reschedule-btn"
                             disabled={isBusy || isPublishing}
                             onClick={() =>

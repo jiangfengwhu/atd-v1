@@ -104,11 +104,11 @@ scheduledPostRoutes.post('/', async (c) => {
     `INSERT INTO scheduled_posts (
        id, author_id, content, image_url, images_json, tags_json,
        content_warning, is_sensitive, quoted_post_id, reply_policy,
-       visibility, poll_json, scheduled_at, status, published_post_id,
-       error_message, retry_count, publishing_started_at, published_at,
-       created_at, updated_at
+       quote_policy, visibility, poll_json, scheduled_at, status,
+       published_post_id, error_message, retry_count, publishing_started_at,
+       published_at, created_at, updated_at
      )
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', 0, NULL, NULL, ?, ?)`,
   )
     .bind(
       id,
@@ -121,6 +121,7 @@ scheduledPostRoutes.post('/', async (c) => {
       payload.isSensitive ? 1 : 0,
       payload.quotedPostId,
       payload.replyPolicy,
+      payload.quotePolicy,
       payload.visibility,
       payload.poll ? JSON.stringify(payload.poll) : null,
       timeValidation.scheduledAt,
@@ -140,6 +141,7 @@ scheduledPostRoutes.post('/', async (c) => {
     is_sensitive: payload.isSensitive ? 1 : 0,
     quoted_post_id: payload.quotedPostId,
     reply_policy: payload.replyPolicy,
+    quote_policy: payload.quotePolicy,
     visibility: payload.visibility,
     poll_json: payload.poll ? JSON.stringify(payload.poll) : null,
     scheduled_at: timeValidation.scheduledAt,
@@ -339,6 +341,10 @@ scheduledPostRoutes.patch('/:id', async (c) => {
         : existing.quoted_post_id,
     replyPolicy:
       body.replyPolicy !== undefined ? body.replyPolicy : existing.reply_policy,
+    quotePolicy:
+      body.quotePolicy !== undefined
+        ? body.quotePolicy
+        : (existing.quote_policy ?? 'everyone'),
     visibility:
       body.visibility !== undefined ? body.visibility : existing.visibility,
     poll: body.poll !== undefined ? body.poll : currentSerialized.poll,
@@ -366,6 +372,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
          is_sensitive = ?,
          quoted_post_id = ?,
          reply_policy = ?,
+         quote_policy = ?,
          visibility = ?,
          poll_json = ?,
          scheduled_at = ?,
@@ -384,6 +391,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
       payload.isSensitive ? 1 : 0,
       payload.quotedPostId,
       payload.replyPolicy,
+      payload.quotePolicy,
       payload.visibility,
       payload.poll ? JSON.stringify(payload.poll) : null,
       nextScheduledAt,
@@ -407,6 +415,7 @@ scheduledPostRoutes.patch('/:id', async (c) => {
     is_sensitive: payload.isSensitive ? 1 : 0,
     quoted_post_id: payload.quotedPostId,
     reply_policy: payload.replyPolicy,
+    quote_policy: payload.quotePolicy,
     visibility: payload.visibility,
     poll_json: payload.poll ? JSON.stringify(payload.poll) : null,
     scheduled_at: nextScheduledAt,

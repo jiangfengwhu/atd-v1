@@ -48,6 +48,7 @@ import {
   type MentionCandidateItem,
   type PostItem,
   type PostVisibility,
+  type QuotedPostSummary,
   type QuotePolicy,
   type ReplyPolicy,
   type ScheduledPostItem,
@@ -77,6 +78,7 @@ import {
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import {
+  type InitialMediaImage,
   isSupportedImageFile,
   MAX_POST_IMAGES,
   MAX_UPLOAD_CONCURRENCY,
@@ -627,7 +629,19 @@ export function PostComposer({
   >(null);
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
-  const isQuotingFollowersOnly = quotedPost?.visibility === 'followers';
+  const [editingScheduledId, setEditingScheduledId] = React.useState<
+    string | null
+  >(null);
+  const [restoredQuotedPost, setRestoredQuotedPost] =
+    React.useState<QuotedPostSummary | null>(null);
+  const propQuotedPostSummary = React.useMemo(
+    () => (quotedPost ? toQuotedPostSummary(quotedPost) : null),
+    [quotedPost],
+  );
+  const activeQuotedPost = editingScheduledId
+    ? restoredQuotedPost
+    : (propQuotedPostSummary ?? restoredQuotedPost);
+  const isQuotingFollowersOnly = activeQuotedPost?.visibility === 'followers';
   const [visibility, setVisibility] = React.useState<PostVisibility>(() =>
     quotedPost?.visibility === 'followers'
       ? 'followers'
@@ -651,9 +665,6 @@ export function PostComposer({
   const [scheduledAtLocal, setScheduledAtLocal] = React.useState(() =>
     toDateTimeLocalValue(getDefaultScheduledDate()),
   );
-  const [editingScheduledId, setEditingScheduledId] = React.useState<
-    string | null
-  >(null);
   const [scheduledQueueOpen, setScheduledQueueOpen] = React.useState(false);
   const [scheduledCounts, setScheduledCounts] = React.useState({
     pending: 0,
@@ -813,6 +824,8 @@ export function PostComposer({
     }
   }, []);
 
+  const resetPostQueue = threadQueues.resetPost;
+
   const handleEditScheduledItem = React.useCallback(
     (item: ScheduledPostItem) => {
       cancelPendingDraftSave();
@@ -832,11 +845,25 @@ export function PostComposer({
         pollMultiple: Boolean(item.poll?.multiple),
         pollDurationSeconds: item.poll?.durationSeconds ?? 86400,
       };
+      const restoredImages: InitialMediaImage[] =
+        item.images.length > 0
+          ? item.images.map((img) => ({
+              url: img.url,
+              alt: img.alt || '',
+            }))
+          : item.imageUrl
+            ? [{ url: item.imageUrl, alt: '' }]
+            : [];
       disposeAllQueues();
+      if (restoredImages.length > 0) {
+        resetPostQueue(singlePost.id, restoredImages);
+      }
       setThreadPosts([singlePost]);
       setActivePostIndex(0);
+      setRestoredQuotedPost(item.quotedPost ?? null);
       setVisibility(item.visibility);
       setReplyPolicy(item.replyPolicy);
+      setQuotePolicy(item.quotePolicy ?? 'everyone');
       setEditingScheduledId(item.id);
       setScheduleEnabled(true);
       setSchedulePanelOpen(true);
@@ -850,7 +877,7 @@ export function PostComposer({
       setScheduleSuccessNotice(null);
       textareaRef.current?.focus();
     },
-    [cancelPendingDraftSave, disposeAllQueues],
+    [cancelPendingDraftSave, disposeAllQueues, resetPostQueue],
   );
 
   const persistDraftNow = React.useCallback(
@@ -1574,7 +1601,10 @@ export function PostComposer({
     setDraftsPanelOpen(false);
     setImageNotice(null);
     setCropTargetId(null);
-    setVisibility(isQuotingFollowersOnly ? 'followers' : 'public');
+    setVisibility(
+      quotedPost?.visibility === 'followers' ? 'followers' : 'public',
+    );
+    setRestoredQuotedPost(null);
     setScheduleEnabled(false);
     setSchedulePanelOpen(false);
     setEditingScheduledId(null);
@@ -1608,6 +1638,7 @@ export function PostComposer({
     setRestoredDraft(false);
     setDraftSaveFailed(false);
     setDraftActionNotice(null);
+    setRestoredQuotedPost(null);
     setError(null);
     resetMentionState();
     if (isMultiDraftMode && userId) {
@@ -2239,7 +2270,9 @@ export function PostComposer({
             ? { isSensitive: true }
             : {}),
           ...(pollPayload ? { poll: pollPayload } : {}),
-          ...(i === 0 && quotedPost ? { quotedPostId: quotedPost.id } : {}),
+          ...(i === 0 && activeQuotedPost
+            ? { quotedPostId: activeQuotedPost.id }
+            : {}),
         });
       }
 
@@ -2263,9 +2296,14 @@ export function PostComposer({
         if (editingScheduledId) {
           const res = await api.updateScheduledPost(editingScheduledId, {
             ...singlePayload,
+            images: singlePayload.images ?? [],
+            imageUrl: singlePayload.imageUrl ?? '',
+            contentWarning: singlePayload.contentWarning ?? '',
+            isSensitive: Boolean(singlePayload.isSensitive),
             scheduledAt: timeCheck.iso,
             visibility: effectiveVisibility,
             replyPolicy,
+            quotePolicy,
             quotedPostId: singlePayload.quotedPostId ?? null,
             poll: singlePayload.poll ?? null,
           });
@@ -2280,6 +2318,7 @@ export function PostComposer({
             scheduledAt: timeCheck.iso,
             visibility: effectiveVisibility,
             replyPolicy,
+            quotePolicy,
           });
           resetForm();
           setScheduleSuccessNotice(
@@ -3359,11 +3398,29 @@ export function PostComposer({
               </div>
             )}
 
-            {quotedPost && (
-              <QuotedPostCard
-                quotedPost={toQuotedPostSummary(quotedPost)}
-                interactive={false}
-              />
+            {activeQuotedPost && (
+              <div
+                className="relative"
+                data-testid="composer-quoted-post-preview"
+              >
+                <QuotedPostCard
+                  quotedPost={activeQuotedPost}
+                  interactive={false}
+                />
+                {restoredQuotedPost &&
+                  (editingScheduledId !== null || !quotedPost) && (
+                    <button
+                      type="button"
+                      data-testid="composer-remove-quoted-post-btn"
+                      onClick={() => setRestoredQuotedPost(null)}
+                      aria-label="移除引用动态"
+                      className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface/95 px-2 py-0.5 text-[11px] font-medium text-ink-secondary shadow-sm transition hover:bg-surface-subtle hover:text-ink-primary"
+                    >
+                      <X className="h-3 w-3" />
+                      移除引用
+                    </button>
+                  )}
+              </div>
             )}
 
             {error && (

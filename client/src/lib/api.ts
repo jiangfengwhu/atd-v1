@@ -223,6 +223,7 @@ export interface ScheduledPostItem {
   quotedPostId: string | null;
   quotedPost: QuotedPostSummary | null;
   replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   poll: CreatePollPayload | null;
   scheduledAt: string;
@@ -1493,6 +1494,7 @@ export const api = {
     isSensitive?: boolean;
     quotedPostId?: string;
     replyPolicy?: ReplyPolicy;
+    quotePolicy?: QuotePolicy;
     visibility?: PostVisibility;
     poll?: CreatePollPayload;
   }) =>
@@ -1516,6 +1518,7 @@ export const api = {
       isSensitive?: boolean;
       quotedPostId?: string | null;
       replyPolicy?: ReplyPolicy;
+      quotePolicy?: QuotePolicy;
       visibility?: PostVisibility;
       poll?: CreatePollPayload | null;
     },
