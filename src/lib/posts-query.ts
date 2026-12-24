@@ -117,6 +117,7 @@ export interface PostRow {
   liked_by_me?: number;
   bookmarked_by_me?: number;
   reposted_by_me?: number;
+  is_thread_muted?: number;
   has_mentions?: number;
   has_feedback_ticket?: number;
   has_poll?: number;
@@ -149,6 +150,7 @@ export interface SerializedPost {
   likedByMe: boolean;
   bookmarkedByMe: boolean;
   repostedByMe: boolean;
+  isThreadMuted: boolean;
   isPinned: boolean;
   quotedPost: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
@@ -328,6 +330,7 @@ export function serializePost(
       repostedByMeOverride !== undefined
         ? repostedByMeOverride
         : Boolean(row.reposted_by_me),
+    isThreadMuted: Boolean(row.is_thread_muted),
     isPinned: Boolean(row.is_pinned),
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
@@ -395,6 +398,10 @@ export function buildPostSelectQuery(
     ? 'CASE WHEN pr_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS reposted_by_me'
     : '0 AS reposted_by_me';
 
+  const isThreadMutedExpr = options.includeViewerState
+    ? 'CASE WHEN umt_me.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_thread_muted'
+    : '0 AS is_thread_muted';
+
   const enrichmentFlagsExpr = [
     `EXISTS (SELECT 1 FROM post_mentions pm_ex WHERE pm_ex.post_id = ${alias}.id) AS has_mentions,`,
     `EXISTS (SELECT 1 FROM feedback_tickets ft_ex WHERE ft_ex.post_id = ${alias}.id) AS has_feedback_ticket,`,
@@ -402,8 +409,8 @@ export function buildPostSelectQuery(
   ].join('\n       ');
 
   const selectTail = extraSelect
-    ? `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${enrichmentFlagsExpr},\n       ${extraSelect}`
-    : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${enrichmentFlagsExpr}`;
+    ? `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${isThreadMutedExpr},\n       ${enrichmentFlagsExpr},\n       ${extraSelect}`
+    : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${isThreadMutedExpr},\n       ${enrichmentFlagsExpr}`;
 
   const lines = [
     `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.visibility, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
@@ -438,6 +445,9 @@ export function buildPostSelectQuery(
     }
     lines.push(
       `LEFT JOIN post_reposts pr_me ON pr_me.post_id = ${alias}.id AND pr_me.user_id = ?`,
+    );
+    lines.push(
+      `LEFT JOIN user_muted_threads umt_me ON umt_me.user_id = ? AND umt_me.root_post_id = COALESCE(${alias}.thread_root_id, ${alias}.id)`,
     );
   }
 

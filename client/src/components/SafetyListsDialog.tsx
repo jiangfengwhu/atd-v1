@@ -1,9 +1,11 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import {
   Ban,
+  BellOff,
   Check,
   Download,
   Hash,
+  Layers,
   Loader2,
   Pencil,
   Plus,
@@ -29,6 +31,7 @@ import {
   ApiError,
   api,
   type BlockedUserItem,
+  type MutedThreadItem,
   type MutedUserItem,
   type MutedWordActorScope,
   type MutedWordItem,
@@ -88,6 +91,7 @@ interface SafetyListsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenUser?: (userId: string) => void;
+  onOpenPost?: (postId: string) => void;
   onOpenDataExport?: () => void;
   onChanged?: (message: string) => void;
 }
@@ -96,16 +100,23 @@ export function SafetyListsDialog({
   open,
   onOpenChange,
   onOpenUser,
+  onOpenPost,
   onOpenDataExport,
   onChanged,
 }: SafetyListsDialogProps) {
-  const [tab, setTab] = React.useState<'blocks' | 'mutes' | 'words'>('blocks');
+  const [tab, setTab] = React.useState<
+    'blocks' | 'mutes' | 'words' | 'threads'
+  >('blocks');
   const [loading, setLoading] = React.useState(false);
   const [exportingCsv, setExportingCsv] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [blocks, setBlocks] = React.useState<BlockedUserItem[]>([]);
   const [mutes, setMutes] = React.useState<MutedUserItem[]>([]);
   const [mutedWords, setMutedWords] = React.useState<MutedWordItem[]>([]);
+  const [mutedThreads, setMutedThreads] = React.useState<MutedThreadItem[]>([]);
+  const [mutedThreadsTotal, setMutedThreadsTotal] = React.useState(0);
+  const [mutedThreadsHasMore, setMutedThreadsHasMore] = React.useState(false);
+  const [loadingMoreThreads, setLoadingMoreThreads] = React.useState(false);
   const [maxMutedWords, setMaxMutedWords] = React.useState(
     DEFAULT_MAX_MUTED_WORDS,
   );
@@ -155,14 +166,18 @@ export function SafetyListsDialog({
     setLoading(true);
     setError(null);
     try {
-      const [blocksRes, mutesRes, wordsRes] = await Promise.all([
+      const [blocksRes, mutesRes, wordsRes, threadsRes] = await Promise.all([
         api.listBlockedUsers(),
         api.listMutedUsers(),
         api.listMutedWords(),
+        api.listMutedThreads({ limit: 20, offset: 0 }),
       ]);
       setBlocks(blocksRes.users);
       setMutes(mutesRes.users);
       setMutedWords(wordsRes.rules);
+      setMutedThreads(threadsRes.threads);
+      setMutedThreadsTotal(threadsRes.total);
+      setMutedThreadsHasMore(threadsRes.hasMore);
       if (typeof wordsRes.maxRules === 'number' && wordsRes.maxRules > 0) {
         setMaxMutedWords(wordsRes.maxRules);
       }
@@ -333,8 +348,59 @@ export function SafetyListsDialog({
     }
   };
 
+  const handleUnmuteThread = async (thread: MutedThreadItem) => {
+    if (busyId) return;
+    setBusyId(thread.rootPostId);
+    setError(null);
+    try {
+      const res = await api.unmuteThread(thread.rootPostId);
+      setMutedThreads((prev) =>
+        prev.filter((item) => item.rootPostId !== thread.rootPostId),
+      );
+      setMutedThreadsTotal((prev) => Math.max(0, prev - 1));
+      emitSafetySync({
+        userId: '',
+        action: 'thread_unmute',
+        rootPostId: res.rootPostId,
+        postId: thread.rootPostId,
+        unreadCount: res.unreadCount,
+        unreadByType: res.unreadByType,
+      });
+      onChanged?.('已取消静音该对话通知');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '取消静音失败');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleLoadMoreMutedThreads = async () => {
+    if (loadingMoreThreads || !mutedThreadsHasMore) return;
+    setLoadingMoreThreads(true);
+    setError(null);
+    try {
+      const res = await api.listMutedThreads({
+        limit: 20,
+        offset: mutedThreads.length,
+      });
+      setMutedThreads((prev) => {
+        const seen = new Set(prev.map((item) => item.rootPostId));
+        const next = res.threads.filter((item) => !seen.has(item.rootPostId));
+        return [...prev, ...next];
+      });
+      setMutedThreadsTotal(res.total);
+      setMutedThreadsHasMore(res.hasMore);
+    } catch (err) {
+      setError(
+        err instanceof ApiError ? err.message : '加载更多已静音对话失败',
+      );
+    } finally {
+      setLoadingMoreThreads(false);
+    }
+  };
+
   const handleExportActiveTabCsv = async () => {
-    if (exportingCsv) return;
+    if (exportingCsv || tab === 'threads') return;
     const categoryMap: Record<
       'blocks' | 'mutes' | 'words',
       { category: ExportCsvCategory; label: string }
@@ -380,59 +446,63 @@ export function SafetyListsDialog({
             <DialogHeader className="min-w-0 flex-1 space-y-1">
               <DialogTitle>隐私与安全名单</DialogTitle>
               <DialogDescription>
-                随时管理已拉黑用户、已屏蔽用户以及关键词与话题屏蔽规则。
+                随时管理已拉黑用户、已屏蔽用户、屏蔽词规则以及已静音的对话通知。
               </DialogDescription>
             </DialogHeader>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
-            <span className="text-[11px] text-ink-secondary">
-              支持导出 UTF-8 CSV 名单用于本地备份或迁移
-            </span>
-            <div className="flex items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                data-testid="safety-export-csv-btn"
-                disabled={exportingCsv || loading}
-                onClick={() => void handleExportActiveTabCsv()}
-                className="h-7 px-2.5 text-xs"
-              >
-                {exportingCsv ? (
-                  <>
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    导出中
-                  </>
-                ) : (
-                  <>
-                    <Download className="h-3 w-3" />
-                    导出当前 CSV
-                  </>
-                )}
-              </Button>
-              {onOpenDataExport && (
-                <button
+          {tab !== 'threads' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
+              <span className="text-[11px] text-ink-secondary">
+                支持导出 UTF-8 CSV 名单用于本地备份或迁移
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
                   type="button"
-                  data-testid="safety-open-export-center-btn"
-                  onClick={() => {
-                    onOpenChange(false);
-                    onOpenDataExport();
-                  }}
-                  className="text-xs font-semibold text-accent-text transition hover:underline"
+                  variant="outline"
+                  size="sm"
+                  data-testid="safety-export-csv-btn"
+                  disabled={exportingCsv || loading}
+                  onClick={() => void handleExportActiveTabCsv()}
+                  className="h-7 px-2.5 text-xs"
                 >
-                  导出中心
-                </button>
-              )}
+                  {exportingCsv ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      导出中
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3 w-3" />
+                      导出当前 CSV
+                    </>
+                  )}
+                </Button>
+                {onOpenDataExport && (
+                  <button
+                    type="button"
+                    data-testid="safety-open-export-center-btn"
+                    onClick={() => {
+                      onOpenChange(false);
+                      onOpenDataExport();
+                    }}
+                    className="text-xs font-semibold text-accent-text transition hover:underline"
+                  >
+                    导出中心
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           <Tabs.Root
             value={tab}
-            onValueChange={(v) => setTab(v as 'blocks' | 'mutes' | 'words')}
+            onValueChange={(v) =>
+              setTab(v as 'blocks' | 'mutes' | 'words' | 'threads')
+            }
             className="space-y-3"
           >
-            <Tabs.List className="grid grid-cols-3 gap-1.5 rounded-xl border border-line-subtle bg-surface-subtle p-1">
+            <Tabs.List className="grid grid-cols-2 gap-1.5 rounded-xl border border-line-subtle bg-surface-subtle p-1 sm:grid-cols-4">
               <Tabs.Trigger
                 value="blocks"
                 data-testid="safety-tab-blocks"
@@ -468,6 +538,18 @@ export function SafetyListsDialog({
               >
                 <Hash className="h-3.5 w-3.5 shrink-0" />
                 屏蔽词 ({mutedWords.length})
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                value="threads"
+                data-testid="safety-tab-threads"
+                className={cn(
+                  'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+                  'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+                  'data-[state=inactive]:text-ink-secondary',
+                )}
+              >
+                <BellOff className="h-3.5 w-3.5 shrink-0" />
+                已静音对话 ({mutedThreadsTotal})
               </Tabs.Trigger>
             </Tabs.List>
 
@@ -841,6 +923,106 @@ export function SafetyListsDialog({
                       </ul>
                     )}
                   </div>
+                </Tabs.Content>
+
+                <Tabs.Content
+                  value="threads"
+                  className="max-h-80 space-y-2 overflow-y-auto"
+                >
+                  {mutedThreads.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
+                      当前没有静音任何对话
+                    </p>
+                  ) : (
+                    <>
+                      <ul
+                        className="space-y-2.5"
+                        data-testid="muted-threads-list"
+                      >
+                        {mutedThreads.map((thread) => (
+                          <li
+                            key={thread.rootPostId}
+                            data-testid="muted-thread-item"
+                            className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle p-3.5"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <button
+                                type="button"
+                                data-testid="muted-thread-open-post-btn"
+                                onClick={() => {
+                                  onOpenChange(false);
+                                  onOpenPost?.(thread.rootPostId);
+                                }}
+                                className="min-w-0 flex-1 text-left transition hover:text-accent-text"
+                              >
+                                <p className="line-clamp-2 text-xs font-medium leading-relaxed text-ink-primary">
+                                  {thread.contentWarning?.trim()
+                                    ? `内容提示：${thread.contentWarning.trim()}`
+                                    : thread.contentPreview || '（无正文内容）'}
+                                </p>
+                              </button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                data-testid="unmute-thread-btn"
+                                disabled={busyId === thread.rootPostId}
+                                onClick={() => void handleUnmuteThread(thread)}
+                                className="h-7 shrink-0 px-2.5 text-xs"
+                              >
+                                {busyId === thread.rootPostId ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  '取消静音'
+                                )}
+                              </Button>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
+                              <div className="flex items-center gap-1.5">
+                                <span>作者：{thread.author.nickname}</span>
+                                {thread.author.isOfficial && (
+                                  <OfficialBadge
+                                    label={thread.author.officialBadge}
+                                  />
+                                )}
+                                <span>·</span>
+                                <span>
+                                  静音于 {formatRelativeTime(thread.mutedAt)}
+                                </span>
+                              </div>
+                              {thread.threadCount > 1 && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[10px] font-medium text-ink-secondary">
+                                  <Layers className="h-2.5 w-2.5" />
+                                  串联 · 共 {thread.threadCount} 条
+                                </span>
+                              )}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                      {mutedThreadsHasMore && (
+                        <div className="flex justify-center pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={loadingMoreThreads}
+                            onClick={() => void handleLoadMoreMutedThreads()}
+                            className="h-7 px-3 text-xs"
+                          >
+                            {loadingMoreThreads ? (
+                              <>
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                加载中
+                              </>
+                            ) : (
+                              '加载更多'
+                            )}
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </Tabs.Content>
               </>
             )}

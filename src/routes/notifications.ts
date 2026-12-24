@@ -16,6 +16,7 @@ import {
 import { pushUserEvent } from '../lib/realtime';
 import {
   buildNotificationMutedWordsFilter,
+  buildNotificationThreadMuteFilter,
   buildNotificationVisibilityFilter,
 } from '../lib/safety';
 import type { AppEnv } from '../types';
@@ -68,8 +69,9 @@ notificationRoutes.get('/', async (c) => {
     user.id,
     nowIso,
   );
-  const clauses = [...safety.clauses];
-  const safetyParams = [...safety.params];
+  const threadMute = buildNotificationThreadMuteFilter('n', 'p', user.id);
+  const clauses = [...safety.clauses, ...threadMute.clauses];
+  const safetyParams = [...safety.params, ...threadMute.params];
   if (hasNotificationMutedWords) {
     const mutedWords = buildNotificationMutedWordsFilter(
       'n',
@@ -87,9 +89,8 @@ notificationRoutes.get('/', async (c) => {
     type === 'all'
       ? [user.id, ...safetyParams]
       : [user.id, type, ...safetyParams];
-  const countFromSql = hasNotificationMutedWords
-    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
-    : 'FROM notifications n';
+  const countFromSql =
+    'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id';
 
   const countStmt = c.env.DB.prepare(
     `SELECT COUNT(*) AS total ${countFromSql} WHERE ${whereSql}`,
@@ -109,7 +110,14 @@ notificationRoutes.get('/', async (c) => {
             COALESCE(up.avatar_url, '') AS actor_avatar_url,
             p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
             COALESCE(p.content_warning, '') AS post_content_warning,
-            COALESCE(p.is_sensitive, 0) AS post_is_sensitive
+            COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+            p.thread_root_id AS post_thread_root_id,
+            CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
+            CASE WHEN p.id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM user_muted_threads umt_me
+              WHERE umt_me.user_id = ?
+                AND umt_me.root_post_id = COALESCE(p.thread_root_id, p.id)
+            ) THEN 1 ELSE 0 END AS is_thread_muted
      FROM notifications n
      JOIN users u ON u.id = n.actor_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -117,7 +125,7 @@ notificationRoutes.get('/', async (c) => {
      WHERE ${whereSql}
      ORDER BY n.created_at DESC
      LIMIT ? OFFSET ?`,
-  ).bind(...filterBindings, limit, offset);
+  ).bind(user.id, ...filterBindings, limit, offset);
 
   const [countRes, unreadRes, rowsRes] = await c.env.DB.batch([
     countStmt,

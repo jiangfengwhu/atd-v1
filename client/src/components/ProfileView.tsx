@@ -74,8 +74,10 @@ import {
   getProfileDmActionState,
 } from '@/lib/dm-state';
 import {
+  applyThreadMuteStateToPosts,
   emitSafetySync,
   isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -370,6 +372,15 @@ export function ProfileView({
   });
 
   useSafetySync((event) => {
+    if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
+      const nextMuted = event.action === 'thread_mute';
+      const targetRootId = event.rootPostId;
+      activity.setItems((prev) =>
+        applyThreadMuteStateToPosts(prev, targetRootId, nextMuted),
+      );
+      return;
+    }
+
     if (isMutedWordSafetyAction(event.action)) {
       if (hidden) {
         lastLoadedActivityKeyRef.current = null;
@@ -1148,12 +1159,48 @@ export function ProfileView({
     onLoadMore: activity.loadMore,
   };
 
+  const handleToggleMuteThreadLocal = async (post: PostItem) => {
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const currentlyMuted = Boolean(post.isThreadMuted);
+    try {
+      const res = currentlyMuted
+        ? await api.unmuteThread(post.id)
+        : await api.muteThread(post.id);
+      const nextMuted = Boolean(res.isThreadMuted);
+      activity.setItems((prev) =>
+        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+      );
+      emitSafetySync({
+        userId: '',
+        action: nextMuted ? 'thread_mute' : 'thread_unmute',
+        rootPostId: res.rootPostId,
+        postId: post.id,
+        unreadCount: res.unreadCount,
+        unreadByType: res.unreadByType,
+      });
+      onToast?.(nextMuted ? '已静音此对话通知' : '已取消静音此对话通知');
+    } catch (err) {
+      onToast?.(
+        err instanceof ApiError
+          ? err.message
+          : currentlyMuted
+            ? '取消静音失败，请稍后重试'
+            : '静音对话失败，请稍后重试',
+        'error',
+      );
+    }
+  };
+
   const sharedPostCardProps = {
     currentUserId: currentUser?.id ?? null,
     onOpen: onOpenPost,
     onToggleLike: handleTogglePostLike,
     onToggleBookmark: handleTogglePostBookmark,
     onToggleRepost: handleTogglePostRepost,
+    onToggleMuteThread: handleToggleMuteThreadLocal,
     onQuotePost,
     onShareViaDm,
     onPostShared: handlePostSharedLocal,

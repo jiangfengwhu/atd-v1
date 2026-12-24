@@ -44,6 +44,8 @@ import {
   clearUnreadLikeNotification,
   clearUnreadRepostNotification,
   createOrUpdateNotification,
+  getNotificationsUnreadByType,
+  sumUnreadByType,
 } from '../lib/notifications';
 import { getOfficialFeedbackAuthor, isOfficialUserId } from '../lib/official';
 import {
@@ -1232,6 +1234,7 @@ postRoutes.get('/', async (c) => {
         user.id,
         user.id,
         user.id,
+        user.id,
         ...filterParams,
         fetchLimit,
         offset,
@@ -1320,6 +1323,7 @@ postRoutes.get('/', async (c) => {
           user.id,
           user.id,
           user.id,
+          user.id,
           fetchLimit,
           offset,
         ];
@@ -1376,6 +1380,7 @@ postRoutes.get('/', async (c) => {
         useWindowCount,
       });
       const unboundedFollowingBindings: (string | number)[] = [
+        user.id,
         user.id,
         user.id,
         user.id,
@@ -1440,6 +1445,7 @@ postRoutes.get('/', async (c) => {
           user.id,
           ...branchParams,
           repostsBranchLimit,
+          user.id,
           user.id,
           user.id,
           user.id,
@@ -1522,7 +1528,15 @@ postRoutes.get('/', async (c) => {
         limitClause: 'LIMIT ? OFFSET ?',
       });
       listBindings = user
-        ? [user.id, user.id, user.id, ...filterParams, fetchLimit, offset]
+        ? [
+            user.id,
+            user.id,
+            user.id,
+            user.id,
+            ...filterParams,
+            fetchLimit,
+            offset,
+          ]
         : [...filterParams, fetchLimit, offset];
     }
 
@@ -2050,6 +2064,7 @@ postRoutes.post('/', async (c) => {
         likedByMe: false,
         bookmarkedByMe: false,
         repostedByMe: false,
+        isThreadMuted: false,
         quotedPost: quotedPostSummary,
         replyPolicy,
         visibility,
@@ -2510,6 +2525,7 @@ postRoutes.post('/threads', async (c) => {
       likedByMe: false,
       bookmarkedByMe: false,
       repostedByMe: false,
+      isThreadMuted: false,
       isPinned: false,
       quotedPost: i === 0 ? quotedPostSummary : null,
       replyPolicy,
@@ -2737,7 +2753,13 @@ postRoutes.get('/:id', async (c) => {
   });
 
   const postStmt = user
-    ? c.env.DB.prepare(postQuery).bind(user.id, user.id, user.id, postId)
+    ? c.env.DB.prepare(postQuery).bind(
+        user.id,
+        user.id,
+        user.id,
+        user.id,
+        postId,
+      )
     : c.env.DB.prepare(postQuery).bind(postId);
 
   const { commentsStmt, totalCommentsStmt } = buildTopLevelCommentStatements({
@@ -2887,6 +2909,7 @@ postRoutes.get('/:id', async (c) => {
     });
     const threadStmt = user
       ? c.env.DB.prepare(threadQuery).bind(
+          user.id,
           user.id,
           user.id,
           user.id,
@@ -3386,7 +3409,7 @@ postRoutes.patch('/:id', async (c) => {
     limitClause: 'LIMIT 1',
   });
   const updatedRow = await c.env.DB.prepare(postQuery)
-    .bind(user.id, user.id, user.id, postId)
+    .bind(user.id, user.id, user.id, user.id, postId)
     .first<PostRow>();
 
   if (!updatedRow) {
@@ -4906,5 +4929,137 @@ postRoutes.delete('/:id/comments/:commentId/replies/:replyId', async (c) => {
     deletedReplyId: replyId,
     commentId,
     commentsCount,
+  });
+});
+
+async function resolveAccessibleThreadRoot(
+  c: Context<AppEnv>,
+  postId: string,
+  viewerId: string,
+): Promise<{ rootPostId: string } | null> {
+  const post = await c.env.DB.prepare(
+    `SELECT id, author_id, visibility, thread_root_id
+     FROM posts
+     WHERE id = ?
+     LIMIT 1`,
+  )
+    .bind(postId)
+    .first<{
+      id: string;
+      author_id: string;
+      visibility: string | null;
+      thread_root_id: string | null;
+    }>();
+
+  if (!post) {
+    return null;
+  }
+
+  if (post.author_id !== viewerId) {
+    const blocked = await hasBlockBetween(c.env.DB, viewerId, post.author_id);
+    if (blocked) {
+      return null;
+    }
+    const visibility = normalizePostVisibility(post.visibility);
+    const canView = await checkPostViewAccess(c.env.DB, {
+      postId: post.id,
+      postAuthorId: post.author_id,
+      visibility,
+      viewerId,
+    });
+    if (!canView) {
+      return null;
+    }
+  }
+
+  return { rootPostId: post.thread_root_id ?? post.id };
+}
+
+postRoutes.post('/:id/mute-thread', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const resolved = await resolveAccessibleThreadRoot(c, postId, user.id);
+  if (!resolved) {
+    return c.json({ error: '帖子不存在或无权访问' }, 404);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO user_muted_threads (user_id, root_post_id, created_at)
+     VALUES (?, ?, ?)`,
+  )
+    .bind(user.id, resolved.rootPostId, nowIso)
+    .run();
+
+  const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id, {
+    nowIso,
+  });
+  const unreadCount = sumUnreadByType(unreadByType);
+
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, user.id, {
+        type: 'notification:read',
+        unreadCount,
+        unreadByType,
+      }),
+    'thread-mute-notification-sync',
+  );
+
+  return c.json({
+    ok: true,
+    rootPostId: resolved.rootPostId,
+    isThreadMuted: true,
+    unreadCount,
+    unreadByType,
+  });
+});
+
+postRoutes.delete('/:id/mute-thread', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('id');
+  const resolved = await resolveAccessibleThreadRoot(c, postId, user.id);
+  if (!resolved) {
+    return c.json({ error: '帖子不存在或无权访问' }, 404);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM user_muted_threads WHERE user_id = ? AND root_post_id = ?',
+  )
+    .bind(user.id, resolved.rootPostId)
+    .run();
+
+  const nowIso = new Date().toISOString();
+  const unreadByType = await getNotificationsUnreadByType(c.env.DB, user.id, {
+    nowIso,
+  });
+  const unreadCount = sumUnreadByType(unreadByType);
+
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, user.id, {
+        type: 'notification:read',
+        unreadCount,
+        unreadByType,
+      }),
+    'thread-unmute-notification-sync',
+  );
+
+  return c.json({
+    ok: true,
+    rootPostId: resolved.rootPostId,
+    isThreadMuted: false,
+    unreadCount,
+    unreadByType,
   });
 });
