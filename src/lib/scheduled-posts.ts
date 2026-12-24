@@ -7,7 +7,15 @@ import { tryPushToAutoDevStudio } from '../routes/signals';
 import type { Bindings } from '../types';
 import { projectProtectedContent } from './content-protection';
 import { sha256Hex } from './crypto';
-import { extractMentionTokens, resolveMentionedUsers } from './mentions';
+import {
+  buildResolveMentionCandidateStatements,
+  extractMentionTokens,
+  type MentionUserLookupRow,
+  type ResolvedMention,
+  resolveMentionedUsers,
+  resolveMentionTokensFromCandidates,
+  sortMentionCandidates,
+} from './mentions';
 import { createOrUpdateNotification } from './notifications';
 import {
   buildCreatePollStatements,
@@ -20,6 +28,7 @@ import {
   TOPIC_HEAT_WEIGHTS,
 } from './post-tags';
 import {
+  canViewPostVisibility,
   checkPostViewAccess,
   isValidPostVisibility,
   normalizePostVisibility,
@@ -35,6 +44,7 @@ import {
 } from './posts-query';
 import {
   checkQuotePermission,
+  evaluateQuotePermission,
   isValidQuotePolicy,
   normalizeQuotePolicy,
   type QuotePolicy,
@@ -56,8 +66,11 @@ export const MIN_SCHEDULE_LEAD_MS = 5 * 60 * 1000; // 5 minutes (Mastodon parity
 export const MAX_SCHEDULE_HORIZON_MS = 365 * 24 * 60 * 60 * 1000; // 1 year
 export const MAX_PENDING_SCHEDULED_POSTS_PER_USER = 50;
 export const CRON_SCHEDULED_POSTS_BATCH_LIMIT = 50;
+export const SCHEDULED_POSTS_PUBLISH_CONCURRENCY = 10;
 export const STUCK_PUBLISHING_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 export const MAX_SCHEDULED_RETRY_COUNT = 2;
+
+const PREFETCH_IN_CHUNK_SIZE = 50;
 
 export type ScheduledPostStatus =
   'pending' | 'publishing' | 'published' | 'failed' | 'cancelled';
@@ -449,6 +462,23 @@ async function markScheduledPostFailed(
 
 export type WaitUntilContext = Pick<ExecutionContext, 'waitUntil'>;
 
+export interface ScheduledPostAuthorRow {
+  id: string;
+  nickname: string;
+}
+
+export interface ScheduledPostPublishPrefetch {
+  authorsById: ReadonlyMap<string, ScheduledPostAuthorRow>;
+  quotedPostsById: ReadonlyMap<string, QuotedPostRow>;
+  /** Key format: `${followerId}:${followingId}` */
+  followPairs: ReadonlySet<string>;
+  /** Key format: `${postId}:${mentionedUserId}` */
+  postMentionPairs: ReadonlySet<string>;
+  /** Key format: `${blockerId}:${blockedId}` */
+  blockPairs: ReadonlySet<string>;
+  mentionsByScheduledPostId: ReadonlyMap<string, ResolvedMention[]>;
+}
+
 export async function publishScheduledPostRecord(
   env: Bindings,
   row: ScheduledPostRow,
@@ -456,39 +486,46 @@ export async function publishScheduledPostRecord(
     nowIso?: string;
     executionCtx?: WaitUntilContext;
     allowFailedStatus?: boolean;
+    alreadyLocked?: boolean;
+    prefetch?: ScheduledPostPublishPrefetch;
   },
 ): Promise<PublishScheduledPostOutcome> {
   const db = env.DB;
   const nowIso = options?.nowIso ?? new Date().toISOString();
 
-  // Atomic idempotent lock: only one worker can transition pending -> publishing
-  const lockSql = options?.allowFailedStatus
-    ? `UPDATE scheduled_posts
-       SET status = 'publishing',
-           publishing_started_at = ?,
-           error_message = '',
-           updated_at = ?
-       WHERE id = ? AND status IN ('pending', 'failed')`
-    : `UPDATE scheduled_posts
-       SET status = 'publishing',
-           publishing_started_at = ?,
-           updated_at = ?
-       WHERE id = ? AND status = 'pending'`;
+  if (!options?.alreadyLocked) {
+    // Atomic idempotent lock: only one worker can transition pending -> publishing
+    const lockSql = options?.allowFailedStatus
+      ? `UPDATE scheduled_posts
+         SET status = 'publishing',
+             publishing_started_at = ?,
+             error_message = '',
+             updated_at = ?
+         WHERE id = ? AND status IN ('pending', 'failed')`
+      : `UPDATE scheduled_posts
+         SET status = 'publishing',
+             publishing_started_at = ?,
+             updated_at = ?
+         WHERE id = ? AND status = 'pending'`;
 
-  const lockResult = await db
-    .prepare(lockSql)
-    .bind(nowIso, nowIso, row.id)
-    .run();
+    const lockResult = await db
+      .prepare(lockSql)
+      .bind(nowIso, nowIso, row.id)
+      .run();
 
-  if (Number(lockResult.meta?.changes ?? 0) !== 1) {
-    return { status: 'skipped' };
+    if (Number(lockResult.meta?.changes ?? 0) !== 1) {
+      return { status: 'skipped' };
+    }
   }
 
   try {
-    const author = await db
-      .prepare('SELECT id, nickname FROM users WHERE id = ? LIMIT 1')
-      .bind(row.author_id)
-      .first<{ id: string; nickname: string }>();
+    const prefetch = options?.prefetch;
+    const author = prefetch
+      ? (prefetch.authorsById.get(row.author_id) ?? null)
+      : await db
+          .prepare('SELECT id, nickname FROM users WHERE id = ? LIMIT 1')
+          .bind(row.author_id)
+          .first<ScheduledPostAuthorRow>();
 
     if (!author) {
       const errMsg = '作者账号不存在，无法自动发布';
@@ -517,7 +554,9 @@ export async function publishScheduledPostRecord(
 
     let quotedPostRow: QuotedPostRow | null = null;
     if (quotedPostId) {
-      quotedPostRow = await loadQuotedPostRow(db, quotedPostId);
+      quotedPostRow = prefetch
+        ? (prefetch.quotedPostsById.get(quotedPostId) ?? null)
+        : await loadQuotedPostRow(db, quotedPostId);
       if (!quotedPostRow) {
         const errMsg = '原引用动态已删除，无法自动发布';
         await markScheduledPostFailed(db, row.id, errMsg, nowIso);
@@ -527,23 +566,50 @@ export async function publishScheduledPostRecord(
         quotedPostRow.visibility,
       );
       if (quotedVisibility === 'followers') {
-        const canViewQuoted = await checkPostViewAccess(db, {
-          postId: quotedPostRow.id,
-          postAuthorId: quotedPostRow.author_id,
-          visibility: quotedVisibility,
-          viewerId: author.id,
-        });
+        const canViewQuoted = prefetch
+          ? canViewPostVisibility({
+              visibility: quotedVisibility,
+              postAuthorId: quotedPostRow.author_id,
+              viewerId: author.id,
+              viewerFollowsAuthor: prefetch.followPairs.has(
+                `${author.id}:${quotedPostRow.author_id}`,
+              ),
+              viewerIsMentioned: prefetch.postMentionPairs.has(
+                `${quotedPostRow.id}:${author.id}`,
+              ),
+            })
+          : await checkPostViewAccess(db, {
+              postId: quotedPostRow.id,
+              postAuthorId: quotedPostRow.author_id,
+              visibility: quotedVisibility,
+              viewerId: author.id,
+            });
         if (!canViewQuoted) {
           const errMsg = '原引用动态已删除或不可见，无法自动发布';
           await markScheduledPostFailed(db, row.id, errMsg, nowIso);
           return { status: 'failed', error: errMsg };
         }
       }
-      const quotePermission = await checkQuotePermission(db, {
-        postAuthorId: quotedPostRow.author_id,
-        quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
-        viewerId: author.id,
-      });
+      const quotePermission = prefetch
+        ? evaluateQuotePermission({
+            quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+            isAuthor: author.id === quotedPostRow.author_id,
+            isBlocked:
+              prefetch.blockPairs.has(
+                `${author.id}:${quotedPostRow.author_id}`,
+              ) ||
+              prefetch.blockPairs.has(
+                `${quotedPostRow.author_id}:${author.id}`,
+              ),
+            viewerFollowsAuthor: prefetch.followPairs.has(
+              `${author.id}:${quotedPostRow.author_id}`,
+            ),
+          })
+        : await checkQuotePermission(db, {
+            postAuthorId: quotedPostRow.author_id,
+            quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+            viewerId: author.id,
+          });
       if (!quotePermission.canQuote) {
         const errMsg =
           quotePermission.reason ?? '原引用动态已禁止引用，无法自动发布';
@@ -561,8 +627,9 @@ export async function publishScheduledPostRecord(
       }
     }
 
-    const mentionTokens = extractMentionTokens(content);
-    const mentions = await resolveMentionedUsers(db, mentionTokens);
+    const mentions = prefetch
+      ? (prefetch.mentionsByScheduledPostId.get(row.id) ?? [])
+      : await resolveMentionedUsers(db, extractMentionTokens(content));
     const postId = crypto.randomUUID();
 
     const officialFeedbackMention = mentions.find(
@@ -805,6 +872,253 @@ export async function publishScheduledPostRecord(
   }
 }
 
+function addGroupedPair(
+  map: Map<string, Set<string>>,
+  key: string,
+  value: string,
+): void {
+  let set = map.get(key);
+  if (!set) {
+    set = new Set<string>();
+    map.set(key, set);
+  }
+  set.add(value);
+}
+
+async function prefetchScheduledPostsBatchContext(
+  db: D1Database,
+  claimedRows: ScheduledPostRow[],
+): Promise<ScheduledPostPublishPrefetch> {
+  const uniqueAuthorIds = Array.from(
+    new Set(claimedRows.map((row) => row.author_id).filter(Boolean)),
+  );
+  const uniqueQuotedPostIds = Array.from(
+    new Set(
+      claimedRows
+        .map((row) => row.quoted_post_id?.trim() || '')
+        .filter((id) => id.length > 0),
+    ),
+  );
+
+  const rowMentionTokens = new Map<string, string[]>();
+  const allMentionTokens: string[] = [];
+  for (const row of claimedRows) {
+    const tokens = extractMentionTokens(row.content.trim());
+    rowMentionTokens.set(row.id, tokens);
+    for (const token of tokens) {
+      allMentionTokens.push(token);
+    }
+  }
+
+  // Prefetch Batch 1: authors + quoted posts + mention candidates in 1 D1 batch
+  const batch1Statements: D1PreparedStatement[] = [];
+  const authorStmtCountStart = batch1Statements.length;
+  for (let i = 0; i < uniqueAuthorIds.length; i += PREFETCH_IN_CHUNK_SIZE) {
+    const chunk = uniqueAuthorIds.slice(i, i + PREFETCH_IN_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    batch1Statements.push(
+      db
+        .prepare(`SELECT id, nickname FROM users WHERE id IN (${placeholders})`)
+        .bind(...chunk),
+    );
+  }
+  const authorStmtCount = batch1Statements.length - authorStmtCountStart;
+
+  const quotedStmtCountStart = batch1Statements.length;
+  for (let i = 0; i < uniqueQuotedPostIds.length; i += PREFETCH_IN_CHUNK_SIZE) {
+    const chunk = uniqueQuotedPostIds.slice(i, i + PREFETCH_IN_CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    batch1Statements.push(
+      db
+        .prepare(
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
+                  u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+                  COALESCE(up.avatar_url, '') AS author_avatar_url,
+                  CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+                  COALESCE(oa.badge_label, '') AS author_official_badge
+           FROM posts p
+           JOIN users u ON u.id = p.author_id
+           LEFT JOIN user_profiles up ON up.user_id = u.id
+           LEFT JOIN official_accounts oa ON oa.user_id = u.id
+           WHERE p.id IN (${placeholders})`,
+        )
+        .bind(...chunk),
+    );
+  }
+  const quotedStmtCount = batch1Statements.length - quotedStmtCountStart;
+
+  const mentionStatements = buildResolveMentionCandidateStatements(
+    db,
+    allMentionTokens,
+  );
+  batch1Statements.push(...mentionStatements);
+
+  const authorsById = new Map<string, ScheduledPostAuthorRow>();
+  const quotedPostsById = new Map<string, QuotedPostRow>();
+  const mentionCandidateRows: MentionUserLookupRow[] = [];
+
+  if (batch1Statements.length > 0) {
+    const batch1Results = await db.batch(batch1Statements);
+    let cursor = 0;
+    for (let i = 0; i < authorStmtCount; i += 1, cursor += 1) {
+      const rows = (batch1Results[cursor]?.results ??
+        []) as ScheduledPostAuthorRow[];
+      for (const author of rows) {
+        authorsById.set(author.id, author);
+      }
+    }
+    for (let i = 0; i < quotedStmtCount; i += 1, cursor += 1) {
+      const rows = (batch1Results[cursor]?.results ?? []) as QuotedPostRow[];
+      for (const quoted of rows) {
+        quotedPostsById.set(quoted.id, quoted);
+      }
+    }
+    for (let i = 0; i < mentionStatements.length; i += 1, cursor += 1) {
+      const rows = (batch1Results[cursor]?.results ??
+        []) as MentionUserLookupRow[];
+      for (const candidate of rows) {
+        mentionCandidateRows.push(candidate);
+      }
+    }
+  }
+
+  const sortedMentionCandidates = sortMentionCandidates(mentionCandidateRows);
+  const mentionsByScheduledPostId = new Map<string, ResolvedMention[]>();
+  for (const row of claimedRows) {
+    const tokens = rowMentionTokens.get(row.id) ?? [];
+    mentionsByScheduledPostId.set(
+      row.id,
+      resolveMentionTokensFromCandidates(tokens, sortedMentionCandidates),
+    );
+  }
+
+  // Prefetch Batch 2: quote visibility / follow / mention / bidirectional block checks (only when needed)
+  const followByFollower = new Map<string, Set<string>>();
+  const mentionByPost = new Map<string, Set<string>>();
+  const blockByBlocker = new Map<string, Set<string>>();
+
+  for (const row of claimedRows) {
+    if (!authorsById.has(row.author_id)) continue;
+    const quotedPostId = row.quoted_post_id?.trim();
+    if (!quotedPostId) continue;
+    const quotedPost = quotedPostsById.get(quotedPostId);
+    if (!quotedPost || quotedPost.author_id === row.author_id) continue;
+
+    // Bidirectional block check is always evaluated for non-self quotes
+    addGroupedPair(blockByBlocker, row.author_id, quotedPost.author_id);
+    addGroupedPair(blockByBlocker, quotedPost.author_id, row.author_id);
+
+    const quotedVisibility = normalizePostVisibility(quotedPost.visibility);
+    const quotedQuotePolicy = normalizeQuotePolicy(quotedPost.quote_policy);
+    if (quotedVisibility === 'followers' || quotedQuotePolicy === 'followers') {
+      addGroupedPair(followByFollower, row.author_id, quotedPost.author_id);
+    }
+    if (quotedVisibility === 'followers') {
+      addGroupedPair(mentionByPost, quotedPost.id, row.author_id);
+    }
+  }
+
+  const batch2Statements: D1PreparedStatement[] = [];
+  const followStmtStart = batch2Statements.length;
+  for (const [followerId, followingSet] of followByFollower) {
+    const followingIds = Array.from(followingSet);
+    for (let i = 0; i < followingIds.length; i += PREFETCH_IN_CHUNK_SIZE) {
+      const chunk = followingIds.slice(i, i + PREFETCH_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+      batch2Statements.push(
+        db
+          .prepare(
+            `SELECT follower_id, following_id FROM user_follows
+             WHERE follower_id = ? AND following_id IN (${placeholders})`,
+          )
+          .bind(followerId, ...chunk),
+      );
+    }
+  }
+  const followStmtCount = batch2Statements.length - followStmtStart;
+
+  const postMentionStmtStart = batch2Statements.length;
+  for (const [postId, userSet] of mentionByPost) {
+    const userIds = Array.from(userSet);
+    for (let i = 0; i < userIds.length; i += PREFETCH_IN_CHUNK_SIZE) {
+      const chunk = userIds.slice(i, i + PREFETCH_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+      batch2Statements.push(
+        db
+          .prepare(
+            `SELECT post_id, mentioned_user_id FROM post_mentions
+             WHERE post_id = ? AND mentioned_user_id IN (${placeholders})`,
+          )
+          .bind(postId, ...chunk),
+      );
+    }
+  }
+  const postMentionStmtCount = batch2Statements.length - postMentionStmtStart;
+
+  const blockStmtStart = batch2Statements.length;
+  for (const [blockerId, blockedSet] of blockByBlocker) {
+    const blockedIds = Array.from(blockedSet);
+    for (let i = 0; i < blockedIds.length; i += PREFETCH_IN_CHUNK_SIZE) {
+      const chunk = blockedIds.slice(i, i + PREFETCH_IN_CHUNK_SIZE);
+      const placeholders = chunk.map(() => '?').join(', ');
+      batch2Statements.push(
+        db
+          .prepare(
+            `SELECT blocker_id, blocked_id FROM user_blocks
+             WHERE blocker_id = ? AND blocked_id IN (${placeholders})`,
+          )
+          .bind(blockerId, ...chunk),
+      );
+    }
+  }
+  const blockStmtCount = batch2Statements.length - blockStmtStart;
+
+  const followPairs = new Set<string>();
+  const postMentionPairs = new Set<string>();
+  const blockPairs = new Set<string>();
+
+  if (batch2Statements.length > 0) {
+    const batch2Results = await db.batch(batch2Statements);
+    let cursor = 0;
+    for (let i = 0; i < followStmtCount; i += 1, cursor += 1) {
+      const rows = (batch2Results[cursor]?.results ?? []) as Array<{
+        follower_id: string;
+        following_id: string;
+      }>;
+      for (const r of rows) {
+        followPairs.add(`${r.follower_id}:${r.following_id}`);
+      }
+    }
+    for (let i = 0; i < postMentionStmtCount; i += 1, cursor += 1) {
+      const rows = (batch2Results[cursor]?.results ?? []) as Array<{
+        post_id: string;
+        mentioned_user_id: string;
+      }>;
+      for (const r of rows) {
+        postMentionPairs.add(`${r.post_id}:${r.mentioned_user_id}`);
+      }
+    }
+    for (let i = 0; i < blockStmtCount; i += 1, cursor += 1) {
+      const rows = (batch2Results[cursor]?.results ?? []) as Array<{
+        blocker_id: string;
+        blocked_id: string;
+      }>;
+      for (const r of rows) {
+        blockPairs.add(`${r.blocker_id}:${r.blocked_id}`);
+      }
+    }
+  }
+
+  return {
+    authorsById,
+    quotedPostsById,
+    followPairs,
+    postMentionPairs,
+    blockPairs,
+    mentionsByScheduledPostId,
+  };
+}
+
 export interface RunScheduledPostsBatchResult {
   recoveredToPending: number;
   recoveredToFailed: number;
@@ -835,66 +1149,139 @@ export async function runScheduledPostsBatch(
     ),
   );
 
-  // Step 1: Recover stuck 'publishing' rows older than 10 minutes
-  const retryableRes = await env.DB.prepare(
-    `UPDATE scheduled_posts
-     SET status = 'pending',
-         retry_count = retry_count + 1,
-         publishing_started_at = NULL,
-         updated_at = ?
-     WHERE status = 'publishing'
-       AND COALESCE(publishing_started_at, updated_at) <= ?
-       AND retry_count < ?`,
-  )
-    .bind(nowIso, cutoffIso, MAX_SCHEDULED_RETRY_COUNT)
-    .run();
-
-  const exhaustedRes = await env.DB.prepare(
-    `UPDATE scheduled_posts
-     SET status = 'failed',
-         error_message = '发布超时中断，请重新编辑或重试',
-         publishing_started_at = NULL,
-         updated_at = ?
-     WHERE status = 'publishing'
-       AND COALESCE(publishing_started_at, updated_at) <= ?
-       AND retry_count >= ?`,
-  )
-    .bind(nowIso, cutoffIso, MAX_SCHEDULED_RETRY_COUNT)
-    .run();
-
-  const recoveredToPending = Number(retryableRes.meta?.changes ?? 0);
-  const recoveredToFailed = Number(exhaustedRes.meta?.changes ?? 0);
-
-  // Step 2: Scan due pending tasks up to batch limit
-  const dueRowsResult = await env.DB.prepare(
-    `SELECT *
-     FROM scheduled_posts
-     WHERE status = 'pending' AND scheduled_at <= ?
-     ORDER BY scheduled_at ASC, created_at ASC
-     LIMIT ?`,
-  )
-    .bind(nowIso, limit)
-    .all<ScheduledPostRow>();
-
-  const dueRows = dueRowsResult.results ?? [];
-
-  let published = 0;
-  let failed = 0;
-  let skipped = 0;
-  const publishedPostIds: string[] = [];
-
-  for (const row of dueRows) {
-    const outcome = await publishScheduledPostRecord(env, row, {
+  // Step 1 + Step 2: Single-statement index-friendly stuck recovery + ordered due-task scan in 1 D1 batch
+  const [recoverRes, dueRowsResult] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE scheduled_posts
+       SET status = CASE WHEN retry_count < ? THEN 'pending' ELSE 'failed' END,
+           retry_count = CASE WHEN retry_count < ? THEN retry_count + 1 ELSE retry_count END,
+           error_message = CASE WHEN retry_count < ? THEN error_message ELSE '发布超时中断，请重新编辑或重试' END,
+           publishing_started_at = NULL,
+           updated_at = ?
+       WHERE status = 'publishing'
+         AND publishing_started_at <= ?
+       RETURNING status`,
+    ).bind(
+      MAX_SCHEDULED_RETRY_COUNT,
+      MAX_SCHEDULED_RETRY_COUNT,
+      MAX_SCHEDULED_RETRY_COUNT,
       nowIso,
-      executionCtx: options?.executionCtx,
-    });
-    if (outcome.status === 'published') {
-      published += 1;
-      publishedPostIds.push(outcome.postId);
-    } else if (outcome.status === 'failed') {
-      failed += 1;
+      cutoffIso,
+    ),
+    env.DB.prepare(
+      `SELECT *
+       FROM scheduled_posts
+       WHERE status = 'pending' AND scheduled_at <= ?
+       ORDER BY scheduled_at ASC, created_at ASC
+       LIMIT ?`,
+    ).bind(nowIso, limit),
+  ]);
+
+  let recoveredToPending = 0;
+  let recoveredToFailed = 0;
+  for (const row of (recoverRes?.results ?? []) as Array<{ status: string }>) {
+    if (row.status === 'pending') {
+      recoveredToPending += 1;
+    } else if (row.status === 'failed') {
+      recoveredToFailed += 1;
+    }
+  }
+
+  const dueRows = (dueRowsResult?.results ?? []) as ScheduledPostRow[];
+  if (dueRows.length === 0) {
+    return {
+      recoveredToPending,
+      recoveredToFailed,
+      scanned: 0,
+      published: 0,
+      failed: 0,
+      skipped: 0,
+      publishedPostIds: [],
+    };
+  }
+
+  // Step 3: Batch atomic lock (pending -> publishing with non-null publishing_started_at)
+  const lockResults = await env.DB.batch(
+    dueRows.map((row) =>
+      env.DB.prepare(
+        `UPDATE scheduled_posts
+         SET status = 'publishing',
+             publishing_started_at = ?,
+             updated_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      ).bind(nowIso, nowIso, row.id),
+    ),
+  );
+
+  const claimedRows: ScheduledPostRow[] = [];
+  let skipped = 0;
+  for (let i = 0; i < dueRows.length; i += 1) {
+    if (Number(lockResults[i]?.meta?.changes ?? 0) === 1) {
+      claimedRows.push(dueRows[i]);
     } else {
       skipped += 1;
+    }
+  }
+
+  if (claimedRows.length === 0) {
+    return {
+      recoveredToPending,
+      recoveredToFailed,
+      scanned: dueRows.length,
+      published: 0,
+      failed: 0,
+      skipped,
+      publishedPostIds: [],
+    };
+  }
+
+  // Step 4: Batch deduplicated prefetch (authors, quoted posts, mentions, quote access/permissions)
+  const prefetch = await prefetchScheduledPostsBatchContext(
+    env.DB,
+    claimedRows,
+  );
+
+  // Step 5: Chunked concurrent publishing with per-post atomicity and independent failure isolation
+  let published = 0;
+  let failed = 0;
+  const publishedPostIds: string[] = [];
+
+  for (
+    let i = 0;
+    i < claimedRows.length;
+    i += SCHEDULED_POSTS_PUBLISH_CONCURRENCY
+  ) {
+    const chunk = claimedRows.slice(i, i + SCHEDULED_POSTS_PUBLISH_CONCURRENCY);
+    const settledOutcomes = await Promise.allSettled(
+      chunk.map((row) =>
+        publishScheduledPostRecord(env, row, {
+          nowIso,
+          executionCtx: options?.executionCtx,
+          alreadyLocked: true,
+          prefetch,
+        }),
+      ),
+    );
+
+    for (let j = 0; j < settledOutcomes.length; j += 1) {
+      const settled = settledOutcomes[j];
+      if (settled.status === 'fulfilled') {
+        const outcome = settled.value;
+        if (outcome.status === 'published') {
+          published += 1;
+          publishedPostIds.push(outcome.postId);
+        } else if (outcome.status === 'failed') {
+          failed += 1;
+        } else {
+          skipped += 1;
+        }
+      } else {
+        console.error(
+          `Unexpected rejection publishing scheduled post ${chunk[j]?.id}:`,
+          settled.reason,
+        );
+        failed += 1;
+      }
     }
   }
 

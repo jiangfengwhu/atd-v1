@@ -32,7 +32,7 @@ export interface ResolvedMention {
   officialBadge?: string;
 }
 
-interface MentionUserLookupRow {
+export interface MentionUserLookupRow {
   id: string;
   nickname: string;
   created_at: string;
@@ -93,14 +93,10 @@ export const RESOLVE_MENTION_BY_USER_ID_SQL = `SELECT u.id, u.nickname, u.create
  LEFT JOIN official_accounts oa ON oa.user_id = u.id
  WHERE u.id = ?`;
 
-/**
- * Resolve extracted @mention tokens against existing users and official account handles.
- * Unknown tokens are safely ignored.
- */
-export async function resolveMentionedUsers(
+export function buildResolveMentionCandidateStatements(
   db: D1Database,
   tokens: string[],
-): Promise<ResolvedMention[]> {
+): D1PreparedStatement[] {
   if (tokens.length === 0) return [];
 
   const loweredTokens = Array.from(new Set(tokens.map((t) => t.toLowerCase())));
@@ -140,19 +136,20 @@ export async function resolveMentionedUsers(
     );
   }
 
-  const batchResults = await db.batch<MentionUserLookupRow>(statements);
+  return statements;
+}
+
+export function sortMentionCandidates(
+  rows: MentionUserLookupRow[],
+): MentionUserLookupRow[] {
   const candidateMap = new Map<string, MentionUserLookupRow>();
-  for (const res of batchResults) {
-    for (const row of res.results ?? []) {
-      if (!candidateMap.has(row.id)) {
-        candidateMap.set(row.id, row);
-      }
+  for (const row of rows) {
+    if (!candidateMap.has(row.id)) {
+      candidateMap.set(row.id, row);
     }
   }
 
   const candidates = Array.from(candidateMap.values());
-  if (candidates.length === 0) return [];
-
   candidates.sort((a, b) => {
     if (b.is_official !== a.is_official) {
       return b.is_official - a.is_official;
@@ -164,13 +161,21 @@ export async function resolveMentionedUsers(
     if (a.created_at > b.created_at) return 1;
     return 0;
   });
+  return candidates;
+}
+
+export function resolveMentionTokensFromCandidates(
+  tokens: string[],
+  sortedCandidates: MentionUserLookupRow[],
+): ResolvedMention[] {
+  if (tokens.length === 0 || sortedCandidates.length === 0) return [];
 
   const resolved: ResolvedMention[] = [];
   const seenUserIds = new Set<string>();
 
   for (const token of tokens) {
     const lower = token.toLowerCase();
-    const exactMatch = candidates.find(
+    const exactMatch = sortedCandidates.find(
       (c) =>
         c.nickname === token ||
         (c.official_handle && c.official_handle === token) ||
@@ -178,7 +183,7 @@ export async function resolveMentionedUsers(
     );
     const ciMatch =
       exactMatch ??
-      candidates.find(
+      sortedCandidates.find(
         (c) =>
           c.nickname.toLowerCase() === lower ||
           (c.official_handle && c.official_handle.toLowerCase() === lower) ||
@@ -206,6 +211,29 @@ export async function resolveMentionedUsers(
   }
 
   return resolved;
+}
+
+/**
+ * Resolve extracted @mention tokens against existing users and official account handles.
+ * Unknown tokens are safely ignored.
+ */
+export async function resolveMentionedUsers(
+  db: D1Database,
+  tokens: string[],
+): Promise<ResolvedMention[]> {
+  if (tokens.length === 0) return [];
+
+  const statements = buildResolveMentionCandidateStatements(db, tokens);
+  const batchResults = await db.batch<MentionUserLookupRow>(statements);
+  const allRows: MentionUserLookupRow[] = [];
+  for (const res of batchResults) {
+    for (const row of res.results ?? []) {
+      allRows.push(row);
+    }
+  }
+
+  const candidates = sortMentionCandidates(allRows);
+  return resolveMentionTokensFromCandidates(tokens, candidates);
 }
 
 export interface PostMentionRow {
