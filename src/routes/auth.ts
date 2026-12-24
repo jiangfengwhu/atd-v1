@@ -393,10 +393,15 @@ export async function getSessionUserForNotifications(
 ): Promise<{
   user: AuthUser | null;
   hasNotificationMutedWords: boolean;
+  hasMutedThreads: boolean;
 }> {
   const token = getCookie(c, USER_SESSION_COOKIE);
   if (!token) {
-    return { user: null, hasNotificationMutedWords: false };
+    return {
+      user: null,
+      hasNotificationMutedWords: false,
+      hasMutedThreads: false,
+    };
   }
   const tokenHash = await sha256Hex(token);
 
@@ -412,7 +417,12 @@ export async function getSessionUserForNotifications(
                 WHERE mw.user_id = u.id
                   AND mw.mute_notifications = 1
                   AND (mw.expires_at IS NULL OR mw.expires_at > ?)
-              ) AS has_notification_muted_words
+              ) AS has_notification_muted_words,
+              EXISTS (
+                SELECT 1
+                FROM user_muted_threads umt
+                WHERE umt.user_id = u.id
+              ) AS has_muted_threads
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -420,14 +430,24 @@ export async function getSessionUserForNotifications(
        LIMIT 1`,
   )
     .bind(nowIso, tokenHash, nowIso)
-    .first<UserRow & { has_notification_muted_words?: number }>();
+    .first<
+      UserRow & {
+        has_notification_muted_words?: number;
+        has_muted_threads?: number;
+      }
+    >();
 
   if (!row) {
-    return { user: null, hasNotificationMutedWords: false };
+    return {
+      user: null,
+      hasNotificationMutedWords: false,
+      hasMutedThreads: false,
+    };
   }
   return {
     user: mapUserRow(row),
     hasNotificationMutedWords: Boolean(row.has_notification_muted_words),
+    hasMutedThreads: Boolean(row.has_muted_threads),
   };
 }
 

@@ -635,22 +635,21 @@ export function buildNotificationThreadMuteFilter(
         SELECT 1
         FROM user_muted_threads umt
         WHERE umt.user_id = ?
-          AND (
-            umt.root_post_id = COALESCE(${postAlias}.thread_root_id, ${postAlias}.id, ${notifAlias}.post_id)
-            OR (
-              ${notifAlias}.type = 'quote'
-              AND ${postAlias}.quoted_post_id IS NOT NULL
-              AND umt.root_post_id = (
-                SELECT COALESCE(qp.thread_root_id, qp.id)
-                FROM posts qp
-                WHERE qp.id = ${postAlias}.quoted_post_id
-                LIMIT 1
-              )
-            )
+          AND umt.root_post_id = COALESCE(${postAlias}.thread_root_id, ${postAlias}.id, ${notifAlias}.post_id)
+      ))`,
+      `(${notifAlias}.post_id IS NULL OR ${notifAlias}.type != 'quote' OR ${postAlias}.quoted_post_id IS NULL OR NOT EXISTS (
+        SELECT 1
+        FROM user_muted_threads umt_q
+        WHERE umt_q.user_id = ?
+          AND umt_q.root_post_id = (
+            SELECT COALESCE(qp.thread_root_id, qp.id)
+            FROM posts qp
+            WHERE qp.id = ${postAlias}.quoted_post_id
+            LIMIT 1
           )
       ))`,
     ],
-    params: [recipientId],
+    params: [recipientId, recipientId],
   };
 }
 
