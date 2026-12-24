@@ -80,6 +80,7 @@ import {
   writePostDraft,
 } from '@/lib/draftStorage';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
+import type { ComposerInitialHandoff } from '@/lib/inlineComposerDraftCheck';
 import {
   type InitialMediaImage,
   isSupportedImageFile,
@@ -368,6 +369,8 @@ interface PostComposerProps {
   placeholder?: string;
   submitLabel?: string;
   autoFocus?: boolean;
+  initialHandoff?: ComposerInitialHandoff | null;
+  onInitialHandoffConsumed?: () => void;
   onCreated: (post: PostItem) => void;
   onCancel?: () => void;
   onUnsavedMediaChange?: (state: ComposerUnsavedMediaState) => void;
@@ -384,6 +387,8 @@ export function PostComposer({
   placeholder = '有什么技术灵感或开发日常？#话题 自动打标，点击选择、拖拽或粘贴图片，粘贴外链自动识别...',
   submitLabel = '发布',
   autoFocus = false,
+  initialHandoff = null,
+  onInitialHandoffConsumed,
   onCreated,
   onCancel,
   onUnsavedMediaChange,
@@ -2187,6 +2192,78 @@ export function PostComposer({
 
     void acceptImageFiles(files, 'drop');
   };
+
+  const didAutoFocusOnMountRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!autoFocus || didAutoFocusOnMountRef.current) return;
+    didAutoFocusOnMountRef.current = true;
+    const el = textareaRef.current;
+    if (!el) return;
+    if (document.activeElement !== el) {
+      el.focus();
+    }
+    const end = el.value.length;
+    if (end > 0) {
+      try {
+        el.setSelectionRange(end, end);
+      } catch {
+        // Ignore selection range errors on non-focusable elements
+      }
+    }
+  }, [autoFocus]);
+
+  const consumedInitialHandoffRef = React.useRef<ComposerInitialHandoff | null>(
+    null,
+  );
+  const handoffActionsRef = React.useRef({
+    acceptImageFiles,
+    content,
+    setContent,
+    onInitialHandoffConsumed,
+  });
+  handoffActionsRef.current = {
+    acceptImageFiles,
+    content,
+    setContent,
+    onInitialHandoffConsumed,
+  };
+  React.useEffect(() => {
+    if (
+      !initialHandoff ||
+      consumedInitialHandoffRef.current === initialHandoff
+    ) {
+      return;
+    }
+    consumedInitialHandoffRef.current = initialHandoff;
+
+    const actions = handoffActionsRef.current;
+
+    if (initialHandoff.files && initialHandoff.files.length > 0) {
+      const source = initialHandoff.fileSource ?? 'drop';
+      if (source === 'paste') {
+        const imageFiles = initialHandoff.files.filter((file) =>
+          isSupportedImageFile(file),
+        );
+        if (imageFiles.length > 0) {
+          void actions.acceptImageFiles(imageFiles, 'paste');
+        } else if (!initialHandoff.text) {
+          setError('仅支持粘贴 PNG、JPEG、WEBP 或 GIF 格式图片');
+        }
+      } else {
+        void actions.acceptImageFiles(initialHandoff.files, 'drop');
+      }
+    }
+
+    if (initialHandoff.text) {
+      const incoming = initialHandoff.text;
+      const base = actions.content;
+      const nextContent = `${base}${incoming}`.slice(0, 5000);
+      pendingCaretRef.current = nextContent.length;
+      actions.setContent(nextContent);
+    }
+
+    actions.onInitialHandoffConsumed?.();
+  }, [initialHandoff]);
 
   const removeImageById = (id: string) => {
     const target = images.find((img) => img.id === id);

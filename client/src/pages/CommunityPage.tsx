@@ -38,6 +38,7 @@ import {
   type StructuredFilterValues,
 } from '@/components/FeedFilterTrigger';
 import { FeedPostList } from '@/components/FeedPostList';
+import { InlinePostComposerFacade } from '@/components/InlinePostComposerFacade';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import {
@@ -79,6 +80,10 @@ import {
   type UserListItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  type ComposerInitialHandoff,
+  hasLocalInlineComposerDraft,
+} from '@/lib/inlineComposerDraftCheck';
 import {
   getAdminSessionCacheKey,
   shouldRefreshDiscoverForPostUpdate,
@@ -200,8 +205,24 @@ const StarterPackSelector = React.lazy(() =>
     default: m.StarterPackSelector,
   })),
 );
+let postComposerModulePromise: Promise<
+  typeof import('@/components/PostComposer')
+> | null = null;
+
+function loadPostComposerModule() {
+  if (!postComposerModulePromise) {
+    postComposerModulePromise = import('@/components/PostComposer').catch(
+      (err) => {
+        postComposerModulePromise = null;
+        throw err;
+      },
+    );
+  }
+  return postComposerModulePromise;
+}
+
 const PostComposer = React.lazy(() =>
-  import('@/components/PostComposer').then((m) => ({
+  loadPostComposerModule().then((m) => ({
     default: m.PostComposer,
   })),
 );
@@ -281,6 +302,15 @@ export function CommunityPage() {
   );
 
   const [user, setUser] = React.useState<UserProfile | null>(null);
+  const [inlineComposerActivated, setInlineComposerActivated] =
+    React.useState(false);
+  const [inlineComposerAutoFocus, setInlineComposerAutoFocus] =
+    React.useState(false);
+  const [inlineComposerHandoff, setInlineComposerHandoff] =
+    React.useState<ComposerInitialHandoff | null>(null);
+  const [inlineDraftCheckVersion, setInlineDraftCheckVersion] =
+    React.useState(0);
+  const prevInlineComposerUserIdRef = React.useRef<string | null>(null);
   const [accounts, setAccounts] = React.useState<AccountSummary[]>([]);
   const [authLoaded, setAuthLoaded] = React.useState(false);
   const [authRevision, setAuthRevision] = React.useState(0);
@@ -447,6 +477,55 @@ export function CommunityPage() {
   activeNavRef.current = activeNav;
   const activeTagRef = React.useRef<string>(activeTag);
   activeTagRef.current = activeTag;
+
+  const hasLocalInlineDraft = React.useMemo(() => {
+    void inlineDraftCheckVersion;
+    return hasLocalInlineComposerDraft(user?.id);
+  }, [user?.id, inlineDraftCheckVersion]);
+
+  const shouldMountInlineComposer =
+    inlineComposerActivated || Boolean(activeTag) || hasLocalInlineDraft;
+
+  React.useEffect(() => {
+    const nextUserId = user?.id ?? null;
+    if (prevInlineComposerUserIdRef.current !== nextUserId) {
+      prevInlineComposerUserIdRef.current = nextUserId;
+      setInlineComposerActivated(false);
+      setInlineComposerAutoFocus(false);
+      setInlineComposerHandoff(null);
+    }
+  }, [user?.id]);
+
+  React.useEffect(() => {
+    if (!user?.id || shouldMountInlineComposer) return;
+    const handleStorageSync = () => {
+      setInlineDraftCheckVersion((v) => v + 1);
+    };
+    window.addEventListener('storage', handleStorageSync);
+    return () => {
+      window.removeEventListener('storage', handleStorageSync);
+    };
+  }, [user?.id, shouldMountInlineComposer]);
+
+  const handlePreloadInlineComposer = React.useCallback(() => {
+    void loadPostComposerModule();
+  }, []);
+
+  const handleActivateInlineComposer = React.useCallback(
+    (handoff?: ComposerInitialHandoff) => {
+      void loadPostComposerModule();
+      if (handoff) {
+        setInlineComposerHandoff(handoff);
+      }
+      setInlineComposerAutoFocus(true);
+      setInlineComposerActivated(true);
+    },
+    [],
+  );
+
+  const handleInlineComposerHandoffConsumed = React.useCallback(() => {
+    setInlineComposerHandoff(null);
+  }, []);
   const viewingUserIdRef = React.useRef<string | null>(viewingUserId);
   viewingUserIdRef.current = viewingUserId;
   const sortRef = React.useRef<FeedSort>(sort);
@@ -3167,14 +3246,27 @@ export function CommunityPage() {
                     {/* X.com Inline Titleless Post Composer */}
                     {user && !activeListId && sort !== 'following' && (
                       <div className="mb-3">
-                        <React.Suspense fallback={<InlineComposerSkeleton />}>
-                          <PostComposer
+                        {shouldMountInlineComposer ? (
+                          <React.Suspense fallback={<InlineComposerSkeleton />}>
+                            <PostComposer
+                              currentUser={user}
+                              initialTag={activeTag || undefined}
+                              compact
+                              autoFocus={inlineComposerAutoFocus}
+                              initialHandoff={inlineComposerHandoff}
+                              onInitialHandoffConsumed={
+                                handleInlineComposerHandoffConsumed
+                              }
+                              onCreated={handlePostCreated}
+                            />
+                          </React.Suspense>
+                        ) : (
+                          <InlinePostComposerFacade
                             currentUser={user}
-                            initialTag={activeTag || undefined}
-                            compact
-                            onCreated={handlePostCreated}
+                            onPreload={handlePreloadInlineComposer}
+                            onActivate={handleActivateInlineComposer}
                           />
-                        </React.Suspense>
+                        )}
                       </div>
                     )}
 

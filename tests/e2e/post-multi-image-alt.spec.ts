@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 // Helper to generate valid solid-color 16x16 PNG buffers for visual verification
 function createSolidPng(r: number, g: number, b: number): Buffer {
@@ -204,6 +205,7 @@ test.describe
       await page.setViewportSize({ width: 1280, height: 900 });
       await loginUser(page.request, makeEmail('ui'), '无障碍体验官');
       await page.goto('/');
+      await openInlineComposer(page);
 
       const inlineForm = page
         .locator('main form[data-testid="post-composer-form"]')
