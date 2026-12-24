@@ -4470,6 +4470,10 @@ export function CommunityPage() {
                 void loadUnreadSummary(user);
               }}
               onOpenUserProfile={(targetId) => goUserProfile(targetId)}
+              onOpenDataExport={() => {
+                setAccountSecurityOpen(false);
+                setDataExportOpen(true);
+              }}
               onNotify={(msg, tone = 'info') => showToast(msg, tone)}
             />
           </React.Suspense>
