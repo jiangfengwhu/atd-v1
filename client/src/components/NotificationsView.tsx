@@ -1,9 +1,11 @@
 import {
   AtSign,
   Bell,
+  BellOff,
   Check,
   CheckCheck,
   Heart,
+  Layers,
   Loader2,
   MessageCircle,
   Quote,
@@ -35,7 +37,12 @@ import {
   type UnreadByType,
 } from '@/lib/api';
 import { realtimeClient } from '@/lib/realtime';
-import { isMutedWordSafetyAction, useSafetySync } from '@/lib/safetySync';
+import {
+  emitSafetySync,
+  isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 type FilterType = 'all' | NotificationType;
@@ -181,6 +188,14 @@ export function NotificationsView({
   const [requestDecisions, setRequestDecisions] = React.useState<
     Record<string, 'approved' | 'rejected'>
   >({});
+  const [mutingThreadId, setMutingThreadId] = React.useState<string | null>(
+    null,
+  );
+  const [undoingThreadMute, setUndoingThreadMute] = React.useState(false);
+  const [lastMutedThread, setLastMutedThread] = React.useState<{
+    rootPostId: string;
+    isSeries: boolean;
+  } | null>(null);
   const isMountedRef = React.useRef(true);
   const markingIdsRef = React.useRef<Set<string>>(new Set());
   const allReadVersionRef = React.useRef(0);
@@ -346,10 +361,97 @@ export function NotificationsView({
   ]);
 
   useSafetySync((event) => {
-    if (isMutedWordSafetyAction(event.action)) {
+    if (
+      isMutedWordSafetyAction(event.action) ||
+      isThreadMuteSafetyAction(event.action)
+    ) {
+      if (
+        event.action === 'thread_unmute' &&
+        event.rootPostId &&
+        lastMutedThread?.rootPostId === event.rootPostId
+      ) {
+        setLastMutedThread(null);
+      }
       void refreshNotificationsSilently(filter);
     }
   });
+
+  const handleMuteThreadFromNotification = async (item: NotificationItem) => {
+    if (!item.post || mutingThreadId) return;
+    const targetPostId = item.post.id;
+    const isSeries = Boolean(
+      item.post.threadCount && item.post.threadCount > 1,
+    );
+    setMutingThreadId(item.id);
+    setActionError(null);
+    try {
+      const res = await api.muteThread(targetPostId);
+      if (!isMountedRef.current) return;
+      setNotifications((prev) =>
+        prev.filter((n) => {
+          if (!n.post) return true;
+          const nRootId = n.post.threadRootId ?? n.post.id;
+          return nRootId !== res.rootPostId && n.post.id !== targetPostId;
+        }),
+      );
+      setUnreadCount(res.unreadCount);
+      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+      onUnreadUpdated(res.unreadCount);
+      setLastMutedThread({ rootPostId: res.rootPostId, isSeries });
+      emitSafetySync({
+        userId: '',
+        action: 'thread_mute',
+        rootPostId: res.rootPostId,
+        postId: targetPostId,
+        unreadCount: res.unreadCount,
+        unreadByType: res.unreadByType,
+      });
+      onToast?.('已静音此对话通知');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setActionError(
+        err instanceof ApiError ? err.message : '静音对话失败，请稍后重试',
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setMutingThreadId(null);
+      }
+    }
+  };
+
+  const handleUndoMuteThread = async () => {
+    if (!lastMutedThread || undoingThreadMute) return;
+    const targetRootId = lastMutedThread.rootPostId;
+    setUndoingThreadMute(true);
+    setActionError(null);
+    try {
+      const res = await api.unmuteThread(targetRootId);
+      if (!isMountedRef.current) return;
+      setLastMutedThread(null);
+      setUnreadCount(res.unreadCount);
+      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+      onUnreadUpdated(res.unreadCount);
+      emitSafetySync({
+        userId: '',
+        action: 'thread_unmute',
+        rootPostId: res.rootPostId,
+        postId: targetRootId,
+        unreadCount: res.unreadCount,
+        unreadByType: res.unreadByType,
+      });
+      onToast?.('已取消静音此对话通知');
+      void refreshNotificationsSilently(filter);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setActionError(
+        err instanceof ApiError ? err.message : '取消静音失败，请稍后重试',
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setUndoingThreadMute(false);
+      }
+    }
+  };
 
   const handleSelectFilter = async (nextFilter: FilterType) => {
     setFilter(nextFilter);
@@ -674,6 +776,33 @@ export function NotificationsView({
         })}
       </div>
 
+      {lastMutedThread && (
+        <div
+          role="status"
+          data-testid="notifications-thread-muted-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-accent/25 bg-accent-soft/70 px-4 py-3 text-xs text-ink-primary"
+        >
+          <div className="flex items-center gap-2">
+            <BellOff className="h-4 w-4 shrink-0 text-accent-text" />
+            <span>
+              {lastMutedThread.isSeries
+                ? '已静音该串联对话的新通知，可在安全名单中随时恢复'
+                : '已静音该对话的新通知，可在安全名单中随时恢复'}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={undoingThreadMute}
+            data-testid="notifications-undo-mute-thread-btn"
+            onClick={() => void handleUndoMuteThread()}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold text-accent-text transition hover:bg-accent-soft hover:underline disabled:opacity-50"
+          >
+            {undoingThreadMute && <Loader2 className="h-3 w-3 animate-spin" />}
+            撤销
+          </button>
+        </div>
+      )}
+
       {actionError && (
         <Banner variant="danger" className="rounded-2xl px-4">
           {actionError}
@@ -790,17 +919,49 @@ export function NotificationsView({
                       </button>
 
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-ink-primary">
-                            {item.actor.nickname}
-                          </span>
-                          <Badge variant={meta.variant}>
-                            <Icon className="h-3 w-3" />
-                            {meta.label}
-                          </Badge>
-                          <span className="text-[11px] text-ink-muted">
-                            {formatRelativeTime(item.createdAt)}
-                          </span>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-bold text-ink-primary">
+                              {item.actor.nickname}
+                            </span>
+                            <Badge variant={meta.variant}>
+                              <Icon className="h-3 w-3" />
+                              {meta.label}
+                            </Badge>
+                            {item.post?.threadCount &&
+                              item.post.threadCount > 1 && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+                                  <Layers className="h-3 w-3" />
+                                  串联 · 共 {item.post.threadCount} 条
+                                </span>
+                              )}
+                            <span className="text-[11px] text-ink-muted">
+                              {formatRelativeTime(item.createdAt)}
+                            </span>
+                          </div>
+                          {item.type !== 'follow' &&
+                            item.type !== 'follow_request' &&
+                            item.post && (
+                              <button
+                                type="button"
+                                disabled={mutingThreadId === item.id}
+                                data-testid="notification-mute-thread-btn"
+                                aria-label="静音此对话"
+                                title="静音此对话通知"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleMuteThreadFromNotification(item);
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                              >
+                                {mutingThreadId === item.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <BellOff className="h-3 w-3" />
+                                )}
+                                <span>静音此对话</span>
+                              </button>
+                            )}
                         </div>
 
                         {item.type === 'mention' && (

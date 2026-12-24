@@ -99,9 +99,11 @@ import {
   resolveCanonicalPath,
 } from '@/lib/routes';
 import {
+  applyThreadMuteStateToPosts,
   emitSafetySync,
   filterPostsExcludingSafetyUser,
   isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
@@ -879,6 +881,20 @@ export function CommunityPage() {
   }, [activeNav, currentFeedKey, loadPosts]);
 
   useSafetySync((event) => {
+    if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
+      const nextMuted = event.action === 'thread_mute';
+      const targetRootId = event.rootPostId;
+      setPosts((prev) =>
+        applyThreadMuteStateToPosts(prev, targetRootId, nextMuted),
+      );
+      if (typeof event.unreadCount === 'number') {
+        setNotificationsUnread(event.unreadCount);
+      } else if (user) {
+        void loadUnreadSummary(user);
+      }
+      return;
+    }
+
     if (isMutedWordSafetyAction(event.action)) {
       feedLoadedKeyRef.current = null;
       setDiscoverRefreshKey((k) => k + 1);
@@ -1714,6 +1730,50 @@ export function CommunityPage() {
       emitPostSync(postId, patch, pinContext);
     },
     [setPosts, emitPostSync],
+  );
+
+  const handleToggleMuteThread = React.useCallback(
+    (post: PostItem) => {
+      const runToggle = async () => {
+        const currentlyMuted = Boolean(post.isThreadMuted);
+        try {
+          const res = currentlyMuted
+            ? await api.unmuteThread(post.id)
+            : await api.muteThread(post.id);
+          const nextMuted = Boolean(res.isThreadMuted);
+          setPosts((prev) =>
+            applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+          );
+          setNotificationsUnread(res.unreadCount);
+          emitSafetySync({
+            userId: '',
+            action: nextMuted ? 'thread_mute' : 'thread_unmute',
+            rootPostId: res.rootPostId,
+            postId: post.id,
+            unreadCount: res.unreadCount,
+            unreadByType: res.unreadByType,
+          });
+          showToast(nextMuted ? '已静音此对话通知' : '已取消静音此对话通知');
+        } catch (err) {
+          showToast(
+            err instanceof ApiError
+              ? err.message
+              : currentlyMuted
+                ? '取消静音失败，请稍后重试'
+                : '静音对话失败，请稍后重试',
+            'error',
+          );
+        }
+      };
+      if (!userRef.current) {
+        requireAuthThen(() => {
+          void runToggle();
+        });
+        return;
+      }
+      void runToggle();
+    },
+    [requireAuthThen, setPosts, showToast],
   );
 
   const handleMuteAuthor = React.useCallback(
@@ -3432,6 +3492,7 @@ export function CommunityPage() {
                         onOpenAuthor={goUserProfile}
                         onSelectTag={handleToggleTopicTag}
                         onAddAuthorToList={handleAddAuthorToList}
+                        onToggleMuteThread={handleToggleMuteThread}
                         onMuteAuthor={handleMuteAuthor}
                         onBlockAuthor={handleBlockAuthor}
                         onReportPost={handleReportPost}
@@ -4058,6 +4119,7 @@ export function CommunityPage() {
               open={safetyListsOpen}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
+              onOpenPost={openPostDetail}
               onOpenDataExport={() => setDataExportOpen(true)}
               onChanged={(msg) => {
                 showToast(msg);

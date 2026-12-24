@@ -287,6 +287,7 @@ export function buildDeleteUserAccountStatements(
       .prepare('DELETE FROM user_mutes WHERE muter_id = ? OR muted_id = ?')
       .bind(userId, userId),
     db.prepare('DELETE FROM user_muted_words WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM user_muted_threads WHERE user_id = ?').bind(userId),
     db
       .prepare('DELETE FROM user_notification_preferences WHERE user_id = ?')
       .bind(userId),

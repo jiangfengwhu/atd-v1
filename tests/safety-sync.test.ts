@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  applyThreadMuteStateToPosts,
   emitSafetySync,
   filterPostsExcludingSafetyUser,
   isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
   type SafetyFilterablePost,
   type SafetySyncEvent,
   shouldHidePostForSafetyUser,
@@ -169,4 +171,29 @@ test('safetySync: dispatches muted word add/update/delete events and identifies 
   } finally {
     unsub();
   }
+});
+
+test('safetySync: handles thread_mute / thread_unmute events and applies thread mute state to posts', () => {
+  assert.equal(isThreadMuteSafetyAction('thread_mute'), true);
+  assert.equal(isThreadMuteSafetyAction('thread_unmute'), true);
+  assert.equal(isThreadMuteSafetyAction('mute'), false);
+  assert.equal(isThreadMuteSafetyAction('muted_word_add'), false);
+
+  const posts = [
+    { id: 'root-1', threadRootId: 'root-1', isThreadMuted: false },
+    { id: 'child-1', threadRootId: 'root-1', isThreadMuted: false },
+    { id: 'single-2', threadRootId: null, isThreadMuted: false },
+  ];
+
+  const muted = applyThreadMuteStateToPosts(posts, 'root-1', true);
+  assert.equal(muted[0].isThreadMuted, true);
+  assert.equal(muted[1].isThreadMuted, true);
+  assert.equal(muted[2].isThreadMuted, false);
+
+  // No-op returns same reference
+  assert.equal(applyThreadMuteStateToPosts(muted, 'root-1', true), muted);
+
+  const unmuted = applyThreadMuteStateToPosts(muted, 'root-1', false);
+  assert.equal(unmuted[0].isThreadMuted, false);
+  assert.equal(unmuted[1].isThreadMuted, false);
 });

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { UnreadByType } from '@/lib/api';
 
 export type SafetyAction =
   | 'block'
@@ -7,7 +8,9 @@ export type SafetyAction =
   | 'unmute'
   | 'muted_word_add'
   | 'muted_word_update'
-  | 'muted_word_delete';
+  | 'muted_word_delete'
+  | 'thread_mute'
+  | 'thread_unmute';
 
 export interface SafetySyncEvent {
   userId: string;
@@ -17,6 +20,10 @@ export interface SafetySyncEvent {
   expiresAt?: string | null;
   ruleId?: string;
   keyword?: string;
+  rootPostId?: string;
+  postId?: string;
+  unreadCount?: number;
+  unreadByType?: UnreadByType;
   seq: number;
 }
 
@@ -26,6 +33,32 @@ export function isMutedWordSafetyAction(action: SafetyAction): boolean {
     action === 'muted_word_update' ||
     action === 'muted_word_delete'
   );
+}
+
+export function isThreadMuteSafetyAction(action: SafetyAction): boolean {
+  return action === 'thread_mute' || action === 'thread_unmute';
+}
+
+export function applyThreadMuteStateToPosts<
+  T extends {
+    id: string;
+    threadRootId?: string | null;
+    isThreadMuted?: boolean;
+  },
+>(posts: T[], rootPostId: string, isThreadMuted: boolean): T[] {
+  let changed = false;
+  const next = posts.map((post) => {
+    const postRootId = post.threadRootId ?? post.id;
+    if (
+      postRootId !== rootPostId ||
+      Boolean(post.isThreadMuted) === isThreadMuted
+    ) {
+      return post;
+    }
+    changed = true;
+    return { ...post, isThreadMuted };
+  });
+  return changed ? next : posts;
 }
 
 export type SafetySyncPayload = Omit<SafetySyncEvent, 'seq'>;
