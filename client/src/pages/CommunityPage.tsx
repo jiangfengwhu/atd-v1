@@ -115,6 +115,7 @@ import {
   type ActiveNav,
   buildFeedBrowserUrl,
   buildFeedHref,
+  buildModerationListHref,
   buildPostHref,
   buildTopicRssHref,
   buildTopicsIndexHref,
@@ -129,6 +130,7 @@ import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
   filterPostsExcludingSafetyUser,
+  isModerationListSafetyAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
@@ -325,6 +327,11 @@ const UserListsManagerDialog = React.lazy(() =>
     default: m.UserListsManagerDialog,
   })),
 );
+const ModerationListDetailView = React.lazy(() =>
+  import('@/components/ModerationListDetailView').then((m) => ({
+    default: m.ModerationListDetailView,
+  })),
+);
 
 function extractClientPostHeadline(content: string, maxLength = 50): string {
   const cleaned = content.replace(/\r\n/g, '\n').trim();
@@ -391,6 +398,9 @@ export function CommunityPage() {
   const [viewingUserId, setViewingUserId] = React.useState<string | null>(
     initialRoute.profileUserId,
   );
+  const [viewingModerationListId, setViewingModerationListId] = React.useState<
+    string | null
+  >(initialRoute.moderationListId);
   const [messagePeerId, setMessagePeerId] = React.useState<string | null>(null);
   const [hasActiveMessagePeer, setHasActiveMessagePeer] = React.useState(false);
   const [messagesUnread, setMessagesUnread] = React.useState(0);
@@ -731,6 +741,7 @@ export function CommunityPage() {
 
       setActiveNav(parsed.view);
       setViewingUserId(parsed.profileUserId);
+      setViewingModerationListId(parsed.moderationListId);
       setDetailPostId(parsed.detailPostId);
       setDetailCommentId(parsed.detailCommentId);
       if (parsed.view === 'feed' && !parsed.detailPostId) {
@@ -1131,9 +1142,14 @@ export function CommunityPage() {
       return;
     }
 
-    if (isMutedWordSafetyAction(event.action)) {
+    if (
+      isMutedWordSafetyAction(event.action) ||
+      isModerationListSafetyAction(event.action)
+    ) {
       feedLoadedKeyRef.current = null;
+      setBookmarksRefreshKey((k) => k + 1);
       setDiscoverRefreshKey((k) => k + 1);
+      setProfileRefreshKey((k) => k + 1);
       if (activeNavRef.current === 'feed') {
         void loadPosts();
       }
@@ -1208,6 +1224,8 @@ export function CommunityPage() {
       nextTitle = `消息通知 - ${siteName}`;
     } else if (activeNav === 'messages') {
       nextTitle = `站内私信 - ${siteName}`;
+    } else if (activeNav === 'moderation_list') {
+      nextTitle = `公开治理名单 - ${siteName}`;
     } else if (activeNav === 'feed') {
       if (activeTag) {
         if (sort === 'hot') {
@@ -1718,6 +1736,20 @@ export function CommunityPage() {
         sort,
       }),
     );
+  };
+
+  const goModerationList = (listId: string) => {
+    setDetailPostId(null);
+    setActiveNav('moderation_list');
+    setViewingUserId(null);
+    setViewingModerationListId(listId);
+    setAccountMenuOpen(false);
+    setDiscoverDrawerOpen(false);
+    syncUrl(buildModerationListHref(listId));
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0 });
+    }
+    window.scrollTo({ top: 0 });
   };
 
   const goTopicsIndex = (targetPage = 1) => {
@@ -4662,6 +4694,22 @@ export function CommunityPage() {
                   </div>
                 )}
 
+                {activeNav === 'moderation_list' && viewingModerationListId && (
+                  <div className="pt-5">
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <ModerationListDetailView
+                        listId={viewingModerationListId}
+                        user={user}
+                        onGoBack={handleGoFeed}
+                        onOpenUserProfile={goUserProfile}
+                        onRequireAuth={requireAuthThen}
+                        onReportTarget={setFeedReportTarget}
+                        onToast={showToast}
+                      />
+                    </React.Suspense>
+                  </div>
+                )}
+
                 {activeNav === 'notifications' && (
                   <div className="pt-5">
                     {user ? (
@@ -5154,6 +5202,7 @@ export function CommunityPage() {
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
               onOpenPost={openPostDetail}
+              onOpenModerationList={goModerationList}
               onOpenDataExport={() => setDataExportOpen(true)}
               onPrivacyUpdated={(nextPrivate) => {
                 setUser((prev) =>

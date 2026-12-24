@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildModerationListHref,
+  parseRouteLocation,
+} from '../client/src/lib/routes';
+import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
   filterPostsExcludingSafetyUser,
+  isModerationListSafetyAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   type SafetyFilterablePost,
@@ -196,4 +201,55 @@ test('safetySync: handles thread_mute / thread_unmute events and applies thread 
   const unmuted = applyThreadMuteStateToPosts(muted, 'root-1', false);
   assert.equal(unmuted[0].isThreadMuted, false);
   assert.equal(unmuted[1].isThreadMuted, false);
+});
+
+test('safetySync: dispatches moderation_list events and routes parse /moderation-lists/:id', () => {
+  assert.equal(isModerationListSafetyAction('moderation_list_subscribe'), true);
+  assert.equal(isModerationListSafetyAction('moderation_list_update'), true);
+  assert.equal(
+    isModerationListSafetyAction('moderation_list_unsubscribe'),
+    true,
+  );
+  assert.equal(isModerationListSafetyAction('block'), false);
+
+  const received: SafetySyncEvent[] = [];
+  const unsub = subscribeSafetySync((e) => received.push(e));
+  try {
+    emitSafetySync({
+      userId: '',
+      action: 'moderation_list_subscribe',
+      moderationListId: 'ml-1',
+      actionMode: 'mute',
+    });
+    emitSafetySync({
+      userId: '',
+      action: 'moderation_list_update',
+      moderationListId: 'ml-1',
+      actionMode: 'block',
+    });
+    emitSafetySync({
+      userId: '',
+      action: 'moderation_list_unsubscribe',
+      moderationListId: 'ml-1',
+    });
+    assert.deepEqual(
+      received.map((e) => e.action),
+      [
+        'moderation_list_subscribe',
+        'moderation_list_update',
+        'moderation_list_unsubscribe',
+      ],
+    );
+    assert.equal(received[1].actionMode, 'block');
+  } finally {
+    unsub();
+  }
+
+  const parsed = parseRouteLocation('/moderation-lists/list-abc-123');
+  assert.equal(parsed.view, 'moderation_list');
+  assert.equal(parsed.moderationListId, 'list-abc-123');
+  assert.equal(
+    buildModerationListHref('list-abc-123'),
+    '/moderation-lists/list-abc-123',
+  );
 });

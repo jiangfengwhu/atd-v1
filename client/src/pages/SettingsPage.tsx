@@ -439,6 +439,11 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                       onOpenPost={(postId) =>
                         navigateToPath(`/posts/${encodeURIComponent(postId)}`)
                       }
+                      onOpenModerationList={(listId) =>
+                        navigateToPath(
+                          `/moderation-lists/${encodeURIComponent(listId)}`,
+                        )
+                      }
                       onOpenDataExport={() => handleSelectSection('export')}
                       onPrivacyUpdated={(nextPrivate) => {
                         setUser((prev) =>

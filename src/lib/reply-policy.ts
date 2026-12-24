@@ -3,6 +3,7 @@ import type {
   D1PreparedStatement,
   D1Result,
 } from '@cloudflare/workers-types';
+import { buildHasBlockBetweenStatement } from './safety';
 
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
 
@@ -202,14 +203,7 @@ export function buildReplyPermissionStatements(
   }
 
   const statements: D1PreparedStatement[] = [
-    db
-      .prepare(
-        `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-         UNION ALL
-         SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-         LIMIT 1`,
-      )
-      .bind(viewerId, postAuthorId, postAuthorId, viewerId),
+    buildHasBlockBetweenStatement(db, viewerId, postAuthorId),
   ];
 
   const needFollow = replyPolicy === 'following';

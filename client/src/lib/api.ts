@@ -548,7 +548,59 @@ export interface MessageBlockState {
   hasBlockedMe: boolean;
 }
 
-export type ReportTargetType = 'post' | 'comment' | 'user' | 'message';
+export type ReportTargetType =
+  'post' | 'comment' | 'user' | 'message' | 'moderation_list';
+
+export type ModerationListActionMode = 'mute' | 'block';
+
+export interface ModerationListOwnerInfo {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial: boolean;
+  officialBadge: string;
+}
+
+export interface ModerationListSubscriptionState {
+  actionMode: ModerationListActionMode;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ModerationListItem {
+  id: string;
+  ownerId: string;
+  name: string;
+  description: string;
+  recommendedMode: ModerationListActionMode;
+  membersCount: number;
+  subscribersCount: number;
+  sharePath: string;
+  isOwner: boolean;
+  owner: ModerationListOwnerInfo;
+  subscription: ModerationListSubscriptionState | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ModerationListMemberItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial: boolean;
+  officialBadge: string;
+  addedAt: string;
+}
+
+export interface ModerationListLimits {
+  maxOwnedLists: number;
+  maxMembersPerList: number;
+  maxSubscriptions: number;
+}
 export type ReportStatus = 'pending' | 'resolved' | 'dismissed';
 export type ReportReasonCategory =
   | 'spam'
@@ -2379,4 +2431,126 @@ export const api = {
         method: 'DELETE',
       },
     ),
+
+  // Subscribable Moderation Lists
+  listMyModerationLists: () =>
+    requestJson<{
+      ownedLists: ModerationListItem[];
+      subscriptions: ModerationListItem[];
+      limits: ModerationListLimits;
+    }>('/api/moderation-lists/mine'),
+
+  getModerationList: (listId: string) =>
+    requestJson<{ list: ModerationListItem }>(
+      `/api/moderation-lists/${encodeURIComponent(listId)}`,
+    ),
+
+  listModerationListMembers: (
+    listId: string,
+    params?: { limit?: number; offset?: number },
+  ) => {
+    const query = new URLSearchParams();
+    if (params?.limit) query.set('limit', String(params.limit));
+    if (params?.offset) query.set('offset', String(params.offset));
+    const qs = query.toString();
+    return requestJson<{
+      listId: string;
+      members: ModerationListMemberItem[];
+      total: number;
+      hasMore: boolean;
+      limit: number;
+      offset: number;
+    }>(
+      `/api/moderation-lists/${encodeURIComponent(listId)}/members${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createModerationList: (payload: {
+    name: string;
+    description?: string;
+    recommendedMode?: ModerationListActionMode;
+  }) =>
+    requestJson<{ ok: true; list: ModerationListItem }>(
+      '/api/moderation-lists',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateModerationList: (
+    listId: string,
+    payload: {
+      name?: string;
+      description?: string;
+      recommendedMode?: ModerationListActionMode;
+    },
+  ) =>
+    requestJson<{ ok: true; list: ModerationListItem }>(
+      `/api/moderation-lists/${encodeURIComponent(listId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteModerationList: (listId: string) =>
+    requestJson<{ ok: true; id: string }>(
+      `/api/moderation-lists/${encodeURIComponent(listId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  addModerationListMember: (listId: string, userId: string) =>
+    requestJson<{
+      ok: true;
+      alreadyMember: boolean;
+      listId: string;
+      membersCount: number;
+      member: ModerationListMemberItem;
+    }>(`/api/moderation-lists/${encodeURIComponent(listId)}/members`, {
+      method: 'POST',
+      body: JSON.stringify({ userId }),
+    }),
+
+  removeModerationListMember: (listId: string, userId: string) =>
+    requestJson<{
+      ok: true;
+      listId: string;
+      userId: string;
+      membersCount: number;
+    }>(
+      `/api/moderation-lists/${encodeURIComponent(listId)}/members/${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  subscribeModerationList: (
+    listId: string,
+    actionMode: ModerationListActionMode,
+  ) =>
+    requestJson<{
+      ok: true;
+      listId: string;
+      subscribed: true;
+      actionMode: ModerationListActionMode;
+      subscribersCount: number;
+      createdAt: string;
+      updatedAt: string;
+    }>(`/api/moderation-lists/${encodeURIComponent(listId)}/subscription`, {
+      method: 'PUT',
+      body: JSON.stringify({ actionMode }),
+    }),
+
+  unsubscribeModerationList: (listId: string) =>
+    requestJson<{
+      ok: true;
+      listId: string;
+      subscribed: false;
+      subscribersCount: number;
+    }>(`/api/moderation-lists/${encodeURIComponent(listId)}/subscription`, {
+      method: 'DELETE',
+    }),
 };

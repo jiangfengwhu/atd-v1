@@ -331,6 +331,21 @@ export function buildDeleteUserAccountStatements(
       )
       .bind(userId, userId),
     db.prepare('DELETE FROM user_lists WHERE owner_id = ?').bind(userId),
+    db
+      .prepare(
+        `DELETE FROM moderation_list_subscriptions
+         WHERE subscriber_id = ?
+            OR list_id IN (SELECT id FROM moderation_lists WHERE owner_id = ?)`,
+      )
+      .bind(userId, userId),
+    db
+      .prepare(
+        `DELETE FROM moderation_list_members
+         WHERE member_user_id = ?
+            OR list_id IN (SELECT id FROM moderation_lists WHERE owner_id = ?)`,
+      )
+      .bind(userId, userId),
+    db.prepare('DELETE FROM moderation_lists WHERE owner_id = ?').bind(userId),
     db.prepare('DELETE FROM user_export_logs WHERE user_id = ?').bind(userId),
     db
       .prepare(

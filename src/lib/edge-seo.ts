@@ -364,6 +364,13 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
   if (normalized === '/settings' || normalized.startsWith('/settings/')) {
     return { kind: 'private', label: '设置中心' };
   }
+  if (normalized.startsWith('/moderation-lists/')) {
+    const rest = normalized.slice('/moderation-lists/'.length);
+    if (!rest || rest.includes('/')) {
+      return { kind: 'not_found' };
+    }
+    return { kind: 'private', label: '治理名单' };
+  }
 
   if (normalized.startsWith('/posts/')) {
     const rest = normalized.slice('/posts/'.length);

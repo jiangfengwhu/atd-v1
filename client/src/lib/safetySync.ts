@@ -10,7 +10,10 @@ export type SafetyAction =
   | 'muted_word_update'
   | 'muted_word_delete'
   | 'thread_mute'
-  | 'thread_unmute';
+  | 'thread_unmute'
+  | 'moderation_list_subscribe'
+  | 'moderation_list_update'
+  | 'moderation_list_unsubscribe';
 
 export interface SafetySyncEvent {
   userId: string;
@@ -22,6 +25,8 @@ export interface SafetySyncEvent {
   keyword?: string;
   rootPostId?: string;
   postId?: string;
+  moderationListId?: string;
+  actionMode?: 'mute' | 'block';
   unreadCount?: number;
   unreadByType?: UnreadByType;
   seq: number;
@@ -37,6 +42,14 @@ export function isMutedWordSafetyAction(action: SafetyAction): boolean {
 
 export function isThreadMuteSafetyAction(action: SafetyAction): boolean {
   return action === 'thread_mute' || action === 'thread_unmute';
+}
+
+export function isModerationListSafetyAction(action: SafetyAction): boolean {
+  return (
+    action === 'moderation_list_subscribe' ||
+    action === 'moderation_list_update' ||
+    action === 'moderation_list_unsubscribe'
+  );
 }
 
 export function applyThreadMuteStateToPosts<

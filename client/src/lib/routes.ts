@@ -7,7 +7,8 @@ export type ActiveNav =
   | 'bookmarks'
   | 'notifications'
   | 'messages'
-  | 'profile';
+  | 'profile'
+  | 'moderation_list';
 
 export type FeedSort = 'latest' | 'hot' | 'following';
 
@@ -16,6 +17,7 @@ export interface RouteState {
   profileUserId: string | null;
   detailPostId: string | null;
   detailCommentId: string | null;
+  moderationListId: string | null;
   activeTag: string;
   listId: string;
   query: string;
@@ -64,6 +66,7 @@ function createRouteState(overrides?: Partial<RouteState>): RouteState {
     profileUserId: null,
     detailPostId: null,
     detailCommentId: null,
+    moderationListId: null,
     activeTag: '',
     listId: '',
     ...EMPTY_SEARCH_FILTERS,
@@ -112,6 +115,17 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         view: 'post',
         detailPostId: decoded,
         detailCommentId: commentId,
+      });
+    }
+  }
+  if (pathname.startsWith('/moderation-lists/')) {
+    const rawSegment =
+      pathname.slice('/moderation-lists/'.length).split('/')[0] ?? '';
+    const decoded = safeDecodeURIComponent(rawSegment)?.trim();
+    if (decoded) {
+      return createRouteState({
+        view: 'moderation_list',
+        moderationListId: decoded,
       });
     }
   }
@@ -302,6 +316,10 @@ export function buildUserHref(userId: string): string {
   return `/users/${encodeURIComponent(userId)}`;
 }
 
+export function buildModerationListHref(listId: string): string {
+  return `/moderation-lists/${encodeURIComponent(listId)}`;
+}
+
 export interface CanonicalPathOptions {
   activeNav: ActiveNav;
   detailPostId: string | null;
@@ -328,7 +346,8 @@ export function resolveCanonicalPath(
   if (
     options.activeNav === 'bookmarks' ||
     options.activeNav === 'notifications' ||
-    options.activeNav === 'messages'
+    options.activeNav === 'messages' ||
+    options.activeNav === 'moderation_list'
   ) {
     return null;
   }

@@ -12,6 +12,7 @@ import {
   Pencil,
   Plus,
   Shield,
+  ShieldAlert,
   Trash2,
   Upload,
   VolumeX,
@@ -23,6 +24,13 @@ import { CsvImportDialog } from '@/components/CsvImportDialog';
 import { MUTE_DURATION_OPTIONS } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PrivacyAccountSection } from '@/components/PrivacyAccountSection';
+
+const ModerationListsTabPanel = React.lazy(() =>
+  import('@/components/ModerationListsTabPanel').then((m) => ({
+    default: m.ModerationListsTabPanel,
+  })),
+);
+
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -95,7 +103,7 @@ function inferDurationHours(expiresAt: string | null): number | null {
 }
 
 export type SafetyListsTab =
-  'privacy' | 'blocks' | 'mutes' | 'words' | 'threads';
+  'privacy' | 'blocks' | 'mutes' | 'words' | 'threads' | 'moderation_lists';
 
 export interface SafetyListsPanelProps {
   active: boolean;
@@ -104,6 +112,7 @@ export interface SafetyListsPanelProps {
   onRequestClose?: () => void;
   onOpenUser?: (userId: string) => void;
   onOpenPost?: (postId: string) => void;
+  onOpenModerationList?: (listId: string) => void;
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
@@ -121,6 +130,7 @@ export interface SafetyListsDialogProps {
   onOpenChange: (open: boolean) => void;
   onOpenUser?: (userId: string) => void;
   onOpenPost?: (postId: string) => void;
+  onOpenModerationList?: (listId: string) => void;
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
@@ -138,6 +148,7 @@ export function SafetyListsPanel({
   onRequestClose,
   onOpenUser,
   onOpenPost,
+  onOpenModerationList,
   onOpenDataExport,
   onPrivacyUpdated,
   onAccessibilityUpdated,
@@ -146,6 +157,9 @@ export function SafetyListsPanel({
 }: SafetyListsPanelProps) {
   const [tab, setTab] = React.useState<SafetyListsTab>(initialTab);
   const [followRequestsTotal, setFollowRequestsTotal] = React.useState(0);
+  const [moderationListsCount, setModerationListsCount] = React.useState<
+    number | null
+  >(null);
   const [loading, setLoading] = React.useState(false);
   const [exportingCsv, setExportingCsv] = React.useState(false);
   const [importTarget, setImportTarget] = React.useState<{
@@ -444,7 +458,13 @@ export function SafetyListsPanel({
   };
 
   const handleExportActiveTabCsv = async () => {
-    if (exportingCsv || tab === 'threads' || tab === 'privacy') return;
+    if (
+      exportingCsv ||
+      tab === 'threads' ||
+      tab === 'privacy' ||
+      tab === 'moderation_lists'
+    )
+      return;
     const categoryMap: Record<
       'blocks' | 'mutes' | 'words',
       { category: ExportCsvCategory; label: string }
@@ -481,7 +501,7 @@ export function SafetyListsPanel({
 
   return (
     <div className="space-y-4">
-      {tab !== 'threads' && tab !== 'privacy' && (
+      {tab !== 'threads' && tab !== 'privacy' && tab !== 'moderation_lists' && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
           <span className="text-[11px] text-ink-secondary">
             支持 UTF-8 CSV 批量导入与导出，方便备份或跨账号迁移
@@ -619,6 +639,19 @@ export function SafetyListsPanel({
           >
             <BellOff className="h-3.5 w-3.5 shrink-0" />
             已静音对话 ({mutedThreadsTotal})
+          </Tabs.Trigger>
+          <Tabs.Trigger
+            value="moderation_lists"
+            data-testid="safety-tab-moderation-lists"
+            className={cn(
+              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+              'data-[state=inactive]:text-ink-secondary',
+            )}
+          >
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            治理名单
+            {moderationListsCount !== null ? ` (${moderationListsCount})` : ''}
           </Tabs.Trigger>
         </Tabs.List>
 
@@ -1092,6 +1125,25 @@ export function SafetyListsPanel({
             />
           </Tabs.Content>
         )}
+
+        <Tabs.Content value="moderation_lists" className="space-y-4">
+          <React.Suspense
+            fallback={
+              <div className="flex items-center justify-center py-10">
+                <Loader2 className="h-5 w-5 animate-spin text-accent" />
+              </div>
+            }
+          >
+            <ModerationListsTabPanel
+              active={active && tab === 'moderation_lists'}
+              onOpenUser={onOpenUser}
+              onOpenModerationList={onOpenModerationList}
+              onRequestClose={onRequestClose}
+              onChanged={onChanged}
+              onCountsUpdated={setModerationListsCount}
+            />
+          </React.Suspense>
+        </Tabs.Content>
       </Tabs.Root>
 
       <CsvImportDialog
@@ -1125,6 +1177,7 @@ export function SafetyListsDialog({
   onOpenChange,
   onOpenUser,
   onOpenPost,
+  onOpenModerationList,
   onOpenDataExport,
   onPrivacyUpdated,
   onAccessibilityUpdated,
@@ -1144,7 +1197,7 @@ export function SafetyListsDialog({
           <DialogHeader className="min-w-0 flex-1 space-y-1">
             <DialogTitle>隐私与屏蔽</DialogTitle>
             <DialogDescription>
-              管理私密账号与关注审批，以及已拉黑用户、已屏蔽用户、屏蔽词规则与静音对话。
+              管理私密账号与关注审批，以及已拉黑用户、已屏蔽用户、屏蔽词规则、静音对话与治理名单。
             </DialogDescription>
           </DialogHeader>
         </div>
@@ -1157,6 +1210,7 @@ export function SafetyListsDialog({
             onRequestClose={() => onOpenChange(false)}
             onOpenUser={onOpenUser}
             onOpenPost={onOpenPost}
+            onOpenModerationList={onOpenModerationList}
             onOpenDataExport={onOpenDataExport}
             onPrivacyUpdated={onPrivacyUpdated}
             onAccessibilityUpdated={onAccessibilityUpdated}
