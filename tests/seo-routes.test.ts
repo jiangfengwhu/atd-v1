@@ -134,12 +134,20 @@ function createMockD1(options: {
     );
   };
 
+  const getPrimaryTable = (sql: string): string | null => {
+    if (/\bFROM\s+topic_stats\b/i.test(sql)) return 'topic_stats';
+    if (/\bFROM\s+users\b/i.test(sql)) return 'users';
+    if (/\bFROM\s+posts\b/i.test(sql)) return 'posts';
+    return null;
+  };
+
   const resolveQuery = (sql: string, params: unknown[]): unknown[] => {
+    const primaryTable = getPrimaryTable(sql);
     if (
       sql.includes('COUNT(*) AS total') ||
       sql.includes('AS latest_lastmod')
     ) {
-      if (sql.includes('FROM posts')) {
+      if (primaryTable === 'posts') {
         const latest =
           options.postsLatest !== undefined
             ? options.postsLatest
@@ -151,7 +159,7 @@ function createMockD1(options: {
           },
         ];
       }
-      if (sql.includes('FROM users')) {
+      if (primaryTable === 'users') {
         const matchedUsers = filterUsersForSql(sql);
         const latest =
           options.usersLatest !== undefined
@@ -166,7 +174,7 @@ function createMockD1(options: {
           },
         ];
       }
-      if (sql.includes('FROM topic_stats')) {
+      if (primaryTable === 'topic_stats') {
         const matchedTopics = filterTopicsForSql(sql, params);
         const latest =
           options.topicsLatest !== undefined
@@ -181,7 +189,7 @@ function createMockD1(options: {
       }
     }
 
-    if (sql.includes('FROM topic_stats')) {
+    if (primaryTable === 'topic_stats') {
       const hasThresholdParam = sql.includes('posts_count >= ?');
       const limitIndex = hasThresholdParam ? 1 : 0;
       const offsetIndex = hasThresholdParam ? 2 : 1;
@@ -199,10 +207,10 @@ function createMockD1(options: {
     const limit = typeof params[0] === 'number' ? params[0] : SITEMAP_PAGE_SIZE;
     const offset = typeof params[1] === 'number' ? params[1] : 0;
 
-    if (sql.includes('FROM users')) {
+    if (primaryTable === 'users') {
       return filterUsersForSql(sql).slice(offset, offset + limit);
     }
-    if (sql.includes('FROM posts')) {
+    if (primaryTable === 'posts') {
       return posts.slice(offset, offset + limit);
     }
     return [];
@@ -342,6 +350,12 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
            VALUES (?, 3, 120, ?)`,
         )
         .bind(seededTopicTag, topicUpdatedAt),
+      rawDb
+        .prepare(
+          `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(seededPostId, seededTopicTag, createdAt),
       rawDb
         .prepare(
           `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
@@ -1573,8 +1587,8 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.ok(postsQuery, 'Expected posts shard query to be recorded');
     assert.ok(
-      postsQuery.sql.includes('SUBSTR(content, 1, 200)'),
-      'Expected conditional SUBSTR(content, 1, 200) projection',
+      /SUBSTR\((?:p\.)?content,\s*1,\s*200\)/.test(postsQuery.sql),
+      'Expected conditional SUBSTR(p.content, 1, 200) projection',
     );
     assert.ok(
       !/SELECT\s+id,\s*content\b/i.test(postsQuery.sql),
@@ -2180,6 +2194,18 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         .bind(twoPostTopicTag, ts),
       rawDb
         .prepare(
+          `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(seededPostId, twoPostTopicTag, ts),
+      rawDb
+        .prepare(
+          `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(seededNoImagePostId, twoPostTopicTag, ts),
+      rawDb
+        .prepare(
           `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
            VALUES (?, ?, 'ZeroPostUser', 'zeroSeed', 0, ?, ?)`,
         )
@@ -2232,6 +2258,9 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       );
     } finally {
       await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM post_tags WHERE tag IN (?, ?)')
+          .bind(singleTopicTag, twoPostTopicTag),
         rawDb
           .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?)')
           .bind(singleTopicTag, twoPostTopicTag),
@@ -2297,11 +2326,15 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       /<loc>https:\/\/lastmod\.example\.com\/users\/user-only-private-posts<\/loc>\s*<lastmod>2026-06-15T08:00:00\.000Z<\/lastmod>/,
     );
 
-    // 2. Local D1 integration: public post updates user lastmod while non-public post does not
+    // 2. Local D1 integration: public post updates user lastmod, unlisted-only user is excluded,
+    // and user with an older public post + newer unlisted post keeps users.updated_at
     const activeAuthorId = `${prefix}_active_author`;
     const privateAuthorId = `${prefix}_private_author`;
+    const mixedAuthorId = `${prefix}_mixed_author`;
     const publicPostId = `${prefix}_public_post_fresh`;
     const unlistedPostId = `${prefix}_unlisted_post_fresh`;
+    const mixedOldPublicPostId = `${prefix}_mixed_old_public`;
+    const mixedNewUnlistedPostId = `${prefix}_mixed_new_unlisted`;
 
     await rawDb.batch([
       rawDb
@@ -2328,6 +2361,17 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         ),
       rawDb
         .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'MixedPoster', 'seedMixed', 2, ?, ?)`,
+        )
+        .bind(
+          mixedAuthorId,
+          `${mixedAuthorId}@example.com`,
+          '2025-01-01T00:00:00.000Z',
+          '2025-03-04T00:00:00.000Z',
+        ),
+      rawDb
+        .prepare(
           `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
            VALUES (?, ?, '公开动态最新帖', '', '[]', 'public', 0, 0, ?, ?)`,
         )
@@ -2348,6 +2392,28 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           '2026-12-24T11:45:00.000Z',
           '2026-12-24T11:45:00.000Z',
         ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '早期公开动态', '', '[]', 'public', 0, 0, ?, ?)`,
+        )
+        .bind(
+          mixedOldPublicPostId,
+          mixedAuthorId,
+          '2025-02-01T00:00:00.000Z',
+          '2025-02-01T00:00:00.000Z',
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '最新仅链接可见动态', '', '[]', 'unlisted', 0, 0, ?, ?)`,
+        )
+        .bind(
+          mixedNewUnlistedPostId,
+          mixedAuthorId,
+          '2026-12-24T11:50:00.000Z',
+          '2026-12-24T11:50:00.000Z',
+        ),
     ]);
 
     try {
@@ -2363,20 +2429,422 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
           `<loc>https://community\\.example\\.com/users/${activeAuthorId}</loc>\\s*<lastmod>2026-12-24T11:30:00\\.000Z</lastmod>`,
         ),
       );
+      assert.ok(
+        !d1UsersXml.includes(`/users/${privateAuthorId}`),
+        'User with only unlisted posts must be excluded from user sitemap shard',
+      );
       assert.match(
         d1UsersXml,
         new RegExp(
-          `<loc>https://community\\.example\\.com/users/${privateAuthorId}</loc>\\s*<lastmod>2025-03-04T00:00:00\\.000Z</lastmod>`,
+          `<loc>https://community\\.example\\.com/users/${mixedAuthorId}</loc>\\s*<lastmod>2025-03-04T00:00:00\\.000Z</lastmod>`,
         ),
       );
     } finally {
       await rawDb.batch([
         rawDb
-          .prepare('DELETE FROM posts WHERE id IN (?, ?)')
-          .bind(publicPostId, unlistedPostId),
+          .prepare('DELETE FROM posts WHERE id IN (?, ?, ?, ?)')
+          .bind(
+            publicPostId,
+            unlistedPostId,
+            mixedOldPublicPostId,
+            mixedNewUnlistedPostId,
+          ),
         rawDb
-          .prepare('DELETE FROM users WHERE id IN (?, ?)')
-          .bind(activeAuthorId, privateAuthorId),
+          .prepare('DELETE FROM users WHERE id IN (?, ?, ?)')
+          .bind(activeAuthorId, privateAuthorId, mixedAuthorId),
+      ]);
+    }
+  });
+
+  it('excludes deactivated users, zero-public-post users, and non-public-only topics across sitemaps and RSS on local D1', async () => {
+    const deactivatedUserId = `${prefix}_deactivated_user`;
+    const followersOnlyUserId = `${prefix}_followers_only_user`;
+    const privateAccountUserId = `${prefix}_private_account_user`;
+    const deactivatedPostId = `${prefix}_deactivated_post`;
+    const followersPostId = `${prefix}_followers_post`;
+    const privateUserPublicPostId = `${prefix}_private_user_public_post`;
+    const shortSuffix = Date.now().toString(36);
+    const deactivatedOnlyTopic = `停用_${shortSuffix}`;
+    const followersOnlyTopic = `私密_${shortSuffix}`;
+    const ts = '2097-06-01T12:00:00.000Z';
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'DeactivatedUser', 'seedDeact', 'deactivated', 0, 1, ?, ?)`,
+        )
+        .bind(deactivatedUserId, `${deactivatedUserId}@example.com`, ts, ts),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'FollowersOnlyUser', 'seedFol', 'active', 0, 1, ?, ?)`,
+        )
+        .bind(
+          followersOnlyUserId,
+          `${followersOnlyUserId}@example.com`,
+          ts,
+          ts,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, posts_count, created_at, updated_at)
+           VALUES (?, ?, 'PrivateAccountUser', 'seedPriv', 'active', 1, 1, ?, ?)`,
+        )
+        .bind(
+          privateAccountUserId,
+          `${privateAccountUserId}@example.com`,
+          ts,
+          ts,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '停用账号的历史公开帖', '', ?, 'public', 0, 0, ?, ?)`,
+        )
+        .bind(
+          deactivatedPostId,
+          deactivatedUserId,
+          JSON.stringify([deactivatedOnlyTopic]),
+          ts,
+          ts,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '仅关注者可见的私密帖', '', ?, 'followers', 0, 0, ?, ?)`,
+        )
+        .bind(
+          followersPostId,
+          followersOnlyUserId,
+          JSON.stringify([followersOnlyTopic]),
+          ts,
+          ts,
+        ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '私密账号公开帖', '', '[]', 'public', 0, 0, ?, ?)`,
+        )
+        .bind(privateUserPublicPostId, privateAccountUserId, ts, ts),
+      rawDb
+        .prepare(
+          'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+        )
+        .bind(deactivatedPostId, deactivatedOnlyTopic, ts),
+      rawDb
+        .prepare(
+          'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+        )
+        .bind(followersPostId, followersOnlyTopic, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES (?, 5, 500000, ?)',
+        )
+        .bind(deactivatedOnlyTopic, ts),
+      rawDb
+        .prepare(
+          'INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES (?, 5, 500000, ?)',
+        )
+        .bind(followersOnlyTopic, ts),
+    ]);
+
+    try {
+      const [postsRes, usersRes, topicsRes, rssRes, topicRssRes] =
+        await Promise.all([
+          app.fetch(
+            new Request('https://community.example.com/sitemap-posts-1.xml'),
+            { DB: rawDb } as never,
+          ),
+          app.fetch(
+            new Request('https://community.example.com/sitemap-users-1.xml'),
+            { DB: rawDb } as never,
+          ),
+          app.fetch(
+            new Request('https://community.example.com/sitemap-topics.xml'),
+            { DB: rawDb } as never,
+          ),
+          app.fetch(new Request('https://community.example.com/rss.xml'), {
+            DB: rawDb,
+          } as never),
+          app.fetch(
+            new Request(
+              `https://community.example.com/topics/${encodeURIComponent(deactivatedOnlyTopic)}/rss.xml`,
+            ),
+            { DB: rawDb } as never,
+          ),
+        ]);
+
+      assert.equal(postsRes.status, 200);
+      const postsXml = await postsRes.text();
+      assert.ok(!postsXml.includes(`/posts/${deactivatedPostId}`));
+      assert.ok(!postsXml.includes(`/posts/${followersPostId}`));
+
+      assert.equal(usersRes.status, 200);
+      const usersXml = await usersRes.text();
+      assert.ok(!usersXml.includes(`/users/${deactivatedUserId}`));
+      assert.ok(!usersXml.includes(`/users/${followersOnlyUserId}`));
+      assert.ok(!usersXml.includes(`/users/${privateAccountUserId}`));
+
+      assert.equal(topicsRes.status, 200);
+      const topicsXml = await topicsRes.text();
+      assert.ok(
+        !topicsXml.includes(
+          `/topics/${encodeURIComponent(deactivatedOnlyTopic)}`,
+        ),
+      );
+      assert.ok(
+        !topicsXml.includes(
+          `/topics/${encodeURIComponent(followersOnlyTopic)}`,
+        ),
+      );
+
+      assert.equal(rssRes.status, 200);
+      const rssXml = await rssRes.text();
+      assert.ok(!rssXml.includes(`/posts/${deactivatedPostId}`));
+      assert.ok(!rssXml.includes(`/posts/${followersPostId}`));
+
+      assert.equal(topicRssRes.status, 200);
+      const topicRssXml = await topicRssRes.text();
+      assert.ok(!topicRssXml.includes('<item>'));
+    } finally {
+      await rawDb.batch([
+        rawDb
+          .prepare('DELETE FROM post_tags WHERE post_id IN (?, ?)')
+          .bind(deactivatedPostId, followersPostId),
+        rawDb
+          .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?)')
+          .bind(deactivatedOnlyTopic, followersOnlyTopic),
+        rawDb
+          .prepare('DELETE FROM posts WHERE id IN (?, ?, ?)')
+          .bind(deactivatedPostId, followersPostId, privateUserPublicPostId),
+        rawDb
+          .prepare('DELETE FROM users WHERE id IN (?, ?, ?)')
+          .bind(deactivatedUserId, followersOnlyUserId, privateAccountUserId),
+      ]);
+    }
+  });
+
+  it('maintains topic_stats strictly for public posts across post-tags write helpers and idempotent migration 0059', async () => {
+    const {
+      buildInsertPostTagsStatements,
+      buildDeletePostTagsStatements,
+      buildSyncPostTagsStatements,
+      buildTopicHeatDeltaStatement,
+    } = await import('../src/lib/post-tags');
+    const fs = await import('node:fs');
+
+    const tagPublic = `公开口径_${prefix}`;
+    const tagPrivateOnly = `非公开口径_${prefix}`;
+    const tagSwitched = `切换口径_${prefix}`;
+    const pubPostId = `${prefix}_pt_public`;
+    const folPostId = `${prefix}_pt_followers`;
+    const unlPostId = `${prefix}_pt_unlisted`;
+    const ts = '2026-12-24T05:00:00.000Z';
+
+    await rawDb.batch([
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '公开帖', '', ?, 'public', 0, 0, ?, ?)`,
+        )
+        .bind(pubPostId, seededUserId, JSON.stringify([tagPublic]), ts, ts),
+      ...buildInsertPostTagsStatements(rawDb, pubPostId, [tagPublic], ts, {
+        visibility: 'public',
+      }),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '仅关注者帖', '', ?, 'followers', 0, 0, ?, ?)`,
+        )
+        .bind(
+          folPostId,
+          seededUserId,
+          JSON.stringify([tagPublic, tagPrivateOnly]),
+          ts,
+          ts,
+        ),
+      ...buildInsertPostTagsStatements(
+        rawDb,
+        folPostId,
+        [tagPublic, tagPrivateOnly],
+        ts,
+        { visibility: 'followers' },
+      ),
+      rawDb
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '仅链接帖', '', ?, 'unlisted', 0, 0, ?, ?)`,
+        )
+        .bind(
+          unlPostId,
+          seededUserId,
+          JSON.stringify([tagPrivateOnly]),
+          ts,
+          ts,
+        ),
+      ...buildInsertPostTagsStatements(rawDb, unlPostId, [tagPrivateOnly], ts, {
+        visibility: 'unlisted',
+      }),
+    ]);
+
+    try {
+      // 1. Verify insert: public post increments topic_stats; followers/unlisted only write post_tags
+      const pubStat = await rawDb
+        .prepare(
+          'SELECT posts_count, heat_score FROM topic_stats WHERE tag = ?',
+        )
+        .bind(tagPublic)
+        .first<{ posts_count: number; heat_score: number }>();
+      assert.deepEqual(pubStat, { posts_count: 1, heat_score: 10 });
+
+      const privStat = await rawDb
+        .prepare(
+          'SELECT posts_count, heat_score FROM topic_stats WHERE tag = ?',
+        )
+        .bind(tagPrivateOnly)
+        .first<{ posts_count: number; heat_score: number }>();
+      assert.equal(privStat, null);
+
+      const folPostTagsCount = await rawDb
+        .prepare('SELECT COUNT(*) AS cnt FROM post_tags WHERE post_id = ?')
+        .bind(folPostId)
+        .first<{ cnt: number }>();
+      assert.equal(folPostTagsCount?.cnt, 2);
+
+      // 2. Heat delta on followers post must NOT mutate topic_stats
+      await rawDb.batch([
+        buildTopicHeatDeltaStatement(rawDb, folPostId, 30, ts),
+      ]);
+      const pubStatAfterFolDelta = await rawDb
+        .prepare(
+          'SELECT posts_count, heat_score FROM topic_stats WHERE tag = ?',
+        )
+        .bind(tagPublic)
+        .first<{ posts_count: number; heat_score: number }>();
+      assert.deepEqual(pubStatAfterFolDelta, {
+        posts_count: 1,
+        heat_score: 10,
+      });
+
+      // 3. Sync tags on unlisted post must update post_tags without creating topic_stats
+      await rawDb.batch([
+        ...buildSyncPostTagsStatements(
+          rawDb,
+          unlPostId,
+          [tagPrivateOnly],
+          [tagSwitched],
+          ts,
+          ts,
+          { previousVisibility: 'unlisted', nextVisibility: 'unlisted' },
+        ),
+      ]);
+      const switchedStat = await rawDb
+        .prepare('SELECT posts_count FROM topic_stats WHERE tag = ?')
+        .bind(tagSwitched)
+        .first<{ posts_count: number }>();
+      assert.equal(switchedStat, null);
+
+      // 4. Deleting followers post must NOT decrement tagPublic in topic_stats
+      await rawDb.batch([
+        ...buildDeletePostTagsStatements(rawDb, folPostId, ts),
+        rawDb.prepare('DELETE FROM posts WHERE id = ?').bind(folPostId),
+      ]);
+      const pubStatAfterFolDelete = await rawDb
+        .prepare(
+          'SELECT posts_count, heat_score FROM topic_stats WHERE tag = ?',
+        )
+        .bind(tagPublic)
+        .first<{ posts_count: number; heat_score: number }>();
+      assert.deepEqual(pubStatAfterFolDelete, {
+        posts_count: 1,
+        heat_score: 10,
+      });
+
+      // 5. Verify migration 0059 SQL is strictly idempotent on repeated execution
+      const migrationSql = fs.readFileSync(
+        path.resolve(
+          process.cwd(),
+          'migrations/0059_reconcile_public_topic_stats.sql',
+        ),
+        'utf8',
+      );
+      const sqliteModName = 'node:sqlite';
+      const sqliteMod = (await import(sqliteModName)) as {
+        DatabaseSync: new (
+          filename: string,
+        ) => {
+          exec(sql: string): void;
+          prepare(sql: string): { all(...args: unknown[]): unknown[] };
+          close(): void;
+        };
+      };
+      const memDb = new sqliteMod.DatabaseSync(':memory:');
+      try {
+        memDb.exec(`
+          CREATE TABLE users (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active', is_private INTEGER NOT NULL DEFAULT 0, posts_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+          CREATE TABLE posts (id TEXT PRIMARY KEY, author_id TEXT NOT NULL, visibility TEXT NOT NULL DEFAULT 'public', likes_count INTEGER NOT NULL DEFAULT 0, comments_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+          CREATE TABLE post_metrics (post_id TEXT PRIMARY KEY, views_count INTEGER NOT NULL DEFAULT 0, bookmarks_count INTEGER NOT NULL DEFAULT 0, shares_count INTEGER NOT NULL DEFAULT 0, reposts_count INTEGER NOT NULL DEFAULT 0, quotes_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+          CREATE TABLE post_tags (post_id TEXT NOT NULL, tag TEXT NOT NULL, post_created_at TEXT NOT NULL, PRIMARY KEY (post_id, tag));
+          CREATE TABLE topic_stats (tag TEXT PRIMARY KEY, posts_count INTEGER NOT NULL DEFAULT 0, heat_score INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
+
+          INSERT INTO users VALUES ('u_active', 'active', 0, 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+          INSERT INTO users VALUES ('u_deact', 'deactivated', 0, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+
+          INSERT INTO posts VALUES ('p_pub', 'u_active', 'public', 2, 1, '2026-01-02T00:00:00Z', '2026-01-02T00:00:00Z');
+          INSERT INTO posts VALUES ('p_fol', 'u_active', 'followers', 5, 5, '2026-01-03T00:00:00Z', '2026-01-03T00:00:00Z');
+          INSERT INTO posts VALUES ('p_deact', 'u_deact', 'public', 9, 9, '2026-01-04T00:00:00Z', '2026-01-04T00:00:00Z');
+          INSERT INTO post_metrics VALUES ('p_pub', 4, 1, 1, 1, 1, '2026-01-02T01:00:00Z');
+
+          INSERT INTO post_tags VALUES ('p_pub', 'Rust', '2026-01-02T00:00:00Z');
+          INSERT INTO post_tags VALUES ('p_fol', 'Rust', '2026-01-03T00:00:00Z');
+          INSERT INTO post_tags VALUES ('p_fol', 'PrivateOnly', '2026-01-03T00:00:00Z');
+          INSERT INTO post_tags VALUES ('p_deact', 'DeactOnly', '2026-01-04T00:00:00Z');
+
+          INSERT INTO topic_stats VALUES ('Rust', 2, 999, '2026-01-03T00:00:00Z');
+          INSERT INTO topic_stats VALUES ('PrivateOnly', 1, 50, '2026-01-03T00:00:00Z');
+          INSERT INTO topic_stats VALUES ('DeactOnly', 1, 80, '2026-01-04T00:00:00Z');
+        `);
+
+        memDb.exec(migrationSql);
+        const firstRun = memDb
+          .prepare(
+            'SELECT tag, posts_count, heat_score, updated_at FROM topic_stats ORDER BY tag ASC',
+          )
+          .all()
+          .map((row) => ({ ...(row as Record<string, unknown>) }));
+
+        memDb.exec(migrationSql);
+        const secondRun = memDb
+          .prepare(
+            'SELECT tag, posts_count, heat_score, updated_at FROM topic_stats ORDER BY tag ASC',
+          )
+          .all()
+          .map((row) => ({ ...(row as Record<string, unknown>) }));
+
+        // Expected heat for p_pub: 10 + 2*3 + 1*4 + 4*1 + 1*3 + 1*3 + 1*4 + 1*5 = 39
+        assert.deepEqual(firstRun, [
+          {
+            tag: 'Rust',
+            posts_count: 1,
+            heat_score: 39,
+            updated_at: '2026-01-02T01:00:00Z',
+          },
+        ]);
+        assert.deepEqual(secondRun, firstRun);
+      } finally {
+        memDb.close();
+      }
+    } finally {
+      await rawDb.batch([
+        ...buildDeletePostTagsStatements(rawDb, pubPostId, ts),
+        ...buildDeletePostTagsStatements(rawDb, unlPostId, ts),
+        rawDb
+          .prepare('DELETE FROM posts WHERE id IN (?, ?, ?)')
+          .bind(pubPostId, folPostId, unlPostId),
+        rawDb
+          .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?, ?)')
+          .bind(tagPublic, tagPrivateOnly, tagSwitched),
       ]);
     }
   });

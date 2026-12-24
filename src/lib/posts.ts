@@ -146,7 +146,13 @@ export async function deleteCommentCascade(
                )
              ),
              updated_at = ?
-         WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)
+         WHERE tag IN (
+           SELECT pt.tag
+           FROM post_tags pt
+           JOIN posts p ON p.id = pt.post_id
+           WHERE pt.post_id = ?
+             AND p.visibility = 'public'
+         )
            AND EXISTS (SELECT 1 FROM comments WHERE id = ? AND post_id = ?)`,
       ).bind(
         TOPIC_HEAT_WEIGHTS.comment,
@@ -274,7 +280,13 @@ export async function deleteCommentReplyCascade(
       `UPDATE topic_stats
        SET heat_score = MAX(0, heat_score - ?),
            updated_at = ?
-       WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)
+       WHERE tag IN (
+         SELECT pt.tag
+         FROM post_tags pt
+         JOIN posts p ON p.id = pt.post_id
+         WHERE pt.post_id = ?
+           AND p.visibility = 'public'
+       )
          AND EXISTS (
            SELECT 1 FROM comment_replies
            WHERE id = ? AND comment_id = ? AND post_id = ?

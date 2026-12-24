@@ -5503,4 +5503,365 @@ describe('Edge SSR internal linking fixes and /topics directory hub', () => {
       'https://dev.example.com/topics',
     );
   });
+
+  it('enforces public visibility, active author status, detached quote isolation, and unlisted noindex/private cache across Edge SEO builders', async () => {
+    const { getPlatformProxy } = await import('wrangler');
+    const proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: 'wrangler.toml',
+      persist: { path: '.wrangler/state/v3' },
+    });
+
+    const db = proxy.env.DB;
+    const prefix = `edge_vis_${Date.now()}`;
+    const activeUserId = `${prefix}_active`;
+    const deactivatedUserId = `${prefix}_deactivated`;
+    const quotedActivePostId = `${prefix}_quoted_active`;
+    const quotedDeactPostId = `${prefix}_quoted_deact`;
+    const quotingDetachedPostId = `${prefix}_quoting_detached`;
+    const quotingDeactAuthorPostId = `${prefix}_quoting_deact_author`;
+    const unlistedPostId = `${prefix}_unlisted`;
+    const followersPostId = `${prefix}_followers`;
+    const deactAuthorPostId = `${prefix}_deact_author_post`;
+    const publicTopicPostId = `${prefix}_public_topic_post`;
+    const mixedTag = `混合可见话题_${prefix}`;
+    const hiddenOnlyTag = `全非公开话题_${prefix}`;
+    const deactOnlyTag = `停用作者独占话题_${prefix}`;
+    const ts = '2097-07-01T10:00:00.000Z';
+
+    try {
+      await db.batch([
+        db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'EdgeActiveUser', 'seedA', 'active', 0, 5, ?, ?)`,
+          )
+          .bind(activeUserId, `${activeUserId}@example.com`, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO users (id, email, nickname, avatar_seed, status, is_private, posts_count, created_at, updated_at)
+             VALUES (?, ?, 'EdgeDeactUser', 'seedD', 'deactivated', 0, 2, ?, ?)`,
+          )
+          .bind(deactivatedUserId, `${deactivatedUserId}@example.com`, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '被解除引用的原帖绝密正文', '', '[]', 'public', 0, 0, ?, ?)`,
+          )
+          .bind(quotedActivePostId, activeUserId, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '已停用作者的原帖正文', '', '[]', 'public', 0, 0, ?, ?)`,
+          )
+          .bind(quotedDeactPostId, deactivatedUserId, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, quoted_post_id, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '这条帖子引用了被撤回的原帖', '', ?, 'public', ?, 0, 0, ?, ?)`,
+          )
+          .bind(
+            quotingDetachedPostId,
+            activeUserId,
+            JSON.stringify([mixedTag]),
+            quotedActivePostId,
+            ts,
+            ts,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, quoted_post_id, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '这条帖子引用了停用作者的原帖', '', '[]', 'public', ?, 0, 0, ?, ?)`,
+          )
+          .bind(
+            quotingDeactAuthorPostId,
+            activeUserId,
+            quotedDeactPostId,
+            ts,
+            ts,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '仅直链可见的动态内容', '/api/uploads/unlisted_secret.jpg', ?, 'unlisted', 0, 0, ?, ?)`,
+          )
+          .bind(
+            unlistedPostId,
+            activeUserId,
+            JSON.stringify([mixedTag, hiddenOnlyTag]),
+            ts,
+            ts,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '仅关注者可见的动态内容', '/api/uploads/followers_secret.jpg', ?, 'followers', 0, 0, ?, ?)`,
+          )
+          .bind(
+            followersPostId,
+            activeUserId,
+            JSON.stringify([mixedTag, hiddenOnlyTag]),
+            ts,
+            ts,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '停用作者发布的动态内容', '/api/uploads/deact_secret.jpg', ?, 'public', 0, 0, ?, ?)`,
+          )
+          .bind(
+            deactAuthorPostId,
+            deactivatedUserId,
+            JSON.stringify([mixedTag, deactOnlyTag]),
+            ts,
+            ts,
+          ),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, visibility, likes_count, comments_count, created_at, updated_at)
+             VALUES (?, ?, '公开且活跃的合法动态', '', ?, 'public', 0, 0, ?, ?)`,
+          )
+          .bind(
+            publicTopicPostId,
+            activeUserId,
+            JSON.stringify([mixedTag]),
+            ts,
+            ts,
+          ),
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO detached_quotes (quoted_post_id, quoting_post_id, detached_by, created_at)
+             VALUES (?, ?, ?, ?)`,
+          )
+          .bind(quotedActivePostId, quotingDetachedPostId, activeUserId, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(quotingDetachedPostId, mixedTag, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(unlistedPostId, mixedTag, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(followersPostId, mixedTag, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(deactAuthorPostId, mixedTag, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(publicTopicPostId, mixedTag, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(unlistedPostId, hiddenOnlyTag, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(followersPostId, hiddenOnlyTag, ts),
+        db
+          .prepare(
+            'INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, ?, ?)',
+          )
+          .bind(deactAuthorPostId, deactOnlyTag, ts),
+        db
+          .prepare(
+            'INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES (?, 5, 999999, ?)',
+          )
+          .bind(hiddenOnlyTag, ts),
+        db
+          .prepare(
+            'INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at) VALUES (?, 5, 999998, ?)',
+          )
+          .bind(deactOnlyTag, ts),
+      ]);
+
+      // 1. Topic page: only public posts from active users; fallback og:image ignores hidden/deactivated posts; hidden-only topics return 404
+      const mixedTopicDoc = await buildTopicSeoDocument(
+        db,
+        'https://dev.example.com',
+        mixedTag,
+        new URLSearchParams(),
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(mixedTopicDoc.status, 200);
+      const mixedMainEntity = mixedTopicDoc.jsonLd?.mainEntity as
+        | { numberOfItems: number }
+        | undefined;
+      assert.equal(mixedMainEntity?.numberOfItems, 2);
+      assert.ok(mixedTopicDoc.fallbackHtml.includes('公开且活跃的合法动态'));
+      assert.ok(!mixedTopicDoc.fallbackHtml.includes('仅直链可见的动态内容'));
+      assert.ok(!mixedTopicDoc.fallbackHtml.includes('仅关注者可见的动态内容'));
+      assert.ok(!mixedTopicDoc.fallbackHtml.includes('停用作者发布的动态内容'));
+      assert.equal(mixedTopicDoc.ogImage, null);
+
+      const hiddenTopicDoc = await buildTopicSeoDocument(
+        db,
+        'https://dev.example.com',
+        hiddenOnlyTag,
+        new URLSearchParams(),
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(hiddenTopicDoc.status, 404);
+
+      const deactTopicDoc = await buildTopicSeoDocument(
+        db,
+        'https://dev.example.com',
+        deactOnlyTag,
+        new URLSearchParams(),
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(deactTopicDoc.status, 404);
+
+      // 2. Topics index excludes topics without public active posts
+      const topicsIndexDoc = await buildTopicsIndexSeoDocument(
+        db,
+        'https://dev.example.com',
+        new URLSearchParams(),
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(topicsIndexDoc.status, 200);
+      assert.ok(!topicsIndexDoc.fallbackHtml.includes(hiddenOnlyTag));
+      assert.ok(!topicsIndexDoc.fallbackHtml.includes(deactOnlyTag));
+
+      // 3. Post detail: detached quote & deactivated quoted author hidden from HTML & JSON-LD; related posts exclude deactivated authors
+      const detachedDoc = await buildPostSeoDocument(
+        db,
+        'https://dev.example.com',
+        quotingDetachedPostId,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(detachedDoc.status, 200);
+      assert.equal(detachedDoc.jsonLd?.sharedContent, undefined);
+      assert.ok(
+        detachedDoc.fallbackHtml.includes(
+          '<blockquote><p>引用的原帖已删除或不可见</p></blockquote>',
+        ),
+      );
+      assert.ok(!detachedDoc.fallbackHtml.includes('被解除引用的原帖绝密正文'));
+      assert.ok(!detachedDoc.fallbackHtml.includes('停用作者发布的动态内容'));
+
+      const deactQuotedDoc = await buildPostSeoDocument(
+        db,
+        'https://dev.example.com',
+        quotingDeactAuthorPostId,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(deactQuotedDoc.status, 200);
+      assert.equal(deactQuotedDoc.jsonLd?.sharedContent, undefined);
+      assert.ok(
+        deactQuotedDoc.fallbackHtml.includes(
+          '<blockquote><p>引用的原帖已删除或不可见</p></blockquote>',
+        ),
+      );
+      assert.ok(!deactQuotedDoc.fallbackHtml.includes('已停用作者的原帖正文'));
+
+      // 4. Post by deactivated author returns 404
+      const deactPostDoc = await buildPostSeoDocument(
+        db,
+        'https://dev.example.com',
+        deactAuthorPostId,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(deactPostDoc.status, 404);
+
+      // 5. Unlisted post returns 200 with noindex, nofollow and private, no-store (never publicly cached)
+      const unlistedDoc = await buildPostSeoDocument(
+        db,
+        'https://dev.example.com',
+        unlistedPostId,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(unlistedDoc.status, 200);
+      assert.equal(unlistedDoc.robots, 'noindex, nofollow');
+      assert.ok(!unlistedDoc.cacheControl.includes('public'));
+      assert.equal(unlistedDoc.cacheControl, 'private, no-store');
+      const unlistedHead = buildHeadTagsHtml(unlistedDoc);
+      assert.ok(
+        unlistedHead.includes(
+          '<meta name="robots" content="noindex, nofollow" />',
+        ),
+      );
+
+      // 6. User profile: deactivated user returns 404; active user only exposes public posts
+      const deactUserCrawlerDoc = await buildUserSeoDocument(
+        db,
+        'https://dev.example.com',
+        deactivatedUserId,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(deactUserCrawlerDoc.status, 404);
+
+      const deactUserBrowserDoc = await buildUserSeoDocument(
+        db,
+        'https://dev.example.com',
+        deactivatedUserId,
+        { visitorMode: 'browser' },
+      );
+      assert.equal(deactUserBrowserDoc.status, 404);
+
+      const activeUserDoc = await buildUserSeoDocument(
+        db,
+        'https://dev.example.com',
+        activeUserId,
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(activeUserDoc.status, 200);
+      assert.ok(!activeUserDoc.fallbackHtml.includes('仅直链可见的动态内容'));
+      assert.ok(!activeUserDoc.fallbackHtml.includes('仅关注者可见的动态内容'));
+      assert.ok(activeUserDoc.fallbackHtml.includes('公开且活跃的合法动态'));
+      const activeMainEntity = activeUserDoc.jsonLd?.mainEntity as
+        | {
+            interactionStatistic?: Array<{
+              interactionType: string;
+              userInteractionCount: number;
+            }>;
+          }
+        | undefined;
+      const writeStat = activeMainEntity?.interactionStatistic?.find(
+        (s) => s.interactionType === 'https://schema.org/WriteAction',
+      );
+      // activeUserId has 4 public posts (quotedActivePostId, quotingDetachedPostId, quotingDeactAuthorPostId, publicTopicPostId)
+      // and 2 non-public posts (unlistedPostId, followersPostId) which must be excluded
+      assert.equal(writeStat?.userInteractionCount, 4);
+
+      // 7. Home page excludes deactivated author's posts
+      const homeDoc = await buildHomeSeoDocument(
+        db,
+        'https://dev.example.com',
+        new URLSearchParams(),
+        { visitorMode: 'crawler' },
+      );
+      assert.equal(homeDoc.status, 200);
+      assert.ok(!homeDoc.fallbackHtml.includes('停用作者发布的动态内容'));
+    } finally {
+      await db.batch([
+        db
+          .prepare('DELETE FROM detached_quotes WHERE quoted_post_id = ?')
+          .bind(quotedActivePostId),
+        db
+          .prepare('DELETE FROM post_tags WHERE tag IN (?, ?, ?)')
+          .bind(mixedTag, hiddenOnlyTag, deactOnlyTag),
+        db
+          .prepare('DELETE FROM topic_stats WHERE tag IN (?, ?, ?)')
+          .bind(mixedTag, hiddenOnlyTag, deactOnlyTag),
+        db
+          .prepare('DELETE FROM posts WHERE author_id IN (?, ?)')
+          .bind(activeUserId, deactivatedUserId),
+        db
+          .prepare('DELETE FROM users WHERE id IN (?, ?)')
+          .bind(activeUserId, deactivatedUserId),
+      ]);
+      await proxy.dispose();
+    }
+  });
 });

@@ -2,6 +2,7 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
+import type { PostVisibility } from './post-visibility';
 
 export const TOPIC_BASE_HEAT = 10;
 
@@ -15,11 +16,21 @@ export const TOPIC_HEAT_WEIGHTS = {
   quote: 5,
 } as const;
 
+export interface InsertPostTagsOptions {
+  visibility?: PostVisibility;
+}
+
+export interface SyncPostTagsOptions {
+  previousVisibility?: PostVisibility;
+  nextVisibility?: PostVisibility;
+}
+
 export function buildInsertPostTagsStatements(
   db: D1Database,
   postId: string,
   tags: readonly string[],
   createdAt: string,
+  options?: InsertPostTagsOptions,
 ): D1PreparedStatement[] {
   const uniqueTags: string[] = [];
   const seen = new Set<string>();
@@ -30,6 +41,7 @@ export function buildInsertPostTagsStatements(
     uniqueTags.push(tag);
   }
 
+  const isPublic = (options?.visibility ?? 'public') === 'public';
   const statements: D1PreparedStatement[] = [];
   for (const tag of uniqueTags) {
     statements.push(
@@ -39,17 +51,21 @@ export function buildInsertPostTagsStatements(
            VALUES (?, ?, ?)`,
         )
         .bind(postId, tag, createdAt),
-      db
-        .prepare(
-          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
-           VALUES (?, 1, ?, ?)
-           ON CONFLICT(tag) DO UPDATE SET
-             posts_count = topic_stats.posts_count + 1,
-             heat_score = topic_stats.heat_score + excluded.heat_score,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(tag, TOPIC_BASE_HEAT, createdAt),
     );
+    if (isPublic) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+             VALUES (?, 1, ?, ?)
+             ON CONFLICT(tag) DO UPDATE SET
+               posts_count = topic_stats.posts_count + 1,
+               heat_score = topic_stats.heat_score + excluded.heat_score,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(tag, TOPIC_BASE_HEAT, createdAt),
+      );
+    }
   }
   return statements;
 }
@@ -65,14 +81,21 @@ export function buildTopicHeatDeltaStatement(
       `UPDATE topic_stats
        SET heat_score = MAX(0, heat_score + ?),
            updated_at = ?
-       WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`,
+       WHERE tag IN (
+         SELECT pt.tag
+         FROM post_tags pt
+         JOIN posts p ON p.id = pt.post_id
+         WHERE pt.post_id = ?
+           AND p.visibility = 'public'
+       )`,
     )
     .bind(heatDelta, updatedAt, postId);
 }
 
 /**
- * Returns statements that atomically subtract a deleted post's count and heat_score
+ * Returns statements that atomically subtract a deleted public post's count and heat_score
  * contribution from topic_stats, prune zero-post rows, and remove post_tags rows.
+ * Non-public posts only remove their post_tags rows without mutating topic_stats.
  * Must be placed BEFORE deleting from posts / post_metrics in the same D1 batch.
  */
 export function buildDeletePostTagsStatements(
@@ -109,14 +132,26 @@ export function buildDeletePostTagsStatements(
                )
              END,
              updated_at = ?
-         WHERE tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`,
+         WHERE tag IN (
+           SELECT pt.tag
+           FROM post_tags pt
+           JOIN posts p ON p.id = pt.post_id
+           WHERE pt.post_id = ?
+             AND p.visibility = 'public'
+         )`,
       )
       .bind(postId, updatedAt, postId),
     db
       .prepare(
         `DELETE FROM topic_stats
          WHERE posts_count <= 0
-           AND tag IN (SELECT tag FROM post_tags WHERE post_id = ?)`,
+           AND tag IN (
+             SELECT pt.tag
+             FROM post_tags pt
+             JOIN posts p ON p.id = pt.post_id
+             WHERE pt.post_id = ?
+               AND p.visibility = 'public'
+           )`,
       )
       .bind(postId),
     db.prepare('DELETE FROM post_tags WHERE post_id = ?').bind(postId),
@@ -140,12 +175,10 @@ const POST_HEAT_SUBQUERY_SQL = `(
 
 /**
  * Returns statements that differentially sync post_tags and topic_stats when a post's
- * tags are edited:
- * - Newly added tags are inserted into post_tags (preserving postCreatedAt) and
- *   increment topic_stats.posts_count (+1) and heat_score (+TOPIC_BASE_HEAT).
- * - Removed tags decrement topic_stats.posts_count (-1) and subtract this post's
- *   current heat contribution (clamped to >= 0), prune zero-post topic_stats rows,
- *   and delete the removed post_tags rows.
+ * tags or visibility are edited:
+ * - post_tags is always synced to match nextTags (preserving postCreatedAt).
+ * - topic_stats is only incremented/decremented for public posts (handling transitions
+ *   between public and non-public visibility accurately).
  */
 export function buildSyncPostTagsStatements(
   db: D1Database,
@@ -154,6 +187,7 @@ export function buildSyncPostTagsStatements(
   nextTags: readonly string[],
   postCreatedAt: string,
   updatedAt: string,
+  options?: SyncPostTagsOptions,
 ): D1PreparedStatement[] {
   const normalize = (list: readonly string[]): string[] => {
     const out: string[] = [];
@@ -175,9 +209,15 @@ export function buildSyncPostTagsStatements(
   const removedTags = prevList.filter((t) => !nextSet.has(t));
   const addedTags = nextList.filter((t) => !prevSet.has(t));
 
+  const wasPublic = (options?.previousVisibility ?? 'public') === 'public';
+  const isPublic = (options?.nextVisibility ?? 'public') === 'public';
+
+  const statsRemovedTags = wasPublic ? (isPublic ? removedTags : prevList) : [];
+  const statsAddedTags = isPublic ? (wasPublic ? addedTags : nextList) : [];
+
   const statements: D1PreparedStatement[] = [];
 
-  for (const tag of removedTags) {
+  for (const tag of statsRemovedTags) {
     statements.push(
       db
         .prepare(
@@ -198,6 +238,11 @@ export function buildSyncPostTagsStatements(
            WHERE tag = ? AND posts_count <= 0`,
         )
         .bind(tag),
+    );
+  }
+
+  for (const tag of removedTags) {
+    statements.push(
       db
         .prepare('DELETE FROM post_tags WHERE post_id = ? AND tag = ?')
         .bind(postId, tag),
@@ -212,17 +257,37 @@ export function buildSyncPostTagsStatements(
            VALUES (?, ?, ?)`,
         )
         .bind(postId, tag, postCreatedAt),
-      db
-        .prepare(
-          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
-           VALUES (?, 1, ?, ?)
-           ON CONFLICT(tag) DO UPDATE SET
-             posts_count = topic_stats.posts_count + 1,
-             heat_score = topic_stats.heat_score + excluded.heat_score,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(tag, TOPIC_BASE_HEAT, updatedAt),
     );
+  }
+
+  for (const tag of statsAddedTags) {
+    if (!wasPublic) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+             VALUES (?, 1, COALESCE(${POST_HEAT_SUBQUERY_SQL}, ?), ?)
+             ON CONFLICT(tag) DO UPDATE SET
+               posts_count = topic_stats.posts_count + 1,
+               heat_score = topic_stats.heat_score + excluded.heat_score,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(tag, postId, TOPIC_BASE_HEAT, updatedAt),
+      );
+    } else {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+             VALUES (?, 1, ?, ?)
+             ON CONFLICT(tag) DO UPDATE SET
+               posts_count = topic_stats.posts_count + 1,
+               heat_score = topic_stats.heat_score + excluded.heat_score,
+               updated_at = excluded.updated_at`,
+          )
+          .bind(tag, TOPIC_BASE_HEAT, updatedAt),
+      );
+    }
   }
 
   return statements;

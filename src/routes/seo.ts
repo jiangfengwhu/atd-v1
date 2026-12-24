@@ -684,10 +684,21 @@ async function handleTopicsShard(
   return await handleSitemapShard<SitemapTopicRow>(c, {
     page,
     label: 'topics',
-    sql: `SELECT tag, updated_at
-          FROM topic_stats
-          WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''
-          ORDER BY heat_score DESC, posts_count DESC, tag ASC
+    sql: `SELECT ts.tag, ts.updated_at
+          FROM topic_stats ts
+          WHERE ts.posts_count > 0
+            AND ts.posts_count >= ?
+            AND TRIM(ts.tag) != ''
+            AND EXISTS (
+              SELECT 1
+              FROM post_tags pt
+              JOIN posts p ON p.id = pt.post_id
+              JOIN users u ON u.id = p.author_id
+              WHERE pt.tag = ts.tag
+                AND p.visibility = 'public'
+                AND u.status = 'active'
+            )
+          ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
           LIMIT ? OFFSET ?`,
     params: [minTopicPosts],
     mapRow(topic, origin) {
@@ -719,7 +730,14 @@ async function handleUsersShard(
                    WHERE p.author_id = u.id AND p.visibility = 'public'
                  ) AS latest_post_at
           FROM users u
-          WHERE u.posts_count > 0 AND u.is_private = 0
+          WHERE u.status = 'active'
+            AND u.posts_count > 0
+            AND u.is_private = 0
+            AND EXISTS (
+              SELECT 1
+              FROM posts p
+              WHERE p.author_id = u.id AND p.visibility = 'public'
+            )
           ORDER BY u.created_at DESC, u.id DESC
           LIMIT ? OFFSET ?`,
     mapRow(user, origin) {
@@ -745,20 +763,21 @@ async function handlePostsShard(
   return await handleSitemapShard<SitemapPostRow>(c, {
     page,
     label: 'posts',
-    sql: `SELECT id,
+    sql: `SELECT p.id,
                  CASE
-                   WHEN (image_url IS NOT NULL AND TRIM(image_url) != '')
-                     OR (images_json IS NOT NULL AND TRIM(images_json) NOT IN ('', '[]'))
-                   THEN SUBSTR(content, 1, 200)
+                   WHEN (p.image_url IS NOT NULL AND TRIM(p.image_url) != '')
+                     OR (p.images_json IS NOT NULL AND TRIM(p.images_json) NOT IN ('', '[]'))
+                   THEN SUBSTR(p.content, 1, 200)
                    ELSE NULL
                  END AS content,
-                 image_url,
-                 images_json,
-                 updated_at,
-                 created_at
-          FROM posts
-          WHERE visibility = 'public'
-          ORDER BY created_at DESC, id DESC
+                 p.image_url,
+                 p.images_json,
+                 p.updated_at,
+                 p.created_at
+          FROM posts p
+          JOIN users u ON u.id = p.author_id
+          WHERE p.visibility = 'public' AND u.status = 'active'
+          ORDER BY p.created_at DESC, p.id DESC
           LIMIT ? OFFSET ?`,
     mapRow(post, origin) {
       if (!post.id) {
@@ -803,22 +822,57 @@ function buildSitemapLastmodStatements(
 ) {
   return [
     db.prepare(
-      "SELECT MAX(updated_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
+      `SELECT MAX(p.updated_at) AS latest_lastmod
+       FROM posts p
+       JOIN users u ON u.id = p.author_id
+       WHERE p.visibility = 'public' AND u.status = 'active'`,
     ),
     db.prepare(
-      "SELECT MAX(created_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
+      `SELECT MAX(p.created_at) AS latest_lastmod
+       FROM posts p
+       JOIN users u ON u.id = p.author_id
+       WHERE p.visibility = 'public' AND u.status = 'active'`,
     ),
     db.prepare(
-      'SELECT MAX(updated_at) AS latest_lastmod FROM users WHERE posts_count > 0 AND is_private = 0',
+      `SELECT MAX(u.updated_at) AS latest_lastmod
+       FROM users u
+       WHERE u.status = 'active'
+         AND u.posts_count > 0
+         AND u.is_private = 0
+         AND EXISTS (
+           SELECT 1
+           FROM posts p
+           WHERE p.author_id = u.id AND p.visibility = 'public'
+         )`,
     ),
     db.prepare(
-      'SELECT MAX(created_at) AS latest_lastmod FROM users WHERE posts_count > 0 AND is_private = 0',
+      `SELECT MAX(u.created_at) AS latest_lastmod
+       FROM users u
+       WHERE u.status = 'active'
+         AND u.posts_count > 0
+         AND u.is_private = 0
+         AND EXISTS (
+           SELECT 1
+           FROM posts p
+           WHERE p.author_id = u.id AND p.visibility = 'public'
+         )`,
     ),
     db
       .prepare(
-        `SELECT MAX(updated_at) AS latest_lastmod
-         FROM topic_stats
-         WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+        `SELECT MAX(ts.updated_at) AS latest_lastmod
+         FROM topic_stats ts
+         WHERE ts.posts_count > 0
+           AND ts.posts_count >= ?
+           AND TRIM(ts.tag) != ''
+           AND EXISTS (
+             SELECT 1
+             FROM post_tags pt
+             JOIN posts p ON p.id = pt.post_id
+             JOIN users u ON u.id = p.author_id
+             WHERE pt.tag = ts.tag
+               AND p.visibility = 'public'
+               AND u.status = 'active'
+           )`,
       )
       .bind(minTopicPosts),
   ] as const;
@@ -953,15 +1007,38 @@ seoRoutes.get('/sitemap.xml', async (c) => {
         ...lastmodResults
       ] = await c.env.DB.batch([
         c.env.DB.prepare(
-          "SELECT COUNT(*) AS total FROM posts WHERE visibility = 'public'",
-        ),
-        c.env.DB.prepare(
-          'SELECT COUNT(*) AS total FROM users WHERE posts_count > 0 AND is_private = 0',
+          `SELECT COUNT(*) AS total
+           FROM posts p
+           JOIN users u ON u.id = p.author_id
+           WHERE p.visibility = 'public' AND u.status = 'active'`,
         ),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
-           FROM topic_stats
-           WHERE posts_count > 0 AND posts_count >= ? AND TRIM(tag) != ''`,
+           FROM users u
+           WHERE u.status = 'active'
+             AND u.posts_count > 0
+             AND u.is_private = 0
+             AND EXISTS (
+               SELECT 1
+               FROM posts p
+               WHERE p.author_id = u.id AND p.visibility = 'public'
+             )`,
+        ),
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS total
+           FROM topic_stats ts
+           WHERE ts.posts_count > 0
+             AND ts.posts_count >= ?
+             AND TRIM(ts.tag) != ''
+             AND EXISTS (
+               SELECT 1
+               FROM post_tags pt
+               JOIN posts p ON p.id = pt.post_id
+               JOIN users u ON u.id = p.author_id
+               WHERE pt.tag = ts.tag
+                 AND p.visibility = 'public'
+                 AND u.status = 'active'
+             )`,
         ).bind(minTopicPosts),
         ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
@@ -1131,7 +1208,7 @@ seoRoutes.get('/rss.xml', async (c) => {
                   u.nickname AS author_nickname
            FROM posts p
            JOIN users u ON u.id = p.author_id
-           WHERE p.visibility = 'public'
+           WHERE p.visibility = 'public' AND u.status = 'active'
            ORDER BY p.created_at DESC, p.id DESC
            LIMIT ?`,
         )
@@ -1172,7 +1249,7 @@ seoRoutes.get('/topics/:tag/rss.xml', async (c) => {
            FROM post_tags pt
            JOIN posts p ON p.id = pt.post_id
            JOIN users u ON u.id = p.author_id
-           WHERE pt.tag = ? AND p.visibility = 'public'
+           WHERE pt.tag = ? AND p.visibility = 'public' AND u.status = 'active'
            ORDER BY pt.post_created_at DESC, p.id DESC
            LIMIT ?`,
         )
