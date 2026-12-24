@@ -291,6 +291,7 @@ export function buildTopicHref(
     author: options?.author,
     since: options?.since,
     until: options?.until,
+    lang: options?.lang,
   });
 }
 

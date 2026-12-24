@@ -5,6 +5,15 @@ export interface LanguageOption {
   shortLabel: string;
 }
 
+export interface SeoLanguageMetadata {
+  code: PostLanguageCode;
+  bcp47: string;
+  ogLocale: string;
+}
+
+export const DEFAULT_SEO_HTML_LANG = 'zh-CN';
+export const DEFAULT_SEO_OG_LOCALE = 'zh_CN';
+
 export const SUPPORTED_LANGUAGES = [
   { code: 'zh', label: '中文', nativeLabel: '中文', shortLabel: '中文' },
   { code: 'en', label: '英语', nativeLabel: 'English', shortLabel: 'EN' },
@@ -21,6 +30,24 @@ export const SUPPORTED_LANGUAGES = [
 ] as const;
 
 export type PostLanguageCode = (typeof SUPPORTED_LANGUAGES)[number]['code'];
+
+export const SEO_LANGUAGE_METADATA: Record<
+  PostLanguageCode,
+  SeoLanguageMetadata
+> = {
+  zh: { code: 'zh', bcp47: 'zh-CN', ogLocale: 'zh_CN' },
+  en: { code: 'en', bcp47: 'en', ogLocale: 'en_US' },
+  ja: { code: 'ja', bcp47: 'ja', ogLocale: 'ja_JP' },
+  ko: { code: 'ko', bcp47: 'ko', ogLocale: 'ko_KR' },
+  fr: { code: 'fr', bcp47: 'fr', ogLocale: 'fr_FR' },
+  de: { code: 'de', bcp47: 'de', ogLocale: 'de_DE' },
+  es: { code: 'es', bcp47: 'es', ogLocale: 'es_ES' },
+  ru: { code: 'ru', bcp47: 'ru', ogLocale: 'ru_RU' },
+  pt: { code: 'pt', bcp47: 'pt', ogLocale: 'pt_BR' },
+  it: { code: 'it', bcp47: 'it', ogLocale: 'it_IT' },
+  ar: { code: 'ar', bcp47: 'ar', ogLocale: 'ar_AR' },
+  vi: { code: 'vi', bcp47: 'vi', ogLocale: 'vi_VN' },
+};
 
 const LANGUAGE_BY_CODE = new Map<string, LanguageOption>(
   SUPPORTED_LANGUAGES.map((item) => [item.code, item]),
@@ -55,6 +82,13 @@ export function getLanguageOption(
 ): LanguageOption | null {
   const normalized = normalizeLanguageCode(code);
   return normalized ? (LANGUAGE_BY_CODE.get(normalized) ?? null) : null;
+}
+
+export function getSeoLanguageMetadata(
+  code: string | null | undefined,
+): SeoLanguageMetadata | null {
+  const normalized = normalizeLanguageCode(code);
+  return normalized ? SEO_LANGUAGE_METADATA[normalized] : null;
 }
 
 export function formatLanguageLabel(code: string | null | undefined): string {

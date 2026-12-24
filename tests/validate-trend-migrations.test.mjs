@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
@@ -720,6 +721,202 @@ describe('validateTrendMigrations', () => {
       result.errors.some(
         (e) => e.rule === 'cover-quality' && e.postId === 'trend_narrow_1',
       ),
+    );
+  });
+
+  test('backfills all 445 official_trends posts to zh with 0 NULLs and remains idempotent across reruns without overwriting non-empty languages', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      const files = fs
+        .readdirSync(REPO_MIGRATIONS_DIR)
+        .filter((name) => name.endsWith('.sql'))
+        .sort();
+      for (const file of files) {
+        db.exec(fs.readFileSync(path.join(REPO_MIGRATIONS_DIR, file), 'utf8'));
+      }
+
+      const summaryAfterPass1 = db
+        .prepare(
+          `SELECT
+             COUNT(*) AS total,
+             SUM(CASE WHEN language = 'zh' THEN 1 ELSE 0 END) AS zh_count,
+             SUM(CASE WHEN language IS NULL OR TRIM(language) = '' THEN 1 ELSE 0 END) AS empty_count
+           FROM posts
+           WHERE author_id = 'official_trends'`,
+        )
+        .get();
+      assert.equal(summaryAfterPass1.total, 445);
+      assert.equal(summaryAfterPass1.zh_count, 445);
+      assert.equal(summaryAfterPass1.empty_count, 0);
+
+      // Insert a non-Chinese official_trends post and an untagged regular user post to verify 0065 preserves them
+      db.exec(`
+        INSERT INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+        VALUES ('regular_user_1', 'reg@example.com', 'Regular', 'seed-reg', '2026-12-24T00:00:00.000Z', '2026-12-24T00:00:00.000Z');
+        INSERT INTO posts (id, author_id, content, tags_json, language, created_at, updated_at)
+        VALUES
+          ('trend_en_preserve', 'official_trends', 'English trend post', '[]', 'en', '2026-12-24T19:00:00.000Z', '2026-12-24T19:00:00.000Z'),
+          ('user_untagged_preserve', 'regular_user_1', 'Untagged user post', '[]', NULL, '2026-12-24T19:00:00.000Z', '2026-12-24T19:00:00.000Z');
+      `);
+
+      const backfillSql = fs.readFileSync(
+        path.join(
+          REPO_MIGRATIONS_DIR,
+          '0065_backfill_official_trends_language.sql',
+        ),
+        'utf8',
+      );
+      db.exec(backfillSql);
+
+      const enRow = db
+        .prepare("SELECT language FROM posts WHERE id = 'trend_en_preserve'")
+        .get();
+      assert.equal(enRow.language, 'en');
+
+      const userRow = db
+        .prepare(
+          "SELECT language FROM posts WHERE id = 'user_untagged_preserve'",
+        )
+        .get();
+      assert.equal(userRow.language, null);
+
+      const summaryAfterPass2 = db
+        .prepare(
+          `SELECT
+             COUNT(*) AS total,
+             SUM(CASE WHEN language = 'zh' THEN 1 ELSE 0 END) AS zh_count,
+             SUM(CASE WHEN language IS NULL OR TRIM(language) = '' THEN 1 ELSE 0 END) AS empty_count
+           FROM posts
+           WHERE author_id = 'official_trends'`,
+        )
+        .get();
+      assert.equal(summaryAfterPass2.total, 446);
+      assert.equal(summaryAfterPass2.zh_count, 445);
+      assert.equal(summaryAfterPass2.empty_count, 0);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('rejects missing, blank, or unsupported language in post-0061 trend migrations and accepts valid language codes', () => {
+    const schemaWithLanguage = `${BASE_SCHEMA_SQL}\nALTER TABLE posts ADD COLUMN language TEXT DEFAULT NULL;\n`;
+
+    const buildSeedWithLang = ({
+      postId,
+      topicId,
+      refUrl,
+      imageUrl,
+      langSql,
+    }) => `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  '${postId}',
+  'official_trends',
+  '多语言校验测试标题' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: ${refUrl}',
+  '${imageUrl}',
+  '[{"url":"${imageUrl}","alt":"多语言测试封面图"}]',
+  '["AI"]',
+  ${langSql},
+  0,
+  0,
+  '2026-12-24T20:00:00.000Z',
+  '2026-12-24T20:00:00.000Z'
+);
+INSERT OR IGNORE INTO post_tags (post_id, tag, created_at) VALUES ('${postId}', 'AI', '2026-12-24T20:00:00.000Z');
+INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json)
+VALUES ('${topicId}', '${postId}', '[{"title":"News","url":"${refUrl}","source":"Example"}]');
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    // 1. Reject NULL, blank, and unsupported language
+    const badDir = createFixtureDir({
+      '0001_init.sql': schemaWithLanguage,
+      '0062_seed_trends_bad_lang.sql': [
+        buildSeedWithLang({
+          postId: 'trend_lang_null',
+          topicId: 'tt_lang_null',
+          refUrl: 'https://news.example.com/lang-null',
+          imageUrl: 'https://cdn.example.com/lang-null-1600.jpg',
+          langSql: 'NULL',
+        }),
+        buildSeedWithLang({
+          postId: 'trend_lang_blank',
+          topicId: 'tt_lang_blank',
+          refUrl: 'https://news.example.com/lang-blank',
+          imageUrl: 'https://cdn.example.com/lang-blank-1600.jpg',
+          langSql: "'   '",
+        }),
+        buildSeedWithLang({
+          postId: 'trend_lang_invalid',
+          topicId: 'tt_lang_invalid',
+          refUrl: 'https://news.example.com/lang-invalid',
+          imageUrl: 'https://cdn.example.com/lang-invalid-1600.jpg',
+          langSql: "'xx'",
+        }),
+      ].join('\n'),
+    });
+
+    const badResult = validateTrendMigrations({
+      migrationsDir: badDir,
+      legacyBaselinePrefix: 37,
+      legacyBaselineFiles: new Set(['0001_init.sql']),
+      legacyConflictPrefixes: new Set(),
+      legacyDuplicateRefAllowlist: new Map(),
+      legacyDuplicateImageAllowlist: new Map(),
+      legacyNarrowCoverAllowlist: new Map(),
+    });
+    assert.equal(badResult.ok, false);
+    assert.ok(
+      badResult.errors.some(
+        (e) => e.rule === 'post-language' && e.postId === 'trend_lang_null',
+      ),
+    );
+    assert.ok(
+      badResult.errors.some(
+        (e) => e.rule === 'post-language' && e.postId === 'trend_lang_blank',
+      ),
+    );
+    assert.ok(
+      badResult.errors.some(
+        (e) => e.rule === 'post-language' && e.postId === 'trend_lang_invalid',
+      ),
+    );
+
+    // 2. Accept valid supported languages (zh, en)
+    const okDir = createFixtureDir({
+      '0001_init.sql': schemaWithLanguage,
+      '0062_seed_trends_ok_lang.sql': [
+        buildSeedWithLang({
+          postId: 'trend_lang_zh',
+          topicId: 'tt_lang_zh',
+          refUrl: 'https://news.example.com/lang-zh',
+          imageUrl: 'https://cdn.example.com/lang-zh-1600.jpg',
+          langSql: "'zh'",
+        }),
+        buildSeedWithLang({
+          postId: 'trend_lang_en',
+          topicId: 'tt_lang_en',
+          refUrl: 'https://news.example.com/lang-en',
+          imageUrl: 'https://cdn.example.com/lang-en-1600.jpg',
+          langSql: "'en'",
+        }),
+      ].join('\n'),
+    });
+
+    const okResult = validateTrendMigrations({
+      migrationsDir: okDir,
+      legacyBaselinePrefix: 37,
+      legacyBaselineFiles: new Set(['0001_init.sql']),
+      legacyConflictPrefixes: new Set(),
+      legacyDuplicateRefAllowlist: new Map(),
+      legacyDuplicateImageAllowlist: new Map(),
+      legacyNarrowCoverAllowlist: new Map(),
+    });
+    assert.equal(
+      okResult.ok,
+      true,
+      `Expected valid language fixture to pass, got: ${JSON.stringify(okResult.errors)}`,
     );
   });
 });
