@@ -9,8 +9,11 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  EyeOff,
   FileText,
   Heart,
+  Image as ImageIcon,
+  ImageOff,
   ImagePlus,
   ListPlus,
   Loader2,
@@ -64,6 +67,7 @@ import {
   type CommentActivityItem,
   type FollowUserItem,
   type PollSummary,
+  type PostImageItem,
   type PostItem,
   type PublicUserProfile,
   type ReplyActivityItem,
@@ -75,6 +79,7 @@ import {
   getProfileDmActionState,
 } from '@/lib/dm-state';
 import { getKnownFollowersSummaryParts } from '@/lib/known-followers';
+import { resolveProfileMediaTile } from '@/lib/profile-media';
 import {
   emitSafetySync,
   isMutedWordSafetyAction,
@@ -88,7 +93,14 @@ const ImageCropDialog = React.lazy(() =>
   })),
 );
 
-type ActivityTab = 'posts' | 'likes' | 'bookmarks' | 'comments' | 'replies';
+const ImageLightboxDialog = React.lazy(() =>
+  import('@/components/ImageLightboxDialog').then((m) => ({
+    default: m.ImageLightboxDialog,
+  })),
+);
+
+type ActivityTab =
+  'posts' | 'media' | 'likes' | 'bookmarks' | 'comments' | 'replies';
 
 interface ActivityPaginationState {
   loadedCount: number;
@@ -192,6 +204,210 @@ function ProfilePostListTab({
           ))}
           <ActivityLoadMoreFooter pagination={pagination} />
         </div>
+      )}
+    </Tabs.Content>
+  );
+}
+
+interface ProfileMediaGridTabProps {
+  userId: string;
+  posts: PostItem[];
+  onOpenPost: (postId: string) => void;
+  pagination: ActivityPaginationState;
+}
+
+function ProfileMediaGridTab({
+  userId,
+  posts,
+  onOpenPost,
+  pagination,
+}: ProfileMediaGridTabProps) {
+  const [revealedPostIds, setRevealedPostIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const [failedPostIds, setFailedPostIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
+  const [lightboxTarget, setLightboxTarget] = React.useState<{
+    images: PostImageItem[];
+    fallbackAlt: string;
+  } | null>(null);
+  const returnFocusRef = React.useRef<HTMLElement | null>(null);
+
+  React.useEffect(() => {
+    void userId;
+    setRevealedPostIds(new Set());
+    setFailedPostIds(new Set());
+    setLightboxTarget(null);
+  }, [userId]);
+
+  const markFailed = React.useCallback((postId: string) => {
+    setFailedPostIds((prev) => {
+      if (prev.has(postId)) return prev;
+      const next = new Set(prev);
+      next.add(postId);
+      return next;
+    });
+  }, []);
+
+  const revealPost = React.useCallback((postId: string) => {
+    setRevealedPostIds((prev) => {
+      if (prev.has(postId)) return prev;
+      const next = new Set(prev);
+      next.add(postId);
+      return next;
+    });
+  }, []);
+
+  return (
+    <Tabs.Content value="media">
+      {posts.length === 0 ? (
+        <div
+          data-testid="profile-media-empty"
+          className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted"
+        >
+          还没有发布过含图动态
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <div
+            data-testid="profile-media-grid"
+            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3"
+          >
+            {posts.map((post) => {
+              const tile = resolveProfileMediaTile(post);
+              const coverImage = tile.coverImage;
+              const isRevealed = revealedPostIds.has(post.id);
+              const isBlurred = tile.isProtected && !isRevealed;
+              const hasFailed = failedPostIds.has(post.id);
+
+              return (
+                <div
+                  key={post.id}
+                  data-testid="profile-media-tile"
+                  data-post-id={post.id}
+                  data-sensitive-blurred={isBlurred ? 'true' : 'false'}
+                  className="group relative aspect-square overflow-hidden rounded-xl border border-line-subtle bg-surface-muted transition hover:border-accent/50 hover:shadow-sm"
+                >
+                  {!coverImage || hasFailed ? (
+                    <div
+                      data-testid="profile-media-fallback"
+                      className="flex h-full w-full flex-col items-center justify-center gap-2 bg-surface-subtle p-4 text-center text-ink-muted"
+                    >
+                      <ImageOff
+                        className="h-7 w-7 opacity-70"
+                        aria-hidden="true"
+                      />
+                      <span className="text-xs font-medium">图片加载失败</span>
+                      <button
+                        type="button"
+                        data-testid="profile-media-open-post-btn"
+                        onClick={() => onOpenPost(post.id)}
+                        className="mt-1 rounded-full border border-line-strong bg-surface px-3 py-1 text-xs font-medium text-ink-secondary transition hover:border-accent/50 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        查看原帖
+                      </button>
+                    </div>
+                  ) : isBlurred ? (
+                    <>
+                      <img
+                        src={coverImage.url}
+                        alt={
+                          post.isSensitive
+                            ? '敏感内容配图（已模糊）'
+                            : '内容警告配图（已模糊）'
+                        }
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() => markFailed(post.id)}
+                        className="h-full w-full scale-110 object-cover blur-xl transition-all duration-300"
+                      />
+                      <div
+                        data-testid="profile-media-sensitive-overlay"
+                        className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/55 p-3 text-center backdrop-blur-md"
+                      >
+                        <EyeOff
+                          className="h-6 w-6 text-white/95"
+                          aria-hidden="true"
+                        />
+                        <span className="line-clamp-2 max-w-full text-xs font-semibold text-white">
+                          {tile.warningLabel}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="profile-media-reveal-btn"
+                          onClick={() => revealPost(post.id)}
+                          className="rounded-full border border-white/30 bg-white/20 px-3.5 py-1 text-xs font-medium text-white transition hover:bg-white/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 active:scale-95"
+                        >
+                          点击显示
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="profile-media-thumb-btn"
+                        aria-label={`预览图片：${coverImage.alt || tile.fallbackAlt}`}
+                        onClick={(e) => {
+                          returnFocusRef.current = e.currentTarget;
+                          setLightboxTarget({
+                            images: tile.images,
+                            fallbackAlt: tile.fallbackAlt,
+                          });
+                        }}
+                        className="block h-full w-full cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                      >
+                        <img
+                          src={coverImage.url}
+                          alt={coverImage.alt || tile.fallbackAlt}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={() => markFailed(post.id)}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                      </button>
+
+                      {tile.multiImageBadge && (
+                        <span
+                          data-testid="profile-media-count-badge"
+                          className="pointer-events-none absolute right-2.5 top-2.5 rounded-full bg-black/65 px-2 py-0.5 text-[11px] font-medium tabular-nums text-white backdrop-blur-sm"
+                        >
+                          {tile.multiImageBadge}
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        data-testid="profile-media-open-post-btn"
+                        onClick={() => onOpenPost(post.id)}
+                        className="absolute bottom-2.5 right-2.5 rounded-full bg-black/70 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm transition-all duration-200 hover:bg-accent focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+                      >
+                        查看原帖
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <ActivityLoadMoreFooter pagination={pagination} />
+        </div>
+      )}
+
+      {lightboxTarget && (
+        <React.Suspense fallback={null}>
+          <ImageLightboxDialog
+            open={Boolean(lightboxTarget)}
+            onOpenChange={(open) => {
+              if (!open) setLightboxTarget(null);
+            }}
+            images={lightboxTarget.images}
+            initialIndex={0}
+            fallbackAlt={lightboxTarget.fallbackAlt}
+            returnFocusRef={returnFocusRef}
+          />
+        </React.Suspense>
       )}
     </Tabs.Content>
   );
@@ -817,7 +1033,10 @@ export function ProfileView({
   };
 
   const isPostTab =
-    loadedTab === 'posts' || loadedTab === 'likes' || loadedTab === 'bookmarks';
+    loadedTab === 'posts' ||
+    loadedTab === 'media' ||
+    loadedTab === 'likes' ||
+    loadedTab === 'bookmarks';
 
   const handleActionError = React.useCallback(
     (msg: string) => onToast?.(msg, 'error'),
@@ -1683,6 +1902,12 @@ export function ProfileView({
               icon: FileText,
             },
             {
+              value: 'media' as const,
+              label: '媒体',
+              count: profile.mediaCount ?? 0,
+              icon: ImageIcon,
+            },
+            {
               value: 'likes' as const,
               label: '点赞',
               count: profile.likesCount,
@@ -1758,6 +1983,13 @@ export function ProfileView({
               onTogglePin={profile.isSelf ? handleTogglePinPost : undefined}
               pagination={activityPagination}
               {...sharedPostCardProps}
+            />
+
+            <ProfileMediaGridTab
+              userId={profile.id}
+              posts={activity.items as PostItem[]}
+              onOpenPost={onOpenPost}
+              pagination={activityPagination}
             />
 
             <ProfilePostListTab

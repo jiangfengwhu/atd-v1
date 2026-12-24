@@ -298,6 +298,7 @@ export interface PublicUserProfile {
   handle?: string;
   createdAt: string;
   postsCount: number;
+  mediaCount?: number;
   followingCount: number;
   followersCount: number;
   likesCount: number;
@@ -1137,7 +1138,7 @@ export const api = {
 
   getUserActivity: <T = PostItem | CommentActivityItem | ReplyActivityItem>(
     userId: string,
-    tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks',
+    tab: 'posts' | 'media' | 'likes' | 'comments' | 'replies' | 'bookmarks',
     limit = 24,
     offset = 0,
     filters?: BookmarkActivityFilters,
@@ -1154,7 +1155,7 @@ export const api = {
     if (filters?.until) sp.set('until', filters.until);
     if (filters?.collectionId) sp.set('collectionId', filters.collectionId);
     return requestJson<{
-      tab: 'posts' | 'likes' | 'comments' | 'replies' | 'bookmarks';
+      tab: 'posts' | 'media' | 'likes' | 'comments' | 'replies' | 'bookmarks';
       items: T[];
       total: number;
       collectionIdsByPost?: Record<string, string[]>;
