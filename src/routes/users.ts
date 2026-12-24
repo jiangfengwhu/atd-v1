@@ -30,7 +30,6 @@ import {
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
   getActiveMutedWords,
-  hasActiveMutedWords,
   hasBlockBetween,
   isValidMutedWordActorScope,
   isValidMutedWordTarget,
@@ -44,7 +43,11 @@ import {
 import { parsePostSearchQuery } from '../lib/search-query';
 import { escapeSqlLike, parseProfileLinksJson } from '../lib/validation';
 import type { AppEnv } from '../types';
-import { getSessionUser, getSessionUserForNotifications } from './auth';
+import {
+  getSessionUser,
+  getSessionUserForFeed,
+  getSessionUserForNotifications,
+} from './auth';
 
 // Force SQLite to drive follow_requests queries from idx_follow_requests_target_created
 // via CROSS JOIN users, and split bidirectional user_blocks checks into two covering
@@ -2907,16 +2910,33 @@ async function runUserActivityPostsBatch(
 }
 
 userRoutes.get('/:id/activity', async (c) => {
-  const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
+  const tab = c.req.query('tab');
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const collectionId = (c.req.query('collectionId') || '').trim();
+  const shouldPreloadBookmarkCollection =
+    tab === 'bookmarks' &&
+    Boolean(collectionId) &&
+    collectionId !== 'uncategorized';
+
+  const nowIso = new Date().toISOString();
+  const {
+    user: sessionUser,
+    hasActiveMutedWords: viewerHasActiveMutedWords,
+    bookmarkCollectionRow,
+  } = await getSessionUserForFeed(
+    c,
+    nowIso,
+    shouldPreloadBookmarkCollection
+      ? { bookmarkCollectionId: collectionId }
+      : undefined,
+  );
   if (rawId === 'me' && !sessionUser) {
     return c.json({ error: '请先登录' }, 401);
   }
   const targetId = rawId === 'me' ? sessionUser!.id : rawId;
 
-  const tab = c.req.query('tab');
-  const limitRaw = c.req.query('limit');
-  const offsetRaw = c.req.query('offset');
   const limit = limitRaw !== undefined ? Number(limitRaw) : 24;
   const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
 
@@ -2950,11 +2970,6 @@ userRoutes.get('/:id/activity', async (c) => {
     }
   }
 
-  const nowIso = new Date().toISOString();
-  const viewerHasActiveMutedWords = sessionUser
-    ? await hasActiveMutedWords(c.env.DB, sessionUser.id, { nowIso })
-    : false;
-
   if (tab === 'bookmarks') {
     if (!sessionUser) {
       return c.json({ error: '请先登录' }, 401);
@@ -2966,7 +2981,6 @@ userRoutes.get('/:id/activity', async (c) => {
     const authorRaw = (c.req.query('author') || '').trim();
     const sinceRaw = (c.req.query('since') || '').trim();
     const untilRaw = (c.req.query('until') || '').trim();
-    const collectionId = (c.req.query('collectionId') || '').trim();
 
     const parsedSearch = parsePostSearchQuery({
       q,
@@ -2980,15 +2994,10 @@ userRoutes.get('/:id/activity', async (c) => {
     }
 
     if (collectionId && collectionId !== 'uncategorized') {
-      const colRow = await c.env.DB.prepare(
-        'SELECT id, owner_id FROM bookmark_collections WHERE id = ? LIMIT 1',
-      )
-        .bind(collectionId)
-        .first<{ id: string; owner_id: string }>();
-      if (!colRow) {
+      if (!bookmarkCollectionRow) {
         return c.json({ error: '收藏夹不存在' }, 404);
       }
-      if (colRow.owner_id !== viewerId) {
+      if (bookmarkCollectionRow.owner_id !== viewerId) {
         return c.json({ error: '无权访问他人的私密收藏夹' }, 403);
       }
     }

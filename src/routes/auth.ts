@@ -310,12 +310,13 @@ export async function getSessionUser(
 export async function getSessionUserForFeed(
   c: Context<AppEnv>,
   nowIso: string = new Date().toISOString(),
-  options?: { listId?: string },
+  options?: { listId?: string; bookmarkCollectionId?: string },
 ): Promise<{
   user: AuthUser | null;
   hasSessionCookie: boolean;
   hasActiveMutedWords: boolean;
   listRow: { id: string; owner_id: string } | null;
+  bookmarkCollectionRow: { id: string; owner_id: string } | null;
 }> {
   const token = getCookie(c, USER_SESSION_COOKIE);
   if (!token) {
@@ -324,6 +325,7 @@ export async function getSessionUserForFeed(
       hasSessionCookie: false,
       hasActiveMutedWords: false,
       listRow: null,
+      bookmarkCollectionRow: null,
     };
   }
   const tokenHash = await sha256Hex(token);
@@ -351,20 +353,48 @@ export async function getSessionUserForFeed(
 
   let row: (SessionUserRow & { has_active_muted_words?: number }) | null = null;
   let listRow: { id: string; owner_id: string } | null = null;
+  let bookmarkCollectionRow: { id: string; owner_id: string } | null = null;
+
+  const batchStmts = [sessionStmt];
+  let listIdx = -1;
+  let bookmarkCollectionIdx = -1;
 
   if (options?.listId) {
-    const listStmt = c.env.DB.prepare(
-      'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
-    ).bind(options.listId);
-    const batchResults = await c.env.DB.batch([sessionStmt, listStmt]);
+    listIdx = batchStmts.length;
+    batchStmts.push(
+      c.env.DB.prepare(
+        'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
+      ).bind(options.listId),
+    );
+  }
+
+  if (options?.bookmarkCollectionId) {
+    bookmarkCollectionIdx = batchStmts.length;
+    batchStmts.push(
+      c.env.DB.prepare(
+        'SELECT id, owner_id FROM bookmark_collections WHERE id = ? LIMIT 1',
+      ).bind(options.bookmarkCollectionId),
+    );
+  }
+
+  if (batchStmts.length > 1) {
+    const batchResults = await c.env.DB.batch(batchStmts);
     row =
       (batchResults[0]?.results?.[0] as
         | (SessionUserRow & { has_active_muted_words?: number })
         | undefined) ?? null;
-    listRow =
-      (batchResults[1]?.results?.[0] as
-        | { id: string; owner_id: string }
-        | undefined) ?? null;
+    if (listIdx >= 0) {
+      listRow =
+        (batchResults[listIdx]?.results?.[0] as
+          | { id: string; owner_id: string }
+          | undefined) ?? null;
+    }
+    if (bookmarkCollectionIdx >= 0) {
+      bookmarkCollectionRow =
+        (batchResults[bookmarkCollectionIdx]?.results?.[0] as
+          | { id: string; owner_id: string }
+          | undefined) ?? null;
+    }
   } else {
     row = await sessionStmt.first<
       SessionUserRow & { has_active_muted_words?: number }
@@ -377,6 +407,7 @@ export async function getSessionUserForFeed(
       hasSessionCookie: true,
       hasActiveMutedWords: false,
       listRow: null,
+      bookmarkCollectionRow: null,
     };
   }
   touchSessionActivityIfNeeded(c, row.session_id, row.last_active_at, nowIso);
@@ -385,6 +416,7 @@ export async function getSessionUserForFeed(
     hasSessionCookie: true,
     hasActiveMutedWords: Boolean(row.has_active_muted_words),
     listRow,
+    bookmarkCollectionRow,
   };
 }
 

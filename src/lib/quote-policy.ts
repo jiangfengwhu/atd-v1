@@ -96,6 +96,12 @@ export interface QuotePermissionCheckParams {
   postAuthorId: string;
   quotePolicy: QuotePolicy;
   viewerId: string | null;
+  /**
+   * When true, omits the bidirectional user_blocks statement from the plan
+   * because the caller already queries it in the same batch and will supply
+   * the resolved flag to resolveQuotePermissionResults via options.isBlocked.
+   */
+  skipBlockQuery?: boolean;
 }
 
 /**
@@ -159,6 +165,7 @@ export interface QuotePermissionStatementsPlan {
   statements: D1PreparedStatement[];
   immediateResult: QuotePermissionResult | null;
   quotePolicy: QuotePolicy;
+  needBlock: boolean;
   needFollow: boolean;
 }
 
@@ -182,6 +189,7 @@ export function buildQuotePermissionStatements(
         viewerFollowsAuthor: false,
       }),
       quotePolicy,
+      needBlock: false,
       needFollow: false,
     };
   }
@@ -196,20 +204,25 @@ export function buildQuotePermissionStatements(
         viewerFollowsAuthor: false,
       }),
       quotePolicy,
+      needBlock: false,
       needFollow: false,
     };
   }
 
-  const statements: D1PreparedStatement[] = [
-    db
-      .prepare(
-        `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-         UNION ALL
-         SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-         LIMIT 1`,
-      )
-      .bind(viewerId, postAuthorId, postAuthorId, viewerId),
-  ];
+  const statements: D1PreparedStatement[] = [];
+  const needBlock = !params.skipBlockQuery;
+  if (needBlock) {
+    statements.push(
+      db
+        .prepare(
+          `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+           UNION ALL
+           SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+           LIMIT 1`,
+        )
+        .bind(viewerId, postAuthorId, postAuthorId, viewerId),
+    );
+  }
 
   const needFollow = quotePolicy === 'followers';
   if (needFollow) {
@@ -226,6 +239,7 @@ export function buildQuotePermissionStatements(
     statements,
     immediateResult: null,
     quotePolicy,
+    needBlock,
     needFollow,
   };
 }
@@ -233,15 +247,18 @@ export function buildQuotePermissionStatements(
 export function resolveQuotePermissionResults(
   plan: QuotePermissionStatementsPlan,
   results: D1Result[],
+  options?: { isBlocked?: boolean },
 ): QuotePermissionResult {
   if (plan.immediateResult) {
     return plan.immediateResult;
   }
 
   let cursor = 0;
-  const blockRow = results[cursor++]?.results?.[0] as
-    | { ok: number }
-    | undefined;
+  const isBlocked = plan.needBlock
+    ? Boolean(
+        (results[cursor++]?.results?.[0] as { ok: number } | undefined)?.ok,
+      )
+    : Boolean(options?.isBlocked);
   const followRow = plan.needFollow
     ? (results[cursor++]?.results?.[0] as { ok: number } | undefined)
     : undefined;
@@ -249,7 +266,7 @@ export function resolveQuotePermissionResults(
   return evaluateQuotePermission({
     quotePolicy: plan.quotePolicy,
     isAuthor: false,
-    isBlocked: Boolean(blockRow?.ok),
+    isBlocked,
     viewerFollowsAuthor: Boolean(followRow?.ok),
   });
 }

@@ -143,12 +143,71 @@ describe('quote-policy pure evaluation unit tests', () => {
       quotePolicy: 'followers',
       viewerId: 'u_viewer',
     });
+    assert.equal(followerPlan.needBlock, true);
     assert.equal(followerPlan.statements.length, 2);
     const allowed = resolveQuotePermissionResults(followerPlan, [
       { results: [] } as unknown as D1Result,
       { results: [{ ok: 1 }] } as unknown as D1Result,
     ]);
     assert.equal(allowed.canQuote, true);
+
+    // When skipBlockQuery is true, user_blocks statement is omitted and shared isBlocked is respected
+    preparedSql.length = 0;
+    const sharedEveryonePlan = buildQuotePermissionStatements(mockDb, {
+      postAuthorId: 'u_author',
+      quotePolicy: 'everyone',
+      viewerId: 'u_viewer',
+      skipBlockQuery: true,
+    });
+    assert.equal(sharedEveryonePlan.needBlock, false);
+    assert.equal(sharedEveryonePlan.needFollow, false);
+    assert.equal(sharedEveryonePlan.statements.length, 0);
+    assert.equal(preparedSql.length, 0);
+
+    const sharedBlockedRes = resolveQuotePermissionResults(
+      sharedEveryonePlan,
+      [],
+      { isBlocked: true },
+    );
+    assert.equal(sharedBlockedRes.canQuote, false);
+    assert.equal(sharedBlockedRes.code, 'blocked');
+    assert.equal(sharedBlockedRes.reason, QUOTE_BLOCKED_REASON);
+
+    const sharedAllowedRes = resolveQuotePermissionResults(
+      sharedEveryonePlan,
+      [],
+      { isBlocked: false },
+    );
+    assert.equal(sharedAllowedRes.canQuote, true);
+    assert.equal(sharedAllowedRes.code, 'allowed');
+
+    const sharedFollowersPlan = buildQuotePermissionStatements(mockDb, {
+      postAuthorId: 'u_author',
+      quotePolicy: 'followers',
+      viewerId: 'u_viewer',
+      skipBlockQuery: true,
+    });
+    assert.equal(sharedFollowersPlan.needBlock, false);
+    assert.equal(sharedFollowersPlan.needFollow, true);
+    assert.equal(sharedFollowersPlan.statements.length, 1);
+    assert.ok(preparedSql.every((sql) => !sql.includes('user_blocks')));
+    assert.ok(preparedSql.some((sql) => sql.includes('user_follows')));
+
+    const sharedFollowersBlocked = resolveQuotePermissionResults(
+      sharedFollowersPlan,
+      [{ results: [{ ok: 1 }] } as unknown as D1Result],
+      { isBlocked: true },
+    );
+    assert.equal(sharedFollowersBlocked.canQuote, false);
+    assert.equal(sharedFollowersBlocked.code, 'blocked');
+
+    const sharedFollowersAllowed = resolveQuotePermissionResults(
+      sharedFollowersPlan,
+      [{ results: [{ ok: 1 }] } as unknown as D1Result],
+      { isBlocked: false },
+    );
+    assert.equal(sharedFollowersAllowed.canQuote, true);
+    assert.equal(sharedFollowersAllowed.code, 'allowed');
   });
 });
 

@@ -118,7 +118,6 @@ import {
   buildAuthorVisibilityFilter,
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
-  hasActiveMutedWords,
   hasBlockBetween,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
@@ -2783,11 +2782,9 @@ postRoutes.get('/:id/comments', async (c) => {
     }
   }
 
-  const user = await getSessionUser(c);
   const nowIso = new Date().toISOString();
-  const viewerHasActiveMutedWords = user
-    ? await hasActiveMutedWords(c.env.DB, user.id, { nowIso })
-    : false;
+  const { user, hasActiveMutedWords: viewerHasActiveMutedWords } =
+    await getSessionUserForFeed(c, nowIso);
   const postExistsStmt = c.env.DB.prepare(
     'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
@@ -2870,11 +2867,9 @@ postRoutes.get('/:id', async (c) => {
     return c.json({ error: '评论分页参数无效' }, 400);
   }
 
-  const user = await getSessionUser(c);
   const nowIso = new Date().toISOString();
-  const viewerHasActiveMutedWords = user
-    ? await hasActiveMutedWords(c.env.DB, user.id, { nowIso })
-    : false;
+  const { user, hasActiveMutedWords: viewerHasActiveMutedWords } =
+    await getSessionUserForFeed(c, nowIso);
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
@@ -3042,11 +3037,16 @@ postRoutes.get('/:id', async (c) => {
   const replyPermissionStart = followUpStmts.length;
   followUpStmts.push(...replyPermissionPlan.statements);
 
+  const shareReplyBlockCheck =
+    replyPermissionPlan.immediateResult === null &&
+    replyPermissionPlan.statements.length > 0;
+
   const quotePolicy = normalizeQuotePolicy(row.quote_policy);
   const quotePermissionPlan = buildQuotePermissionStatements(c.env.DB, {
     postAuthorId: row.author_id,
     quotePolicy,
     viewerId: user?.id ?? null,
+    skipBlockQuery: shareReplyBlockCheck,
   });
   const quotePermissionStart = followUpStmts.length;
   followUpStmts.push(...quotePermissionPlan.statements);
@@ -3122,13 +3122,21 @@ postRoutes.get('/:id', async (c) => {
     ),
   );
 
+  const replyPermissionResults = followUpResults.slice(
+    replyPermissionStart,
+    replyPermissionStart + replyPermissionPlan.statements.length,
+  );
   const replyPermission = resolveReplyPermissionResults(
     replyPermissionPlan,
-    followUpResults.slice(
-      replyPermissionStart,
-      replyPermissionStart + replyPermissionPlan.statements.length,
-    ),
+    replyPermissionResults,
   );
+
+  const sharedIsBlocked = shareReplyBlockCheck
+    ? Boolean(
+        (replyPermissionResults[0]?.results?.[0] as { ok?: number } | undefined)
+          ?.ok,
+      )
+    : undefined;
 
   const quotePermission = resolveQuotePermissionResults(
     quotePermissionPlan,
@@ -3136,6 +3144,7 @@ postRoutes.get('/:id', async (c) => {
       quotePermissionStart,
       quotePermissionStart + quotePermissionPlan.statements.length,
     ),
+    shareReplyBlockCheck ? { isBlocked: sharedIsBlocked } : undefined,
   );
 
   const serializedMainPost = serializePost(
@@ -3160,10 +3169,25 @@ postRoutes.get('/:id', async (c) => {
     const threadRows = (followUpResults[threadPostsStart]?.results ??
       []) as PostRow[];
     if (threadRows.length > 0) {
-      const hydratedThread = await hydratePosts(c.env.DB, threadRows, user?.id);
-      threadPosts = hydratedThread.map((item) =>
-        item.id === postId ? serializedMainPost : item,
-      );
+      const otherThreadRows = threadRows.filter((item) => item.id !== postId);
+      const hydratedOtherById = new Map<string, SerializedPost>();
+      if (otherThreadRows.length > 0) {
+        const hydratedOthers = await hydratePosts(
+          c.env.DB,
+          otherThreadRows,
+          user?.id,
+        );
+        for (const item of hydratedOthers) {
+          hydratedOtherById.set(item.id, item);
+        }
+      }
+      threadPosts = threadRows
+        .map((item) =>
+          item.id === postId
+            ? serializedMainPost
+            : hydratedOtherById.get(item.id),
+        )
+        .filter((item): item is SerializedPost => item !== undefined);
     }
   }
 
