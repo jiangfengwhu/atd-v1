@@ -740,6 +740,172 @@ function buildDedupedRepostFeedQuery(options: {
   })}`;
 }
 
+interface DedupedFeedFilterFragment {
+  clauses: string[];
+  params: (string | number)[];
+}
+
+interface BoundedDedupedFeedFallback {
+  query: string;
+  bindings: (string | number)[];
+  postsBranchLimit: number;
+  repostsBranchLimit: number;
+  topicsBranchLimit?: number;
+}
+
+interface DedupedFeedBoundedCteContext {
+  commonPostBranchClauses: string[];
+  commonPostBranchParams: (string | number)[];
+  postsBranchLimit: number;
+  repostsBranchLimit: number;
+  topicsBranchLimit: number;
+}
+
+interface DedupedFeedQueryPlanOptions {
+  userId: string;
+  tag: string | null | undefined;
+  parsedSearch: {
+    hasFilters: boolean;
+    requireCurrentUser: boolean;
+  };
+  viewerSafety: DedupedFeedFilterFragment | null;
+  viewerMutedWords: DedupedFeedFilterFragment | null;
+  viewerHasActiveMutedWords: boolean;
+  whereSql: string;
+  filterParams: (string | number)[];
+  useWindowCount: boolean;
+  fetchLimit: number;
+  offset: number;
+  includeTopicsBranch?: boolean;
+  buildUnboundedCte: () => {
+    cteSql: string;
+    cteBindings: (string | number)[];
+  };
+  buildBoundedCte: (context: DedupedFeedBoundedCteContext) => {
+    cteSql: string;
+    cteBindings: (string | number)[];
+  };
+}
+
+interface DedupedFeedQueryPlan {
+  listQuery: string;
+  listBindings: (string | number)[];
+  boundedFallback: BoundedDedupedFeedFallback | null;
+  fallbackCountQuery: string | null;
+  fallbackCountBindings: (string | number)[];
+}
+
+function buildDedupedFeedQueryPlan(
+  options: DedupedFeedQueryPlanOptions,
+): DedupedFeedQueryPlan {
+  const {
+    userId,
+    tag,
+    parsedSearch,
+    viewerSafety,
+    viewerMutedWords,
+    viewerHasActiveMutedWords,
+    whereSql,
+    filterParams,
+    useWindowCount,
+    fetchLimit,
+    offset,
+    includeTopicsBranch = false,
+    buildUnboundedCte,
+    buildBoundedCte,
+  } = options;
+
+  const canBoundBranches =
+    !tag &&
+    !parsedSearch.hasFilters &&
+    !parsedSearch.requireCurrentUser &&
+    viewerSafety !== null;
+
+  const fromSql = tag
+    ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
+    : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
+
+  const { cteSql: unboundedCte, cteBindings: unboundedCteBindings } =
+    buildUnboundedCte();
+  const unboundedQuery = buildDedupedRepostFeedQuery({
+    cteSql: unboundedCte,
+    fromClause: fromSql,
+    whereClause: whereSql,
+    useWindowCount,
+  });
+  const viewerStateBindings = [userId, userId, userId, userId];
+  const unboundedBindings: (string | number)[] = [
+    ...unboundedCteBindings,
+    ...viewerStateBindings,
+    ...filterParams,
+    fetchLimit,
+    offset,
+  ];
+
+  if (canBoundBranches) {
+    const commonPostBranchClauses = [
+      'p.parent_post_id IS NULL',
+      ...viewerSafety.clauses,
+      ...(viewerMutedWords ? viewerMutedWords.clauses : []),
+    ];
+    const commonPostBranchParams = [
+      ...viewerSafety.params,
+      ...(viewerMutedWords ? viewerMutedWords.params : []),
+    ];
+    const postsBranchLimit = viewerHasActiveMutedWords
+      ? Math.max((offset + fetchLimit) * 2, 100)
+      : offset + fetchLimit;
+    const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
+    const topicsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
+
+    const { cteSql: boundedCte, cteBindings: boundedCteBindings } =
+      buildBoundedCte({
+        commonPostBranchClauses,
+        commonPostBranchParams,
+        postsBranchLimit,
+        repostsBranchLimit,
+        topicsBranchLimit,
+      });
+
+    return {
+      listQuery: buildDedupedRepostFeedQuery({
+        cteSql: boundedCte,
+        fromClause: fromSql,
+        whereClause: '',
+        useWindowCount,
+        includeBranchCounts: true,
+      }),
+      listBindings: [
+        ...boundedCteBindings,
+        ...viewerStateBindings,
+        fetchLimit,
+        offset,
+      ],
+      boundedFallback: {
+        query: unboundedQuery,
+        bindings: unboundedBindings,
+        postsBranchLimit,
+        repostsBranchLimit,
+        ...(includeTopicsBranch ? { topicsBranchLimit } : {}),
+      },
+      fallbackCountQuery: null,
+      fallbackCountBindings: [],
+    };
+  }
+
+  return {
+    listQuery: unboundedQuery,
+    listBindings: unboundedBindings,
+    boundedFallback: null,
+    fallbackCountQuery: useWindowCount
+      ? `${unboundedCte}\nSELECT COUNT(*) AS total ${fromSql} ${whereSql}`
+      : null,
+    fallbackCountBindings: useWindowCount
+      ? [...unboundedCteBindings, ...filterParams]
+      : [],
+  };
+}
+
 type PostMetricCounterType = 'view' | 'share';
 
 interface PostMetricCounterConfig {
@@ -1180,13 +1346,7 @@ postRoutes.get('/', async (c) => {
     let countBindings: (string | number)[] = [];
     let fallbackCountQuery: string | null = null;
     let fallbackCountBindings: (string | number)[] = [];
-    let boundedFallback: {
-      query: string;
-      bindings: (string | number)[];
-      postsBranchLimit: number;
-      repostsBranchLimit: number;
-      topicsBranchLimit?: number;
-    } | null = null;
+    let boundedFallback: BoundedDedupedFeedFallback | null = null;
     let cachePublicCountResult = false;
     let cachedCountValue: number | null = null;
     let listQuery: string;
@@ -1198,17 +1358,20 @@ postRoutes.get('/', async (c) => {
         user.id,
         nowIso,
       );
-      const canBoundListBranches =
-        !tag &&
-        !parsedSearch.hasFilters &&
-        !parsedSearch.requireCurrentUser &&
-        viewerSafety !== null;
-
-      const listFromSql = tag
-        ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
-        : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-
-      const unboundedListCte = `WITH list_events AS (
+      const feedPlan = buildDedupedFeedQueryPlan({
+        userId: user.id,
+        tag,
+        parsedSearch,
+        viewerSafety,
+        viewerMutedWords,
+        viewerHasActiveMutedWords,
+        whereSql,
+        filterParams,
+        useWindowCount,
+        fetchLimit,
+        offset,
+        buildUnboundedCte: () => ({
+          cteSql: `WITH list_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
       FROM posts p
       JOIN user_list_members ulm ON ulm.member_user_id = p.author_id AND ulm.list_id = ?
@@ -1232,40 +1395,22 @@ postRoutes.get('/', async (c) => {
       JOIN posts p ON p.id = pr.post_id
       WHERE p.visibility IN ('public', 'unlisted') AND ${reposterSafety.clauses.join(' AND ')}
     ),
-    ${buildDedupedEventsCteSuffix('list_events')}`;
-
-      const unboundedListQuery = buildDedupedRepostFeedQuery({
-        cteSql: unboundedListCte,
-        fromClause: listFromSql,
-        whereClause: whereSql,
-        useWindowCount,
-      });
-      const unboundedListBindings: (string | number)[] = [
-        listId,
-        user.id,
-        user.id,
-        listId,
-        ...reposterSafety.params,
-        user.id,
-        user.id,
-        user.id,
-        user.id,
-        ...filterParams,
-        fetchLimit,
-        offset,
-      ];
-
-      if (canBoundListBranches) {
-        const commonPostBranchClauses = [
-          'p.parent_post_id IS NULL',
-          ...viewerSafety.clauses,
-          ...(viewerMutedWords ? viewerMutedWords.clauses : []),
-        ];
-        const commonPostBranchParams = [
-          ...viewerSafety.params,
-          ...(viewerMutedWords ? viewerMutedWords.params : []),
-        ];
-        const listPostVisibilityClause = `(
+    ${buildDedupedEventsCteSuffix('list_events')}`,
+          cteBindings: [
+            listId,
+            user.id,
+            user.id,
+            listId,
+            ...reposterSafety.params,
+          ],
+        }),
+        buildBoundedCte: ({
+          commonPostBranchClauses,
+          commonPostBranchParams,
+          postsBranchLimit,
+          repostsBranchLimit,
+        }) => {
+          const listPostVisibilityClause = `(
           p.visibility IN ('public', 'unlisted')
           OR (
             p.visibility = 'followers'
@@ -1278,26 +1423,27 @@ postRoutes.get('/', async (c) => {
             )
           )
         )`;
-        const postBranchClauses = [
-          listPostVisibilityClause,
-          ...commonPostBranchClauses,
-        ];
-        const postBranchParams = [user.id, user.id, ...commonPostBranchParams];
-        const repostBranchClauses = [
-          "p.visibility IN ('public', 'unlisted')",
-          ...reposterSafety.clauses,
-          ...commonPostBranchClauses,
-        ];
-        const repostBranchParams = [
-          ...reposterSafety.params,
-          ...commonPostBranchParams,
-        ];
-        const postsBranchLimit = viewerHasActiveMutedWords
-          ? Math.max((offset + fetchLimit) * 2, 100)
-          : offset + fetchLimit;
-        const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
+          const postBranchClauses = [
+            listPostVisibilityClause,
+            ...commonPostBranchClauses,
+          ];
+          const postBranchParams = [
+            user.id,
+            user.id,
+            ...commonPostBranchParams,
+          ];
+          const repostBranchClauses = [
+            "p.visibility IN ('public', 'unlisted')",
+            ...reposterSafety.clauses,
+            ...commonPostBranchClauses,
+          ];
+          const repostBranchParams = [
+            ...reposterSafety.params,
+            ...commonPostBranchParams,
+          ];
 
-        const boundedListCte = `WITH list_events AS (
+          return {
+            cteSql: `WITH list_events AS (
       SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
@@ -1319,62 +1465,39 @@ postRoutes.get('/', async (c) => {
         LIMIT ?
       )
     ),
-    ${buildDedupedEventsCteSuffix('list_events', true)}`;
-
-        listQuery = buildDedupedRepostFeedQuery({
-          cteSql: boundedListCte,
-          fromClause: listFromSql,
-          whereClause: '',
-          useWindowCount,
-          includeBranchCounts: true,
-        });
-        listBindings = [
-          listId,
-          ...postBranchParams,
-          postsBranchLimit,
-          listId,
-          ...repostBranchParams,
-          repostsBranchLimit,
-          user.id,
-          user.id,
-          user.id,
-          user.id,
-          fetchLimit,
-          offset,
-        ];
-        boundedFallback = {
-          query: unboundedListQuery,
-          bindings: unboundedListBindings,
-          postsBranchLimit,
-          repostsBranchLimit,
-        };
-      } else {
-        if (useWindowCount) {
-          fallbackCountQuery = `${unboundedListCte}\nSELECT COUNT(*) AS total ${listFromSql} ${whereSql}`;
-          fallbackCountBindings = [
-            listId,
-            user.id,
-            user.id,
-            listId,
-            ...reposterSafety.params,
-            ...filterParams,
-          ];
-        }
-        listQuery = unboundedListQuery;
-        listBindings = unboundedListBindings;
-      }
+    ${buildDedupedEventsCteSuffix('list_events', true)}`,
+            cteBindings: [
+              listId,
+              ...postBranchParams,
+              postsBranchLimit,
+              listId,
+              ...repostBranchParams,
+              repostsBranchLimit,
+            ],
+          };
+        },
+      });
+      listQuery = feedPlan.listQuery;
+      listBindings = feedPlan.listBindings;
+      boundedFallback = feedPlan.boundedFallback;
+      fallbackCountQuery = feedPlan.fallbackCountQuery;
+      fallbackCountBindings = feedPlan.fallbackCountBindings;
     } else if (sort === 'following' && user) {
-      const canBoundFollowingBranches =
-        !tag &&
-        !parsedSearch.hasFilters &&
-        !parsedSearch.requireCurrentUser &&
-        viewerSafety !== null;
-
-      const followingFromSql = tag
-        ? 'FROM deduped_events de JOIN posts p ON p.id = de.post_id JOIN post_tags pt ON pt.post_id = p.id'
-        : 'FROM deduped_events de JOIN posts p ON p.id = de.post_id';
-
-      const unboundedFollowingCte = `WITH following_events AS (
+      const feedPlan = buildDedupedFeedQueryPlan({
+        userId: user.id,
+        tag,
+        parsedSearch,
+        viewerSafety,
+        viewerMutedWords,
+        viewerHasActiveMutedWords,
+        whereSql,
+        filterParams,
+        useWindowCount,
+        fetchLimit,
+        offset,
+        includeTopicsBranch: true,
+        buildUnboundedCte: () => ({
+          cteSql: `WITH following_events AS (
       SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
       FROM user_follows uf
       JOIN posts p ON p.author_id = uf.following_id
@@ -1393,44 +1516,19 @@ postRoutes.get('/', async (c) => {
       CROSS JOIN users u_t ON u_t.id = p.author_id
       WHERE uft.user_id = ? AND p.visibility = 'public' AND p.parent_post_id IS NULL AND u_t.status = 'active'
     ),
-    ${buildDedupedEventsCteSuffix('following_events')}`;
-
-      const unboundedFollowingQuery = buildDedupedRepostFeedQuery({
-        cteSql: unboundedFollowingCte,
-        fromClause: followingFromSql,
-        whereClause: whereSql,
-        useWindowCount,
-      });
-      const unboundedFollowingBindings: (string | number)[] = [
-        user.id,
-        user.id,
-        user.id,
-        user.id,
-        user.id,
-        user.id,
-        ...filterParams,
-        fetchLimit,
-        offset,
-      ];
-
-      if (canBoundFollowingBranches) {
-        const branchClauses = [
-          'p.parent_post_id IS NULL',
-          ...viewerSafety.clauses,
-          ...(viewerMutedWords ? viewerMutedWords.clauses : []),
-        ];
-        const branchParams = [
-          ...viewerSafety.params,
-          ...(viewerMutedWords ? viewerMutedWords.params : []),
-        ];
-        const branchClauseSql = branchClauses.join(' AND ');
-        const postsBranchLimit = viewerHasActiveMutedWords
-          ? Math.max((offset + fetchLimit) * 2, 100)
-          : offset + fetchLimit;
-        const repostsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
-        const topicsBranchLimit = Math.max((offset + fetchLimit) * 4, 200);
-
-        const boundedFollowingCte = `WITH following_events AS (
+    ${buildDedupedEventsCteSuffix('following_events')}`,
+          cteBindings: [user.id, user.id, user.id],
+        }),
+        buildBoundedCte: ({
+          commonPostBranchClauses,
+          commonPostBranchParams,
+          postsBranchLimit,
+          repostsBranchLimit,
+          topicsBranchLimit,
+        }) => {
+          const branchClauseSql = commonPostBranchClauses.join(' AND ');
+          return {
+            cteSql: `WITH following_events AS (
       SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
@@ -1464,47 +1562,26 @@ postRoutes.get('/', async (c) => {
         LIMIT ?
       )
     ),
-    ${buildDedupedEventsCteSuffix('following_events', true)}`;
-
-        listQuery = buildDedupedRepostFeedQuery({
-          cteSql: boundedFollowingCte,
-          fromClause: followingFromSql,
-          whereClause: '',
-          useWindowCount,
-          includeBranchCounts: true,
-        });
-        listBindings = [
-          user.id,
-          ...branchParams,
-          postsBranchLimit,
-          user.id,
-          ...branchParams,
-          repostsBranchLimit,
-          user.id,
-          ...branchParams,
-          topicsBranchLimit,
-          user.id,
-          user.id,
-          user.id,
-          user.id,
-          fetchLimit,
-          offset,
-        ];
-        boundedFallback = {
-          query: unboundedFollowingQuery,
-          bindings: unboundedFollowingBindings,
-          postsBranchLimit,
-          repostsBranchLimit,
-          topicsBranchLimit,
-        };
-      } else {
-        if (useWindowCount) {
-          fallbackCountQuery = `${unboundedFollowingCte}\nSELECT COUNT(*) AS total ${followingFromSql} ${whereSql}`;
-          fallbackCountBindings = [user.id, user.id, user.id, ...filterParams];
-        }
-        listQuery = unboundedFollowingQuery;
-        listBindings = unboundedFollowingBindings;
-      }
+    ${buildDedupedEventsCteSuffix('following_events', true)}`,
+            cteBindings: [
+              user.id,
+              ...commonPostBranchParams,
+              postsBranchLimit,
+              user.id,
+              ...commonPostBranchParams,
+              repostsBranchLimit,
+              user.id,
+              ...commonPostBranchParams,
+              topicsBranchLimit,
+            ],
+          };
+        },
+      });
+      listQuery = feedPlan.listQuery;
+      listBindings = feedPlan.listBindings;
+      boundedFallback = feedPlan.boundedFallback;
+      fallbackCountQuery = feedPlan.fallbackCountQuery;
+      fallbackCountBindings = feedPlan.fallbackCountBindings;
     } else {
       const visibilityConditions: string[] = [];
       const visibilityParams: (string | number)[] = [];
