@@ -2,7 +2,7 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import {
   isValidDmReactionEmoji,
   isWithinDmRecallWindow,
@@ -301,8 +301,7 @@ function serializeSharedPost(
   };
 }
 
-export const SHARE_RECIPIENTS_QUERIES = {
-  defaultCandidates: `WITH dm_peers AS (
+const SHARE_RECIPIENTS_DM_PEERS_CTE = `dm_peers AS (
     SELECT peer_id, MAX(created_at) AS last_dm_at
     FROM (
       SELECT receiver_id AS peer_id, created_at
@@ -314,8 +313,59 @@ export const SHARE_RECIPIENTS_QUERIES = {
       WHERE receiver_id = ?
     )
     GROUP BY peer_id
-  ),
-  candidates AS (
+  )`;
+
+const SHARE_RECIPIENTS_SELECT_COLUMNS = `SELECT
+    u.id,
+    u.nickname,
+    u.avatar_seed,
+    COALESCE(up.avatar_url, '') AS avatar_url,
+    COALESCE(up.bio, '') AS bio,
+    COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+    COALESCE(oa.badge_label, '') AS official_badge,
+    CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+    CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
+    dp.last_dm_at AS last_dm_at,
+    CASE WHEN ub_out.blocked_id IS NOT NULL OR ub_in.blocker_id IS NOT NULL THEN 1 ELSE 0 END AS is_blocked`;
+
+const SHARE_RECIPIENTS_COMMON_JOINS = `LEFT JOIN dm_peers dp ON dp.peer_id = u.id
+  LEFT JOIN user_profiles up ON up.user_id = u.id
+  LEFT JOIN official_accounts oa ON oa.user_id = u.id
+  LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
+  LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
+  LEFT JOIN user_blocks ub_out ON ub_out.blocker_id = ?1 AND ub_out.blocked_id = u.id
+  LEFT JOIN user_blocks ub_in ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?1`;
+
+const SHARE_RECIPIENTS_ORDER_AND_LIMIT = `ORDER BY
+    CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
+    CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
+    is_following DESC,
+    is_follower DESC,
+    dp.last_dm_at DESC,
+    u.created_at DESC
+  LIMIT ?`;
+
+function buildShareRecipientsQuery(options: {
+  extraCteSql?: string;
+  fromClause: string;
+  whereClause: string;
+}): string {
+  const cteSql = options.extraCteSql
+    ? `WITH ${SHARE_RECIPIENTS_DM_PEERS_CTE},\n  ${options.extraCteSql}`
+    : `WITH ${SHARE_RECIPIENTS_DM_PEERS_CTE}`;
+
+  return `${cteSql}
+  ${SHARE_RECIPIENTS_SELECT_COLUMNS}
+  ${options.fromClause}
+  ${SHARE_RECIPIENTS_COMMON_JOINS}
+  ${options.whereClause}
+  ${SHARE_RECIPIENTS_ORDER_AND_LIMIT}`;
+}
+
+export const SHARE_RECIPIENTS_QUERIES = {
+  defaultCandidates: buildShareRecipientsQuery({
+    extraCteSql: `candidates AS (
     SELECT peer_id AS user_id FROM dm_peers
     UNION
     SELECT following_id AS user_id FROM user_follows WHERE follower_id = ?
@@ -325,128 +375,23 @@ export const SHARE_RECIPIENTS_QUERIES = {
     SELECT id AS user_id FROM (
       SELECT id FROM users ORDER BY created_at DESC, id LIMIT ?
     )
-  )
-  SELECT
-    u.id,
-    u.nickname,
-    u.avatar_seed,
-    COALESCE(up.avatar_url, '') AS avatar_url,
-    COALESCE(up.bio, '') AS bio,
-    COALESCE(up.dm_policy, 'everyone') AS dm_policy,
-    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-    COALESCE(oa.badge_label, '') AS official_badge,
-    CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
-    CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
-    dp.last_dm_at AS last_dm_at,
-    CASE WHEN ub_out.blocked_id IS NOT NULL OR ub_in.blocker_id IS NOT NULL THEN 1 ELSE 0 END AS is_blocked
-  FROM candidates c
-  INNER JOIN users u ON u.id = c.user_id
-  LEFT JOIN dm_peers dp ON dp.peer_id = u.id
-  LEFT JOIN user_profiles up ON up.user_id = u.id
-  LEFT JOIN official_accounts oa ON oa.user_id = u.id
-  LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
-  LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
-  LEFT JOIN user_blocks ub_out ON ub_out.blocker_id = ?1 AND ub_out.blocked_id = u.id
-  LEFT JOIN user_blocks ub_in ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?1
-  WHERE u.id != ?
-  ORDER BY
-    CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
-    CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
-    is_following DESC,
-    is_follower DESC,
-    dp.last_dm_at DESC,
-    u.created_at DESC
-  LIMIT ?`,
-  searchByNicknamePrefix: `WITH dm_peers AS (
-    SELECT peer_id, MAX(created_at) AS last_dm_at
-    FROM (
-      SELECT receiver_id AS peer_id, created_at
-      FROM direct_messages
-      WHERE sender_id = ?
-      UNION ALL
-      SELECT sender_id AS peer_id, created_at
-      FROM direct_messages
-      WHERE receiver_id = ?
-    )
-    GROUP BY peer_id
-  )
-  SELECT
-    u.id,
-    u.nickname,
-    u.avatar_seed,
-    COALESCE(up.avatar_url, '') AS avatar_url,
-    COALESCE(up.bio, '') AS bio,
-    COALESCE(up.dm_policy, 'everyone') AS dm_policy,
-    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-    COALESCE(oa.badge_label, '') AS official_badge,
-    CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
-    CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
-    dp.last_dm_at AS last_dm_at,
-    CASE WHEN ub_out.blocked_id IS NOT NULL OR ub_in.blocker_id IS NOT NULL THEN 1 ELSE 0 END AS is_blocked
-  FROM users u
-  LEFT JOIN dm_peers dp ON dp.peer_id = u.id
-  LEFT JOIN user_profiles up ON up.user_id = u.id
-  LEFT JOIN official_accounts oa ON oa.user_id = u.id
-  LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
-  LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
-  LEFT JOIN user_blocks ub_out ON ub_out.blocker_id = ?1 AND ub_out.blocked_id = u.id
-  LEFT JOIN user_blocks ub_in ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?1
-  WHERE u.nickname_lower >= ?
+  )`,
+    fromClause: `FROM candidates c
+  INNER JOIN users u ON u.id = c.user_id`,
+    whereClause: 'WHERE u.id != ?',
+  }),
+  searchByNicknamePrefix: buildShareRecipientsQuery({
+    fromClause: 'FROM users u',
+    whereClause: `WHERE u.nickname_lower >= ?
     AND u.nickname_lower < ?
-    AND u.id != ?
-  ORDER BY
-    CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
-    CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
-    is_following DESC,
-    is_follower DESC,
-    dp.last_dm_at DESC,
-    u.created_at DESC
-  LIMIT ?`,
-  searchByNicknameInfix: `WITH dm_peers AS (
-    SELECT peer_id, MAX(created_at) AS last_dm_at
-    FROM (
-      SELECT receiver_id AS peer_id, created_at
-      FROM direct_messages
-      WHERE sender_id = ?
-      UNION ALL
-      SELECT sender_id AS peer_id, created_at
-      FROM direct_messages
-      WHERE receiver_id = ?
-    )
-    GROUP BY peer_id
-  )
-  SELECT
-    u.id,
-    u.nickname,
-    u.avatar_seed,
-    COALESCE(up.avatar_url, '') AS avatar_url,
-    COALESCE(up.bio, '') AS bio,
-    COALESCE(up.dm_policy, 'everyone') AS dm_policy,
-    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-    COALESCE(oa.badge_label, '') AS official_badge,
-    CASE WHEN uf_out.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
-    CASE WHEN uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END AS is_follower,
-    dp.last_dm_at AS last_dm_at,
-    CASE WHEN ub_out.blocked_id IS NOT NULL OR ub_in.blocker_id IS NOT NULL THEN 1 ELSE 0 END AS is_blocked
-  FROM users u
-  LEFT JOIN dm_peers dp ON dp.peer_id = u.id
-  LEFT JOIN user_profiles up ON up.user_id = u.id
-  LEFT JOIN official_accounts oa ON oa.user_id = u.id
-  LEFT JOIN user_follows uf_out ON uf_out.follower_id = ? AND uf_out.following_id = u.id
-  LEFT JOIN user_follows uf_in ON uf_in.follower_id = u.id AND uf_in.following_id = ?
-  LEFT JOIN user_blocks ub_out ON ub_out.blocker_id = ?1 AND ub_out.blocked_id = u.id
-  LEFT JOIN user_blocks ub_in ON ub_in.blocker_id = u.id AND ub_in.blocked_id = ?1
-  WHERE u.id != ?
+    AND u.id != ?`,
+  }),
+  searchByNicknameInfix: buildShareRecipientsQuery({
+    fromClause: 'FROM users u',
+    whereClause: `WHERE u.id != ?
     AND u.nickname_lower LIKE ? ESCAPE '\\'
-    AND (u.nickname_lower < ? OR u.nickname_lower >= ?)
-  ORDER BY
-    CASE WHEN dp.last_dm_at IS NOT NULL THEN 1 ELSE 0 END DESC,
-    CASE WHEN uf_out.following_id IS NOT NULL AND uf_in.follower_id IS NOT NULL THEN 1 ELSE 0 END DESC,
-    is_following DESC,
-    is_follower DESC,
-    dp.last_dm_at DESC,
-    u.created_at DESC
-  LIMIT ?`,
+    AND (u.nickname_lower < ? OR u.nickname_lower >= ?)`,
+  }),
 } as const;
 
 export const messageRoutes = new Hono<AppEnv>();
@@ -1100,6 +1045,104 @@ messageRoutes.post('/with/:peerId', async (c) => {
   );
 });
 
+type ReactionTargetMessageResult =
+  | { ok: true; peerId: string }
+  | { ok: false; status: 400 | 404; error: string };
+
+async function loadReactionTargetMessage(
+  db: D1Database,
+  messageId: string,
+  userId: string,
+): Promise<ReactionTargetMessageResult> {
+  const msg = await db
+    .prepare(
+      `SELECT id, sender_id, receiver_id, recalled_at, deleted_by_sender, deleted_by_receiver
+       FROM direct_messages
+       WHERE id = ?
+       LIMIT 1`,
+    )
+    .bind(messageId)
+    .first<{
+      id: string;
+      sender_id: string;
+      receiver_id: string;
+      recalled_at: string | null;
+      deleted_by_sender: number;
+      deleted_by_receiver: number;
+    }>();
+
+  if (!msg || (msg.sender_id !== userId && msg.receiver_id !== userId)) {
+    return { ok: false, status: 404, error: '私信消息不存在或无权操作' };
+  }
+
+  const isDeletedForMe =
+    (msg.sender_id === userId && Boolean(msg.deleted_by_sender)) ||
+    (msg.receiver_id === userId && Boolean(msg.deleted_by_receiver));
+  if (isDeletedForMe) {
+    return { ok: false, status: 404, error: '私信消息不存在或无权操作' };
+  }
+
+  if (msg.recalled_at) {
+    return { ok: false, status: 400, error: '已撤回的消息不支持表情回应' };
+  }
+
+  return {
+    ok: true,
+    peerId: msg.sender_id === userId ? msg.receiver_id : msg.sender_id,
+  };
+}
+
+async function reloadAndBroadcastDmReactions(
+  c: Context<AppEnv>,
+  params: {
+    messageId: string;
+    userId: string;
+    peerId: string;
+    backgroundTaskName: string;
+  },
+) {
+  const { messageId, userId, peerId, backgroundTaskName } = params;
+  const reactionRows = await c.env.DB.prepare(
+    `SELECT emoji, user_id
+     FROM direct_message_reactions
+     WHERE message_id = ?
+     ORDER BY created_at ASC`,
+  )
+    .bind(messageId)
+    .all<{ emoji: string; user_id: string }>();
+
+  const rowsList = reactionRows.results ?? [];
+  const reactionsForUser = aggregateReactionsForUser(rowsList, userId);
+  const reactionsForPeer = aggregateReactionsForUser(rowsList, peerId);
+
+  runInBackground(
+    c,
+    async () => {
+      await Promise.all([
+        pushUserEvent(c.env, userId, {
+          type: 'dm:reaction',
+          peerId,
+          messageId,
+          reactions: reactionsForUser,
+        }),
+        pushUserEvent(c.env, peerId, {
+          type: 'dm:reaction',
+          peerId: userId,
+          messageId,
+          reactions: reactionsForPeer,
+        }),
+      ]);
+    },
+    backgroundTaskName,
+  );
+
+  return c.json({
+    ok: true,
+    messageId,
+    reactions: reactionsForUser,
+  });
+}
+
 messageRoutes.put('/:messageId/reactions', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -1113,38 +1156,12 @@ messageRoutes.put('/:messageId/reactions', async (c) => {
   }
   const emoji = body.emoji;
 
-  const msg = await c.env.DB.prepare(
-    `SELECT id, sender_id, receiver_id, recalled_at, deleted_by_sender, deleted_by_receiver
-     FROM direct_messages
-     WHERE id = ?
-     LIMIT 1`,
-  )
-    .bind(messageId)
-    .first<{
-      id: string;
-      sender_id: string;
-      receiver_id: string;
-      recalled_at: string | null;
-      deleted_by_sender: number;
-      deleted_by_receiver: number;
-    }>();
-
-  if (!msg || (msg.sender_id !== user.id && msg.receiver_id !== user.id)) {
-    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  const target = await loadReactionTargetMessage(c.env.DB, messageId, user.id);
+  if (!target.ok) {
+    return c.json({ error: target.error }, target.status);
   }
+  const { peerId } = target;
 
-  const isDeletedForMe =
-    (msg.sender_id === user.id && Boolean(msg.deleted_by_sender)) ||
-    (msg.receiver_id === user.id && Boolean(msg.deleted_by_receiver));
-  if (isDeletedForMe) {
-    return c.json({ error: '私信消息不存在或无权操作' }, 404);
-  }
-
-  if (msg.recalled_at) {
-    return c.json({ error: '已撤回的消息不支持表情回应' }, 400);
-  }
-
-  const peerId = msg.sender_id === user.id ? msg.receiver_id : msg.sender_id;
   const permission = await checkDmPermission(c.env.DB, user.id, peerId);
   if (!permission.canMessage) {
     return c.json(
@@ -1163,44 +1180,11 @@ messageRoutes.put('/:messageId/reactions', async (c) => {
     .bind(messageId, user.id, emoji, nowIso)
     .run();
 
-  const reactionRows = await c.env.DB.prepare(
-    `SELECT emoji, user_id
-     FROM direct_message_reactions
-     WHERE message_id = ?
-     ORDER BY created_at ASC`,
-  )
-    .bind(messageId)
-    .all<{ emoji: string; user_id: string }>();
-
-  const rowsList = reactionRows.results ?? [];
-  const reactionsForUser = aggregateReactionsForUser(rowsList, user.id);
-  const reactionsForPeer = aggregateReactionsForUser(rowsList, peerId);
-
-  runInBackground(
-    c,
-    async () => {
-      await Promise.all([
-        pushUserEvent(c.env, user.id, {
-          type: 'dm:reaction',
-          peerId,
-          messageId,
-          reactions: reactionsForUser,
-        }),
-        pushUserEvent(c.env, peerId, {
-          type: 'dm:reaction',
-          peerId: user.id,
-          messageId,
-          reactions: reactionsForPeer,
-        }),
-      ]);
-    },
-    'dm-reaction-add-push',
-  );
-
-  return c.json({
-    ok: true,
+  return reloadAndBroadcastDmReactions(c, {
     messageId,
-    reactions: reactionsForUser,
+    userId: user.id,
+    peerId,
+    backgroundTaskName: 'dm-reaction-add-push',
   });
 });
 
@@ -1219,38 +1203,12 @@ messageRoutes.delete('/:messageId/reactions', async (c) => {
   }
   const emoji = rawEmoji;
 
-  const msg = await c.env.DB.prepare(
-    `SELECT id, sender_id, receiver_id, recalled_at, deleted_by_sender, deleted_by_receiver
-     FROM direct_messages
-     WHERE id = ?
-     LIMIT 1`,
-  )
-    .bind(messageId)
-    .first<{
-      id: string;
-      sender_id: string;
-      receiver_id: string;
-      recalled_at: string | null;
-      deleted_by_sender: number;
-      deleted_by_receiver: number;
-    }>();
-
-  if (!msg || (msg.sender_id !== user.id && msg.receiver_id !== user.id)) {
-    return c.json({ error: '私信消息不存在或无权操作' }, 404);
+  const target = await loadReactionTargetMessage(c.env.DB, messageId, user.id);
+  if (!target.ok) {
+    return c.json({ error: target.error }, target.status);
   }
+  const { peerId } = target;
 
-  const isDeletedForMe =
-    (msg.sender_id === user.id && Boolean(msg.deleted_by_sender)) ||
-    (msg.receiver_id === user.id && Boolean(msg.deleted_by_receiver));
-  if (isDeletedForMe) {
-    return c.json({ error: '私信消息不存在或无权操作' }, 404);
-  }
-
-  if (msg.recalled_at) {
-    return c.json({ error: '已撤回的消息不支持表情回应' }, 400);
-  }
-
-  const peerId = msg.sender_id === user.id ? msg.receiver_id : msg.sender_id;
   const blockState = await getBlockStateBetween(c.env.DB, user.id, peerId);
   if (blockState.isBlockedByMe || blockState.hasBlockedMe) {
     return c.json({ error: '由于安全限制，暂时无法修改表情回应' }, 403);
@@ -1263,44 +1221,11 @@ messageRoutes.delete('/:messageId/reactions', async (c) => {
     .bind(messageId, user.id, emoji)
     .run();
 
-  const reactionRows = await c.env.DB.prepare(
-    `SELECT emoji, user_id
-     FROM direct_message_reactions
-     WHERE message_id = ?
-     ORDER BY created_at ASC`,
-  )
-    .bind(messageId)
-    .all<{ emoji: string; user_id: string }>();
-
-  const rowsList = reactionRows.results ?? [];
-  const reactionsForUser = aggregateReactionsForUser(rowsList, user.id);
-  const reactionsForPeer = aggregateReactionsForUser(rowsList, peerId);
-
-  runInBackground(
-    c,
-    async () => {
-      await Promise.all([
-        pushUserEvent(c.env, user.id, {
-          type: 'dm:reaction',
-          peerId,
-          messageId,
-          reactions: reactionsForUser,
-        }),
-        pushUserEvent(c.env, peerId, {
-          type: 'dm:reaction',
-          peerId: user.id,
-          messageId,
-          reactions: reactionsForPeer,
-        }),
-      ]);
-    },
-    'dm-reaction-remove-push',
-  );
-
-  return c.json({
-    ok: true,
+  return reloadAndBroadcastDmReactions(c, {
     messageId,
-    reactions: reactionsForUser,
+    userId: user.id,
+    peerId,
+    backgroundTaskName: 'dm-reaction-remove-push',
   });
 });
 
