@@ -83,14 +83,27 @@ jobs:
             exit 1
           fi
 
-      - name: Install Dependencies & Build Project
+      - name: Install Dependencies
         shell: bash
         run: |
-          if [ -f "package-lock.json" ]; then
-            NODE_ENV=development npm ci --include=dev --no-audit --no-fund || (rm -rf package-lock.json node_modules && NODE_ENV=development npm install --include=dev --no-audit --no-fund)
-          elif [ -f "package.json" ]; then
-            NODE_ENV=development npm install --include=dev --no-audit --no-fund
+          if [ -f "package.json" ]; then
+            if [ ! -f "package-lock.json" ]; then
+              echo "::error::Missing package-lock.json; strict npm ci requires a committed lockfile."
+              exit 1
+            fi
+            NODE_ENV=development npm ci --include=dev --no-audit --no-fund
           fi
+
+      - name: Typecheck
+        shell: bash
+        run: |
+          if [ -f "package.json" ] && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.typecheck ? 0 : 1)"; then
+            NODE_ENV=development npm run typecheck
+          fi
+
+      - name: Build Project
+        shell: bash
+        run: |
           if [ -f "package.json" ] && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts['build:client'] ? 0 : 1)"; then
             NODE_ENV=production npm run build:client
           elif [ -f "package.json" ] && node -e "const p=require('./package.json'); process.exit(p.scripts && p.scripts.build ? 0 : 1)"; then
@@ -150,7 +163,7 @@ jobs:
             DB_NAME=$(node -e 'const fs=require("fs");const m=fs.readFileSync("wrangler.toml","utf8").match(/database_name\s*=\s*"([^"]+)"/);console.log(m?m[1]:"")')
             if [ -n "${DB_NAME}" ]; then
               echo "Applying remote D1 migrations to ${DB_NAME}..."
-              npx --yes wrangler d1 migrations apply "${DB_NAME}" --remote
+              npx --no-install wrangler d1 migrations apply "${DB_NAME}" --remote
             fi
           fi
 
@@ -166,7 +179,7 @@ jobs:
               echo "::error::Invalid Cloudflare Worker name: ${WORKER_NAME}"
               exit 1
             fi
-            npx --yes wrangler deploy --name "${WORKER_NAME}"
+            npx --no-install wrangler deploy --name "${WORKER_NAME}"
           else
-            npx --yes wrangler deploy
+            npx --no-install wrangler deploy
           fi
