@@ -2,6 +2,8 @@ import {
   ArrowLeft,
   AtSign,
   Ban,
+  Bell,
+  BellOff,
   Bookmark,
   ChevronRight,
   Eye,
@@ -95,8 +97,10 @@ import {
   handleClientNavigation,
 } from '@/lib/routes';
 import {
+  applyThreadMuteStateToPosts,
   emitSafetySync,
   isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
   useSafetySync,
 } from '@/lib/safetySync';
 import { getPrimaryPreviewUrl } from '@/lib/urlParser';
@@ -216,6 +220,7 @@ export function PostDetailView({
   const [submittingReply, setSubmittingReply] = React.useState(false);
   const [deleting, setDeleting] = React.useState(false);
   const [togglingPin, setTogglingPin] = React.useState(false);
+  const [togglingThreadMute, setTogglingThreadMute] = React.useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
   const [isEditingPost, setIsEditingPost] = React.useState(false);
@@ -408,6 +413,21 @@ export function PostDetailView({
   const silentRefreshSeqRef = React.useRef(0);
 
   useSafetySync((event) => {
+    if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
+      const nextMuted = event.action === 'thread_mute';
+      const targetRootId = event.rootPostId;
+      setPost((prev) => {
+        if (!prev) return prev;
+        const prevRootId = prev.threadRootId ?? prev.id;
+        if (prevRootId !== targetRootId) return prev;
+        return { ...prev, isThreadMuted: nextMuted };
+      });
+      setThreadPosts((prev) =>
+        applyThreadMuteStateToPosts(prev, targetRootId, nextMuted),
+      );
+      return;
+    }
+
     if (isMutedWordSafetyAction(event.action)) {
       const targetPostId = activePostIdRef.current;
       const seq = ++silentRefreshSeqRef.current;
@@ -464,6 +484,46 @@ export function PostDetailView({
       setReloadKey((k) => k + 1);
     }
   });
+
+  const handleToggleThreadMute = React.useCallback(async () => {
+    if (!post || togglingThreadMute) return;
+    if (!currentUser) {
+      onRequireAuth();
+      return;
+    }
+    const currentlyMuted = Boolean(post.isThreadMuted);
+    setTogglingThreadMute(true);
+    try {
+      const res = currentlyMuted
+        ? await api.unmuteThread(post.id)
+        : await api.muteThread(post.id);
+      const nextMuted = Boolean(res.isThreadMuted);
+      setPost((prev) => (prev ? { ...prev, isThreadMuted: nextMuted } : prev));
+      setThreadPosts((prev) =>
+        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+      );
+      emitSafetySync({
+        userId: '',
+        action: nextMuted ? 'thread_mute' : 'thread_unmute',
+        rootPostId: res.rootPostId,
+        postId: post.id,
+        unreadCount: res.unreadCount,
+        unreadByType: res.unreadByType,
+      });
+      onToast?.(nextMuted ? '已静音此对话通知' : '已取消静音此对话通知');
+    } catch (err) {
+      onToast?.(
+        err instanceof ApiError
+          ? err.message
+          : currentlyMuted
+            ? '取消静音失败，请稍后重试'
+            : '静音对话失败，请稍后重试',
+        'error',
+      );
+    } finally {
+      setTogglingThreadMute(false);
+    }
+  }, [currentUser, onRequireAuth, onToast, post, togglingThreadMute]);
 
   const handleUnmuteAuthor = React.useCallback(async () => {
     if (!currentUser || !post || authorSafetyBusy) return;
@@ -1793,6 +1853,36 @@ export function PostDetailView({
                               type="button"
                               size="sm"
                               variant="ghost"
+                              data-testid="post-detail-mute-thread-btn"
+                              onClick={() => void handleToggleThreadMute()}
+                              disabled={
+                                deleting ||
+                                editingBusy ||
+                                togglingPin ||
+                                togglingThreadMute
+                              }
+                              className={cn(
+                                'shrink-0',
+                                post.isThreadMuted
+                                  ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                                  : 'text-ink-secondary hover:bg-accent-soft hover:text-accent-text',
+                              )}
+                            >
+                              {togglingThreadMute ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : post.isThreadMuted ? (
+                                <Bell className="h-3.5 w-3.5" />
+                              ) : (
+                                <BellOff className="h-3.5 w-3.5" />
+                              )}
+                              {post.isThreadMuted
+                                ? '取消静音对话'
+                                : '静音此对话'}
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
                               data-testid="edit-post-button"
                               onClick={() => {
                                 if (isEditingPost) {
@@ -1833,8 +1923,15 @@ export function PostDetailView({
                             triggerTestId="post-detail-more-menu"
                             isMuted={authorMuted}
                             isBlocked={authorBlocked}
+                            isThreadMuted={Boolean(post.isThreadMuted)}
                             hideBlock={Boolean(post.author.isOfficial)}
                             reportLabel="举报动态"
+                            onMuteThread={() => {
+                              void handleToggleThreadMute();
+                            }}
+                            onUnmuteThread={() => {
+                              void handleToggleThreadMute();
+                            }}
                             onMute={() => {
                               if (!currentUser) {
                                 onRequireAuth();
@@ -1882,6 +1979,30 @@ export function PostDetailView({
 
                       {/* Article Body or Inline Edit Panel */}
                       <div className="px-5 py-5 space-y-4">
+                        {currentUser && post.isThreadMuted && (
+                          <div
+                            role="status"
+                            data-testid="post-detail-thread-muted-banner"
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent-soft/70 px-3.5 py-2.5 text-xs text-ink-primary"
+                          >
+                            <div className="flex items-center gap-2">
+                              <BellOff className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                              <span>已静音此对话通知，新互动将不再提醒</span>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={togglingThreadMute}
+                              data-testid="post-detail-unmute-thread-btn"
+                              onClick={() => void handleToggleThreadMute()}
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-semibold text-accent-text transition hover:bg-accent-soft hover:underline disabled:opacity-50"
+                            >
+                              {togglingThreadMute && (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              )}
+                              取消静音
+                            </button>
+                          </div>
+                        )}
                         {post.feedbackTicket && (
                           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5">
                             <TicketStatusBadge

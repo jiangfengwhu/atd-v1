@@ -3,8 +3,10 @@ import {
   ArrowUpRight,
   AtSign,
   BarChart3,
+  CalendarClock,
   Check,
   ChevronDown,
+  Clock,
   Crop,
   EyeOff,
   FileText,
@@ -48,6 +50,7 @@ import {
   type PostVisibility,
   type QuotePolicy,
   type ReplyPolicy,
+  type ScheduledPostItem,
   type UserProfile,
 } from '@/lib/api';
 import {
@@ -87,6 +90,14 @@ import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
 import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
 import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
+  formatScheduledLocalTime,
+  getDefaultScheduledDate,
+  getLocalTimeZoneLabel,
+  getSchedulePresets,
+  toDateTimeLocalValue,
+  validateClientScheduledAt,
+} from '@/lib/scheduledPosts';
+import {
   extractUrlsFromContent,
   formatPastedTextWithUrls,
   isLikelyImageUrl,
@@ -97,6 +108,12 @@ import { cn } from '@/lib/utils';
 const ImageCropDialog = React.lazy(() =>
   import('@/components/ImageCropDialog').then((m) => ({
     default: m.ImageCropDialog,
+  })),
+);
+
+const ScheduledPostsDialog = React.lazy(() =>
+  import('@/components/ScheduledPostsDialog').then((m) => ({
+    default: m.ScheduledPostsDialog,
   })),
 );
 
@@ -624,6 +641,71 @@ export function PostComposer({
   );
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [scheduleEnabled, setScheduleEnabled] = React.useState(false);
+  const [schedulePanelOpen, setSchedulePanelOpen] = React.useState(false);
+  const [scheduledAtLocal, setScheduledAtLocal] = React.useState(() =>
+    toDateTimeLocalValue(getDefaultScheduledDate()),
+  );
+  const [editingScheduledId, setEditingScheduledId] = React.useState<
+    string | null
+  >(null);
+  const [scheduledQueueOpen, setScheduledQueueOpen] = React.useState(false);
+  const [scheduledCounts, setScheduledCounts] = React.useState({
+    pending: 0,
+    failed: 0,
+  });
+  const [scheduleSuccessNotice, setScheduleSuccessNotice] = React.useState<
+    string | null
+  >(null);
+  const localTimeZoneLabel = React.useMemo(() => getLocalTimeZoneLabel(), []);
+  const scheduledTotalCount = scheduledCounts.pending + scheduledCounts.failed;
+
+  const refreshScheduledCounts = React.useCallback(async () => {
+    if (!userId) {
+      setScheduledCounts({ pending: 0, failed: 0 });
+      return;
+    }
+    try {
+      const res = await api.listScheduledPosts({ status: 'all', limit: 1 });
+      setScheduledCounts(res.counts);
+    } catch {
+      // Non-blocking background count fetch
+    }
+  }, [userId]);
+
+  React.useEffect(() => {
+    void refreshScheduledCounts();
+  }, [refreshScheduledCounts]);
+
+  React.useEffect(() => {
+    if (isThreadMode && scheduleEnabled) {
+      setScheduleEnabled(false);
+      setSchedulePanelOpen(false);
+      setEditingScheduledId(null);
+    }
+  }, [isThreadMode, scheduleEnabled]);
+
+  const handleToggleSchedule = () => {
+    if (isThreadMode) {
+      setError('串联动态暂不支持定时发布，请切回单条动态后再预约');
+      return;
+    }
+    setError(null);
+    setScheduleSuccessNotice(null);
+    if (!scheduleEnabled) {
+      setScheduledAtLocal(toDateTimeLocalValue(getDefaultScheduledDate()));
+      setScheduleEnabled(true);
+      setSchedulePanelOpen(true);
+    } else {
+      setSchedulePanelOpen((prev) => !prev);
+    }
+  };
+
+  const handleDisableSchedule = () => {
+    setScheduleEnabled(false);
+    setSchedulePanelOpen(false);
+    setEditingScheduledId(null);
+  };
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
     Map<string, MentionCandidateItem>
   >(() => createInitialMentionLookup());
@@ -725,6 +807,46 @@ export function PostComposer({
       saveTimerRef.current = null;
     }
   }, []);
+
+  const handleEditScheduledItem = React.useCallback(
+    (item: ScheduledPostItem) => {
+      cancelPendingDraftSave();
+      skipNextPersistRef.current = true;
+      const pollOpts =
+        item.poll && item.poll.options.length >= MIN_POLL_OPTIONS
+          ? item.poll.options.map((label) => createPollOption(label))
+          : createInitialPollOptions();
+      const singlePost: ComposerPostItem = {
+        ...createComposerPostItem(item.content, []),
+        cwEnabled: Boolean(item.contentWarning),
+        contentWarning: item.contentWarning || '',
+        isSensitive: Boolean(item.isSensitive),
+        sensitiveManualOverride: Boolean(item.isSensitive),
+        pollEnabled: Boolean(item.poll),
+        pollOptions: pollOpts,
+        pollMultiple: Boolean(item.poll?.multiple),
+        pollDurationSeconds: item.poll?.durationSeconds ?? 86400,
+      };
+      disposeAllQueues();
+      setThreadPosts([singlePost]);
+      setActivePostIndex(0);
+      setVisibility(item.visibility);
+      setReplyPolicy(item.replyPolicy);
+      setEditingScheduledId(item.id);
+      setScheduleEnabled(true);
+      setSchedulePanelOpen(true);
+      const existingMs = Date.parse(item.scheduledAt);
+      const nextDate =
+        Number.isFinite(existingMs) && existingMs > Date.now() + 5 * 60 * 1000
+          ? new Date(existingMs)
+          : getDefaultScheduledDate();
+      setScheduledAtLocal(toDateTimeLocalValue(nextDate));
+      setError(null);
+      setScheduleSuccessNotice(null);
+      textareaRef.current?.focus();
+    },
+    [cancelPendingDraftSave, disposeAllQueues],
+  );
 
   const persistDraftNow = React.useCallback(
     (forceEvenWithoutTimer = false): boolean => {
@@ -1448,6 +1570,9 @@ export function PostComposer({
     setImageNotice(null);
     setCropTargetId(null);
     setVisibility(isQuotingFollowersOnly ? 'followers' : 'public');
+    setScheduleEnabled(false);
+    setSchedulePanelOpen(false);
+    setEditingScheduledId(null);
     dragDepthRef.current = 0;
     setIsDragging(false);
     setError(null);
@@ -2117,7 +2242,47 @@ export function PostComposer({
         ? 'followers'
         : visibility;
 
-      if (builtPayloads.length === 1) {
+      if (scheduleEnabled) {
+        if (builtPayloads.length > 1) {
+          setError('串联动态暂不支持定时发布，请切回单条动态后再预约');
+          setSubmitting(false);
+          return;
+        }
+        const timeCheck = validateClientScheduledAt(scheduledAtLocal);
+        if (!timeCheck.ok) {
+          setError(timeCheck.error);
+          setSubmitting(false);
+          return;
+        }
+        const singlePayload = builtPayloads[0];
+        if (editingScheduledId) {
+          const res = await api.updateScheduledPost(editingScheduledId, {
+            ...singlePayload,
+            scheduledAt: timeCheck.iso,
+            visibility: effectiveVisibility,
+            replyPolicy,
+            quotedPostId: singlePayload.quotedPostId ?? null,
+            poll: singlePayload.poll ?? null,
+          });
+          resetForm();
+          setScheduleSuccessNotice(
+            `已更新预约时间：${formatScheduledLocalTime(res.scheduledPost.scheduledAt)}`,
+          );
+          void refreshScheduledCounts();
+        } else {
+          const res = await api.createScheduledPost({
+            ...singlePayload,
+            scheduledAt: timeCheck.iso,
+            visibility: effectiveVisibility,
+            replyPolicy,
+          });
+          resetForm();
+          setScheduleSuccessNotice(
+            `已预约发布：${formatScheduledLocalTime(res.scheduledPost.scheduledAt)}`,
+          );
+          void refreshScheduledCounts();
+        }
+      } else if (builtPayloads.length === 1) {
         const res = await api.createPost({
           ...builtPayloads[0],
           visibility: effectiveVisibility,
@@ -2125,6 +2290,7 @@ export function PostComposer({
           quotePolicy,
         });
         resetForm();
+        setScheduleSuccessNotice(null);
         onCreated(res.post);
       } else {
         const res = await api.createThread({
@@ -2134,6 +2300,7 @@ export function PostComposer({
           quotePolicy,
         });
         resetForm();
+        setScheduleSuccessNotice(null);
         onCreated(res.post);
       }
     } catch (err) {
@@ -2275,7 +2442,10 @@ export function PostComposer({
               showTopicInsertHint ||
               (isMultiDraftMode &&
                 (savedDrafts.length > 0 || hasDraftChanges)) ||
-              (draftSaveFailed && hasDraftChanges)) && (
+              (draftSaveFailed && hasDraftChanges) ||
+              (Boolean(userId) &&
+                (scheduledTotalCount > 0 ||
+                  Boolean(scheduleSuccessNotice)))) && (
               <div className="space-y-1.5">
                 <div
                   data-testid={
@@ -2288,7 +2458,17 @@ export function PostComposer({
                   className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/90 px-3 py-1.5 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-1.5 text-ink-secondary">
-                    {restoredDraft ? (
+                    {scheduleSuccessNotice ? (
+                      <>
+                        <CalendarClock className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                        <span
+                          data-testid="composer-schedule-success-notice"
+                          className="truncate font-medium text-accent-text"
+                        >
+                          {scheduleSuccessNotice}
+                        </span>
+                      </>
+                    ) : restoredDraft ? (
                       <>
                         <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                         <span className="truncate font-medium">
@@ -2318,13 +2498,42 @@ export function PostComposer({
                       <>
                         <FileText className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                         <span className="truncate font-medium">
-                          {draftActionNotice || '草稿已自动保存'}
+                          {draftActionNotice ||
+                            (hasDraftChanges
+                              ? '草稿已自动保存'
+                              : '定时发布队列就绪')}
                         </span>
                       </>
                     )}
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {userId && (
+                      <button
+                        type="button"
+                        data-testid="composer-scheduled-queue-button"
+                        onClick={() => setScheduledQueueOpen(true)}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition',
+                          scheduledCounts.failed > 0
+                            ? 'border-danger-border bg-danger-bg text-danger-fg hover:opacity-90'
+                            : scheduledCounts.pending > 0
+                              ? 'border-accent/30 bg-accent-soft text-accent-text hover:bg-accent hover:text-accent-foreground'
+                              : 'border-line-subtle bg-surface text-ink-secondary hover:bg-surface-muted',
+                        )}
+                      >
+                        <Clock className="h-3 w-3" />
+                        <span>定时队列</span>
+                        {scheduledTotalCount > 0 && (
+                          <span
+                            data-testid="composer-scheduled-queue-badge"
+                            className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-surface px-1 text-[10px] font-bold tabular-nums text-ink-primary"
+                          >
+                            {scheduledTotalCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
                     {showTopicInsertHint && (
                       <button
                         type="button"
@@ -3367,6 +3576,37 @@ export function PostComposer({
                     </span>
                   </button>
 
+                  {userId && (
+                    <button
+                      type="button"
+                      onClick={handleToggleSchedule}
+                      disabled={submitting || isThreadMode}
+                      title={
+                        isThreadMode
+                          ? '串联动态暂不支持定时发布'
+                          : '预约在未来时间自动发布'
+                      }
+                      data-testid="composer-schedule-toggle-button"
+                      aria-pressed={scheduleEnabled}
+                      aria-expanded={schedulePanelOpen}
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50',
+                        scheduleEnabled
+                          ? 'border-accent bg-accent-soft text-accent-text'
+                          : 'border-line-subtle bg-surface text-ink-primary hover:bg-surface-subtle',
+                      )}
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>
+                        {scheduleEnabled
+                          ? editingScheduledId
+                            ? '编辑预约'
+                            : '已开启定时'
+                          : '定时发布'}
+                      </span>
+                    </button>
+                  )}
+
                   <label
                     title={
                       isQuotingFollowersOnly
@@ -3511,10 +3751,20 @@ export function PostComposer({
                     {submitting || uploadingImages ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        {submitting ? '发布中...' : '图片上传中...'}
+                        {submitting
+                          ? scheduleEnabled
+                            ? '预约中...'
+                            : '发布中...'
+                          : '图片上传中...'}
                       </>
                     ) : hasFailedImages ? (
                       '请先处理失败图片'
+                    ) : scheduleEnabled ? (
+                      editingScheduledId ? (
+                        '保存预约'
+                      ) : (
+                        '预约发布'
+                      )
                     ) : isThreadMode ? (
                       `发布串联（${threadPosts.length} 条）`
                     ) : (
@@ -3523,10 +3773,101 @@ export function PostComposer({
                   </Button>
                 </div>
               </div>
+
+              {scheduleEnabled && schedulePanelOpen && (
+                <div
+                  data-testid="composer-schedule-panel"
+                  className="rounded-xl border border-accent/30 bg-accent-soft/30 p-3 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-accent-text">
+                      <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {editingScheduledId
+                          ? '重新编辑定时动态'
+                          : '定时发布时间'}
+                      </span>
+                      <span className="font-normal text-ink-muted">
+                        · 本地时区：{localTimeZoneLabel}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setScheduledQueueOpen(true)}
+                        className="text-[11px] font-medium text-accent-text hover:underline"
+                      >
+                        管理定时队列
+                        {scheduledTotalCount > 0
+                          ? ` (${scheduledTotalCount})`
+                          : ''}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="composer-schedule-disable-button"
+                        onClick={handleDisableSchedule}
+                        className="text-[11px] font-medium text-ink-muted hover:text-ink-primary"
+                      >
+                        改为立即发布
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {getSchedulePresets().map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`composer-schedule-preset-${preset.id}`}
+                        onClick={() => {
+                          setScheduledAtLocal(
+                            toDateTimeLocalValue(preset.getDate()),
+                          );
+                          setError(null);
+                        }}
+                        className="rounded-full border border-line-subtle bg-surface px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/50 hover:text-accent-text"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <input
+                      type="datetime-local"
+                      aria-label="选择定时发布日期和时间"
+                      data-testid="composer-schedule-datetime-input"
+                      value={scheduledAtLocal}
+                      onChange={(e) => {
+                        setScheduledAtLocal(e.target.value);
+                        setError(null);
+                      }}
+                      className="rounded-lg border border-line-subtle bg-surface px-2.5 py-1.5 text-xs text-ink-primary focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+                    />
+                    <span className="text-[11px] text-ink-muted">
+                      需晚于当前时间至少 5 分钟，不超过未来 1 年
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
       </form>
+
+      {scheduledQueueOpen && (
+        <React.Suspense fallback={null}>
+          <ScheduledPostsDialog
+            open={scheduledQueueOpen}
+            onClose={() => setScheduledQueueOpen(false)}
+            onEditItem={handleEditScheduledItem}
+            onQueueChanged={(counts) => setScheduledCounts(counts)}
+            onPublishedNow={() => {
+              void refreshScheduledCounts();
+            }}
+          />
+        </React.Suspense>
+      )}
 
       {cropTarget?.file && (
         <React.Suspense fallback={null}>

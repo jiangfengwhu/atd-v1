@@ -28,6 +28,7 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import {
+  ApiError,
   api,
   type BookmarkCollectionItem,
   type PollSummary,
@@ -35,7 +36,13 @@ import {
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
-import { isMutedWordSafetyAction, useSafetySync } from '@/lib/safetySync';
+import {
+  applyThreadMuteStateToPosts,
+  emitSafetySync,
+  isMutedWordSafetyAction,
+  isThreadMuteSafetyAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 interface BookmarksViewProps {
@@ -241,6 +248,15 @@ export const BookmarksView = React.memo(function BookmarksView({
   );
 
   useSafetySync((event) => {
+    if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
+      const nextMuted = event.action === 'thread_mute';
+      const targetRootId = event.rootPostId;
+      setItems((prev) =>
+        applyThreadMuteStateToPosts(prev, targetRootId, nextMuted),
+      );
+      return;
+    }
+
     if (isMutedWordSafetyAction(event.action)) {
       if (hidden) {
         lastLoadedBookmarksKeyRef.current = null;
@@ -249,6 +265,40 @@ export const BookmarksView = React.memo(function BookmarksView({
       void refreshBookmarksSilent();
     }
   });
+
+  const handleToggleMuteThread = React.useCallback(
+    async (post: PostItem) => {
+      const currentlyMuted = Boolean(post.isThreadMuted);
+      try {
+        const res = currentlyMuted
+          ? await api.unmuteThread(post.id)
+          : await api.muteThread(post.id);
+        const nextMuted = Boolean(res.isThreadMuted);
+        setItems((prev) =>
+          applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+        );
+        emitSafetySync({
+          userId: '',
+          action: nextMuted ? 'thread_mute' : 'thread_unmute',
+          rootPostId: res.rootPostId,
+          postId: post.id,
+          unreadCount: res.unreadCount,
+          unreadByType: res.unreadByType,
+        });
+        onToast?.(nextMuted ? '已静音此对话通知' : '已取消静音此对话通知');
+      } catch (err) {
+        onToast?.(
+          err instanceof ApiError
+            ? err.message
+            : currentlyMuted
+              ? '取消静音失败，请稍后重试'
+              : '静音对话失败，请稍后重试',
+          'error',
+        );
+      }
+    },
+    [onToast, setItems],
+  );
 
   const handleActionError = React.useCallback(
     (msg: string) => onToast?.(msg, 'error'),
@@ -670,6 +720,7 @@ export const BookmarksView = React.memo(function BookmarksView({
                 onManageBookmarkCollections={handleManageBookmarkCollections}
                 bookmarkCollectionNames={assignedNames}
                 onToggleRepost={handleToggleRepost}
+                onToggleMuteThread={handleToggleMuteThread}
                 onQuotePost={onQuotePost}
                 onDetachQuote={onDetachQuote}
                 onShareViaDm={onShareViaDm}

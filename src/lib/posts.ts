@@ -22,6 +22,9 @@ export async function deletePostCascade(
     ...buildDeletePostTagsStatements(env.DB, postId, nowIso),
     ...buildDeletePostPollStatements(env.DB, postId),
     env.DB.prepare('DELETE FROM notifications WHERE post_id = ?').bind(postId),
+    env.DB.prepare(
+      'DELETE FROM user_muted_threads WHERE root_post_id = ?',
+    ).bind(postId),
     env.DB.prepare('DELETE FROM comment_ticket_events WHERE post_id = ?').bind(
       postId,
     ),

@@ -1,5 +1,7 @@
 import {
   Ban,
+  Bell,
+  BellOff,
   Flag,
   ListPlus,
   MoreHorizontal,
@@ -17,9 +19,12 @@ export interface SafetyActionMenuProps {
   align?: 'left' | 'right';
   isMuted?: boolean;
   isBlocked?: boolean;
+  isThreadMuted?: boolean;
   hideBlock?: boolean;
   reportLabel?: string;
   onAddToList?: () => void;
+  onMuteThread?: () => void;
+  onUnmuteThread?: () => void;
   onMute?: () => void;
   onUnmute?: () => void;
   onBlock?: () => void;
@@ -34,9 +39,12 @@ export function SafetyActionMenu({
   align = 'right',
   isMuted = false,
   isBlocked = false,
+  isThreadMuted = false,
   hideBlock = false,
   reportLabel = '举报',
   onAddToList,
+  onMuteThread,
+  onUnmuteThread,
   onMute,
   onUnmute,
   onBlock,
@@ -60,11 +68,15 @@ export function SafetyActionMenu({
     triggerRef,
   });
 
+  const hasThreadMuteAction = isThreadMuted
+    ? Boolean(onUnmuteThread)
+    : Boolean(onMuteThread);
   const hasMuteAction = isMuted ? Boolean(onUnmute) : Boolean(onMute);
   const hasBlockAction =
     !hideBlock && (isBlocked ? Boolean(onUnblock) : Boolean(onBlock));
   const hasAnyAction =
     Boolean(onAddToList) ||
+    hasThreadMuteAction ||
     hasMuteAction ||
     hasBlockAction ||
     Boolean(onReport);
@@ -104,6 +116,45 @@ export function SafetyActionMenu({
             align === 'left' ? 'left-0' : 'right-0',
           )}
         >
+          {hasThreadMuteAction && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={
+                isThreadMuted
+                  ? 'safety-menu-unmute-thread'
+                  : 'safety-menu-mute-thread'
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                if (isThreadMuted) {
+                  onUnmuteThread?.();
+                } else {
+                  onMuteThread?.();
+                }
+              }}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition',
+                isThreadMuted
+                  ? 'text-accent-text hover:bg-accent-soft/70'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+              )}
+            >
+              {isThreadMuted ? (
+                <>
+                  <Bell className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>取消静音对话</span>
+                </>
+              ) : (
+                <>
+                  <BellOff className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                  <span>静音此对话</span>
+                </>
+              )}
+            </button>
+          )}
+
           {onAddToList && (
             <button
               type="button"

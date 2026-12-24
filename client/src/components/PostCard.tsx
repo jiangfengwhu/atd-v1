@@ -1,5 +1,7 @@
 import {
   AtSign,
+  Bell,
+  BellOff,
   Bookmark,
   Eye,
   EyeOff,
@@ -85,6 +87,7 @@ interface PostCardProps {
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   onAddAuthorToList?: (author: PostItem['author']) => void;
+  onToggleMuteThread?: (post: PostItem) => void;
   onMuteAuthor?: (author: PostItem['author']) => void;
   onBlockAuthor?: (author: PostItem['author']) => void;
   onReportPost?: (post: PostItem) => void;
@@ -113,6 +116,7 @@ export const PostCard = React.memo(function PostCard({
   onOpenAuthor,
   onSelectTag,
   onAddAuthorToList,
+  onToggleMuteThread,
   onMuteAuthor,
   onBlockAuthor,
   onReportPost,
@@ -160,7 +164,8 @@ export const PostCard = React.memo(function PostCard({
   const isAuthor = Boolean(currentUserId && currentUserId === post.author.id);
   const canTogglePin = isAuthor && !post.repostedBy && Boolean(onTogglePin);
   const hasAuthorActions =
-    isAuthor && Boolean(onEditPost || onDeletePost || canTogglePin);
+    isAuthor &&
+    Boolean(onEditPost || onDeletePost || canTogglePin || onToggleMuteThread);
 
   const closeMenu = React.useCallback(() => {
     setMenuOpen(false);
@@ -392,8 +397,33 @@ export const PostCard = React.memo(function PostCard({
                       data-testid="post-card-more-dropdown"
                       onClick={(e) => e.stopPropagation()}
                       onKeyDown={handleMenuKeyDown}
-                      className="absolute right-0 top-full z-20 mt-1 w-32 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
+                      className="absolute right-0 top-full z-20 mt-1 w-36 overflow-hidden rounded-xl border border-line-subtle bg-surface-elevated p-1 shadow-lg"
                     >
+                      {onToggleMuteThread && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="post-card-mute-thread-action"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuOpen(false);
+                            onToggleMuteThread(post);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-ink-primary transition-colors hover:bg-surface-muted"
+                        >
+                          {post.isThreadMuted ? (
+                            <>
+                              <Bell className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                              <span>取消静音对话</span>
+                            </>
+                          ) : (
+                            <>
+                              <BellOff className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                              <span>静音此对话</span>
+                            </>
+                          )}
+                        </button>
+                      )}
                       {canTogglePin && onTogglePin && (
                         <button
                           type="button"
@@ -720,14 +750,26 @@ export const PostCard = React.memo(function PostCard({
               />
               {currentUserId !== post.author.id &&
                 ((Boolean(currentUserId) && Boolean(onAddAuthorToList)) ||
+                  (Boolean(currentUserId) && Boolean(onToggleMuteThread)) ||
                   onMuteAuthor ||
                   onBlockAuthor ||
                   onReportPost) && (
                   <SafetyActionMenu
                     ariaLabel="更多动态操作"
                     triggerTestId={`post-more-menu-${post.id}`}
+                    isThreadMuted={Boolean(post.isThreadMuted)}
                     hideBlock={Boolean(post.author.isOfficial)}
                     reportLabel="举报动态"
+                    onMuteThread={
+                      currentUserId && onToggleMuteThread
+                        ? () => onToggleMuteThread(post)
+                        : undefined
+                    }
+                    onUnmuteThread={
+                      currentUserId && onToggleMuteThread
+                        ? () => onToggleMuteThread(post)
+                        : undefined
+                    }
                     onAddToList={
                       currentUserId && onAddAuthorToList
                         ? () => onAddAuthorToList(post.author)
