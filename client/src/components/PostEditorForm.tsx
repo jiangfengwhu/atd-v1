@@ -1,26 +1,19 @@
 import {
   AlertTriangle,
-  AtSign,
   BarChart3,
-  Globe,
   Hash,
   ImagePlus,
   Link2,
   Loader2,
-  Lock,
   Plus,
-  Quote,
-  UserCheck,
-  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
-import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import { MentionTextarea } from '@/components/MentionTextarea';
-import { PostImageAltEditor } from '@/components/PostImageAltEditor';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
-import { PostImageQueueGrid } from '@/components/PostImageQueueGrid';
+import { PostImageQueueSection } from '@/components/PostImageQueueSection';
 import { normalizePostImages } from '@/components/PostImagesGrid';
+import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -40,8 +33,6 @@ import {
   MAX_POST_IMAGES,
   MAX_UPLOAD_CONCURRENCY,
 } from '@/lib/mediaUploadQueue';
-import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
-import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import { cn } from '@/lib/utils';
 
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
@@ -178,13 +169,6 @@ export function PostEditorForm({
     }
     return out.slice(0, 8);
   }, [inlineTags, extraTags]);
-
-  const editingAltIndex = React.useMemo(
-    () =>
-      editingAltId ? images.findIndex((item) => item.id === editingAltId) : -1,
-    [editingAltId, images],
-  );
-  const editingAltItem = editingAltIndex >= 0 ? images[editingAltIndex] : null;
 
   const handleAddTag = () => {
     const clean = tagInput.trim().replace(/^#+/, '').slice(0, 24);
@@ -564,75 +548,28 @@ export function PostEditorForm({
             />
           )}
 
-          {images.length > 0 && (
-            <div className="space-y-2">
-              <PostImageQueueGrid
-                items={images}
-                getImageSrc={(item) => item.previewUrl}
-                getImageAlt={(item, idx) =>
-                  item.alt.trim() || `配图 ${idx + 1} 预览`
-                }
-                editingAltId={editingAltId}
-                testIdPrefix="edit"
-                disabled={saving}
-                removeDisabled={saving}
-                itemClassName="bg-surface-muted"
-                singleImageClassName="max-h-56 object-contain"
-                getRemoveAriaLabel={(idx) => `移除第 ${idx + 1} 张配图`}
-                getItemUploadStatus={(item) => item.status}
-                isItemFailed={(item) =>
-                  item.status === 'error' || item.status === 'aborted'
-                }
-                isItemUploading={(item) =>
-                  item.status === 'queued' ||
-                  item.status === 'compressing' ||
-                  item.status === 'uploading'
-                }
-                renderTopLeft={(item) =>
-                  item.autoCompressedSize && item.status === 'uploaded' ? (
-                    <span
-                      data-testid="image-compression-badge"
-                      className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
-                    >
-                      已自动压缩至 {item.autoCompressedSize}
-                    </span>
-                  ) : null
-                }
-                renderOverlay={(item, idx) => (
-                  <MediaUploadStatusOverlay
-                    item={item}
-                    index={idx}
-                    testIdPrefix="edit-image"
-                    onCancel={removeImageById}
-                    onRetry={mediaQueue.retryItem}
-                  />
-                )}
-                onRemove={removeImageById}
-                onToggleAlt={(id) =>
-                  setEditingAltId((prev) => (prev === id ? null : id))
-                }
-                onMove={moveImage}
-              />
-
-              {editingAltItem && (
-                <PostImageAltEditor
-                  inputId={`edit-alt-input-${editingAltItem.id}`}
-                  label={`图 ${editingAltIndex + 1} / ${images.length} 的 Alt 描述`}
-                  value={editingAltItem.alt}
-                  onChange={(nextAlt) =>
-                    updateImageAlt(editingAltItem.id, nextAlt)
-                  }
-                  onDone={() => setEditingAltId(null)}
-                  disabled={saving}
-                  editorTestId="edit-image-alt-editor"
-                  charCountTestId="edit-image-alt-char-count"
-                  textareaTestId="edit-image-alt-textarea"
-                  clearButtonTestId="edit-image-alt-clear-btn"
-                  doneButtonTestId="edit-image-alt-done-btn"
-                />
-              )}
-            </div>
-          )}
+          <PostImageQueueSection
+            items={images}
+            editingAltId={editingAltId}
+            testIdPrefix="edit"
+            altEditorTestIdPrefix="edit-image-alt"
+            disabled={saving}
+            removeDisabled={saving}
+            itemClassName="bg-surface-muted"
+            singleImageClassName="max-h-56 object-contain"
+            getImageAlt={(item, idx) =>
+              item.alt.trim() || `配图 ${idx + 1} 预览`
+            }
+            getRemoveAriaLabel={(idx) => `移除第 ${idx + 1} 张配图`}
+            onRemove={removeImageById}
+            onRetry={mediaQueue.retryItem}
+            onToggleAlt={(id) =>
+              setEditingAltId((prev) => (prev === id ? null : id))
+            }
+            onChangeAlt={updateImageAlt}
+            onDoneAlt={() => setEditingAltId(null)}
+            onMove={moveImage}
+          />
         </div>
       )}
 
@@ -647,31 +584,14 @@ export function PostEditorForm({
               仅调整评论或引用权限不会生成内容编辑历史
             </span>
           </div>
-          <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
-            {replyPolicy === 'everyone' ? (
-              <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-            ) : replyPolicy === 'following' ? (
-              <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-            ) : replyPolicy === 'mentioned' ? (
-              <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-            ) : (
-              <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
-            )}
-            <select
-              aria-label="评论权限"
-              data-testid="edit-reply-policy-select"
-              value={replyPolicy}
-              onChange={(e) => setReplyPolicy(e.target.value as ReplyPolicy)}
-              disabled={saving}
-              className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {REPLY_POLICY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <PostPolicySelectPill
+            kind="reply"
+            variant="pill"
+            value={replyPolicy}
+            onChange={setReplyPolicy}
+            disabled={saving}
+            testId="edit-reply-policy-select"
+          />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/60 pt-2.5">
@@ -683,38 +603,14 @@ export function PostEditorForm({
               控制谁可以引用转发这条动态（作者本人始终可引用）
             </span>
           </div>
-          <label
-            className={cn(
-              'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
-              quotePolicy === 'followers'
-                ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
-                : quotePolicy === 'nobody'
-                  ? 'border-warning-border bg-warning-bg/60 text-warning-fg'
-                  : 'border-line-subtle',
-            )}
-          >
-            {quotePolicy === 'everyone' ? (
-              <Quote className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-            ) : quotePolicy === 'followers' ? (
-              <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-            ) : (
-              <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
-            )}
-            <select
-              aria-label="引用权限"
-              data-testid="edit-quote-policy-select"
-              value={quotePolicy}
-              onChange={(e) => setQuotePolicy(e.target.value as QuotePolicy)}
-              disabled={saving}
-              className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {QUOTE_POLICY_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+          <PostPolicySelectPill
+            kind="quote"
+            variant="pill"
+            value={quotePolicy}
+            onChange={setQuotePolicy}
+            disabled={saving}
+            testId="edit-quote-policy-select"
+          />
         </div>
       </div>
 
