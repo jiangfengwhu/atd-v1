@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
+import { Hono } from 'hono';
+import {
+  API_DEFAULT_CSP,
+  applySecurityHeaders,
+  HSTS_HEADER_VALUE,
+  SPA_CSP,
+  securityHeadersMiddleware,
+} from '../src/lib/security-headers';
+import { uploadRoutes } from '../src/routes/uploads';
+import type { AppEnv } from '../src/types';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+const PNG_1X1_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49,
+  0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+  0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00, 0x0c, 0x49, 0x44,
+  0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00, 0x00, 0x03, 0x01, 0x01,
+  0x00, 0x18, 0xdd, 0x8d, 0xb0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44,
+  0xae, 0x42, 0x60, 0x82,
+]);
+
+function createMockUploadDb(): D1Database {
+  const db = {
+    prepare(query: string) {
+      const makeStmt = (params: unknown[]) => ({
+        query,
+        params,
+        bind(...values: unknown[]) {
+          return makeStmt(values);
+        },
+        async first<T = unknown>(): Promise<T | null> {
+          if (params[0] === 'img-1') {
+            return {
+              mime_type: 'image/png',
+              data: PNG_1X1_BYTES,
+            } as T;
+          }
+          return null;
+        },
+      });
+      return makeStmt([]) as unknown as D1PreparedStatement;
+    },
+  } as unknown as D1Database;
+  return db;
+}
+
+describe('Worker securityHeadersMiddleware & applySecurityHeaders', () => {
+  it('attaches default security headers on HTTP API requests without HSTS', async () => {
+    const app = new Hono<AppEnv>();
+    app.use('*', securityHeadersMiddleware);
+    app.get('/api/health', (c) => c.json({ ok: true }));
+
+    const res = await app.fetch(
+      new Request('http://127.0.0.1:8787/api/health'),
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(res.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(
+      res.headers.get('Referrer-Policy'),
+      'strict-origin-when-cross-origin',
+    );
+    assert.equal(res.headers.get('Content-Security-Policy'), API_DEFAULT_CSP);
+    assert.equal(res.headers.get('Strict-Transport-Security'), null);
+  });
+
+  it('attaches Strict-Transport-Security on HTTPS requests and X-Forwarded-Proto: https', async () => {
+    const app = new Hono<AppEnv>();
+    app.use('*', securityHeadersMiddleware);
+    app.get('/api/health', (c) => c.json({ ok: true }));
+
+    const directHttps = await app.fetch(
+      new Request('https://example.com/api/health'),
+    );
+    assert.equal(
+      directHttps.headers.get('Strict-Transport-Security'),
+      HSTS_HEADER_VALUE,
+    );
+
+    const proxiedHttps = await app.fetch(
+      new Request('http://127.0.0.1:8787/api/health', {
+        headers: { 'X-Forwarded-Proto': 'https' },
+      }),
+    );
+    assert.equal(
+      proxiedHttps.headers.get('Strict-Transport-Security'),
+      HSTS_HEADER_VALUE,
+    );
+  });
+
+  it('preserves route-level stricter CSP on GET /api/uploads/:id', async () => {
+    const app = new Hono<AppEnv>();
+    app.use('*', securityHeadersMiddleware);
+    app.route('/api/uploads', uploadRoutes);
+
+    const res = await app.fetch(
+      new Request('https://example.com/api/uploads/img-1'),
+      { DB: createMockUploadDb() } as AppEnv['Bindings'],
+    );
+    assert.equal(res.status, 200);
+    assert.equal(
+      res.headers.get('Content-Security-Policy'),
+      "default-src 'none'; sandbox",
+    );
+    assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(res.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(
+      res.headers.get('Referrer-Policy'),
+      'strict-origin-when-cross-origin',
+    );
+    assert.equal(
+      res.headers.get('Strict-Transport-Security'),
+      HSTS_HEADER_VALUE,
+    );
+  });
+
+  it('does not modify or reconstruct WebSocket 101 upgrade responses', () => {
+    const wsUpgradeRes = {
+      status: 101,
+      headers: new Headers({ Upgrade: 'websocket' }),
+      body: null,
+    } as unknown as Response;
+
+    const result = applySecurityHeaders(
+      wsUpgradeRes,
+      'https://example.com/api/ws',
+      new Headers(),
+    );
+    assert.strictEqual(result, wsUpgradeRes);
+  });
+
+  it('uses SPA_CSP fallback for non-API HTML responses while preserving existing CSP', async () => {
+    const app = new Hono<AppEnv>();
+    app.use('*', securityHeadersMiddleware);
+    app.get('/', () => {
+      return new Response('<!doctype html><html><body>hi</body></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      });
+    });
+    app.get('/custom-csp', () => {
+      return new Response('<!doctype html><html><body>hi</body></html>', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': "default-src 'self'",
+        },
+      });
+    });
+
+    const homeRes = await app.fetch(new Request('http://127.0.0.1:8787/'));
+    assert.equal(homeRes.headers.get('Content-Security-Policy'), SPA_CSP);
+    assert.equal(homeRes.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(homeRes.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(
+      homeRes.headers.get('Referrer-Policy'),
+      'strict-origin-when-cross-origin',
+    );
+
+    const customRes = await app.fetch(
+      new Request('http://127.0.0.1:8787/custom-csp'),
+    );
+    assert.equal(
+      customRes.headers.get('Content-Security-Policy'),
+      "default-src 'self'",
+    );
+  });
+
+  it('safely clones immutable response headers', () => {
+    const redirectRes = Response.redirect(
+      'https://example.com/topics/test',
+      301,
+    );
+    const wrapped = applySecurityHeaders(
+      redirectRes,
+      'https://example.com/?tag=test',
+      new Headers(),
+    );
+    assert.equal(wrapped.status, 301);
+    assert.equal(
+      wrapped.headers.get('Location'),
+      'https://example.com/topics/test',
+    );
+    assert.equal(wrapped.headers.get('X-Content-Type-Options'), 'nosniff');
+    assert.equal(wrapped.headers.get('X-Frame-Options'), 'DENY');
+    assert.equal(
+      wrapped.headers.get('Strict-Transport-Security'),
+      HSTS_HEADER_VALUE,
+    );
+  });
+});
+
+describe('Static _headers and externalized theme-init.js configuration', () => {
+  it('defines required SPA security headers without unsafe-eval in client/public/_headers', () => {
+    const headersFile = fs.readFileSync(
+      path.join(repoRoot, 'client', 'public', '_headers'),
+      'utf8',
+    );
+    assert.match(headersFile, /^\/\*\s*$/m);
+    assert.match(headersFile, /X-Content-Type-Options:\s*nosniff/);
+    assert.match(headersFile, /X-Frame-Options:\s*DENY/);
+    assert.match(
+      headersFile,
+      /Referrer-Policy:\s*strict-origin-when-cross-origin/,
+    );
+    assert.match(
+      headersFile,
+      /Strict-Transport-Security:\s*max-age=31536000;\s*includeSubDomains/,
+    );
+    assert.match(headersFile, /Content-Security-Policy:/);
+    assert.match(headersFile, /script-src 'self'/);
+    assert.match(
+      headersFile,
+      /style-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com/,
+    );
+    assert.match(headersFile, /font-src 'self' https:\/\/fonts\.gstatic\.com/);
+    assert.match(headersFile, /img-src 'self' data: blob: https:/);
+    assert.match(headersFile, /connect-src 'self' ws: wss:/);
+    assert.match(headersFile, /object-src 'none'/);
+    assert.match(headersFile, /base-uri 'self'/);
+    assert.match(headersFile, /frame-ancestors 'none'/);
+    assert.doesNotMatch(headersFile, /unsafe-eval/);
+  });
+
+  it('externalizes theme initialization script from client/index.html to client/public/theme-init.js', () => {
+    const indexHtml = fs.readFileSync(
+      path.join(repoRoot, 'client', 'index.html'),
+      'utf8',
+    );
+    const themeInitJs = fs.readFileSync(
+      path.join(repoRoot, 'client', 'public', 'theme-init.js'),
+      'utf8',
+    );
+
+    assert.match(indexHtml, /<script\s+src="\/theme-init\.js"><\/script>/);
+    // No inline <script> without src attribute
+    assert.doesNotMatch(indexHtml, /<script(?![^>]*\bsrc=)[^>]*>/i);
+    assert.match(themeInitJs, /dev-community-theme/);
+  });
+});

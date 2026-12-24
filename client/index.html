@@ -14,29 +14,7 @@
       title="dev社区 RSS"
       href="/rss.xml"
     />
-    <script>
-      (() => {
-        try {
-          const saved = localStorage.getItem('dev-community-theme');
-          const prefersDark =
-            window.matchMedia &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches;
-          const resolved =
-            saved === 'dark' || saved === 'light'
-              ? saved
-              : prefersDark
-                ? 'dark'
-                : 'light';
-          if (resolved === 'dark') {
-            document.documentElement.classList.add('dark');
-          } else {
-            document.documentElement.classList.remove('dark');
-          }
-          document.documentElement.dataset.theme = resolved;
-          document.documentElement.style.colorScheme = resolved;
-        } catch {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
