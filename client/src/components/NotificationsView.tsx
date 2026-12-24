@@ -4,6 +4,8 @@ import {
   BellOff,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronUp,
   Heart,
   Layers,
   Loader2,
@@ -14,6 +16,7 @@ import {
   Settings,
   UserCheck,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -32,10 +35,19 @@ import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   ApiError,
   api,
+  type NotificationActorSummary,
   type NotificationItem,
   type NotificationType,
   type UnreadByType,
 } from '@/lib/api';
+import {
+  applyNotificationReadEvent,
+  formatGroupedActorsHeadline,
+  getNotificationInlineActors,
+  getNotificationItemKey,
+  isGroupedNotificationCard,
+  mergeIncomingNotification,
+} from '@/lib/notificationGrouping';
 import { realtimeClient } from '@/lib/realtime';
 import {
   emitSafetySync,
@@ -168,6 +180,19 @@ function getTypeMeta(
   }
 }
 
+interface ExpandedGroupState {
+  expanded: boolean;
+  actors: NotificationActorSummary[];
+  total: number;
+  hasMore: boolean;
+  loading: boolean;
+  loadingMore: boolean;
+  loadedRemote: boolean;
+  error: string | null;
+}
+
+const EXPANDED_ACTORS_PAGE_SIZE = 20;
+
 export function NotificationsView({
   onUnreadUpdated,
   onOpenPost,
@@ -196,6 +221,9 @@ export function NotificationsView({
     rootPostId: string;
     isSeries: boolean;
   } | null>(null);
+  const [expandedGroups, setExpandedGroups] = React.useState<
+    Record<string, ExpandedGroupState>
+  >({});
   const isMountedRef = React.useRef(true);
   const markingIdsRef = React.useRef<Set<string>>(new Set());
   const allReadVersionRef = React.useRef(0);
@@ -203,6 +231,7 @@ export function NotificationsView({
     Partial<Record<NotificationType, number>>
   >({});
   const confirmedReadIdsRef = React.useRef<Set<string>>(new Set());
+  const confirmedReadGroupKeysRef = React.useRef<Set<string>>(new Set());
 
   React.useEffect(() => {
     isMountedRef.current = true;
@@ -223,11 +252,11 @@ export function NotificationsView({
     refreshSilent: refreshSilentNotifications,
     loadMore: loadMoreNotifications,
     setItems: setNotifications,
-    prependItem: prependNotification,
+    setTotal: setNotificationsTotal,
   } = usePaginatedList<NotificationItem>({
     pageSize: 50,
     initialLoading: true,
-    getId: (item) => item.id,
+    getId: getNotificationItemKey,
     defaultErrorMessage: '加载通知失败，请稍后重试',
     fetchPage: async (offset, limit, isCurrent) => {
       const res = await api.listNotifications({
@@ -316,7 +345,39 @@ export function NotificationsView({
         }
         onUnreadUpdated(event.unreadCount);
         if (filter === 'all' || filter === event.notification.type) {
-          prependNotification(event.notification, true);
+          let didMergeIntoExisting = false;
+          let targetGroupKey = '';
+          setNotifications((prev) => {
+            const result = mergeIncomingNotification(prev, event.notification);
+            didMergeIntoExisting = result.mergedIntoExisting;
+            targetGroupKey = result.groupKey;
+            return result.items;
+          });
+          if (!didMergeIntoExisting) {
+            setNotificationsTotal((prev) => prev + 1);
+          }
+          if (targetGroupKey) {
+            setExpandedGroups((prev) => {
+              const groupState = prev[targetGroupKey];
+              if (!groupState) return prev;
+              const incomingActor = event.notification.actor;
+              const exists = groupState.actors.some(
+                (a) => a.id === incomingActor.id,
+              );
+              const nextActors = [
+                incomingActor,
+                ...groupState.actors.filter((a) => a.id !== incomingActor.id),
+              ];
+              return {
+                ...prev,
+                [targetGroupKey]: {
+                  ...groupState,
+                  actors: nextActors,
+                  total: exists ? groupState.total : groupState.total + 1,
+                },
+              };
+            });
+          }
         }
       } else if (event.type === 'notification:read') {
         setUnreadCount(event.unreadCount);
@@ -328,36 +389,33 @@ export function NotificationsView({
         onUnreadUpdated(event.unreadCount);
         if (event.all) {
           allReadVersionRef.current += 1;
-          setNotifications((prev) =>
-            prev.map((item) => ({ ...item, isRead: true })),
-          );
         } else if (event.category) {
           categoryReadVersionRef.current[event.category] =
             (categoryReadVersionRef.current[event.category] ?? 0) + 1;
-          setNotifications((prev) =>
-            prev.map((item) =>
-              item.type === event.category ? { ...item, isRead: true } : item,
-            ),
-          );
-        } else if (event.ids && event.ids.length > 0) {
-          const idSet = new Set(event.ids);
+        } else if (event.groupKey) {
+          confirmedReadGroupKeysRef.current.add(event.groupKey);
+        }
+        if (event.ids && event.ids.length > 0) {
           for (const id of event.ids) {
             confirmedReadIdsRef.current.add(id);
           }
-          setNotifications((prev) =>
-            prev.map((item) =>
-              idSet.has(item.id) ? { ...item, isRead: true } : item,
-            ),
-          );
+        }
+        if (
+          event.all ||
+          event.category ||
+          event.groupKey ||
+          (event.ids && event.ids.length > 0)
+        ) {
+          setNotifications((prev) => applyNotificationReadEvent(prev, event));
         }
       }
     });
   }, [
     filter,
     onUnreadUpdated,
-    prependNotification,
     refreshNotificationsSilently,
     setNotifications,
+    setNotificationsTotal,
   ]);
 
   useSafetySync((event) => {
@@ -455,6 +513,7 @@ export function NotificationsView({
 
   const handleSelectFilter = async (nextFilter: FilterType) => {
     setFilter(nextFilter);
+    setExpandedGroups({});
     await loadNotifications(nextFilter);
   };
 
@@ -520,21 +579,33 @@ export function NotificationsView({
   const markSingleNotificationRead = React.useCallback(
     async (item: NotificationItem): Promise<boolean> => {
       if (item.isRead) return true;
-      if (markingIdsRef.current.has(item.id)) return false;
+      const itemKey = getNotificationItemKey(item);
+      if (markingIdsRef.current.has(itemKey)) return false;
 
-      markingIdsRef.current.add(item.id);
+      markingIdsRef.current.add(itemKey);
       const startAllVersion = allReadVersionRef.current;
       const startCategoryVersion =
         categoryReadVersionRef.current[item.type] ?? 0;
       confirmedReadIdsRef.current.delete(item.id);
+      confirmedReadGroupKeysRef.current.delete(itemKey);
 
       setActionError(null);
       setNotifications((prev) =>
-        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)),
+        prev.map((n) =>
+          getNotificationItemKey(n) === itemKey ? { ...n, isRead: true } : n,
+        ),
       );
 
+      const useGroupRead =
+        Boolean(item.groupKey) &&
+        (isGroupedNotificationCard(item) || (item.notificationCount ?? 1) > 1);
+
       try {
-        const res = await api.markNotificationsRead({ ids: [item.id] });
+        const res = await api.markNotificationsRead(
+          useGroupRead && item.groupKey
+            ? { groupKey: item.groupKey }
+            : { ids: [item.id] },
+        );
         if (isMountedRef.current) {
           setUnreadCount(res.unreadCount);
           if (res.unreadByType) setUnreadByType(res.unreadByType);
@@ -547,20 +618,141 @@ export function NotificationsView({
           allReadVersionRef.current > startAllVersion ||
           (categoryReadVersionRef.current[item.type] ?? 0) >
             startCategoryVersion ||
+          confirmedReadGroupKeysRef.current.has(itemKey) ||
           confirmedReadIdsRef.current.has(item.id);
         if (wasConfirmedRead) {
           return true;
         }
         setNotifications((prev) =>
-          prev.map((n) => (n.id === item.id ? { ...n, isRead: false } : n)),
+          prev.map((n) =>
+            getNotificationItemKey(n) === itemKey ? { ...n, isRead: false } : n,
+          ),
         );
         setActionError(err instanceof ApiError ? err.message : '标记已读失败');
         return false;
       } finally {
-        markingIdsRef.current.delete(item.id);
+        markingIdsRef.current.delete(itemKey);
       }
     },
     [onUnreadUpdated, setNotifications],
+  );
+
+  const fetchGroupActorsPage = React.useCallback(
+    async (groupKey: string, offset: number, append: boolean) => {
+      setExpandedGroups((prev) => {
+        const current = prev[groupKey];
+        if (!current) return prev;
+        return {
+          ...prev,
+          [groupKey]: {
+            ...current,
+            loading: !append,
+            loadingMore: append,
+            error: null,
+          },
+        };
+      });
+
+      try {
+        const res = await api.listNotificationGroupActors(groupKey, {
+          limit: EXPANDED_ACTORS_PAGE_SIZE,
+          offset,
+        });
+        if (!isMountedRef.current) return;
+        setExpandedGroups((prev) => {
+          const current = prev[groupKey];
+          if (!current) return prev;
+          const mergedActors = append
+            ? [
+                ...current.actors,
+                ...res.actors.filter(
+                  (incoming) =>
+                    !current.actors.some((a) => a.id === incoming.id),
+                ),
+              ]
+            : res.actors;
+          return {
+            ...prev,
+            [groupKey]: {
+              ...current,
+              actors: mergedActors,
+              total: res.total,
+              hasMore: res.hasMore,
+              loading: false,
+              loadingMore: false,
+              loadedRemote: true,
+              error: null,
+            },
+          };
+        });
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setExpandedGroups((prev) => {
+          const current = prev[groupKey];
+          if (!current) return prev;
+          return {
+            ...prev,
+            [groupKey]: {
+              ...current,
+              loading: false,
+              loadingMore: false,
+              error:
+                err instanceof ApiError
+                  ? err.message
+                  : '加载互动用户列表失败，请稍后重试',
+            },
+          };
+        });
+      }
+    },
+    [],
+  );
+
+  const toggleExpandGroup = React.useCallback(
+    (item: NotificationItem) => {
+      const groupKey = getNotificationItemKey(item);
+      const inlineActors = getNotificationInlineActors(item);
+      const actorCount = Math.max(item.actorCount ?? 1, inlineActors.length);
+      const existing = expandedGroups[groupKey];
+
+      if (existing?.expanded) {
+        setExpandedGroups((prev) => {
+          const current = prev[groupKey];
+          if (!current) return prev;
+          return {
+            ...prev,
+            [groupKey]: { ...current, expanded: false },
+          };
+        });
+        return;
+      }
+
+      const needsRemoteFetch =
+        Boolean(item.groupKey) &&
+        (Boolean(item.hasMoreActors) || actorCount > inlineActors.length) &&
+        !existing?.loadedRemote;
+
+      setExpandedGroups((prev) => ({
+        ...prev,
+        [groupKey]: existing
+          ? { ...existing, expanded: true, error: null }
+          : {
+              expanded: true,
+              actors: inlineActors,
+              total: actorCount,
+              hasMore: Boolean(item.hasMoreActors),
+              loading: needsRemoteFetch,
+              loadingMore: false,
+              loadedRemote: !needsRemoteFetch,
+              error: null,
+            },
+      }));
+
+      if (needsRemoteFetch && item.groupKey) {
+        void fetchGroupActorsPage(item.groupKey, 0, false);
+      }
+    },
+    [expandedGroups, fetchGroupActorsPage],
   );
 
   const handleFollowRequestDecision = async (
@@ -654,6 +846,11 @@ export function NotificationsView({
     }
 
     void markSingleNotificationRead(item);
+
+    if (item.type === 'follow' && isGroupedNotificationCard(item)) {
+      toggleExpandGroup(item);
+      return;
+    }
 
     if (item.type === 'follow' || item.type === 'follow_request') {
       onOpenUserProfile(item.actor.id);
@@ -845,6 +1042,7 @@ export function NotificationsView({
         <div>
           <ul className="space-y-2.5">
             {notifications.map((item) => {
+              const itemKey = getNotificationItemKey(item);
               const meta = getTypeMeta(item.type, item.commentId);
               const Icon = meta.icon;
               const isDeletedPost =
@@ -858,13 +1056,35 @@ export function NotificationsView({
                 !localDecision &&
                 item.followRequestStatus === 'pending';
               const isRequestBusy = requestActionBusyIds.has(item.actor.id);
+              const isGrouped = isGroupedNotificationCard(item);
+              const inlineActors = getNotificationInlineActors(item);
+              const actorCount = Math.max(
+                item.actorCount ?? 1,
+                inlineActors.length,
+              );
+              const stackedActors = inlineActors.slice(0, 4);
+              const expandedState = expandedGroups[itemKey];
+              const isExpanded = Boolean(expandedState?.expanded);
+              const panelId = `notif-group-actors-${itemKey.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+              const displayTimestamp = item.latestCreatedAt ?? item.createdAt;
               return (
-                <li key={item.id}>
+                <li key={itemKey}>
                   <article
                     tabIndex={isDeletedPost ? undefined : 0}
                     role={isDeletedPost ? undefined : 'button'}
                     data-deleted-post={isDeletedPost ? 'true' : undefined}
-                    onClick={() => handleOpenNotification(item)}
+                    data-grouped-notification={isGrouped ? 'true' : undefined}
+                    data-group-key={item.groupKey ?? itemKey}
+                    onClick={(e) => {
+                      if (
+                        (e.target as HTMLElement | null)?.closest(
+                          '[data-testid="notification-group-actors-panel"]',
+                        )
+                      ) {
+                        return;
+                      }
+                      handleOpenNotification(item);
+                    }}
                     onKeyDown={
                       isDeletedPost
                         ? undefined
@@ -879,7 +1099,7 @@ export function NotificationsView({
                           }
                     }
                     className={cn(
-                      'flex items-start justify-between gap-4 rounded-2xl border p-4 transition',
+                      'flex items-start justify-between gap-3 sm:gap-4 rounded-2xl border p-3.5 sm:p-4 transition',
                       isDeletedPost
                         ? item.isRead
                           ? 'border-line-subtle bg-surface opacity-70'
@@ -892,37 +1112,82 @@ export function NotificationsView({
                           ),
                     )}
                   >
-                    <div className="flex min-w-0 flex-1 items-start gap-3.5">
-                      <button
-                        type="button"
-                        aria-label={`查看 ${item.actor.nickname} 的主页`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void markSingleNotificationRead(item);
-                          onOpenUserProfile(item.actor.id);
-                        }}
-                        className="relative shrink-0 mt-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
-                      >
-                        <AvatarBadge
-                          nickname={item.actor.nickname}
-                          seed={item.actor.avatarSeed}
-                          avatarUrl={item.actor.avatarUrl}
-                          size="md"
-                        />
-                        {!item.isRead && (
-                          <span
-                            role="img"
-                            aria-label="未读"
-                            className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
+                    <div className="flex min-w-0 flex-1 items-start gap-3 sm:gap-3.5">
+                      {isGrouped ? (
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          aria-controls={panelId}
+                          aria-label={
+                            isExpanded
+                              ? '收起互动用户列表'
+                              : `展开全部 ${actorCount} 位互动用户`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleExpandGroup(item);
+                          }}
+                          className="relative mt-0.5 flex shrink-0 items-center -space-x-2.5 rounded-full py-0.5 pr-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+                        >
+                          {stackedActors.map((actor, idx) => (
+                            <span
+                              key={actor.id}
+                              style={{ zIndex: stackedActors.length - idx }}
+                              className="relative inline-flex rounded-full ring-2 ring-surface-elevated"
+                            >
+                              <AvatarBadge
+                                nickname={actor.nickname}
+                                seed={actor.avatarSeed}
+                                avatarUrl={actor.avatarUrl}
+                                size="sm"
+                              />
+                            </span>
+                          ))}
+                          {!item.isRead && (
+                            <span
+                              role="img"
+                              aria-label="未读"
+                              className="absolute -left-0.5 -top-0.5 z-20 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
+                            />
+                          )}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`查看 ${item.actor.nickname} 的主页`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void markSingleNotificationRead(item);
+                            onOpenUserProfile(item.actor.id);
+                          }}
+                          className="relative shrink-0 mt-0.5 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
+                        >
+                          <AvatarBadge
+                            nickname={item.actor.nickname}
+                            seed={item.actor.avatarSeed}
+                            avatarUrl={item.actor.avatarUrl}
+                            size="md"
                           />
-                        )}
-                      </button>
+                          {!item.isRead && (
+                            <span
+                              role="img"
+                              aria-label="未读"
+                              className="absolute -left-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-danger ring-2 ring-surface-elevated"
+                            />
+                          )}
+                        </button>
+                      )}
 
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="text-sm font-bold text-ink-primary">
-                              {item.actor.nickname}
+                              {isGrouped
+                                ? formatGroupedActorsHeadline(
+                                    inlineActors,
+                                    actorCount,
+                                  )
+                                : item.actor.nickname}
                             </span>
                             <Badge variant={meta.variant}>
                               <Icon className="h-3 w-3" />
@@ -936,7 +1201,7 @@ export function NotificationsView({
                                 </span>
                               )}
                             <span className="text-[11px] text-ink-muted">
-                              {formatRelativeTime(item.createdAt)}
+                              {formatRelativeTime(displayTimestamp)}
                             </span>
                           </div>
                           {item.type !== 'follow' &&
@@ -1062,9 +1327,11 @@ export function NotificationsView({
 
                         {item.type === 'follow' && (
                           <p className="text-xs text-ink-muted">
-                            {item.contentPreview === '通过了你的关注申请'
-                              ? '已通过你的关注申请，点击查看 TA 的个人主页'
-                              : '点击查看 TA 的个人主页'}
+                            {isGrouped
+                              ? `共 ${actorCount} 位新粉丝，点击展开查看或进入主页`
+                              : item.contentPreview === '通过了你的关注申请'
+                                ? '已通过你的关注申请，点击查看 TA 的个人主页'
+                                : '点击查看 TA 的个人主页'}
                           </p>
                         )}
 
@@ -1073,6 +1340,147 @@ export function NotificationsView({
                             {item.actor.bio?.trim() ||
                               '请求关注你，批准后可查看你的仅关注者动态'}
                           </p>
+                        )}
+
+                        {isGrouped && (
+                          <div className="pt-0.5">
+                            <button
+                              type="button"
+                              data-testid="notification-group-expand-btn"
+                              aria-expanded={isExpanded}
+                              aria-controls={panelId}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleExpandGroup(item);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full border border-line-subtle bg-surface-subtle px-2.5 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:bg-accent-soft/60 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1"
+                            >
+                              <Users className="h-3 w-3" />
+                              <span>
+                                {isExpanded
+                                  ? '收起互动名单'
+                                  : `展开全部 ${actorCount} 人`}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                            </button>
+
+                            {isExpanded && (
+                              <section
+                                id={panelId}
+                                aria-label="互动用户列表"
+                                data-testid="notification-group-actors-panel"
+                                className="mt-2 rounded-xl border border-line-subtle bg-surface-subtle/80 p-2.5 space-y-2"
+                              >
+                                {expandedState?.loading ? (
+                                  <div className="flex items-center justify-center gap-2 py-3 text-xs text-ink-muted">
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent-text" />
+                                    <span>正在加载完整互动名单...</span>
+                                  </div>
+                                ) : (
+                                  <>
+                                    <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                                      {(
+                                        expandedState?.actors ?? inlineActors
+                                      ).map((actor) => (
+                                        <li key={actor.id}>
+                                          <button
+                                            type="button"
+                                            data-testid={`notification-group-actor-${actor.id}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              void markSingleNotificationRead(
+                                                item,
+                                              );
+                                              onOpenUserProfile(actor.id);
+                                            }}
+                                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                                          >
+                                            <AvatarBadge
+                                              nickname={actor.nickname}
+                                              seed={actor.avatarSeed}
+                                              avatarUrl={actor.avatarUrl}
+                                              size="sm"
+                                            />
+                                            <div className="min-w-0 flex-1">
+                                              <p className="truncate text-xs font-semibold text-ink-primary">
+                                                {actor.nickname}
+                                              </p>
+                                              {actor.bio?.trim() && (
+                                                <p className="truncate text-[11px] text-ink-muted">
+                                                  {actor.bio}
+                                                </p>
+                                              )}
+                                            </div>
+                                          </button>
+                                        </li>
+                                      ))}
+                                    </ul>
+
+                                    {expandedState?.error && (
+                                      <div className="flex items-center justify-between gap-2 rounded-lg border border-danger/30 bg-danger/5 px-2.5 py-1.5 text-[11px] text-danger-fg">
+                                        <span>{expandedState.error}</span>
+                                        {item.groupKey && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (!item.groupKey) return;
+                                              const offset =
+                                                expandedState.loadedRemote
+                                                  ? expandedState.actors.length
+                                                  : 0;
+                                              void fetchGroupActorsPage(
+                                                item.groupKey,
+                                                offset,
+                                                expandedState.loadedRemote,
+                                              );
+                                            }}
+                                            className="shrink-0 font-semibold underline hover:opacity-80"
+                                          >
+                                            重试
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+
+                                    {expandedState?.hasMore &&
+                                      item.groupKey && (
+                                        <div className="flex justify-center pt-0.5">
+                                          <button
+                                            type="button"
+                                            data-testid="notification-group-load-more-actors-btn"
+                                            disabled={expandedState.loadingMore}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              if (!item.groupKey) return;
+                                              void fetchGroupActorsPage(
+                                                item.groupKey,
+                                                expandedState.actors.length,
+                                                true,
+                                              );
+                                            }}
+                                            className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface px-3 py-1 text-[11px] font-medium text-ink-secondary transition hover:border-accent/40 hover:text-accent-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                                          >
+                                            {expandedState.loadingMore && (
+                                              <Loader2 className="h-3 w-3 animate-spin" />
+                                            )}
+                                            <span>
+                                              加载更多用户（已显示{' '}
+                                              {expandedState.actors.length} /{' '}
+                                              {expandedState.total}）
+                                            </span>
+                                          </button>
+                                        </div>
+                                      )}
+                                  </>
+                                )}
+                              </section>
+                            )}
+                          </div>
                         )}
 
                         {isDeletedPost && (

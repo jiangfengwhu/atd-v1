@@ -180,6 +180,134 @@ export interface UnreadByType {
 export const NOTIFICATION_POST_CONTENT_PREVIEW_SQL =
   "SUBSTR(LTRIM(p.content, ' ' || CHAR(9) || CHAR(10) || CHAR(13)), 1, 240) AS post_content";
 
+export const FOLLOW_REQUEST_APPROVED_PREVIEW = '通过了你的关注申请';
+export const GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT = 5;
+export const GROUPED_NOTIFICATION_IDS_LIMIT = 20;
+
+/**
+ * SQL expression computing the grouping key for a notification row aliased as `n`:
+ * - like / repost / quote with a post_id -> `<type>:<post_id>`
+ * - normal follow (excluding follow-request-approved notices) -> `follow:<YYYY-MM-DD>` (UTC day bucket)
+ * - comment / mention / follow_request / approved follow -> `single:<id>`
+ */
+export const NOTIFICATION_GROUP_KEY_SQL = `CASE
+  WHEN n.type IN ('like', 'repost', 'quote') AND n.post_id IS NOT NULL
+    THEN n.type || ':' || n.post_id
+  WHEN n.type = 'follow' AND n.content_preview != '${FOLLOW_REQUEST_APPROVED_PREVIEW}'
+    THEN 'follow:' || SUBSTR(n.created_at, 1, 10)
+  ELSE 'single:' || n.id
+END`;
+
+export type ParsedNotificationGroupKey =
+  | {
+      kind: 'post';
+      type: 'like' | 'repost' | 'quote';
+      postId: string;
+    }
+  | {
+      kind: 'follow_window';
+      type: 'follow';
+      day: string;
+      windowStart: string;
+      windowEnd: string;
+    }
+  | {
+      kind: 'single';
+      notificationId: string;
+    };
+
+const UTC_DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function computeUtcDayBounds(
+  day: string,
+): { windowStart: string; windowEnd: string } | null {
+  const match = UTC_DAY_RE.exec(day);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const date = Number(match[3]);
+  const start = new Date(Date.UTC(year, month - 1, date, 0, 0, 0, 0));
+  if (
+    Number.isNaN(start.getTime()) ||
+    start.getUTCFullYear() !== year ||
+    start.getUTCMonth() !== month - 1 ||
+    start.getUTCDate() !== date
+  ) {
+    return null;
+  }
+  const end = new Date(Date.UTC(year, month - 1, date + 1, 0, 0, 0, 0));
+  return {
+    windowStart: start.toISOString(),
+    windowEnd: end.toISOString(),
+  };
+}
+
+export function buildNotificationGroupKey(params: {
+  id: string;
+  type: NotificationType;
+  postId?: string | null;
+  contentPreview?: string | null;
+  createdAt: string;
+}): string {
+  if (
+    (params.type === 'like' ||
+      params.type === 'repost' ||
+      params.type === 'quote') &&
+    params.postId
+  ) {
+    return `${params.type}:${params.postId}`;
+  }
+  if (
+    params.type === 'follow' &&
+    params.contentPreview !== FOLLOW_REQUEST_APPROVED_PREVIEW
+  ) {
+    const day = params.createdAt.slice(0, 10);
+    if (computeUtcDayBounds(day)) {
+      return `follow:${day}`;
+    }
+  }
+  return `single:${params.id}`;
+}
+
+export function parseNotificationGroupKey(
+  rawGroupKey: string,
+): ParsedNotificationGroupKey | null {
+  if (typeof rawGroupKey !== 'string') return null;
+  const trimmed = rawGroupKey.trim();
+  const sepIndex = trimmed.indexOf(':');
+  if (sepIndex <= 0 || sepIndex >= trimmed.length - 1) return null;
+  const prefix = trimmed.slice(0, sepIndex);
+  const value = trimmed.slice(sepIndex + 1);
+  if (!value) return null;
+
+  if (prefix === 'like' || prefix === 'repost' || prefix === 'quote') {
+    return { kind: 'post', type: prefix, postId: value };
+  }
+  if (prefix === 'follow') {
+    const bounds = computeUtcDayBounds(value);
+    if (!bounds) return null;
+    return {
+      kind: 'follow_window',
+      type: 'follow',
+      day: value,
+      windowStart: bounds.windowStart,
+      windowEnd: bounds.windowEnd,
+    };
+  }
+  if (prefix === 'single') {
+    return { kind: 'single', notificationId: value };
+  }
+  return null;
+}
+
+export interface NotificationActorSummary {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio?: string;
+}
+
 export interface NotificationRow {
   id: string;
   recipient_id: string;
@@ -205,6 +333,14 @@ export interface NotificationRow {
   post_thread_root_id?: string | null;
   post_thread_count?: number | null;
   is_thread_muted?: number | boolean | null;
+}
+
+export interface GroupedNotificationRow extends NotificationRow {
+  group_key: string;
+  actor_count: number;
+  notification_count: number;
+  actors_json: string | null;
+  notification_ids_json: string | null;
 }
 
 export function serializeNotification(row: NotificationRow) {
@@ -237,8 +373,17 @@ export function serializeNotification(row: NotificationRow) {
           : ('resolved' as const)
       : undefined;
 
+  const groupKey = buildNotificationGroupKey({
+    id: row.id,
+    type: row.type,
+    postId: row.post_id,
+    contentPreview: row.content_preview,
+    createdAt: row.created_at,
+  });
+
   return {
     id: row.id,
+    groupKey,
     type: row.type,
     isRead: Boolean(row.is_read),
     contentPreview,
@@ -275,6 +420,95 @@ export function serializeNotification(row: NotificationRow) {
         : null,
     isThreadMuted: Boolean(row.is_thread_muted),
     commentId: row.comment_id ?? null,
+  };
+}
+
+interface RawGroupedActorJson {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl?: string;
+  bio?: string;
+  rn?: number;
+}
+
+interface RawGroupedNotifIdJson {
+  id: string;
+  rn?: number;
+}
+
+export function serializeGroupedNotification(row: GroupedNotificationRow) {
+  const base = serializeNotification(row);
+  let actors: NotificationActorSummary[] = [base.actor];
+  if (row.actors_json) {
+    try {
+      const parsed = JSON.parse(row.actors_json) as RawGroupedActorJson[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const sorted = [...parsed].sort((a, b) => (a.rn ?? 0) - (b.rn ?? 0));
+        const seen = new Set<string>();
+        const deduped: NotificationActorSummary[] = [];
+        for (const item of sorted) {
+          if (!item?.id || seen.has(item.id)) continue;
+          seen.add(item.id);
+          deduped.push({
+            id: item.id,
+            nickname: item.nickname,
+            avatarSeed: item.avatarSeed,
+            avatarUrl: item.avatarUrl ?? '',
+            ...(typeof item.bio === 'string' && item.bio
+              ? { bio: item.bio }
+              : {}),
+          });
+        }
+        if (deduped.length > 0) {
+          actors = deduped;
+        }
+      }
+    } catch {
+      actors = [base.actor];
+    }
+  }
+
+  let notificationIds: string[] = [row.id];
+  if (row.notification_ids_json) {
+    try {
+      const parsed = JSON.parse(row.notification_ids_json) as Array<
+        string | RawGroupedNotifIdJson
+      >;
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const normalized = parsed
+          .map((item, idx) =>
+            typeof item === 'string'
+              ? { id: item, rn: idx }
+              : { id: item.id, rn: item.rn ?? idx },
+          )
+          .filter((item) => Boolean(item.id))
+          .sort((a, b) => a.rn - b.rn)
+          .map((item) => item.id);
+        if (normalized.length > 0) {
+          notificationIds = Array.from(new Set(normalized));
+        }
+      }
+    } catch {
+      notificationIds = [row.id];
+    }
+  }
+
+  const actorCount = Math.max(Number(row.actor_count ?? 1), actors.length);
+  const notificationCount = Math.max(
+    Number(row.notification_count ?? 1),
+    notificationIds.length,
+  );
+
+  return {
+    ...base,
+    groupKey: row.group_key || base.groupKey,
+    latestCreatedAt: row.created_at,
+    actorCount,
+    notificationCount,
+    actors,
+    notificationIds,
+    hasMoreActors: actorCount > actors.length,
   };
 }
 

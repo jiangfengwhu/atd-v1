@@ -2,12 +2,20 @@ import { Hono } from 'hono';
 import { runInBackground } from '../lib/background';
 import {
   buildNotificationsUnreadByTypeStatement,
+  FOLLOW_REQUEST_APPROVED_PREVIEW,
+  GROUPED_NOTIFICATION_IDS_LIMIT,
+  GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT,
+  type GroupedNotificationRow,
   getNotificationPreferences,
   mapUnreadByTypeRows,
+  NOTIFICATION_GROUP_KEY_SQL,
   NOTIFICATION_POST_CONTENT_PREVIEW_SQL,
   type NotificationPreferences,
   type NotificationRow,
   type NotificationType,
+  type ParsedNotificationGroupKey,
+  parseNotificationGroupKey,
+  serializeGroupedNotification,
   serializeNotification,
   sumUnreadByType,
   type UnreadByTypeRow,
@@ -34,6 +42,39 @@ const VALID_TYPES = new Set([
   'quote',
 ]);
 
+function buildGroupWhereClause(
+  parsed: ParsedNotificationGroupKey,
+  tableAlias = '',
+): { clause: string; params: string[] } {
+  const col = (name: string) => (tableAlias ? `${tableAlias}.${name}` : name);
+  if (parsed.kind === 'post') {
+    return {
+      clause: `${col('type')} = ? AND ${col('post_id')} = ?`,
+      params: [parsed.type, parsed.postId],
+    };
+  }
+  if (parsed.kind === 'follow_window') {
+    return {
+      clause: `${col('type')} = 'follow' AND ${col('content_preview')} != ? AND ${col('created_at')} >= ? AND ${col('created_at')} < ?`,
+      params: [
+        FOLLOW_REQUEST_APPROVED_PREVIEW,
+        parsed.windowStart,
+        parsed.windowEnd,
+      ],
+    };
+  }
+  return {
+    clause: `${col('id')} = ?`,
+    params: [parsed.notificationId],
+  };
+}
+
+function parseGroupedParam(raw: string | undefined): boolean | null {
+  if (raw === undefined || raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  return null;
+}
+
 export const notificationRoutes = new Hono<AppEnv>();
 
 notificationRoutes.get('/', async (c) => {
@@ -48,12 +89,14 @@ notificationRoutes.get('/', async (c) => {
   const type = rawType === undefined ? 'all' : rawType;
   const limitRaw = c.req.query('limit');
   const offsetRaw = c.req.query('offset');
+  const grouped = parseGroupedParam(c.req.query('grouped'));
 
   const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
   const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
 
   if (
     !VALID_TYPES.has(type) ||
+    grouped === null ||
     limitRaw === '' ||
     offsetRaw === '' ||
     !Number.isInteger(limit) ||
@@ -99,9 +142,6 @@ notificationRoutes.get('/', async (c) => {
     ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
     : 'FROM notifications n';
 
-  const countStmt = c.env.DB.prepare(
-    `SELECT COUNT(*) AS total ${countFromSql} WHERE ${whereSql}`,
-  ).bind(...filterBindings);
   const unreadStmt = buildNotificationsUnreadByTypeStatement(
     c.env.DB,
     user.id,
@@ -118,51 +158,308 @@ notificationRoutes.get('/', async (c) => {
                 AND umt_me.root_post_id = COALESCE(p.thread_root_id, p.id)
             ) THEN 1 ELSE 0 END AS is_thread_muted`
     : '0 AS is_thread_muted';
-  const rowsBindings = hasMutedThreads
-    ? [user.id, ...filterBindings, limit, offset]
+
+  if (!grouped) {
+    const countStmt = c.env.DB.prepare(
+      `SELECT COUNT(*) AS total ${countFromSql} WHERE ${whereSql}`,
+    ).bind(...filterBindings);
+    const rowsBindings = hasMutedThreads
+      ? [user.id, ...filterBindings, limit, offset]
+      : [...filterBindings, limit, offset];
+    const rowsStmt = c.env.DB.prepare(
+      `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
+              n.content_preview, n.is_read, n.created_at,
+              u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
+              COALESCE(up.avatar_url, '') AS actor_avatar_url,
+              COALESCE(up.bio, '') AS actor_bio,
+              CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
+              CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
+              p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
+              COALESCE(p.content_warning, '') AS post_content_warning,
+              COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+              p.thread_root_id AS post_thread_root_id,
+              CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
+              ${isThreadMutedSql}
+       FROM notifications n
+       JOIN users u ON u.id = n.actor_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN posts p ON p.id = n.post_id
+       LEFT JOIN follow_requests fr ON n.type = 'follow_request' AND fr.target_id = n.recipient_id AND fr.requester_id = n.actor_id
+       LEFT JOIN user_follows uf_req ON n.type = 'follow_request' AND uf_req.following_id = n.recipient_id AND uf_req.follower_id = n.actor_id
+       WHERE ${whereSql}
+       ORDER BY n.created_at DESC
+       LIMIT ? OFFSET ?`,
+    ).bind(...rowsBindings);
+
+    const [countRes, unreadRes, rowsRes] = await c.env.DB.batch([
+      countStmt,
+      unreadStmt,
+      rowsStmt,
+    ]);
+
+    const countRow = countRes.results?.[0] as { total: number } | undefined;
+    const unreadByType = mapUnreadByTypeRows(
+      unreadRes.results as UnreadByTypeRow[] | undefined,
+    );
+    const rows = (rowsRes.results ?? []) as NotificationRow[];
+
+    return c.json({
+      notifications: rows.map(serializeNotification),
+      total: Number(countRow?.total ?? 0),
+      unreadCount: sumUnreadByType(unreadByType),
+      unreadByType,
+    });
+  }
+
+  const groupedCountStmt = c.env.DB.prepare(
+    `SELECT COUNT(DISTINCT ${NOTIFICATION_GROUP_KEY_SQL}) AS total ${countFromSql} WHERE ${whereSql}`,
+  ).bind(...filterBindings);
+
+  const groupedRowsBindings = hasMutedThreads
+    ? [...filterBindings, limit, offset, user.id]
     : [...filterBindings, limit, offset];
-  const rowsStmt = c.env.DB.prepare(
-    `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
-            n.content_preview, n.is_read, n.created_at,
-            u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
-            COALESCE(up.avatar_url, '') AS actor_avatar_url,
-            COALESCE(up.bio, '') AS actor_bio,
-            CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
-            CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
-            p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
-            COALESCE(p.content_warning, '') AS post_content_warning,
-            COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
-            p.thread_root_id AS post_thread_root_id,
-            CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
-            ${isThreadMutedSql}
-     FROM notifications n
-     JOIN users u ON u.id = n.actor_id
+
+  const groupedRowsStmt = c.env.DB.prepare(
+    `WITH filtered AS (
+       SELECT
+         n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
+         n.content_preview, n.is_read, n.created_at,
+         ${NOTIFICATION_GROUP_KEY_SQL} AS group_key
+       ${countFromSql}
+       WHERE ${whereSql}
+     ),
+     paged_groups AS (
+       SELECT
+         group_key,
+         MAX(created_at) AS latest_created_at,
+         MIN(is_read) AS group_is_read,
+         COUNT(DISTINCT actor_id) AS actor_count,
+         COUNT(*) AS notification_count
+       FROM filtered
+       GROUP BY group_key
+       ORDER BY latest_created_at DESC, group_key DESC
+       LIMIT ? OFFSET ?
+     ),
+     ranked_notifs AS (
+       SELECT
+         f.*,
+         pg.latest_created_at,
+         pg.group_is_read,
+         pg.actor_count,
+         pg.notification_count,
+         ROW_NUMBER() OVER (
+           PARTITION BY f.group_key
+           ORDER BY f.created_at DESC, f.id DESC
+         ) AS notif_rn,
+         ROW_NUMBER() OVER (
+           PARTITION BY f.group_key, f.actor_id
+           ORDER BY f.created_at DESC, f.id DESC
+         ) AS actor_dedup_rn
+       FROM filtered f
+       JOIN paged_groups pg ON pg.group_key = f.group_key
+     ),
+     dedup_actors AS (
+       SELECT
+         group_key,
+         actor_id,
+         ROW_NUMBER() OVER (
+           PARTITION BY group_key
+           ORDER BY created_at DESC, id DESC
+         ) AS actor_rn
+       FROM ranked_notifs
+       WHERE actor_dedup_rn = 1
+     ),
+     top_actors AS (
+       SELECT
+         da.group_key,
+         json_group_array(
+           json_object(
+             'id', da.actor_id,
+             'nickname', u.nickname,
+             'avatarSeed', u.avatar_seed,
+             'avatarUrl', COALESCE(up.avatar_url, ''),
+             'bio', COALESCE(up.bio, ''),
+             'rn', da.actor_rn
+           )
+         ) AS actors_json
+       FROM dedup_actors da
+       JOIN users u ON u.id = da.actor_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE da.actor_rn <= ${GROUPED_NOTIFICATION_INLINE_ACTORS_LIMIT}
+       GROUP BY da.group_key
+     ),
+     top_notif_ids AS (
+       SELECT
+         group_key,
+         json_group_array(
+           json_object('id', id, 'rn', notif_rn)
+         ) AS notification_ids_json
+       FROM ranked_notifs
+       WHERE notif_rn <= ${GROUPED_NOTIFICATION_IDS_LIMIT}
+       GROUP BY group_key
+     )
+     SELECT
+       rn.id, rn.recipient_id, rn.actor_id, rn.type, rn.post_id, rn.comment_id,
+       rn.content_preview, rn.group_is_read AS is_read, rn.latest_created_at AS created_at,
+       rn.group_key, rn.actor_count, rn.notification_count,
+       ta.actors_json, tni.notification_ids_json,
+       u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
+       COALESCE(up.avatar_url, '') AS actor_avatar_url,
+       COALESCE(up.bio, '') AS actor_bio,
+       CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
+       CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
+       p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
+       COALESCE(p.content_warning, '') AS post_content_warning,
+       COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+       p.thread_root_id AS post_thread_root_id,
+       CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
+       ${isThreadMutedSql}
+     FROM ranked_notifs rn
+     JOIN top_actors ta ON ta.group_key = rn.group_key
+     JOIN top_notif_ids tni ON tni.group_key = rn.group_key
+     JOIN users u ON u.id = rn.actor_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
-     LEFT JOIN posts p ON p.id = n.post_id
-     LEFT JOIN follow_requests fr ON n.type = 'follow_request' AND fr.target_id = n.recipient_id AND fr.requester_id = n.actor_id
-     LEFT JOIN user_follows uf_req ON n.type = 'follow_request' AND uf_req.following_id = n.recipient_id AND uf_req.follower_id = n.actor_id
-     WHERE ${whereSql}
-     ORDER BY n.created_at DESC
-     LIMIT ? OFFSET ?`,
-  ).bind(...rowsBindings);
+     LEFT JOIN posts p ON p.id = rn.post_id
+     LEFT JOIN follow_requests fr ON rn.type = 'follow_request' AND fr.target_id = rn.recipient_id AND fr.requester_id = rn.actor_id
+     LEFT JOIN user_follows uf_req ON rn.type = 'follow_request' AND uf_req.following_id = rn.recipient_id AND uf_req.follower_id = rn.actor_id
+     WHERE rn.notif_rn = 1
+     ORDER BY rn.latest_created_at DESC, rn.id DESC`,
+  ).bind(...groupedRowsBindings);
 
   const [countRes, unreadRes, rowsRes] = await c.env.DB.batch([
-    countStmt,
+    groupedCountStmt,
     unreadStmt,
-    rowsStmt,
+    groupedRowsStmt,
   ]);
 
   const countRow = countRes.results?.[0] as { total: number } | undefined;
   const unreadByType = mapUnreadByTypeRows(
     unreadRes.results as UnreadByTypeRow[] | undefined,
   );
-  const rows = (rowsRes.results ?? []) as NotificationRow[];
+  const rows = (rowsRes.results ?? []) as GroupedNotificationRow[];
 
   return c.json({
-    notifications: rows.map(serializeNotification),
+    notifications: rows.map(serializeGroupedNotification),
     total: Number(countRow?.total ?? 0),
     unreadCount: sumUnreadByType(unreadByType),
     unreadByType,
+  });
+});
+
+notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
+  const nowIso = new Date().toISOString();
+  const { user, hasNotificationMutedWords, hasMutedThreads } =
+    await getSessionUserForNotifications(c, nowIso);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const rawGroupKey = c.req.param('groupKey');
+  const parsedGroup = parseNotificationGroupKey(rawGroupKey);
+  if (!parsedGroup) {
+    return c.json({ error: '通知分组参数无效' }, 400);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 20;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '通知查询参数无效' }, 400);
+  }
+
+  const safety = buildNotificationVisibilityFilter(
+    'n.actor_id',
+    user.id,
+    nowIso,
+  );
+  const groupWhere = buildGroupWhereClause(parsedGroup, 'n');
+  const clauses = [groupWhere.clause, ...safety.clauses];
+  const params: (string | number)[] = [
+    user.id,
+    ...groupWhere.params,
+    ...safety.params,
+  ];
+
+  if (hasMutedThreads) {
+    const threadMute = buildNotificationThreadMuteFilter('n', 'p', user.id);
+    clauses.push(...threadMute.clauses);
+    params.push(...threadMute.params);
+  }
+  if (hasNotificationMutedWords) {
+    const mutedWords = buildNotificationMutedWordsFilter(
+      'n',
+      'p',
+      user.id,
+      nowIso,
+    );
+    clauses.push(...mutedWords.clauses);
+    params.push(...mutedWords.params);
+  }
+
+  const needsPostsJoin = hasNotificationMutedWords || hasMutedThreads;
+  const fromSql = needsPostsJoin
+    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
+    : 'FROM notifications n';
+  const whereSql = `n.recipient_id = ? AND ${clauses.join(' AND ')}`;
+
+  const countStmt = c.env.DB.prepare(
+    `SELECT COUNT(DISTINCT n.actor_id) AS total ${fromSql} WHERE ${whereSql}`,
+  ).bind(...params);
+
+  const actorsStmt = c.env.DB.prepare(
+    `SELECT
+       n.actor_id AS id,
+       u.nickname,
+       u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       COALESCE(up.bio, '') AS bio,
+       MAX(n.created_at) AS latest_created_at
+     ${fromSql}
+     JOIN users u ON u.id = n.actor_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     WHERE ${whereSql}
+     GROUP BY n.actor_id, u.nickname, u.avatar_seed, up.avatar_url, up.bio
+     ORDER BY latest_created_at DESC, n.actor_id ASC
+     LIMIT ? OFFSET ?`,
+  ).bind(...params, limit, offset);
+
+  const [countRes, actorsRes] = await c.env.DB.batch([countStmt, actorsStmt]);
+  const total = Number(
+    (countRes.results?.[0] as { total?: number } | undefined)?.total ?? 0,
+  );
+  const rows = (actorsRes.results ?? []) as Array<{
+    id: string;
+    nickname: string;
+    avatar_seed: string;
+    avatar_url: string;
+    bio: string;
+    latest_created_at: string;
+  }>;
+
+  const actors = rows.map((r) => ({
+    id: r.id,
+    nickname: r.nickname,
+    avatarSeed: r.avatar_seed,
+    avatarUrl: r.avatar_url ?? '',
+    ...(r.bio ? { bio: r.bio } : {}),
+    latestCreatedAt: r.latest_created_at,
+  }));
+
+  return c.json({
+    groupKey: rawGroupKey,
+    actors,
+    total,
+    hasMore: offset + actors.length < total,
   });
 });
 
@@ -206,7 +503,14 @@ notificationRoutes.post('/read', async (c) => {
   }
 
   const body = await c.req
-    .json<{ all?: unknown; ids?: unknown; type?: unknown }>()
+    .json<{
+      all?: unknown;
+      ids?: unknown;
+      type?: unknown;
+      groupKey?: unknown;
+      postId?: unknown;
+      windowStart?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
@@ -221,6 +525,73 @@ notificationRoutes.post('/read', async (c) => {
       hasMutedThreads,
     },
   );
+
+  // Support group-level mark-as-read via `groupKey` or `{ type, postId, windowStart }`
+  let resolvedGroupKey: string | null = null;
+  if (body.groupKey !== undefined) {
+    if (typeof body.groupKey !== 'string') {
+      return c.json({ error: '通知分组参数无效' }, 400);
+    }
+    resolvedGroupKey = body.groupKey.trim();
+  } else if (
+    body.type !== undefined &&
+    (body.postId !== undefined || body.windowStart !== undefined)
+  ) {
+    if (
+      (body.type === 'like' ||
+        body.type === 'repost' ||
+        body.type === 'quote') &&
+      typeof body.postId === 'string' &&
+      body.postId.trim()
+    ) {
+      resolvedGroupKey = `${body.type}:${body.postId.trim()}`;
+    } else if (
+      body.type === 'follow' &&
+      typeof body.windowStart === 'string' &&
+      body.windowStart.trim().length >= 10
+    ) {
+      resolvedGroupKey = `follow:${body.windowStart.trim().slice(0, 10)}`;
+    } else {
+      return c.json({ error: '通知分组参数无效' }, 400);
+    }
+  }
+
+  if (resolvedGroupKey !== null) {
+    const parsedGroup = parseNotificationGroupKey(resolvedGroupKey);
+    if (!parsedGroup) {
+      return c.json({ error: '通知分组参数无效' }, 400);
+    }
+
+    const groupWhere = buildGroupWhereClause(parsedGroup);
+    const updateStmt = c.env.DB.prepare(
+      `UPDATE notifications
+       SET is_read = 1
+       WHERE recipient_id = ? AND is_read = 0 AND ${groupWhere.clause}`,
+    ).bind(user.id, ...groupWhere.params);
+
+    const [, unreadRes] = await c.env.DB.batch([updateStmt, unreadStmt]);
+    const unreadByType = mapUnreadByTypeRows(
+      unreadRes.results as UnreadByTypeRow[] | undefined,
+    );
+    const unreadCount = sumUnreadByType(unreadByType);
+    const groupKeyForPush = resolvedGroupKey;
+    runInBackground(
+      c,
+      () =>
+        pushUserEvent(c.env, user.id, {
+          type: 'notification:read',
+          unreadCount,
+          unreadByType,
+          groupKey: groupKeyForPush,
+          ...(parsedGroup.kind === 'single'
+            ? { ids: [parsedGroup.notificationId] }
+            : {}),
+        }),
+      'notifications-read-group-push',
+    );
+
+    return c.json({ ok: true, unreadCount, unreadByType });
+  }
 
   if (body.type !== undefined) {
     if (typeof body.type !== 'string' || !VALID_TYPES.has(body.type)) {
@@ -290,7 +661,7 @@ notificationRoutes.post('/read', async (c) => {
     body.ids.length > 100
   ) {
     return c.json(
-      { error: '请指定要标记已读的通知 ID、分类或设置 all: true' },
+      { error: '请指定要标记已读的通知 ID、分组、分类或设置 all: true' },
       400,
     );
   }

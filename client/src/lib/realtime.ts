@@ -27,6 +27,7 @@ export type RealtimeEvent =
       unreadCount: number;
       unreadByType?: UnreadByType;
       ids?: string[];
+      groupKey?: string;
       all?: boolean;
       category?: NotificationType;
     }
