@@ -1,0 +1,719 @@
+import type {
+  D1Database,
+  D1PreparedStatement,
+  ExecutionContext,
+} from '@cloudflare/workers-types';
+import { tryPushToAutoDevStudio } from '../routes/signals';
+import type { Bindings } from '../types';
+import { type BackgroundContext, runInBackground } from './background';
+import { projectProtectedContent } from './content-protection';
+import { sha256Hex } from './crypto';
+import {
+  type FeedbackTicketSummary,
+  serializeFeedbackTicket,
+} from './feedback-tickets';
+import type { ResolvedMention } from './mentions';
+import { createOrUpdateNotification } from './notifications';
+import { type SanitizedPollInput, sanitizePollInput } from './polls';
+import { buildTopicHeatDeltaStatement, TOPIC_HEAT_WEIGHTS } from './post-tags';
+import {
+  canViewPostVisibility,
+  checkPostViewAccess,
+  isValidPostVisibility,
+  normalizePostVisibility,
+  POST_QUOTE_VISIBILITY_ERROR,
+  type PostVisibility,
+} from './post-visibility';
+import {
+  type PostImageItem,
+  type QuotedPostRow,
+  type QuotedPostSummary,
+  serializeQuotedPost,
+} from './posts-query';
+import {
+  checkQuotePermission,
+  evaluateQuotePermission,
+  isValidQuotePolicy,
+  normalizeQuotePolicy,
+  type QuotePolicy,
+} from './quote-policy';
+import { isValidReplyPolicy, type ReplyPolicy } from './reply-policy';
+import {
+  mergePostTags,
+  sanitizeContentWarning,
+  sanitizeIsSensitive,
+  sanitizePostImages,
+  sanitizeTags,
+} from './validation';
+
+export type PublishWaitUntilContext = Pick<ExecutionContext, 'waitUntil'>;
+
+export interface PostPolicyInput {
+  replyPolicy?: unknown;
+  quotePolicy?: unknown;
+  visibility?: unknown;
+}
+
+export interface ValidatedPostPolicies {
+  replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
+  visibility: PostVisibility;
+}
+
+export type ValidatePostPoliciesResult =
+  | { ok: true; value: ValidatedPostPolicies }
+  | { ok: false; status: 400; error: string };
+
+export function validatePostPolicies(
+  input: PostPolicyInput,
+): ValidatePostPoliciesResult {
+  let replyPolicy: ReplyPolicy = 'everyone';
+  if (
+    input.replyPolicy !== undefined &&
+    input.replyPolicy !== null &&
+    input.replyPolicy !== ''
+  ) {
+    if (!isValidReplyPolicy(input.replyPolicy)) {
+      return { ok: false, status: 400, error: '评论权限参数无效' };
+    }
+    replyPolicy = input.replyPolicy;
+  }
+
+  let quotePolicy: QuotePolicy = 'everyone';
+  if (
+    input.quotePolicy !== undefined &&
+    input.quotePolicy !== null &&
+    input.quotePolicy !== ''
+  ) {
+    if (!isValidQuotePolicy(input.quotePolicy)) {
+      return { ok: false, status: 400, error: '引用权限参数无效' };
+    }
+    quotePolicy = input.quotePolicy;
+  }
+
+  let visibility: PostVisibility = 'public';
+  if (
+    input.visibility !== undefined &&
+    input.visibility !== null &&
+    input.visibility !== ''
+  ) {
+    if (!isValidPostVisibility(input.visibility)) {
+      return { ok: false, status: 400, error: '可见范围参数无效' };
+    }
+    visibility = input.visibility;
+  }
+
+  return {
+    ok: true,
+    value: {
+      replyPolicy,
+      quotePolicy,
+      visibility,
+    },
+  };
+}
+
+export interface PostContentPayloadInput {
+  content?: unknown;
+  imageUrl?: unknown;
+  images?: unknown;
+  tags?: unknown;
+  contentWarning?: unknown;
+  isSensitive?: unknown;
+  quotedPostId?: unknown;
+  poll?: unknown;
+}
+
+export interface ValidatePostContentOptions {
+  /** 1-based item index for thread posts to format `第 N 条动态...` errors */
+  itemNumber?: number;
+  /** Whether quoting is permitted on this item (false for non-root thread posts) */
+  allowQuote?: boolean;
+}
+
+export interface ValidatedPostContentPayload {
+  content: string;
+  imageUrl: string;
+  images: PostImageItem[];
+  tags: string[];
+  contentWarning: string;
+  isSensitive: boolean;
+  quotedPostId: string | null;
+  poll: SanitizedPollInput | null;
+}
+
+export type ValidatePostContentResult =
+  | { ok: true; value: ValidatedPostContentPayload }
+  | { ok: false; status: 400; error: string };
+
+export function validatePostContentPayload(
+  input: PostContentPayloadInput,
+  options?: ValidatePostContentOptions,
+): ValidatePostContentResult {
+  const itemPrefix =
+    options?.itemNumber !== undefined ? `第 ${options.itemNumber} 条动态` : '';
+  const allowQuote = options?.allowQuote ?? true;
+
+  const content = typeof input.content === 'string' ? input.content.trim() : '';
+  if (content.length < 1 || content.length > 5000) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}正文长度需在 1 到 5000 个字符之间`
+        : '正文长度需在 1 到 5000 个字符之间',
+    };
+  }
+
+  const cwResult = sanitizeContentWarning(input.contentWarning);
+  if (!cwResult.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix ? `${itemPrefix}：${cwResult.error}` : cwResult.error,
+    };
+  }
+
+  const sensitiveResult = sanitizeIsSensitive(input.isSensitive);
+  if (!sensitiveResult.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}：${sensitiveResult.error}`
+        : sensitiveResult.error,
+    };
+  }
+
+  const imagesResult = sanitizePostImages(input.images, input.imageUrl);
+  if (!imagesResult.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}：${imagesResult.error}`
+        : imagesResult.error,
+    };
+  }
+  const { images, primaryImageUrl: imageUrl } = imagesResult;
+
+  const pollResult = sanitizePollInput(input.poll);
+  if (!pollResult.ok) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}：${pollResult.error}`
+        : pollResult.error,
+    };
+  }
+  const poll = pollResult.poll;
+
+  if (poll && (images.length > 0 || imageUrl.length > 0)) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}的图片与投票不能同时添加，请仅选择其一`
+        : '图片与投票不能同时添加，请仅选择其一',
+    };
+  }
+
+  const extraTags = sanitizeTags(input.tags);
+  if (extraTags === null) {
+    return {
+      ok: false,
+      status: 400,
+      error: itemPrefix
+        ? `${itemPrefix}的话题标签格式无效`
+        : '话题标签格式无效',
+    };
+  }
+
+  let quotedPostId: string | null = null;
+  if (
+    input.quotedPostId !== undefined &&
+    input.quotedPostId !== null &&
+    input.quotedPostId !== ''
+  ) {
+    if (!allowQuote) {
+      return { ok: false, status: 400, error: '引用动态仅支持附加在串联首帖' };
+    }
+    if (typeof input.quotedPostId !== 'string' || !input.quotedPostId.trim()) {
+      return { ok: false, status: 400, error: '引用动态参数无效' };
+    }
+    quotedPostId = input.quotedPostId.trim();
+  }
+
+  const tags = mergePostTags(content, extraTags);
+
+  return {
+    ok: true,
+    value: {
+      content,
+      imageUrl,
+      images,
+      tags,
+      contentWarning: cwResult.value,
+      isSensitive: sensitiveResult.value,
+      quotedPostId,
+      poll,
+    },
+  };
+}
+
+export const QUOTED_POST_SELECT_BASE_SQL = `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
+              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+              COALESCE(up.avatar_url, '') AS author_avatar_url,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+              COALESCE(oa.badge_label, '') AS author_official_badge
+       FROM posts p
+       JOIN users u ON u.id = p.author_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id`;
+
+export async function loadQuotedPostRow(
+  db: D1Database,
+  quotedPostId: string,
+): Promise<QuotedPostRow | null> {
+  return db
+    .prepare(
+      `${QUOTED_POST_SELECT_BASE_SQL}
+       WHERE p.id = ?
+       LIMIT 1`,
+    )
+    .bind(quotedPostId)
+    .first<QuotedPostRow>();
+}
+
+export interface QuotedPostValidationMessages {
+  notFound?: string;
+  notVisible?: string;
+  quoteForbiddenFallback?: string;
+  visibilityMismatch?: string;
+}
+
+export interface QuotedPostValidationPrefetch {
+  quotedPostsById: ReadonlyMap<string, QuotedPostRow>;
+  followPairs: ReadonlySet<string>;
+  postMentionPairs: ReadonlySet<string>;
+  blockPairs: ReadonlySet<string>;
+}
+
+export type LoadAndValidateQuotedPostResult =
+  | {
+      ok: true;
+      quotedPostRow: QuotedPostRow;
+      quotedPostSummary: QuotedPostSummary;
+    }
+  | {
+      ok: false;
+      status: 403 | 404;
+      error: string;
+    };
+
+export async function loadAndValidateQuotedPost(
+  db: D1Database,
+  params: {
+    quotedPostId: string;
+    viewerId: string;
+    visibility: PostVisibility;
+    enforceQuotePolicy?: boolean;
+    messages?: QuotedPostValidationMessages;
+    prefetch?: QuotedPostValidationPrefetch;
+  },
+): Promise<LoadAndValidateQuotedPostResult> {
+  const {
+    quotedPostId,
+    viewerId,
+    visibility,
+    enforceQuotePolicy = true,
+    messages,
+    prefetch,
+  } = params;
+
+  const notFoundError = messages?.notFound ?? '被引用的原动态不存在或已删除';
+  const notVisibleError = messages?.notVisible ?? notFoundError;
+  const quoteForbiddenFallback =
+    messages?.quoteForbiddenFallback ?? '暂时无法引用该动态';
+  const visibilityMismatchError =
+    messages?.visibilityMismatch ?? POST_QUOTE_VISIBILITY_ERROR;
+
+  const quotedPostRow = prefetch
+    ? (prefetch.quotedPostsById.get(quotedPostId) ?? null)
+    : await loadQuotedPostRow(db, quotedPostId);
+
+  if (!quotedPostRow) {
+    return { ok: false, status: 404, error: notFoundError };
+  }
+
+  const quotedVisibility = normalizePostVisibility(quotedPostRow.visibility);
+  if (quotedVisibility === 'followers') {
+    const canViewQuoted = prefetch
+      ? canViewPostVisibility({
+          visibility: quotedVisibility,
+          postAuthorId: quotedPostRow.author_id,
+          viewerId,
+          viewerFollowsAuthor: prefetch.followPairs.has(
+            `${viewerId}:${quotedPostRow.author_id}`,
+          ),
+          viewerIsMentioned: prefetch.postMentionPairs.has(
+            `${quotedPostRow.id}:${viewerId}`,
+          ),
+        })
+      : await checkPostViewAccess(db, {
+          postId: quotedPostRow.id,
+          postAuthorId: quotedPostRow.author_id,
+          visibility: quotedVisibility,
+          viewerId,
+        });
+    if (!canViewQuoted) {
+      return { ok: false, status: 404, error: notVisibleError };
+    }
+  }
+
+  if (enforceQuotePolicy) {
+    const quotePermission = prefetch
+      ? evaluateQuotePermission({
+          quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+          isAuthor: viewerId === quotedPostRow.author_id,
+          isBlocked:
+            prefetch.blockPairs.has(`${viewerId}:${quotedPostRow.author_id}`) ||
+            prefetch.blockPairs.has(`${quotedPostRow.author_id}:${viewerId}`),
+          viewerFollowsAuthor: prefetch.followPairs.has(
+            `${viewerId}:${quotedPostRow.author_id}`,
+          ),
+        })
+      : await checkQuotePermission(db, {
+          postAuthorId: quotedPostRow.author_id,
+          quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+          viewerId,
+        });
+    if (!quotePermission.canQuote) {
+      return {
+        ok: false,
+        status: 403,
+        error: quotePermission.reason ?? quoteForbiddenFallback,
+      };
+    }
+  }
+
+  if (quotedVisibility === 'followers' && visibility !== 'followers') {
+    return {
+      ok: false,
+      status: 403,
+      error: visibilityMismatchError,
+    };
+  }
+
+  return {
+    ok: true,
+    quotedPostRow,
+    quotedPostSummary: serializeQuotedPost(quotedPostRow),
+  };
+}
+
+export function buildQuoteMetricsAndHeatStatements(
+  db: D1Database,
+  quotedPostId: string,
+  nowIso: string,
+): D1PreparedStatement[] {
+  return [
+    db
+      .prepare(
+        `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, reposts_count, quotes_count, updated_at)
+         VALUES (?, 0, 0, 0, 0, 1, ?)
+         ON CONFLICT(post_id) DO UPDATE SET
+           quotes_count = post_metrics.quotes_count + 1,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(quotedPostId, nowIso),
+    buildTopicHeatDeltaStatement(
+      db,
+      quotedPostId,
+      TOPIC_HEAT_WEIGHTS.quote,
+      nowIso,
+    ),
+  ];
+}
+
+export interface FeedbackQueuePushItem {
+  rowId: string;
+  payload: Record<string, unknown>;
+}
+
+export interface OfficialFeedbackTicketResult {
+  statements: D1PreparedStatement[];
+  ticket: FeedbackTicketSummary;
+  feedbackQueuePush: FeedbackQueuePushItem;
+  userHash: string;
+}
+
+export function findOfficialFeedbackMention(
+  mentions: readonly ResolvedMention[],
+  authorId: string,
+): ResolvedMention | undefined {
+  return mentions.find(
+    (m) =>
+      m.isOfficial && m.isFeedbackAccount !== false && m.userId !== authorId,
+  );
+}
+
+export async function buildOfficialFeedbackTicketStatements(params: {
+  db: D1Database;
+  postId: string;
+  authorId: string;
+  authorNickname: string;
+  officialUserId: string;
+  content: string;
+  nowIso: string;
+  cachedUserHash?: string | null;
+}): Promise<OfficialFeedbackTicketResult> {
+  const {
+    db,
+    postId,
+    authorId,
+    authorNickname,
+    officialUserId,
+    content,
+    nowIso,
+    cachedUserHash,
+  } = params;
+
+  const userHash =
+    cachedUserHash || (await sha256Hex(`user:${authorId}`)).slice(0, 24);
+  const feedbackQueueId = `fb_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  const ticketId = `tkt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+  const feedbackContent = content.slice(0, 1500);
+  const pageRoute = `/posts/${postId}`;
+  const metadata = {
+    sourceApp: 'atd-v1-community',
+    source: 'post_mention',
+    postId,
+    ticketId,
+    feedbackQueueId,
+    authorId,
+    authorNickname,
+  };
+
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `INSERT INTO autodev_feedback_queue
+          (id, content, category, page_route, user_hash, app_version, metadata_json, synced, created_at)
+         VALUES (?, ?, 'feature', ?, ?, '1.0.0', ?, 0, ?)`,
+      )
+      .bind(
+        feedbackQueueId,
+        feedbackContent,
+        pageRoute,
+        userHash,
+        JSON.stringify(metadata),
+        nowIso,
+      ),
+    db
+      .prepare(
+        `INSERT INTO feedback_tickets
+          (id, post_id, author_id, official_user_id, feedback_queue_id, content, status, status_note, last_reply_comment_id, updated_by_admin, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', '', NULL, 0, ?, ?)`,
+      )
+      .bind(
+        ticketId,
+        postId,
+        authorId,
+        officialUserId,
+        feedbackQueueId,
+        feedbackContent,
+        nowIso,
+        nowIso,
+      ),
+  ];
+
+  const ticket = serializeFeedbackTicket({
+    id: ticketId,
+    post_id: postId,
+    feedback_queue_id: feedbackQueueId,
+    status: 'pending',
+    status_note: '',
+    updated_by_admin: 0,
+    created_at: nowIso,
+    updated_at: nowIso,
+  });
+
+  const feedbackQueuePush: FeedbackQueuePushItem = {
+    rowId: feedbackQueueId,
+    payload: {
+      content: feedbackContent,
+      category: 'feature',
+      pageRoute,
+      userId: userHash,
+      appVersion: '1.0.0',
+      metadata,
+    },
+  };
+
+  return {
+    statements,
+    ticket,
+    feedbackQueuePush,
+    userHash,
+  };
+}
+
+export interface PostPublishNotificationItem {
+  postId: string;
+  content: string;
+  contentWarning: string;
+  mentions: readonly ResolvedMention[];
+  quotedAuthorId?: string | null;
+}
+
+export interface DispatchPostPublishSideEffectsOptions {
+  env: Bindings;
+  authorId: string;
+  notifications: readonly PostPublishNotificationItem[];
+  feedbackQueuePushes?: readonly FeedbackQueuePushItem[];
+  backgroundContext?: BackgroundContext;
+  executionCtx?: PublishWaitUntilContext;
+  awaitWithoutExecutionCtx?: boolean;
+  notificationLabel?: string;
+}
+
+export function filterPostMentionRecipients(
+  mentions: readonly ResolvedMention[],
+  authorId: string,
+): ResolvedMention[] {
+  return mentions.filter(
+    (m) => m.userId !== authorId && !m.isOfficial && !m.isFeedbackAccount,
+  );
+}
+
+export async function dispatchPostPublishSideEffects(
+  options: DispatchPostPublishSideEffectsOptions,
+): Promise<void> {
+  const {
+    env,
+    authorId,
+    notifications,
+    feedbackQueuePushes = [],
+    backgroundContext,
+    executionCtx,
+    awaitWithoutExecutionCtx = false,
+    notificationLabel = 'post-create-notifications',
+  } = options;
+
+  const preparedNotifications = notifications
+    .map((item) => {
+      const mentionRecipients = filterPostMentionRecipients(
+        item.mentions,
+        authorId,
+      );
+      const quotedAuthorId =
+        item.quotedAuthorId && item.quotedAuthorId !== authorId
+          ? item.quotedAuthorId
+          : null;
+      return {
+        postId: item.postId,
+        content: item.content,
+        contentWarning: item.contentWarning,
+        mentionRecipients,
+        quotedAuthorId,
+      };
+    })
+    .filter(
+      (item) =>
+        item.mentionRecipients.length > 0 || item.quotedAuthorId !== null,
+    );
+
+  if (preparedNotifications.length > 0) {
+    const runNotifications = async () => {
+      const tasks: Array<Promise<void>> = [];
+      for (const item of preparedNotifications) {
+        const contentPreview = projectProtectedContent({
+          content: item.content,
+          contentWarning: item.contentWarning,
+          maxLength: 160,
+        }).summaryText;
+        for (const m of item.mentionRecipients) {
+          tasks.push(
+            createOrUpdateNotification(env, {
+              recipientId: m.userId,
+              actorId: authorId,
+              type: 'mention',
+              postId: item.postId,
+              commentId: null,
+              contentPreview,
+            }),
+          );
+        }
+        if (item.quotedAuthorId) {
+          tasks.push(
+            createOrUpdateNotification(env, {
+              recipientId: item.quotedAuthorId,
+              actorId: authorId,
+              type: 'quote',
+              postId: item.postId,
+              commentId: null,
+              contentPreview,
+            }),
+          );
+        }
+      }
+      await Promise.all(tasks);
+    };
+
+    if (backgroundContext) {
+      runInBackground(backgroundContext, runNotifications, notificationLabel);
+    } else {
+      const notifyTask = runNotifications().catch((err) => {
+        console.error(`[${notificationLabel}] notifications failed:`, err);
+      });
+      if (executionCtx) {
+        executionCtx.waitUntil(notifyTask);
+      } else if (awaitWithoutExecutionCtx) {
+        await notifyTask;
+      }
+    }
+  }
+
+  if (feedbackQueuePushes.length > 0) {
+    let resolvedExecutionCtx: PublishWaitUntilContext | undefined =
+      executionCtx;
+    if (!resolvedExecutionCtx && backgroundContext) {
+      try {
+        resolvedExecutionCtx = backgroundContext.executionCtx;
+      } catch {
+        // executionCtx unavailable in test environments
+      }
+    }
+
+    for (const pushItem of feedbackQueuePushes) {
+      if (
+        resolvedExecutionCtx &&
+        typeof resolvedExecutionCtx.waitUntil === 'function'
+      ) {
+        resolvedExecutionCtx.waitUntil(
+          tryPushToAutoDevStudio({
+            env,
+            endpointPath: '/api/ingest/feedback',
+            table: 'autodev_feedback_queue',
+            rowId: pushItem.rowId,
+            payload: pushItem.payload,
+          }).catch((err) => {
+            console.error('Post feedback sync failed:', err);
+          }),
+        );
+      } else if (awaitWithoutExecutionCtx) {
+        await tryPushToAutoDevStudio({
+          env,
+          endpointPath: '/api/ingest/feedback',
+          table: 'autodev_feedback_queue',
+          rowId: pushItem.rowId,
+          payload: pushItem.payload,
+        }).catch((err) => {
+          console.error('Post feedback sync failed:', err);
+        });
+      }
+    }
+  }
+}
