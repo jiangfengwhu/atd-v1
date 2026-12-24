@@ -255,16 +255,21 @@ export function DiscoverCards({
     try {
       const res = await api.followUsersBatch(targetIds);
       const followedSet = new Set(res.followedUserIds);
+      const requestedSet = new Set(res.requestedUserIds ?? []);
       const alreadyFollowingSet = new Set(res.alreadyFollowingUserIds ?? []);
       const confirmedFollowingSet = new Set([
         ...followedSet,
         ...alreadyFollowingSet,
       ]);
+      const requestedCount = res.requestedCount ?? requestedSet.size;
       const skippedCount =
         res.skippedUserIds?.length ??
         Math.max(
           0,
-          targetIds.length - followedSet.size - alreadyFollowingSet.size,
+          targetIds.length -
+            followedSet.size -
+            requestedSet.size -
+            alreadyFollowingSet.size,
         );
 
       updateUsers((prev) =>
@@ -280,21 +285,24 @@ export function DiscoverCards({
         ),
       );
 
-      if (res.followedCount > 0) {
-        onFollowChanged?.(res.followedUserIds[0], true);
-        if (skippedCount > 0) {
-          onToast?.(
-            `已关注 ${res.followedCount} 位推荐作者，${skippedCount} 位因拉黑或账号不可用被跳过`,
-            'success',
-          );
-        } else if (alreadyFollowingSet.size > 0) {
-          onToast?.(
-            `已新增关注 ${res.followedCount} 位推荐作者（${alreadyFollowingSet.size} 位此前已关注）`,
-            'success',
-          );
-        } else {
-          onToast?.(`已一键关注 ${res.followedCount} 位推荐作者`, 'success');
+      if (res.followedCount > 0 || requestedCount > 0) {
+        if (res.followedCount > 0) {
+          onFollowChanged?.(res.followedUserIds[0], true);
         }
+        const parts: string[] = [];
+        if (res.followedCount > 0) {
+          parts.push(`已直接关注 ${res.followedCount} 位`);
+        }
+        if (requestedCount > 0) {
+          parts.push(`已向 ${requestedCount} 位私密账号发送关注申请`);
+        }
+        if (alreadyFollowingSet.size > 0) {
+          parts.push(`${alreadyFollowingSet.size} 位此前已关注`);
+        }
+        if (skippedCount > 0) {
+          parts.push(`${skippedCount} 位因拉黑或账号不可用被跳过`);
+        }
+        onToast?.(parts.join('，'), 'success');
       } else if (skippedCount > 0 && alreadyFollowingSet.size > 0) {
         onToast?.(
           `未新增关注：${alreadyFollowingSet.size} 位已关注，${skippedCount} 位因拉黑或账号不可用被跳过`,

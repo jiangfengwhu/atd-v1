@@ -81,7 +81,10 @@ import {
   OFFICIAL_MENTION_ALIASES,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
-import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
+import {
+  getDefaultPostVisibility,
+  POST_VISIBILITY_OPTIONS,
+} from '@/lib/postVisibility';
 import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
@@ -603,7 +606,9 @@ export function PostComposer({
   const [isDragging, setIsDragging] = React.useState(false);
   const isQuotingFollowersOnly = quotedPost?.visibility === 'followers';
   const [visibility, setVisibility] = React.useState<PostVisibility>(() =>
-    quotedPost?.visibility === 'followers' ? 'followers' : 'public',
+    quotedPost?.visibility === 'followers'
+      ? 'followers'
+      : getDefaultPostVisibility(currentUser?.id),
   );
   React.useEffect(() => {
     if (isQuotingFollowersOnly) {

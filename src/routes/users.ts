@@ -8,7 +8,10 @@ import { projectProtectedContent } from '../lib/content-protection';
 import { evaluateDmPermission, normalizeDmPolicy } from '../lib/dm-privacy';
 import {
   clearUnreadFollowNotification,
+  clearUnreadFollowRequestNotification,
   createOrUpdateNotification,
+  getNotificationsUnreadByType,
+  sumUnreadByType,
 } from '../lib/notifications';
 import { isOfficialUserId } from '../lib/official';
 import { normalizePostVisibility } from '../lib/post-visibility';
@@ -18,6 +21,7 @@ import {
   hydratePosts,
   type PostRow,
 } from '../lib/posts-query';
+import { pushUserEvent } from '../lib/realtime';
 import {
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
@@ -253,6 +257,7 @@ interface UserProfileRow {
   dm_policy: string | null;
   pinned_post_id: string | null;
   pinned_post_visibility?: string | null;
+  is_private: number;
   is_official: number;
   official_badge: string;
   official_handle: string;
@@ -887,6 +892,8 @@ userRoutes.post('/follow-batch', async (c) => {
       ok: true,
       followedCount: 0,
       followedUserIds: [] as string[],
+      requestedCount: 0,
+      requestedUserIds: [] as string[],
       alreadyFollowingUserIds: [] as string[],
       skippedUserIds: skippedIds,
       followingCount: Number(myFollowingRow?.cnt ?? 0),
@@ -894,47 +901,77 @@ userRoutes.post('/follow-batch', async (c) => {
   }
 
   const placeholders = candidateIds.map(() => '?').join(', ');
-  const validUsersRes = await c.env.DB.prepare(
-    `SELECT u.id
-     FROM users u
-     WHERE u.id IN (${placeholders})
-       AND NOT EXISTS (
-         SELECT 1 FROM user_blocks ub
-         WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-            OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-       )`,
-  )
-    .bind(...candidateIds, sessionUser.id, sessionUser.id)
-    .all<{ id: string }>();
+  const [validUsersRes, existingFollowsRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT u.id, COALESCE(u.is_private, 0) AS is_private
+       FROM users u
+       WHERE u.id IN (${placeholders})
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+         )`,
+    ).bind(...candidateIds, sessionUser.id, sessionUser.id),
+    c.env.DB.prepare(
+      `SELECT following_id
+       FROM user_follows
+       WHERE follower_id = ? AND following_id IN (${placeholders})`,
+    ).bind(sessionUser.id, ...candidateIds),
+  ]);
 
-  const validIdSet = new Set((validUsersRes.results ?? []).map((r) => r.id));
-  const validOrderedIds: string[] = [];
+  const validUserMap = new Map<string, boolean>();
+  for (const r of (validUsersRes.results ?? []) as Array<{
+    id: string;
+    is_private: number;
+  }>) {
+    validUserMap.set(r.id, Boolean(r.is_private));
+  }
+  const existingFollowSet = new Set(
+    ((existingFollowsRes.results ?? []) as Array<{ following_id: string }>).map(
+      (r) => r.following_id,
+    ),
+  );
+
+  const publicTargetIds: string[] = [];
+  const privateTargetIds: string[] = [];
+  const alreadyFollowingIds: string[] = [];
   for (const id of candidateIds) {
-    if (validIdSet.has(id)) {
-      validOrderedIds.push(id);
-    } else {
+    if (!validUserMap.has(id)) {
       skippedIds.push(id);
+      continue;
+    }
+    if (existingFollowSet.has(id)) {
+      alreadyFollowingIds.push(id);
+      continue;
+    }
+    if (validUserMap.get(id)) {
+      privateTargetIds.push(id);
+    } else {
+      publicTargetIds.push(id);
     }
   }
 
   const newlyFollowedIds: string[] = [];
-  const alreadyFollowingIds: string[] = [];
-  if (validOrderedIds.length > 0) {
-    const nowIso = new Date().toISOString();
+  const requestedUserIds: string[] = [];
+  const newlyRequestedIds: string[] = [];
+  const nowIso = new Date().toISOString();
+
+  if (publicTargetIds.length > 0) {
     const insertResults = await c.env.DB.batch(
-      validOrderedIds.map((targetId) =>
+      publicTargetIds.map((targetId) =>
         c.env.DB.prepare(
           'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
         ).bind(sessionUser.id, targetId, nowIso),
       ),
     );
 
-    for (let i = 0; i < validOrderedIds.length; i += 1) {
+    for (let i = 0; i < publicTargetIds.length; i += 1) {
       const changes = insertResults[i]?.meta?.changes ?? 0;
       if (changes > 0) {
-        newlyFollowedIds.push(validOrderedIds[i]);
+        newlyFollowedIds.push(publicTargetIds[i]);
       } else {
-        alreadyFollowingIds.push(validOrderedIds[i]);
+        alreadyFollowingIds.push(publicTargetIds[i]);
       }
     }
 
@@ -950,19 +987,37 @@ userRoutes.post('/follow-batch', async (c) => {
     }
   }
 
+  if (privateTargetIds.length > 0) {
+    const reqResults = await c.env.DB.batch(
+      privateTargetIds.map((targetId) =>
+        c.env.DB.prepare(
+          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        ).bind(sessionUser.id, targetId, nowIso),
+      ),
+    );
+
+    for (let i = 0; i < privateTargetIds.length; i += 1) {
+      requestedUserIds.push(privateTargetIds[i]);
+      if ((reqResults[i]?.meta?.changes ?? 0) > 0) {
+        newlyRequestedIds.push(privateTargetIds[i]);
+      }
+    }
+  }
+
   const myFollowingRow = await c.env.DB.prepare(
     'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
   )
     .bind(sessionUser.id)
     .first<{ cnt: number }>();
 
-  if (newlyFollowedIds.length > 0) {
-    const notifyIds = [...newlyFollowedIds];
+  if (newlyFollowedIds.length > 0 || newlyRequestedIds.length > 0) {
+    const notifyFollowedIds = [...newlyFollowedIds];
+    const notifyRequestedIds = [...newlyRequestedIds];
     runInBackground(
       c,
       async () => {
-        await Promise.allSettled(
-          notifyIds.map((recipientId) =>
+        await Promise.allSettled([
+          ...notifyFollowedIds.map((recipientId) =>
             createOrUpdateNotification(c.env, {
               recipientId,
               actorId: sessionUser.id,
@@ -970,7 +1025,15 @@ userRoutes.post('/follow-batch', async (c) => {
               contentPreview: '关注了你',
             }),
           ),
-        );
+          ...notifyRequestedIds.map((recipientId) =>
+            createOrUpdateNotification(c.env, {
+              recipientId,
+              actorId: sessionUser.id,
+              type: 'follow_request',
+              contentPreview: '申请关注你',
+            }),
+          ),
+        ]);
       },
       'user-follow-batch-notifications',
     );
@@ -980,6 +1043,8 @@ userRoutes.post('/follow-batch', async (c) => {
     ok: true,
     followedCount: newlyFollowedIds.length,
     followedUserIds: newlyFollowedIds,
+    requestedCount: requestedUserIds.length,
+    requestedUserIds,
     alreadyFollowingUserIds: alreadyFollowingIds,
     skippedUserIds: skippedIds,
     followingCount: Number(myFollowingRow?.cnt ?? 0),
@@ -1046,6 +1111,425 @@ userRoutes.delete('/me/pinned-post', async (c) => {
   return c.json({ ok: true, pinnedPostId: null });
 });
 
+userRoutes.put('/me/privacy', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{ isPrivate?: unknown; pendingAction?: unknown }>()
+    .catch(() => null);
+  if (!body || typeof body.isPrivate !== 'boolean') {
+    return c.json({ error: 'isPrivate 参数需为布尔值' }, 400);
+  }
+
+  const pendingAction =
+    body.pendingAction === undefined ? 'keep' : body.pendingAction;
+  if (pendingAction !== 'keep' && pendingAction !== 'approve_all') {
+    return c.json({ error: 'pendingAction 参数无效' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    'UPDATE users SET is_private = ?, updated_at = ? WHERE id = ?',
+  )
+    .bind(body.isPrivate ? 1 : 0, nowIso, sessionUser.id)
+    .run();
+
+  const newlyApprovedRequesterIds: string[] = [];
+
+  if (!body.isPrivate && pendingAction === 'approve_all') {
+    const pendingRes = await c.env.DB.prepare(
+      `SELECT fr.requester_id
+       FROM follow_requests fr
+       JOIN users u ON u.id = fr.requester_id
+       WHERE fr.target_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
+              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
+         )`,
+    )
+      .bind(sessionUser.id, sessionUser.id, sessionUser.id)
+      .all<{ requester_id: string }>();
+
+    const requesterIds = (pendingRes.results ?? []).map((r) => r.requester_id);
+
+    if (requesterIds.length > 0) {
+      const insertResults = await c.env.DB.batch(
+        requesterIds.map((requesterId) =>
+          c.env.DB.prepare(
+            'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+          ).bind(requesterId, sessionUser.id, nowIso),
+        ),
+      );
+      for (let i = 0; i < requesterIds.length; i += 1) {
+        if ((insertResults[i]?.meta?.changes ?? 0) > 0) {
+          newlyApprovedRequesterIds.push(requesterIds[i]);
+        }
+      }
+      if (newlyApprovedRequesterIds.length > 0) {
+        await c.env.DB.prepare(
+          'UPDATE users SET followers_count = followers_count + ? WHERE id = ?',
+        )
+          .bind(newlyApprovedRequesterIds.length, sessionUser.id)
+          .run();
+      }
+    }
+
+    await c.env.DB.batch([
+      c.env.DB.prepare('DELETE FROM follow_requests WHERE target_id = ?').bind(
+        sessionUser.id,
+      ),
+      c.env.DB.prepare(
+        `UPDATE notifications
+         SET is_read = 1
+         WHERE recipient_id = ? AND type = 'follow_request' AND is_read = 0`,
+      ).bind(sessionUser.id),
+    ]);
+
+    const notifyIds = [...newlyApprovedRequesterIds];
+    runInBackground(
+      c,
+      async () => {
+        await Promise.allSettled([
+          ...notifyIds.map((requesterId) =>
+            createOrUpdateNotification(c.env, {
+              recipientId: requesterId,
+              actorId: sessionUser.id,
+              type: 'follow',
+              contentPreview: '通过了你的关注申请',
+            }),
+          ),
+          (async () => {
+            const unreadByType = await getNotificationsUnreadByType(
+              c.env.DB,
+              sessionUser.id,
+            );
+            await pushUserEvent(c.env, sessionUser.id, {
+              type: 'notification:read',
+              unreadCount: sumUnreadByType(unreadByType),
+              unreadByType,
+              category: 'follow_request',
+            });
+          })(),
+        ]);
+      },
+      'privacy-disable-approve-all-notifications',
+    );
+  }
+
+  const [followersRes, pendingCountRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    ).bind(sessionUser.id),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM follow_requests fr
+       JOIN users u ON u.id = fr.requester_id
+       WHERE fr.target_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
+              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
+         )`,
+    ).bind(sessionUser.id, sessionUser.id, sessionUser.id),
+  ]);
+
+  const followersRow = followersRes.results?.[0] as { cnt: number } | undefined;
+  const pendingRow = pendingCountRes.results?.[0] as
+    | { cnt: number }
+    | undefined;
+
+  return c.json({
+    ok: true,
+    isPrivate: body.isPrivate,
+    approvedCount: newlyApprovedRequesterIds.length,
+    pendingFollowRequestsCount: Number(pendingRow?.cnt ?? 0),
+    followersCount: Number(followersRow?.cnt ?? 0),
+  });
+});
+
+userRoutes.get('/me/follow-requests', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '分页参数无效' }, 400);
+  }
+
+  const [countRes, rowsRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total
+       FROM follow_requests fr
+       JOIN users u ON u.id = fr.requester_id
+       WHERE fr.target_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
+              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
+         )`,
+    ).bind(sessionUser.id, sessionUser.id, sessionUser.id),
+    c.env.DB.prepare(
+      `SELECT fr.requester_id, fr.created_at,
+              u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge
+       FROM follow_requests fr
+       JOIN users u ON u.id = fr.requester_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE fr.target_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
+              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
+         )
+       ORDER BY fr.created_at DESC
+       LIMIT ? OFFSET ?`,
+    ).bind(sessionUser.id, sessionUser.id, sessionUser.id, limit, offset),
+  ]);
+
+  const totalRow = countRes.results?.[0] as { total: number } | undefined;
+  const rows = (rowsRes.results ?? []) as Array<{
+    requester_id: string;
+    created_at: string;
+    nickname: string;
+    avatar_seed: string;
+    avatar_url: string;
+    bio: string;
+    is_official: number;
+    official_badge: string;
+  }>;
+
+  return c.json({
+    requests: rows.map((row) => ({
+      requesterId: row.requester_id,
+      createdAt: row.created_at,
+      user: {
+        id: row.requester_id,
+        nickname: row.nickname,
+        avatarSeed: row.avatar_seed,
+        avatarUrl: row.avatar_url ?? '',
+        bio: row.bio ?? '',
+        isOfficial: Boolean(row.is_official),
+        ...(row.is_official
+          ? { officialBadge: row.official_badge || '官方' }
+          : {}),
+      },
+    })),
+    total: Number(totalRow?.total ?? 0),
+  });
+});
+
+userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const requesterId = c.req.param('requesterId');
+  if (!requesterId || requesterId === sessionUser.id) {
+    return c.json({ error: '无效的关注申请用户' }, 400);
+  }
+
+  if (await hasBlockBetween(c.env.DB, sessionUser.id, requesterId)) {
+    await c.env.DB.prepare(
+      'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
+    )
+      .bind(requesterId, sessionUser.id)
+      .run();
+    return c.json({ error: '由于拉黑限制，无法批准该关注申请' }, 403);
+  }
+
+  const delRes = await c.env.DB.prepare(
+    'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
+  )
+    .bind(requesterId, sessionUser.id)
+    .run();
+
+  const requestExisted = Boolean(
+    delRes.meta.changes && delRes.meta.changes > 0,
+  );
+  let newlyFollowed = false;
+
+  if (requestExisted) {
+    const insRes = await c.env.DB.prepare(
+      'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
+    )
+      .bind(requesterId, sessionUser.id, new Date().toISOString())
+      .run();
+
+    if (insRes.meta.changes && insRes.meta.changes > 0) {
+      newlyFollowed = true;
+      await c.env.DB.prepare(
+        'UPDATE users SET followers_count = followers_count + 1 WHERE id = ?',
+      )
+        .bind(sessionUser.id)
+        .run();
+    }
+  }
+
+  await c.env.DB.prepare(
+    `UPDATE notifications
+     SET is_read = 1
+     WHERE recipient_id = ? AND actor_id = ? AND type = 'follow_request' AND is_read = 0`,
+  )
+    .bind(sessionUser.id, requesterId)
+    .run();
+
+  const [followersRes, pendingRes, unreadByType] = await Promise.all([
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS cnt FROM user_follows WHERE following_id = ?',
+    )
+      .bind(sessionUser.id)
+      .first<{ cnt: number }>(),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM follow_requests fr
+       JOIN users u ON u.id = fr.requester_id
+       WHERE fr.target_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
+              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
+         )`,
+    )
+      .bind(sessionUser.id, sessionUser.id, sessionUser.id)
+      .first<{ cnt: number }>(),
+    getNotificationsUnreadByType(c.env.DB, sessionUser.id),
+  ]);
+
+  const unreadCount = sumUnreadByType(unreadByType);
+
+  runInBackground(
+    c,
+    async () => {
+      const tasks: Promise<unknown>[] = [
+        pushUserEvent(c.env, sessionUser.id, {
+          type: 'notification:read',
+          unreadCount,
+          unreadByType,
+          category: 'follow_request',
+        }),
+      ];
+      if (newlyFollowed) {
+        tasks.push(
+          createOrUpdateNotification(c.env, {
+            recipientId: requesterId,
+            actorId: sessionUser.id,
+            type: 'follow',
+            contentPreview: '通过了你的关注申请',
+          }),
+        );
+      }
+      await Promise.allSettled(tasks);
+    },
+    'follow-request-approve-notifications',
+  );
+
+  return c.json({
+    ok: true,
+    approved: requestExisted,
+    alreadyHandled: !requestExisted,
+    followersCount: Number(followersRes?.cnt ?? 0),
+    pendingFollowRequestsCount: Number(pendingRes?.cnt ?? 0),
+    unreadCount,
+    unreadByType,
+  });
+});
+
+userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const requesterId = c.req.param('requesterId');
+  if (!requesterId || requesterId === sessionUser.id) {
+    return c.json({ error: '无效的关注申请用户' }, 400);
+  }
+
+  const [delRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
+    ).bind(requesterId, sessionUser.id),
+    c.env.DB.prepare(
+      `UPDATE notifications
+       SET is_read = 1
+       WHERE recipient_id = ? AND actor_id = ? AND type = 'follow_request' AND is_read = 0`,
+    ).bind(sessionUser.id, requesterId),
+  ]);
+
+  const requestExisted = Boolean(
+    delRes.meta.changes && delRes.meta.changes > 0,
+  );
+
+  const [pendingRes, unreadByType] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM follow_requests fr
+       JOIN users u ON u.id = fr.requester_id
+       WHERE fr.target_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
+              OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
+         )`,
+    )
+      .bind(sessionUser.id, sessionUser.id, sessionUser.id)
+      .first<{ cnt: number }>(),
+    getNotificationsUnreadByType(c.env.DB, sessionUser.id),
+  ]);
+
+  const unreadCount = sumUnreadByType(unreadByType);
+
+  runInBackground(
+    c,
+    () =>
+      pushUserEvent(c.env, sessionUser.id, {
+        type: 'notification:read',
+        unreadCount,
+        unreadByType,
+        category: 'follow_request',
+      }),
+    'follow-request-reject-read-sync',
+  );
+
+  return c.json({
+    ok: true,
+    rejected: requestExisted,
+    alreadyHandled: !requestExisted,
+    pendingFollowRequestsCount: Number(pendingRes?.cnt ?? 0),
+    unreadCount,
+    unreadByType,
+  });
+});
+
 userRoutes.get('/:id', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
@@ -1067,6 +1551,7 @@ userRoutes.get('/:id', async (c) => {
               COALESCE(up.dm_policy, 'everyone') AS dm_policy,
               pp.id AS pinned_post_id,
               pp.visibility AS pinned_post_visibility,
+              COALESCE(u.is_private, 0) AS is_private,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
               COALESCE(oa.badge_label, '') AS official_badge,
               COALESCE(oa.handle, '') AS official_handle
@@ -1135,6 +1620,7 @@ userRoutes.get('/:id', async (c) => {
   ];
 
   let bookmarksIdx = -1;
+  let pendingFollowRequestsIdx = -1;
   if (isSelf) {
     bookmarksIdx = statements.length;
     statements.push(
@@ -1145,9 +1631,25 @@ userRoutes.get('/:id', async (c) => {
          WHERE pb.user_id = ?`,
       ).bind(targetId),
     );
+    pendingFollowRequestsIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM follow_requests fr
+         JOIN users u ON u.id = fr.requester_id
+         WHERE fr.target_id = ?
+           AND u.status = 'active'
+           AND NOT EXISTS (
+             SELECT 1 FROM user_blocks ub
+             WHERE (ub.blocker_id = ? AND ub.blocked_id = fr.requester_id)
+                OR (ub.blocker_id = fr.requester_id AND ub.blocked_id = ?)
+           )`,
+      ).bind(targetId, targetId, targetId),
+    );
   }
 
   let followRelIdx = -1;
+  let followReqRelIdx = -1;
   let targetFollowsMeIdx = -1;
   let blockedByMeIdx = -1;
   let hasBlockedMeIdx = -1;
@@ -1158,6 +1660,12 @@ userRoutes.get('/:id', async (c) => {
     statements.push(
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
+      ).bind(sessionUser!.id, targetId),
+    );
+    followReqRelIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM follow_requests WHERE requester_id = ? AND target_id = ? LIMIT 1',
       ).bind(sessionUser!.id, targetId),
     );
     targetFollowsMeIdx = statements.length;
@@ -1218,9 +1726,21 @@ userRoutes.get('/:id', async (c) => {
           | { cnt: number }
           | undefined)
       : undefined;
+  const pendingFollowRequestsRow =
+    pendingFollowRequestsIdx >= 0
+      ? (batchResults[pendingFollowRequestsIdx]?.results?.[0] as
+          | { cnt: number }
+          | undefined)
+      : undefined;
   const followRel =
     followRelIdx >= 0
       ? (batchResults[followRelIdx]?.results?.[0] as { ok: number } | undefined)
+      : undefined;
+  const followReqRel =
+    followReqRelIdx >= 0
+      ? (batchResults[followReqRelIdx]?.results?.[0] as
+          | { ok: number }
+          | undefined)
       : undefined;
   const targetFollowsMeRel =
     targetFollowsMeIdx >= 0
@@ -1291,6 +1811,13 @@ userRoutes.get('/:id', async (c) => {
     commentsCount: Number(commentsRow?.cnt ?? 0),
     repliesCount: Number(repliesRow?.cnt ?? 0),
     isFollowing: Boolean(followRel?.ok),
+    isPrivate: Boolean(row.is_private),
+    ...(!isSelf
+      ? {
+          hasRequestedFollow: Boolean(followReqRel?.ok),
+          followRequestStatus: followReqRel?.ok ? 'pending' : 'none',
+        }
+      : {}),
     isBlockedByMe,
     hasBlockedMe,
     isMutedByMe: Boolean(mutedByMeRel),
@@ -1313,6 +1840,9 @@ userRoutes.get('/:id', async (c) => {
     userPayload.email = row.email;
     userPayload.bookmarksCount = Number(bookmarksRow?.cnt ?? 0);
     userPayload.dmPolicy = dmPolicy;
+    userPayload.pendingFollowRequestsCount = Number(
+      pendingFollowRequestsRow?.cnt ?? 0,
+    );
   }
 
   c.header('Vary', 'Cookie');
@@ -1336,22 +1866,33 @@ userRoutes.post('/:id/follow', async (c) => {
   }
 
   const [targetUserRes, delRes] = await c.env.DB.batch([
-    c.env.DB.prepare('SELECT id FROM users WHERE id = ? LIMIT 1').bind(
-      targetId,
-    ),
+    c.env.DB.prepare(
+      `SELECT id, COALESCE(is_private, 0) AS is_private
+       FROM users
+       WHERE id = ? AND status = 'active'
+       LIMIT 1`,
+    ).bind(targetId),
     c.env.DB.prepare(
       'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
     ).bind(sessionUser.id, targetId),
   ]);
 
   const targetUser =
-    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
+    (targetUserRes.results?.[0] as
+      | { id: string; is_private: number }
+      | undefined) ?? null;
   if (!targetUser) {
     return c.json({ error: '目标用户不存在' }, 404);
   }
 
   let following = false;
-  let backgroundAction: 'follow' | 'unfollow' | null = null;
+  let requested = false;
+  let backgroundAction:
+    | 'follow'
+    | 'unfollow'
+    | 'follow_request'
+    | 'cancel_request'
+    | null = null;
   if (delRes.meta.changes && delRes.meta.changes > 0) {
     await c.env.DB.prepare(
       'UPDATE users SET followers_count = MAX(0, followers_count - 1) WHERE id = ?',
@@ -1359,6 +1900,27 @@ userRoutes.post('/:id/follow', async (c) => {
       .bind(targetId)
       .run();
     backgroundAction = 'unfollow';
+    following = false;
+  } else if (targetUser.is_private) {
+    const cancelRes = await c.env.DB.prepare(
+      'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
+    )
+      .bind(sessionUser.id, targetId)
+      .run();
+    if (cancelRes.meta.changes && cancelRes.meta.changes > 0) {
+      requested = false;
+      backgroundAction = 'cancel_request';
+    } else {
+      const reqIns = await c.env.DB.prepare(
+        'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+      )
+        .bind(sessionUser.id, targetId, new Date().toISOString())
+        .run();
+      requested = true;
+      if (reqIns.meta.changes && reqIns.meta.changes > 0) {
+        backgroundAction = 'follow_request';
+      }
+    }
     following = false;
   } else {
     const insRes = await c.env.DB.prepare(
@@ -1413,13 +1975,69 @@ userRoutes.post('/:id/follow', async (c) => {
         }),
       'user-follow-notification',
     );
+  } else if (backgroundAction === 'follow_request') {
+    runInBackground(
+      c,
+      () =>
+        createOrUpdateNotification(c.env, {
+          recipientId: targetId,
+          actorId: sessionUser.id,
+          type: 'follow_request',
+          contentPreview: '申请关注你',
+        }),
+      'user-follow-request-notification',
+    );
+  } else if (backgroundAction === 'cancel_request') {
+    runInBackground(
+      c,
+      () =>
+        clearUnreadFollowRequestNotification(c.env, {
+          recipientId: targetId,
+          actorId: sessionUser.id,
+        }),
+      'user-cancel-follow-request-notification',
+    );
   }
 
   return c.json({
     ok: true,
     following,
+    requested,
+    followRequestStatus: requested ? 'pending' : 'none',
     followersCount: Number(followersRow?.cnt ?? 0),
     followingCount: Number(myFollowingRow?.cnt ?? 0),
+  });
+});
+
+userRoutes.delete('/:id/follow-request', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  const delRes = await c.env.DB.prepare(
+    'DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?',
+  )
+    .bind(sessionUser.id, targetId)
+    .run();
+
+  if (delRes.meta.changes && delRes.meta.changes > 0) {
+    runInBackground(
+      c,
+      () =>
+        clearUnreadFollowRequestNotification(c.env, {
+          recipientId: targetId,
+          actorId: sessionUser.id,
+        }),
+      'user-cancel-follow-request-notification',
+    );
+  }
+
+  return c.json({
+    ok: true,
+    requested: false,
+    followRequestStatus: 'none',
   });
 });
 
@@ -1482,7 +2100,29 @@ userRoutes.post('/:id/block', async (c) => {
        WHERE (follower_id = ? AND following_id = ?)
           OR (follower_id = ? AND following_id = ?)`,
     ).bind(sessionUser.id, targetId, targetId, sessionUser.id),
+    c.env.DB.prepare(
+      `DELETE FROM follow_requests
+       WHERE (requester_id = ? AND target_id = ?)
+          OR (requester_id = ? AND target_id = ?)`,
+    ).bind(sessionUser.id, targetId, targetId, sessionUser.id),
   ]);
+
+  runInBackground(
+    c,
+    async () => {
+      await Promise.allSettled([
+        clearUnreadFollowRequestNotification(c.env, {
+          recipientId: sessionUser.id,
+          actorId: targetId,
+        }),
+        clearUnreadFollowRequestNotification(c.env, {
+          recipientId: targetId,
+          actorId: sessionUser.id,
+        }),
+      ]);
+    },
+    'block-clear-follow-request-notifications',
+  );
 
   const [targetFollowersRow, targetFollowingRow] = await c.env.DB.batch([
     c.env.DB.prepare(

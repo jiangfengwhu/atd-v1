@@ -1,6 +1,7 @@
 import {
   AtSign,
   Bell,
+  Check,
   CheckCheck,
   Heart,
   Loader2,
@@ -9,7 +10,9 @@ import {
   RefreshCw,
   Repeat2,
   Settings,
+  UserCheck,
   UserPlus,
+  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -52,6 +55,7 @@ const FILTER_TABS: Array<{ value: FilterType; label: string }> = [
   { value: 'repost', label: '转发' },
   { value: 'quote', label: '引用' },
   { value: 'follow', label: '关注' },
+  { value: 'follow_request', label: '关注申请' },
 ];
 
 const EMPTY_STATE_BY_FILTER: Record<
@@ -87,12 +91,17 @@ const EMPTY_STATE_BY_FILTER: Record<
     title: '暂无关注通知',
     description: '当有朋友关注你时，这里会第一时间收到提醒',
   },
+  follow_request: {
+    title: '暂无待审批关注申请',
+    description: '开启私密账号后，新的关注申请会出现在这里等待你的批准或拒绝',
+  },
 };
 
 const EMPTY_UNREAD_BY_TYPE: UnreadByType = {
   comment: 0,
   like: 0,
   follow: 0,
+  follow_request: 0,
   mention: 0,
   repost: 0,
   quote: 0,
@@ -143,6 +152,12 @@ function getTypeMeta(
         icon: UserPlus,
         variant: 'success',
       };
+    case 'follow_request':
+      return {
+        label: '申请关注你',
+        icon: UserCheck,
+        variant: 'info',
+      };
   }
 }
 
@@ -160,6 +175,12 @@ export function NotificationsView({
   const [markingCategory, setMarkingCategory] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
+  const [requestActionBusyIds, setRequestActionBusyIds] = React.useState<
+    Set<string>
+  >(() => new Set());
+  const [requestDecisions, setRequestDecisions] = React.useState<
+    Record<string, 'approved' | 'rejected'>
+  >({});
   const isMountedRef = React.useRef(true);
   const markingIdsRef = React.useRef<Set<string>>(new Set());
   const allReadVersionRef = React.useRef(0);
@@ -440,8 +461,84 @@ export function NotificationsView({
     [onUnreadUpdated, setNotifications],
   );
 
+  const handleFollowRequestDecision = async (
+    item: NotificationItem,
+    decision: 'approve' | 'reject',
+  ) => {
+    const requesterId = item.actor.id;
+    if (requestActionBusyIds.has(requesterId)) return;
+
+    setActionError(null);
+    setRequestActionBusyIds((prev) => {
+      const next = new Set(prev);
+      next.add(requesterId);
+      return next;
+    });
+
+    try {
+      const res =
+        decision === 'approve'
+          ? await api.approveFollowRequest(requesterId)
+          : await api.rejectFollowRequest(requesterId);
+      if (!isMountedRef.current) return;
+
+      const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+      setRequestDecisions((prev) => ({
+        ...prev,
+        [requesterId]: nextStatus,
+      }));
+      setNotifications((prev) =>
+        prev.map((n) =>
+          n.type === 'follow_request' && n.actor.id === requesterId
+            ? {
+                ...n,
+                isRead: true,
+                followRequestStatus:
+                  decision === 'approve' ? 'approved' : 'resolved',
+              }
+            : n,
+        ),
+      );
+      setUnreadCount(res.unreadCount);
+      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+      onUnreadUpdated(res.unreadCount);
+
+      if (decision === 'approve') {
+        onToast?.(
+          res.alreadyHandled
+            ? '该关注申请此前已处理'
+            : `已通过 ${item.actor.nickname} 的关注申请`,
+          'success',
+        );
+      } else {
+        onToast?.(
+          res.alreadyHandled
+            ? '该关注申请此前已处理'
+            : `已拒绝 ${item.actor.nickname} 的关注申请`,
+          'info',
+        );
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const msg =
+        err instanceof ApiError ? err.message : '处理关注申请失败，请稍后重试';
+      setActionError(msg);
+      onToast?.(msg, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setRequestActionBusyIds((prev) => {
+          if (!prev.has(requesterId)) return prev;
+          const next = new Set(prev);
+          next.delete(requesterId);
+          return next;
+        });
+      }
+    }
+  };
+
   const handleOpenNotification = async (item: NotificationItem) => {
-    const isDeletedPost = item.type !== 'follow' && !item.post;
+    const isDeletedPost =
+      item.type !== 'follow' && item.type !== 'follow_request' && !item.post;
     if (isDeletedPost) {
       if (!item.isRead) {
         const marked = await markSingleNotificationRead(item);
@@ -456,7 +553,7 @@ export function NotificationsView({
 
     void markSingleNotificationRead(item);
 
-    if (item.type === 'follow') {
+    if (item.type === 'follow' || item.type === 'follow_request') {
       onOpenUserProfile(item.actor.id);
     } else if (item.post?.id) {
       onOpenPost(
@@ -621,7 +718,17 @@ export function NotificationsView({
             {notifications.map((item) => {
               const meta = getTypeMeta(item.type, item.commentId);
               const Icon = meta.icon;
-              const isDeletedPost = item.type !== 'follow' && !item.post;
+              const isDeletedPost =
+                item.type !== 'follow' &&
+                item.type !== 'follow_request' &&
+                !item.post;
+              const isFollowRequest = item.type === 'follow_request';
+              const localDecision = requestDecisions[item.actor.id];
+              const isRequestPending =
+                isFollowRequest &&
+                !localDecision &&
+                item.followRequestStatus === 'pending';
+              const isRequestBusy = requestActionBusyIds.has(item.actor.id);
               return (
                 <li key={item.id}>
                   <article
@@ -794,7 +901,16 @@ export function NotificationsView({
 
                         {item.type === 'follow' && (
                           <p className="text-xs text-ink-muted">
-                            点击查看 TA 的个人主页
+                            {item.contentPreview === '通过了你的关注申请'
+                              ? '已通过你的关注申请，点击查看 TA 的个人主页'
+                              : '点击查看 TA 的个人主页'}
+                          </p>
+                        )}
+
+                        {item.type === 'follow_request' && (
+                          <p className="line-clamp-2 text-xs text-ink-secondary">
+                            {item.actor.bio?.trim() ||
+                              '请求关注你，批准后可查看你的仅关注者动态'}
                           </p>
                         )}
 
@@ -823,6 +939,68 @@ export function NotificationsView({
                         )}
                       </div>
                     </div>
+
+                    {isFollowRequest && (
+                      <div className="flex shrink-0 items-center gap-2 self-center">
+                        {isRequestPending ? (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              data-testid={`notification-approve-request-${item.actor.id}`}
+                              disabled={isRequestBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleFollowRequestDecision(
+                                  item,
+                                  'approve',
+                                );
+                              }}
+                              className="h-8 px-3.5 text-xs"
+                            >
+                              {isRequestBusy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : null}
+                              通过
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-testid={`notification-reject-request-${item.actor.id}`}
+                              disabled={isRequestBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleFollowRequestDecision(
+                                  item,
+                                  'reject',
+                                );
+                              }}
+                              className="h-8 px-3.5 text-xs"
+                            >
+                              拒绝
+                            </Button>
+                          </>
+                        ) : localDecision === 'approved' ||
+                          item.followRequestStatus === 'approved' ? (
+                          <span
+                            data-testid={`notification-request-approved-${item.actor.id}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-accent-soft px-3 py-1.5 text-xs font-semibold text-accent-text"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            已通过
+                          </span>
+                        ) : (
+                          <span
+                            data-testid={`notification-request-rejected-${item.actor.id}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-surface-muted px-3 py-1.5 text-xs font-medium text-ink-muted"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            {localDecision === 'rejected' ? '已拒绝' : '已处理'}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     {item.post?.imageUrl && (
                       <ProtectedThumbnail

@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Bookmark,
   Camera,
+  Clock,
   CornerDownRight,
   Download,
   Edit3,
@@ -237,6 +238,9 @@ interface ProfileViewProps {
   onRequireAuth: () => void;
   onOpenEditProfile: () => void;
   onOpenSafetyLists?: () => void;
+  onOpenAccountSecurity?: (
+    tab?: 'privacy' | 'sessions' | 'email' | 'lifecycle',
+  ) => void;
   onOpenDataExport?: () => void;
   onOpenPost: (postId: string) => void;
   onOpenUserProfile: (userId: string) => void;
@@ -275,6 +279,7 @@ export function ProfileView({
   onRequireAuth,
   onOpenEditProfile,
   onOpenSafetyLists,
+  onOpenAccountSecurity,
   onOpenDataExport,
   onOpenPost,
   onOpenUserProfile,
@@ -591,12 +596,24 @@ export function ProfileView({
     if (!profile) return;
     const targetId = profile.id;
     const prevFollowing = profile.isFollowing;
-    const prevFollowersCount = profile.followersCount;
-    const nextFollowing = !prevFollowing;
-    const nextFollowersCount = Math.max(
-      0,
-      prevFollowersCount + (nextFollowing ? 1 : -1),
+    const prevRequested = Boolean(
+      profile.hasRequestedFollow || profile.followRequestStatus === 'pending',
     );
+    const prevFollowersCount = profile.followersCount;
+    const isPrivateTarget = Boolean(profile.isPrivate);
+
+    // Determine optimistic next state
+    const nextFollowing = prevFollowing ? false : !isPrivateTarget;
+    const nextRequested = prevFollowing
+      ? false
+      : isPrivateTarget
+        ? !prevRequested
+        : false;
+    const nextFollowersCount = prevFollowing
+      ? Math.max(0, prevFollowersCount - 1)
+      : nextFollowing
+        ? prevFollowersCount + 1
+        : prevFollowersCount;
 
     await toggleFollow({
       targetId,
@@ -606,21 +623,33 @@ export function ProfileView({
             ? {
                 ...prev,
                 isFollowing: nextFollowing,
+                hasRequestedFollow: nextRequested,
+                followRequestStatus: nextRequested ? 'pending' : 'none',
                 followersCount: nextFollowersCount,
               }
             : prev,
         );
       },
       onSuccess: (res) => {
+        const resRequested = Boolean(
+          res.requested || res.followRequestStatus === 'pending',
+        );
         setProfile((prev) =>
           prev && prev.id === targetId
             ? {
                 ...prev,
                 isFollowing: res.following,
+                hasRequestedFollow: resRequested,
+                followRequestStatus: resRequested ? 'pending' : 'none',
                 followersCount: res.followersCount,
               }
             : prev,
         );
+        if (!prevFollowing && resRequested && !prevRequested) {
+          onToast?.('已发送关注申请，等待对方审批');
+        } else if (prevRequested && !resRequested && !res.following) {
+          onToast?.('已撤回关注申请');
+        }
       },
       onRollback: () => {
         setProfile((prev) =>
@@ -628,6 +657,8 @@ export function ProfileView({
             ? {
                 ...prev,
                 isFollowing: prevFollowing,
+                hasRequestedFollow: prevRequested,
+                followRequestStatus: prevRequested ? 'pending' : 'none',
                 followersCount: prevFollowersCount,
               }
             : prev,
@@ -1259,6 +1290,27 @@ export function ProfileView({
                     type="button"
                     variant="outline"
                     size="sm"
+                    data-testid="profile-follow-requests-btn"
+                    onClick={() => onOpenAccountSecurity?.('privacy')}
+                    className="h-9 px-3.5"
+                  >
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>关注审批</span>
+                    {(profile.pendingFollowRequestsCount ?? 0) > 0 && (
+                      <span
+                        data-testid="profile-follow-requests-badge"
+                        className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-accent-foreground"
+                      >
+                        {(profile.pendingFollowRequestsCount ?? 0) > 99
+                          ? '99+'
+                          : profile.pendingFollowRequestsCount}
+                      </span>
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
                     data-testid="profile-safety-lists-btn"
                     onClick={() => onOpenSafetyLists?.()}
                     className="h-9 px-3.5"
@@ -1280,30 +1332,63 @@ export function ProfileView({
                 </>
               ) : (
                 <>
-                  <Button
-                    type="button"
-                    variant={profile.isFollowing ? 'outline' : 'gradient'}
-                    size="sm"
-                    onClick={handleToggleFollow}
-                    disabled={
-                      followPending ||
-                      Boolean(profile.isBlockedByMe) ||
-                      Boolean(profile.hasBlockedMe)
-                    }
-                    className="h-9 px-4"
-                  >
-                    {profile.isFollowing ? (
-                      <>
-                        <UserCheck className="h-3.5 w-3.5" />
-                        已关注
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="h-3.5 w-3.5" />
-                        关注
-                      </>
-                    )}
-                  </Button>
+                  {(() => {
+                    const isRequested = Boolean(
+                      !profile.isFollowing &&
+                        (profile.hasRequestedFollow ||
+                          profile.followRequestStatus === 'pending'),
+                    );
+                    return (
+                      <Button
+                        type="button"
+                        variant={
+                          profile.isFollowing || isRequested
+                            ? 'outline'
+                            : 'gradient'
+                        }
+                        size="sm"
+                        data-testid={
+                          profile.isFollowing
+                            ? 'profile-following-btn'
+                            : isRequested
+                              ? 'profile-follow-pending-btn'
+                              : profile.isPrivate
+                                ? 'profile-request-follow-btn'
+                                : 'profile-follow-btn'
+                        }
+                        title={isRequested ? '点击撤回关注申请' : undefined}
+                        onClick={handleToggleFollow}
+                        disabled={
+                          followPending ||
+                          Boolean(profile.isBlockedByMe) ||
+                          Boolean(profile.hasBlockedMe)
+                        }
+                        className="h-9 px-4"
+                      >
+                        {profile.isFollowing ? (
+                          <>
+                            <UserCheck className="h-3.5 w-3.5" />
+                            已关注
+                          </>
+                        ) : isRequested ? (
+                          <>
+                            <Clock className="h-3.5 w-3.5" />
+                            等待审批
+                          </>
+                        ) : profile.isPrivate ? (
+                          <>
+                            <Lock className="h-3.5 w-3.5" />
+                            申请关注
+                          </>
+                        ) : (
+                          <>
+                            <UserPlus className="h-3.5 w-3.5" />
+                            关注
+                          </>
+                        )}
+                      </Button>
+                    );
+                  })()}
                   {(() => {
                     const dmActionState = getProfileDmActionState(profile);
                     return (
@@ -1411,6 +1496,16 @@ export function ProfileView({
               <h1 className="text-xl font-extrabold tracking-tight text-ink-primary sm:text-2xl">
                 {profile.nickname}
               </h1>
+              {profile.isPrivate && (
+                <span
+                  data-testid="profile-private-badge"
+                  title="私密账号：新关注需经本人手动审批"
+                  className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent-text"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  私密账号
+                </span>
+              )}
               {profile.isOfficial && (
                 <OfficialBadge label={profile.officialBadge} size="lg" />
               )}
@@ -1421,6 +1516,22 @@ export function ProfileView({
               </p>
             )}
           </div>
+
+          {!profile.isSelf &&
+            profile.isPrivate &&
+            !profile.isFollowing &&
+            !profile.isBlockedByMe &&
+            !profile.hasBlockedMe && (
+              <div
+                data-testid="profile-private-notice"
+                className="mt-4 flex items-center gap-2 rounded-xl border border-info-border bg-accent-soft/50 px-3.5 py-2.5 text-xs text-ink-secondary"
+              >
+                <Lock className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                <span>
+                  该账号已开启私密保护，需提交关注申请并获批准后才能查看仅关注者可见的动态。
+                </span>
+              </div>
+            )}
 
           {!profile.isSelf && profile.isBlockedByMe && (
             <Banner

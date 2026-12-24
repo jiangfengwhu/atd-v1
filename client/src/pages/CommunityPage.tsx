@@ -3612,6 +3612,10 @@ export function CommunityPage() {
                           onRequireAuth={() => requireAuthThen()}
                           onOpenEditProfile={() => setProfileOpen(true)}
                           onOpenSafetyLists={() => setSafetyListsOpen(true)}
+                          onOpenAccountSecurity={(tab = 'privacy') => {
+                            setAccountSecurityTab(tab);
+                            setAccountSecurityOpen(true);
+                          }}
                           onOpenDataExport={() => setDataExportOpen(true)}
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
@@ -4113,6 +4117,14 @@ export function CommunityPage() {
                   );
                 }
               }}
+              onPrivacyUpdated={(nextPrivate) => {
+                setUser((prev) =>
+                  prev ? { ...prev, isPrivate: nextPrivate } : prev,
+                );
+                setProfileRefreshKey((k) => k + 1);
+                void loadUnreadSummary(user);
+              }}
+              onOpenUserProfile={(targetId) => goUserProfile(targetId)}
               onNotify={(msg, tone = 'info') => showToast(msg, tone)}
             />
           </React.Suspense>

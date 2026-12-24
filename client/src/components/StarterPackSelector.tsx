@@ -153,23 +153,29 @@ export function StarterPackSelector({
     try {
       const res = await api.followUsersBatch(uniqueIds);
       const followedSet = new Set(res.followedUserIds);
+      const requestedSet = new Set(res.requestedUserIds ?? []);
       const alreadyFollowingSet = new Set(res.alreadyFollowingUserIds ?? []);
-      const confirmedFollowingSet = new Set([
+      const confirmedHandledSet = new Set([
         ...followedSet,
+        ...requestedSet,
         ...alreadyFollowingSet,
       ]);
+      const requestedCount = res.requestedCount ?? requestedSet.size;
       const skippedCount =
         res.skippedUserIds?.length ??
         Math.max(
           0,
-          uniqueIds.length - followedSet.size - alreadyFollowingSet.size,
+          uniqueIds.length -
+            followedSet.size -
+            requestedSet.size -
+            alreadyFollowingSet.size,
         );
 
       setPacks((prev) =>
         prev
           .map((pack) => ({
             ...pack,
-            users: pack.users.filter((u) => !confirmedFollowingSet.has(u.id)),
+            users: pack.users.filter((u) => !confirmedHandledSet.has(u.id)),
           }))
           .filter((pack) => pack.users.length > 0),
       );
@@ -181,7 +187,14 @@ export function StarterPackSelector({
         return next;
       });
 
-      if (res.followedCount === 0) {
+      if (res.followedCount === 0 && requestedCount > 0) {
+        const notice =
+          skippedCount > 0
+            ? `已向 ${requestedCount} 位私密账号发送关注申请，${skippedCount} 位因拉黑或账号不可用被跳过。`
+            : `已向 ${requestedCount} 位私密账号发送关注申请，对方批准后将自动加入关注列表。`;
+        setActionNotice(notice);
+        onToast?.(notice);
+      } else if (res.followedCount === 0) {
         let notice: string;
         if (skippedCount > 0 && alreadyFollowingSet.size > 0) {
           notice = `未新增关注：${alreadyFollowingSet.size} 位作者已关注，${skippedCount} 位因拉黑或账号不可用被跳过。你可以继续调整勾选或手动关闭。`;
@@ -192,6 +205,10 @@ export function StarterPackSelector({
         } else {
           notice = '未新增关注，请调整勾选后重试或手动关闭。';
         }
+        setActionNotice(notice);
+        onToast?.(notice);
+      } else if (requestedCount > 0) {
+        const notice = `已直接关注 ${res.followedCount} 位作者，并向 ${requestedCount} 位私密账号发送关注申请。`;
         setActionNotice(notice);
         onToast?.(notice);
       }

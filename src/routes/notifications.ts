@@ -27,6 +27,7 @@ const VALID_TYPES = new Set([
   'comment',
   'like',
   'follow',
+  'follow_request',
   'mention',
   'repost',
   'quote',
@@ -107,6 +108,9 @@ notificationRoutes.get('/', async (c) => {
             n.content_preview, n.is_read, n.created_at,
             u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
             COALESCE(up.avatar_url, '') AS actor_avatar_url,
+            COALESCE(up.bio, '') AS actor_bio,
+            CASE WHEN fr.requester_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_pending,
+            CASE WHEN uf_req.follower_id IS NOT NULL THEN 1 ELSE 0 END AS follow_request_approved,
             p.id AS joined_post_id, ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL}, p.image_url AS post_image_url,
             COALESCE(p.content_warning, '') AS post_content_warning,
             COALESCE(p.is_sensitive, 0) AS post_is_sensitive
@@ -114,6 +118,8 @@ notificationRoutes.get('/', async (c) => {
      JOIN users u ON u.id = n.actor_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
      LEFT JOIN posts p ON p.id = n.post_id
+     LEFT JOIN follow_requests fr ON n.type = 'follow_request' AND fr.target_id = n.recipient_id AND fr.requester_id = n.actor_id
+     LEFT JOIN user_follows uf_req ON n.type = 'follow_request' AND uf_req.following_id = n.recipient_id AND uf_req.follower_id = n.actor_id
      WHERE ${whereSql}
      ORDER BY n.created_at DESC
      LIMIT ? OFFSET ?`,

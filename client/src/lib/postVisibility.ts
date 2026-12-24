@@ -40,3 +40,43 @@ export function getPostVisibilityOption(
     POST_VISIBILITY_OPTIONS[0]
   );
 }
+
+const DEFAULT_VISIBILITY_STORAGE_PREFIX = 'atd_default_post_visibility';
+
+function getDefaultVisibilityStorageKey(userId?: string | null): string {
+  return userId
+    ? `${DEFAULT_VISIBILITY_STORAGE_PREFIX}:${userId}`
+    : DEFAULT_VISIBILITY_STORAGE_PREFIX;
+}
+
+export function getDefaultPostVisibility(
+  userId?: string | null,
+): PostVisibility {
+  if (typeof window === 'undefined') return 'public';
+  try {
+    const raw = window.localStorage.getItem(
+      getDefaultVisibilityStorageKey(userId),
+    );
+    if (raw === 'public' || raw === 'unlisted' || raw === 'followers') {
+      return raw;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'public';
+}
+
+export function setDefaultPostVisibility(
+  visibility: PostVisibility,
+  userId?: string | null,
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      getDefaultVisibilityStorageKey(userId),
+      visibility,
+    );
+  } catch {
+    // Ignore storage access errors
+  }
+}

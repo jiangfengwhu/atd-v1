@@ -16,6 +16,7 @@ export interface UserProfile {
   bannerUrl?: string;
   links?: ProfileLink[];
   dmPolicy?: DmPolicy;
+  isPrivate?: boolean;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
@@ -238,6 +239,8 @@ export interface BatchFollowResponse {
   ok: true;
   followedCount: number;
   followedUserIds: string[];
+  requestedCount?: number;
+  requestedUserIds?: string[];
   alreadyFollowingUserIds?: string[];
   skippedUserIds?: string[];
   followingCount: number;
@@ -296,6 +299,10 @@ export interface PublicUserProfile {
   repliesCount: number;
   bookmarksCount?: number;
   isFollowing: boolean;
+  isPrivate?: boolean;
+  hasRequestedFollow?: boolean;
+  followRequestStatus?: 'none' | 'pending';
+  pendingFollowRequestsCount?: number;
   isBlockedByMe?: boolean;
   hasBlockedMe?: boolean;
   isMutedByMe?: boolean;
@@ -505,12 +512,19 @@ export interface DirectMessageItem {
 }
 
 export type NotificationType =
-  'comment' | 'like' | 'follow' | 'mention' | 'repost' | 'quote';
+  | 'comment'
+  | 'like'
+  | 'follow'
+  | 'follow_request'
+  | 'mention'
+  | 'repost'
+  | 'quote';
 
 export interface UnreadByType {
   comment: number;
   like: number;
   follow: number;
+  follow_request: number;
   mention: number;
   repost: number;
   quote: number;
@@ -532,7 +546,8 @@ export interface NotificationItem {
   isRead: boolean;
   contentPreview: string;
   createdAt: string;
-  actor: PostAuthor;
+  followRequestStatus?: 'pending' | 'approved' | 'resolved';
+  actor: PostAuthor & { bio?: string };
   post: {
     id: string;
     contentPreview: string;
@@ -541,6 +556,12 @@ export interface NotificationItem {
     isSensitive?: boolean;
   } | null;
   commentId: string | null;
+}
+
+export interface FollowRequestItem {
+  requesterId: string;
+  createdAt: string;
+  user: PostAuthor & { bio?: string };
 }
 
 export type ApiErrorKind =
@@ -1087,11 +1108,74 @@ export const api = {
     requestJson<{
       ok: true;
       following: boolean;
+      requested?: boolean;
+      followRequestStatus?: 'none' | 'pending';
       followersCount: number;
       followingCount: number;
     }>(`/api/users/${encodeURIComponent(userId)}/follow`, {
       method: 'POST',
     }),
+
+  cancelFollowRequest: (userId: string) =>
+    requestJson<{
+      ok: true;
+      requested: false;
+      followRequestStatus: 'none';
+    }>(`/api/users/${encodeURIComponent(userId)}/follow-request`, {
+      method: 'DELETE',
+    }),
+
+  updateAccountPrivacy: (payload: {
+    isPrivate: boolean;
+    pendingAction?: 'keep' | 'approve_all';
+  }) =>
+    requestJson<{
+      ok: true;
+      isPrivate: boolean;
+      approvedCount: number;
+      pendingFollowRequestsCount: number;
+      followersCount: number;
+    }>('/api/users/me/privacy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  listFollowRequests: (limit = 30, offset = 0) =>
+    requestJson<{
+      requests: FollowRequestItem[];
+      total: number;
+    }>(`/api/users/me/follow-requests?limit=${limit}&offset=${offset}`),
+
+  approveFollowRequest: (requesterId: string) =>
+    requestJson<{
+      ok: true;
+      approved: boolean;
+      alreadyHandled: boolean;
+      followersCount: number;
+      pendingFollowRequestsCount: number;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    }>(
+      `/api/users/me/follow-requests/${encodeURIComponent(requesterId)}/approve`,
+      {
+        method: 'POST',
+      },
+    ),
+
+  rejectFollowRequest: (requesterId: string) =>
+    requestJson<{
+      ok: true;
+      rejected: boolean;
+      alreadyHandled: boolean;
+      pendingFollowRequestsCount: number;
+      unreadCount: number;
+      unreadByType: UnreadByType;
+    }>(
+      `/api/users/me/follow-requests/${encodeURIComponent(requesterId)}/reject`,
+      {
+        method: 'POST',
+      },
+    ),
 
   followUsersBatch: (userIds: string[]) =>
     requestJson<BatchFollowResponse>('/api/users/follow-batch', {
