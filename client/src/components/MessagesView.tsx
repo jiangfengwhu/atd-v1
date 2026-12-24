@@ -1,8 +1,4 @@
-import {
-  DM_MAX_IMAGES,
-  DM_REACTION_EMOJIS,
-  isWithinDmRecallWindow,
-} from '@shared/dm';
+import { DM_REACTION_EMOJIS, isWithinDmRecallWindow } from '@shared/dm';
 import {
   AlertCircle,
   ArrowDown,
@@ -11,14 +7,12 @@ import {
   ChevronLeft,
   ExternalLink,
   Flag,
-  ImagePlus,
   Loader2,
   Lock,
   MessageSquare,
   MessageSquarePlus,
   RefreshCw,
   Search,
-  Send,
   Shield,
   SmilePlus,
   Trash2,
@@ -32,13 +26,13 @@ import {
   ProtectedSummaryText,
   ProtectedThumbnail,
 } from '@/components/ContentProtectionPrimitives';
+import { MessageComposer } from '@/components/MessageComposer';
 import { NewDmDialog } from '@/components/NewDmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/input';
 import { useDismissOnOutsideClickOrEscape } from '@/hooks/useDismissOnOutsideClickOrEscape';
 import {
   ApiError,
@@ -61,6 +55,7 @@ import {
   shouldInsertSyntheticConversation,
   shouldRefreshConversationsAfterThreadLoad,
 } from '@/lib/dm-state';
+import { getPerfHook } from '@/lib/perfHook';
 import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
 import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
@@ -70,14 +65,6 @@ const ImageLightboxDialog = React.lazy(() =>
     default: m.ImageLightboxDialog,
   })),
 );
-
-const MAX_DM_IMAGE_BYTES = 2 * 1024 * 1024;
-const ALLOWED_DM_IMAGE_TYPES = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/webp',
-  'image/gif',
-]);
 
 interface PeerSummary {
   id: string;
@@ -97,10 +84,6 @@ interface MessagesViewProps {
   onUnreadUpdated: (totalUnread: number) => void;
   onActivePeerChange?: (hasActivePeer: boolean) => void;
 }
-
-const MAX_MESSAGE_LENGTH = 2000;
-const MESSAGE_LENGTH_WARNING_THRESHOLD = 1800;
-const MAX_COMPOSER_HEIGHT = 136;
 
 const DM_PRIVACY_OPTIONS: Array<{
   value: DmPolicy;
@@ -181,6 +164,8 @@ export function MessagesView({
   onUnreadUpdated,
   onActivePeerChange,
 }: MessagesViewProps) {
+  getPerfHook()?.onMessagesViewRender?.();
+
   const [conversations, setConversations] = React.useState<ConversationItem[]>(
     [],
   );
@@ -201,13 +186,8 @@ export function MessagesView({
     null,
   );
 
-  const [draftsByPeer, setDraftsByPeer] = React.useState<
-    Record<string, string>
-  >({});
-  const [pendingImagesByPeer, setPendingImagesByPeer] = React.useState<
-    Record<string, string[]>
-  >({});
-  const [uploadingImages, setUploadingImages] = React.useState(false);
+  const draftsByPeerRef = React.useRef<Record<string, string>>({});
+  const pendingImagesByPeerRef = React.useRef<Record<string, string[]>>({});
   const [conversationSearch, setConversationSearch] = React.useState('');
   const [openReactionPickerMsgId, setOpenReactionPickerMsgId] = React.useState<
     string | null
@@ -224,7 +204,6 @@ export function MessagesView({
     images: [],
     initialIndex: 0,
   });
-  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const reactionPickerRef = React.useRef<HTMLDivElement | null>(null);
   const [sending, setSending] = React.useState(false);
   const [connectionStatus, setConnectionStatus] =
@@ -257,8 +236,6 @@ export function MessagesView({
     null,
   );
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
-  const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
-  const isComposingRef = React.useRef(false);
   const conversationsRef = React.useRef<ConversationItem[]>([]);
   conversationsRef.current = conversations;
   const messagesRef = React.useRef<DirectMessageItem[]>([]);
@@ -284,43 +261,10 @@ export function MessagesView({
   const prevScrollHeightRef = React.useRef(0);
   const prevScrollTopRef = React.useRef(0);
 
-  const draft = activePeerId ? (draftsByPeer[activePeerId] ?? '') : '';
-  const pendingImages = activePeerId
-    ? (pendingImagesByPeer[activePeerId] ?? [])
-    : [];
-
-  const setPeerDraft = React.useCallback((peerId: string, value: string) => {
-    setDraftsByPeer((prev) => {
-      if (!value) {
-        if (!(peerId in prev)) return prev;
-        const { [peerId]: _, ...rest } = prev;
-        return rest;
-      }
-      if (prev[peerId] === value) return prev;
-      return { ...prev, [peerId]: value };
-    });
-  }, []);
-
-  const setPeerImages = React.useCallback(
-    (peerId: string, updater: (prev: string[]) => string[]) => {
-      setPendingImagesByPeer((prev) => {
-        const current = prev[peerId] ?? [];
-        const nextList = updater(current);
-        if (nextList.length === 0) {
-          if (!(peerId in prev)) return prev;
-          const { [peerId]: _, ...rest } = prev;
-          return rest;
-        }
-        return { ...prev, [peerId]: nextList };
-      });
-    },
-    [],
-  );
-
   React.useEffect(() => {
     void currentUser.id;
-    setDraftsByPeer({});
-    setPendingImagesByPeer({});
+    draftsByPeerRef.current = {};
+    pendingImagesByPeerRef.current = {};
     setConversationSearch('');
     setOpenReactionPickerMsgId(null);
   }, [currentUser.id]);
@@ -997,95 +941,6 @@ export function MessagesView({
     blockState.hasBlockedMe ||
     !canMessagePeer;
 
-  const handleUploadImageFiles = React.useCallback(
-    async (files: File[]) => {
-      if (
-        !activePeerId ||
-        !isThreadReady ||
-        isComposerDisabled ||
-        uploadingImages ||
-        files.length === 0
-      ) {
-        return;
-      }
-      const targetPeerId = activePeerId;
-      const existing = pendingImagesByPeer[targetPeerId] ?? [];
-      if (existing.length + files.length > DM_MAX_IMAGES) {
-        setThreadError(`单条私信最多发送 ${DM_MAX_IMAGES} 张图片`);
-        return;
-      }
-      for (const file of files) {
-        if (!ALLOWED_DM_IMAGE_TYPES.has(file.type.toLowerCase())) {
-          setThreadError('仅支持 PNG、JPEG、WEBP 或 GIF 格式图片');
-          return;
-        }
-        if (file.size > MAX_DM_IMAGE_BYTES) {
-          setThreadError('图片大小不能超过 2MB');
-          return;
-        }
-      }
-
-      setUploadingImages(true);
-      setThreadError(null);
-      try {
-        const uploadedUrls: string[] = [];
-        for (const file of files) {
-          const res = await api.uploadImage(file);
-          if (!isMountedRef.current) return;
-          uploadedUrls.push(res.url);
-        }
-        if (!isMountedRef.current) return;
-        setPeerImages(targetPeerId, (prev) =>
-          [...prev, ...uploadedUrls].slice(0, DM_MAX_IMAGES),
-        );
-      } catch (err) {
-        if (!isMountedRef.current) return;
-        setThreadError(
-          err instanceof ApiError ? err.message : '图片上传失败，请重试',
-        );
-      } finally {
-        if (isMountedRef.current) {
-          setUploadingImages(false);
-        }
-      }
-    },
-    [
-      activePeerId,
-      isComposerDisabled,
-      isThreadReady,
-      pendingImagesByPeer,
-      setPeerImages,
-      uploadingImages,
-    ],
-  );
-
-  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const list = e.target.files ? Array.from(e.target.files) : [];
-    e.target.value = '';
-    if (list.length > 0) {
-      void handleUploadImageFiles(list);
-    }
-  };
-
-  const handleComposerPaste = (
-    e: React.ClipboardEvent<HTMLTextAreaElement>,
-  ) => {
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    const imageFiles: File[] = [];
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        if (file) imageFiles.push(file);
-      }
-    }
-    if (imageFiles.length > 0) {
-      e.preventDefault();
-      void handleUploadImageFiles(imageFiles);
-    }
-  };
-
   const handleToggleReaction = async (
     msg: DirectMessageItem,
     emoji: string,
@@ -1207,88 +1062,68 @@ export function MessagesView({
     }
   };
 
-  const submitMessage = async () => {
-    if (
-      !isThreadReady ||
-      !activePeerId ||
-      !canMessagePeer ||
-      sending ||
-      uploadingImages
-    ) {
-      return;
-    }
-    const targetPeerId = activePeerId;
-    const text = (draftsByPeer[targetPeerId] ?? '').trim();
-    const imagesToSend = pendingImagesByPeer[targetPeerId] ?? [];
-    if (!text && imagesToSend.length === 0) return;
+  const submitMessage = React.useCallback(
+    async (
+      targetPeerId: string,
+      text: string,
+      imagesToSend: string[],
+    ): Promise<boolean> => {
+      if (
+        !isThreadReady ||
+        !activePeerId ||
+        activePeerId !== targetPeerId ||
+        !canMessagePeer ||
+        sending
+      ) {
+        return false;
+      }
+      if (!text && imagesToSend.length === 0) return false;
 
-    setSending(true);
-    setThreadError(null);
-    try {
-      const res = await api.sendMessage(targetPeerId, text, imagesToSend);
-      if (!isMountedRef.current) return;
-      if (activePeerIdRef.current === targetPeerId) {
-        const alreadyExists = messagesRef.current.some(
-          (m) => m.id === res.message.id,
-        );
-        if (!alreadyExists) {
-          scrollActionRef.current = 'bottom-smooth';
-          setPendingNewMessagesCount(0);
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === res.message.id)) return prev;
-            const next = [...prev, res.message];
-            messagesRef.current = next;
-            return next;
-          });
-          setTotalMessages((t) => t + 1);
+      setSending(true);
+      setThreadError(null);
+      try {
+        const res = await api.sendMessage(targetPeerId, text, imagesToSend);
+        if (!isMountedRef.current) return false;
+        if (activePeerIdRef.current === targetPeerId) {
+          const alreadyExists = messagesRef.current.some(
+            (m) => m.id === res.message.id,
+          );
+          if (!alreadyExists) {
+            scrollActionRef.current = 'bottom-smooth';
+            setPendingNewMessagesCount(0);
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === res.message.id)) return prev;
+              const next = [...prev, res.message];
+              messagesRef.current = next;
+              return next;
+            });
+            setTotalMessages((t) => t + 1);
+          }
+        }
+        delete draftsByPeerRef.current[targetPeerId];
+        delete pendingImagesByPeerRef.current[targetPeerId];
+        loadConversations(true);
+        return true;
+      } catch (err) {
+        if (!isMountedRef.current) return false;
+        if (activePeerIdRef.current === targetPeerId) {
+          if (err instanceof ApiError && err.status === 403) {
+            setCanMessagePeer(false);
+            setDmBlockedReason(err.message);
+            setThreadError(null);
+          } else {
+            setThreadError(err instanceof ApiError ? err.message : '发送失败');
+          }
+        }
+        return false;
+      } finally {
+        if (isMountedRef.current) {
+          setSending(false);
         }
       }
-      setPeerDraft(targetPeerId, '');
-      setPeerImages(targetPeerId, () => []);
-      loadConversations(true);
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      if (activePeerIdRef.current === targetPeerId) {
-        if (err instanceof ApiError && err.status === 403) {
-          setCanMessagePeer(false);
-          setDmBlockedReason(err.message);
-          setThreadError(null);
-        } else {
-          setThreadError(err instanceof ApiError ? err.message : '发送失败');
-        }
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setSending(false);
-      }
-    }
-  };
-
-  const handleSend = (e: React.FormEvent) => {
-    e.preventDefault();
-    void submitMessage();
-  };
-
-  const handleComposerKeyDown = (
-    e: React.KeyboardEvent<HTMLTextAreaElement>,
-  ) => {
-    if (e.key !== 'Enter' || e.shiftKey) return;
-    if (
-      e.nativeEvent.isComposing ||
-      isComposingRef.current ||
-      e.keyCode === 229
-    ) {
-      return;
-    }
-    e.preventDefault();
-    if (
-      !isComposerDisabled &&
-      !uploadingImages &&
-      (draft.trim() || pendingImages.length > 0)
-    ) {
-      void submitMessage();
-    }
-  };
+    },
+    [activePeerId, canMessagePeer, isThreadReady, loadConversations, sending],
+  );
 
   // Ensure a newly initiated peer conversation is shown in the sidebar list even before first message,
   // unless there is no history and the peer cannot be messaged.
@@ -1352,23 +1187,17 @@ export function MessagesView({
     };
   }, [onActivePeerChange]);
 
-  React.useLayoutEffect(() => {
-    void draft;
-    void activePeerId;
-    void loadingThread;
-    void activePeer;
-    const el = composerRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    const nextHeight = Math.min(el.scrollHeight, MAX_COMPOSER_HEIGHT);
-    el.style.height = `${nextHeight}px`;
-    el.style.overflowY =
-      el.scrollHeight > MAX_COMPOSER_HEIGHT ? 'auto' : 'hidden';
-  }, [draft, activePeerId, loadingThread, activePeer]);
-
-  const draftLength = draft.length;
-  const remainingChars = MAX_MESSAGE_LENGTH - draftLength;
-  const showCharCounter = draftLength >= MESSAGE_LENGTH_WARNING_THRESHOLD;
+  const composerPlaceholder = !isThreadReady
+    ? threadError
+      ? '会话加载失败，请重试后再发送'
+      : '会话加载中...'
+    : blockState.isBlockedByMe
+      ? '已拉黑对方，无法发送私信'
+      : blockState.hasBlockedMe
+        ? '暂时无法向该用户发送私信'
+        : !canMessagePeer
+          ? dmBlockedReason || '对方暂不接收私信'
+          : '输入私信内容或粘贴图片，按回车发送...';
 
   return (
     <div
@@ -2390,151 +2219,18 @@ export function MessagesView({
                   </div>
                 )}
 
-              {pendingImages.length > 0 && activePeerId && (
-                <div
-                  data-testid="dm-pending-images-preview"
-                  className="shrink-0 border-t border-line-subtle bg-surface-subtle/60 px-3.5 py-2.5"
-                >
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-ink-muted">
-                    <span>
-                      已选 {pendingImages.length}/{DM_MAX_IMAGES} 张图片
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {pendingImages.map((url, idx) => (
-                      <div
-                        key={url}
-                        className="relative h-16 w-16 overflow-hidden rounded-xl border border-line-subtle bg-surface-muted"
-                      >
-                        <img
-                          src={url}
-                          alt={`待发送图片 ${idx + 1}`}
-                          className="h-full w-full object-cover"
-                        />
-                        <button
-                          type="button"
-                          aria-label={`移除第 ${idx + 1} 张图片`}
-                          data-testid={`dm-remove-pending-image-${idx}`}
-                          onClick={() =>
-                            setPeerImages(activePeerId, (prev) =>
-                              prev.filter((_, i) => i !== idx),
-                            )
-                          }
-                          className="absolute right-1 top-1 inline-flex h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white transition hover:bg-black"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                multiple
-                data-testid="dm-image-file-input"
-                onChange={handleFileInputChange}
-                className="hidden"
+              <MessageComposer
+                activePeerId={activePeerId}
+                currentUserId={currentUser.id}
+                isThreadReady={isThreadReady}
+                isComposerDisabled={isComposerDisabled}
+                sending={sending}
+                placeholder={composerPlaceholder}
+                draftsByPeerRef={draftsByPeerRef}
+                pendingImagesByPeerRef={pendingImagesByPeerRef}
+                onSubmitMessage={submitMessage}
+                onError={setThreadError}
               />
-
-              <form
-                onSubmit={handleSend}
-                className="shrink-0 border-t border-line-subtle bg-surface px-3.5 pt-3 pb-[calc(0.75rem+var(--safe-area-bottom))] md:py-3.5"
-              >
-                <div className="flex items-end gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label="添加图片"
-                    title={`添加图片（最多 ${DM_MAX_IMAGES} 张，单张 ≤ 2MB）`}
-                    data-testid="dm-image-upload-button"
-                    disabled={
-                      isComposerDisabled ||
-                      uploadingImages ||
-                      pendingImages.length >= DM_MAX_IMAGES
-                    }
-                    onClick={() => fileInputRef.current?.click()}
-                    className="h-10 w-10 shrink-0 rounded-xl p-0"
-                  >
-                    {uploadingImages ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <ImagePlus className="h-4 w-4" />
-                    )}
-                  </Button>
-                  <Textarea
-                    ref={composerRef}
-                    rows={1}
-                    data-testid="messages-composer-input"
-                    value={draft}
-                    onChange={(e) => {
-                      if (!activePeerId) return;
-                      setPeerDraft(activePeerId, e.target.value);
-                    }}
-                    onPaste={handleComposerPaste}
-                    onKeyDown={handleComposerKeyDown}
-                    onCompositionStart={() => {
-                      isComposingRef.current = true;
-                    }}
-                    onCompositionEnd={() => {
-                      isComposingRef.current = false;
-                    }}
-                    placeholder={
-                      !isThreadReady
-                        ? threadError
-                          ? '会话加载失败，请重试后再发送'
-                          : '会话加载中...'
-                        : blockState.isBlockedByMe
-                          ? '已拉黑对方，无法发送私信'
-                          : blockState.hasBlockedMe
-                            ? '暂时无法向该用户发送私信'
-                            : !canMessagePeer
-                              ? dmBlockedReason || '对方暂不接收私信'
-                              : '输入私信内容或粘贴图片，按回车发送...'
-                    }
-                    maxLength={MAX_MESSAGE_LENGTH}
-                    disabled={isComposerDisabled}
-                    className="min-h-[40px] max-h-[136px] flex-1 resize-none py-2 leading-5"
-                  />
-                  <Button
-                    type="submit"
-                    variant="gradient"
-                    disabled={
-                      isComposerDisabled ||
-                      uploadingImages ||
-                      (!draft.trim() && pendingImages.length === 0)
-                    }
-                    className="h-10 shrink-0 rounded-xl px-4"
-                  >
-                    {sending ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Send className="h-4 w-4" />
-                    )}
-                    发送
-                  </Button>
-                </div>
-                {showCharCounter && (
-                  <div
-                    data-testid="messages-char-counter"
-                    aria-live="polite"
-                    className={cn(
-                      'mt-1.5 flex items-center justify-end text-[11px] tabular-nums',
-                      remainingChars <= 50
-                        ? 'font-semibold text-danger-fg'
-                        : 'font-medium text-warning-fg',
-                    )}
-                  >
-                    {remainingChars === 0
-                      ? `已达字数上限 · ${draftLength} / ${MAX_MESSAGE_LENGTH}`
-                      : `还可输入 ${remainingChars} 字 · ${draftLength} / ${MAX_MESSAGE_LENGTH}`}
-                  </div>
-                )}
-              </form>
             </>
           )}
         </div>
