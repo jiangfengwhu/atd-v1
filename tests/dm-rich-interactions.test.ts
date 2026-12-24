@@ -224,11 +224,29 @@ describe('DM rich interactions: images, reactions, recall, delete-for-self, read
     assert.equal(conv.lastMessage.imagesCount, 2);
     assert.equal(conv.unreadCount, 1);
 
-    // Reading thread marks isRead = true for Alice's view
+    // GET /api/messages/with/:peerId is strictly read-only and must not mark isRead = true
     const bobThreadRes = await req(`/api/messages/with/${aliceId}`, {
       token: bobToken,
     });
     assert.equal(bobThreadRes.status, 200);
+    const aliceBeforeReadRes = await req(`/api/messages/with/${bobId}`, {
+      token: aliceToken,
+    });
+    const aliceBeforeRead = (await aliceBeforeReadRes.json()) as {
+      messages: Array<{ id: string; isRead: boolean; images: string[] }>;
+    };
+    const sentMsgBefore = aliceBeforeRead.messages.find(
+      (m) => m.id === imgOnlyData.message.id,
+    );
+    assert.ok(sentMsgBefore);
+    assert.equal(sentMsgBefore.isRead, false);
+
+    // Explicit POST /api/messages/with/:peerId/read marks isRead = true for Alice's view
+    const bobReadRes = await req(`/api/messages/with/${aliceId}/read`, {
+      method: 'POST',
+      token: bobToken,
+    });
+    assert.equal(bobReadRes.status, 200);
     const aliceThreadRes = await req(`/api/messages/with/${bobId}`, {
       token: aliceToken,
     });

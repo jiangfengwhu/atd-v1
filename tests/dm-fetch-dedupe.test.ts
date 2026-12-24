@@ -7,6 +7,7 @@ import {
   executeUnblockAndRefreshThread,
   markConversationReadLocally,
   shouldFetchDmPrivacy,
+  shouldMarkThreadRead,
   shouldRefreshConversationsAfterThreadLoad,
 } from '../client/src/lib/dm-state';
 
@@ -393,5 +394,95 @@ describe('DM conversation fetch deduplication & lazy privacy loading', () => {
 
     assert.equal(listCalls, 1);
     assert.equal(threadCalls, 1);
+  });
+
+  it('shouldMarkThreadRead only triggers POST /read when unread incoming messages exist and the user is actively viewing the thread', () => {
+    const unreadIncoming = [{ receiverId: 'me', isRead: false }];
+    const readIncoming = [{ receiverId: 'me', isRead: true }];
+    const unreadOutgoing = [{ receiverId: 'peer-1', isRead: false }];
+
+    // Active view with unread incoming message -> true
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'peer-1',
+        activePeerId: 'peer-1',
+        currentUserId: 'me',
+        messages: unreadIncoming,
+        conversations: [],
+        silent: false,
+        isDocumentVisible: true,
+      }),
+      true,
+    );
+
+    // Active view with unread count in conversations even if latest page has no unread -> true
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'peer-1',
+        activePeerId: 'peer-1',
+        currentUserId: 'me',
+        messages: readIncoming,
+        conversations: [makeConversation('peer-1', 2)],
+        silent: false,
+        isDocumentVisible: true,
+      }),
+      true,
+    );
+
+    // Already-read thread with no unread incoming -> false (avoids unnecessary POST /read)
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'peer-1',
+        activePeerId: 'peer-1',
+        currentUserId: 'me',
+        messages: [...readIncoming, ...unreadOutgoing],
+        conversations: [makeConversation('peer-1', 0)],
+        silent: false,
+        isDocumentVisible: true,
+      }),
+      false,
+    );
+
+    // Silent background refresh when document is hidden -> false
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'peer-1',
+        activePeerId: 'peer-1',
+        currentUserId: 'me',
+        messages: unreadIncoming,
+        conversations: [makeConversation('peer-1', 1)],
+        silent: true,
+        isDocumentVisible: false,
+      }),
+      false,
+    );
+
+    // Silent refresh while actively viewing visible tab -> true
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'peer-1',
+        activePeerId: 'peer-1',
+        currentUserId: 'me',
+        messages: unreadIncoming,
+        conversations: [makeConversation('peer-1', 1)],
+        silent: true,
+        isDocumentVisible: true,
+      }),
+      true,
+    );
+
+    // User switched to another peer -> false
+    assert.equal(
+      shouldMarkThreadRead({
+        peerId: 'peer-1',
+        activePeerId: 'peer-2',
+        currentUserId: 'me',
+        messages: unreadIncoming,
+        conversations: [makeConversation('peer-1', 1)],
+        silent: false,
+        isDocumentVisible: true,
+      }),
+      false,
+    );
   });
 });
