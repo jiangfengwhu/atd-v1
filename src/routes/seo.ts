@@ -719,7 +719,7 @@ async function handleUsersShard(
                    WHERE p.author_id = u.id AND p.visibility = 'public'
                  ) AS latest_post_at
           FROM users u
-          WHERE u.posts_count > 0
+          WHERE u.posts_count > 0 AND u.is_private = 0
           ORDER BY u.created_at DESC, u.id DESC
           LIMIT ? OFFSET ?`,
     mapRow(user, origin) {
@@ -809,10 +809,10 @@ function buildSitemapLastmodStatements(
       "SELECT MAX(created_at) AS latest_lastmod FROM posts WHERE visibility = 'public'",
     ),
     db.prepare(
-      'SELECT MAX(updated_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+      'SELECT MAX(updated_at) AS latest_lastmod FROM users WHERE posts_count > 0 AND is_private = 0',
     ),
     db.prepare(
-      'SELECT MAX(created_at) AS latest_lastmod FROM users WHERE posts_count > 0',
+      'SELECT MAX(created_at) AS latest_lastmod FROM users WHERE posts_count > 0 AND is_private = 0',
     ),
     db
       .prepare(
@@ -955,7 +955,7 @@ seoRoutes.get('/sitemap.xml', async (c) => {
           "SELECT COUNT(*) AS total FROM posts WHERE visibility = 'public'",
         ),
         c.env.DB.prepare(
-          'SELECT COUNT(*) AS total FROM users WHERE posts_count > 0',
+          'SELECT COUNT(*) AS total FROM users WHERE posts_count > 0 AND is_private = 0',
         ),
         c.env.DB.prepare(
           `SELECT COUNT(*) AS total
