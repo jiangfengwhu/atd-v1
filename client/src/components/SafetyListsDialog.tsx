@@ -12,11 +12,13 @@ import {
   Plus,
   Shield,
   Trash2,
+  Upload,
   VolumeX,
   X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { CsvImportDialog } from '@/components/CsvImportDialog';
 import { MUTE_DURATION_OPTIONS } from '@/components/MuteOptionsDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PrivacyAccountSection } from '@/components/PrivacyAccountSection';
@@ -133,6 +135,10 @@ export function SafetyListsPanel({
   const [followRequestsTotal, setFollowRequestsTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(false);
   const [exportingCsv, setExportingCsv] = React.useState(false);
+  const [importTarget, setImportTarget] = React.useState<{
+    category: ExportCsvCategory;
+    title: string;
+  } | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [blocks, setBlocks] = React.useState<BlockedUserItem[]>([]);
   const [mutes, setMutes] = React.useState<MutedUserItem[]>([]);
@@ -465,9 +471,31 @@ export function SafetyListsPanel({
       {tab !== 'threads' && tab !== 'privacy' && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
           <span className="text-[11px] text-ink-secondary">
-            支持导出 UTF-8 CSV 名单用于本地备份或迁移
+            支持 UTF-8 CSV 批量导入与导出，方便备份或跨账号迁移
           </span>
           <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="safety-import-csv-btn"
+              disabled={exportingCsv || loading}
+              onClick={() => {
+                const categoryMap: Record<
+                  'blocks' | 'mutes' | 'words',
+                  { category: ExportCsvCategory; title: string }
+                > = {
+                  blocks: { category: 'blocks', title: '拉黑名单' },
+                  mutes: { category: 'mutes', title: '屏蔽名单' },
+                  words: { category: 'muted_words', title: '屏蔽词规则' },
+                };
+                setImportTarget(categoryMap[tab]);
+              }}
+              className="h-7 px-2.5 text-xs"
+            >
+              <Upload className="h-3 w-3" />
+              导入当前 CSV
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -1050,6 +1078,27 @@ export function SafetyListsPanel({
           </Tabs.Content>
         )}
       </Tabs.Root>
+
+      <CsvImportDialog
+        open={importTarget !== null}
+        category={importTarget?.category ?? null}
+        title={importTarget?.title ?? ''}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setImportTarget(null);
+          }
+        }}
+        onImported={(res) => {
+          void loadLists();
+          if (res.category === 'muted_words') {
+            emitSafetySync({
+              userId: user?.id ?? '',
+              action: 'muted_word_update',
+            });
+          }
+        }}
+        onToast={(msg) => onChanged?.(msg, 'success')}
+      />
     </div>
   );
 }

@@ -265,3 +265,165 @@ export async function downloadCategoryCsv(
     truncated: res.headers.get('X-Export-Truncated') === 'true',
   };
 }
+
+export const MAX_IMPORT_CSV_BYTES = 1024 * 1024; // 1 MiB
+
+export type CsvImportMode = 'merge' | 'overwrite';
+
+export interface CsvImportIssue {
+  lineNumber: number;
+  kind: 'skipped' | 'failed';
+  identifier: string;
+  reason: string;
+}
+
+export interface CsvImportPreviewResponse {
+  category: ExportCsvCategory;
+  mode: CsvImportMode;
+  headers: string[];
+  summary: {
+    totalRows: number;
+    toAdd: number;
+    toUpdate: number;
+    toRequest: number;
+    toSkip: number;
+    toFail: number;
+    toRemove: number;
+  };
+  issues: CsvImportIssue[];
+  canApply: boolean;
+}
+
+export interface CsvImportExecuteResponse {
+  category: ExportCsvCategory;
+  mode: CsvImportMode;
+  summary: {
+    totalRows: number;
+    imported: number;
+    updated: number;
+    requested: number;
+    skipped: number;
+    failed: number;
+    removed: number;
+  };
+  issues: CsvImportIssue[];
+  importedAt: string;
+}
+
+async function parseImportErrorResponse(res: Response): Promise<never> {
+  let message = `导入失败 (${res.status})`;
+  let retryAfterSeconds = 0;
+  let nextAvailableAt: string | null = null;
+
+  try {
+    const payload = (await res.json()) as {
+      error?: string;
+      retryAfterSeconds?: number;
+      nextAvailableAt?: string | null;
+    };
+    if (payload.error) {
+      message = payload.error;
+    }
+    if (typeof payload.retryAfterSeconds === 'number') {
+      retryAfterSeconds = payload.retryAfterSeconds;
+    }
+    if (typeof payload.nextAvailableAt === 'string') {
+      nextAvailableAt = payload.nextAvailableAt;
+    }
+  } catch {
+    // Fallback to HTTP status
+  }
+
+  if (res.status === 429) {
+    if (!retryAfterSeconds) {
+      const retryHeader = Number.parseInt(
+        res.headers.get('Retry-After') ?? '0',
+        10,
+      );
+      if (Number.isFinite(retryHeader) && retryHeader > 0) {
+        retryAfterSeconds = retryHeader;
+      }
+    }
+    throw new ExportRateLimitError(message, retryAfterSeconds, nextAvailableAt);
+  }
+
+  throw new ApiError(res.status, message);
+}
+
+export async function previewCategoryCsvImport(
+  category: ExportCsvCategory,
+  file: File,
+  mode: CsvImportMode = 'merge',
+): Promise<CsvImportPreviewResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('mode', mode);
+
+  const res = await fetch(
+    `/api/imports/csv/${encodeURIComponent(category)}/preview`,
+    {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: formData,
+    },
+  );
+
+  if (!res.ok) {
+    await parseImportErrorResponse(res);
+  }
+
+  return (await res.json()) as CsvImportPreviewResponse;
+}
+
+export async function importCategoryCsv(
+  category: ExportCsvCategory,
+  file: File,
+  mode: CsvImportMode = 'merge',
+): Promise<CsvImportExecuteResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('mode', mode);
+
+  const res = await fetch(`/api/imports/csv/${encodeURIComponent(category)}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: formData,
+  });
+
+  if (!res.ok) {
+    await parseImportErrorResponse(res);
+  }
+
+  return (await res.json()) as CsvImportExecuteResponse;
+}
+
+function escapeClientCsvCell(raw: string | number): string {
+  const value = String(raw);
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+  if (
+    safe.includes(',') ||
+    safe.includes('"') ||
+    safe.includes('\n') ||
+    safe.includes('\r')
+  ) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+export function buildImportIssuesCsv(
+  issues: readonly CsvImportIssue[],
+): string {
+  const lines = ['line_number,type,identifier,reason'];
+  for (const issue of issues) {
+    lines.push(
+      [
+        escapeClientCsvCell(issue.lineNumber),
+        escapeClientCsvCell(issue.kind === 'failed' ? '失败' : '跳过'),
+        escapeClientCsvCell(issue.identifier),
+        escapeClientCsvCell(issue.reason),
+      ].join(','),
+    );
+  }
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}

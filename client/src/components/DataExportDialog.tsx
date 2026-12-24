@@ -9,10 +9,12 @@ import {
   List,
   Loader2,
   ShieldCheck,
+  Upload,
   Users,
   VolumeX,
 } from 'lucide-react';
 import * as React from 'react';
+import { CsvImportDialog } from '@/components/CsvImportDialog';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -92,6 +94,10 @@ export function DataExportPanel({ active, onToast }: DataExportPanelProps) {
   const [downloadingJson, setDownloadingJson] = React.useState(false);
   const [downloadingCsv, setDownloadingCsv] =
     React.useState<ExportCsvCategory | null>(null);
+  const [importTarget, setImportTarget] = React.useState<{
+    category: ExportCsvCategory;
+    title: string;
+  } | null>(null);
   const [lastArchiveResult, setLastArchiveResult] =
     React.useState<FullArchiveDownloadResult | null>(null);
 
@@ -334,7 +340,7 @@ export function DataExportPanel({ active, onToast }: DataExportPanelProps) {
           <div className="flex items-center gap-2">
             <FileSpreadsheet className="h-4 w-4 text-accent-text" />
             <h3 className="text-sm font-bold text-ink-primary">
-              分项名单导出（CSV）
+              分项名单导出与导入（CSV）
             </h3>
           </div>
           <span className="text-[11px] text-ink-muted">
@@ -365,34 +371,65 @@ export function DataExportPanel({ active, onToast }: DataExportPanelProps) {
                   </div>
                 </div>
 
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid={`export-csv-${item.category}-btn`}
-                  disabled={downloadingCsv !== null}
-                  onClick={() =>
-                    void handleDownloadCsv(item.category, item.title)
-                  }
-                  className="h-8 shrink-0 px-3 text-xs"
-                >
-                  {isBusy ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      导出中
-                    </>
-                  ) : (
-                    <>
-                      <Download className="h-3.5 w-3.5" />
-                      导出 CSV
-                    </>
-                  )}
-                </Button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid={`import-csv-${item.category}-btn`}
+                    disabled={downloadingCsv !== null}
+                    onClick={() =>
+                      setImportTarget({
+                        category: item.category,
+                        title: item.title,
+                      })
+                    }
+                    className="h-8 shrink-0 px-2.5 text-xs"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    导入 CSV
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid={`export-csv-${item.category}-btn`}
+                    disabled={downloadingCsv !== null}
+                    onClick={() =>
+                      void handleDownloadCsv(item.category, item.title)
+                    }
+                    className="h-8 shrink-0 px-2.5 text-xs"
+                  >
+                    {isBusy ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        导出中
+                      </>
+                    ) : (
+                      <>
+                        <Download className="h-3.5 w-3.5" />
+                        导出 CSV
+                      </>
+                    )}
+                  </Button>
+                </div>
               </div>
             );
           })}
         </div>
       </section>
+
+      <CsvImportDialog
+        open={importTarget !== null}
+        category={importTarget?.category ?? null}
+        title={importTarget?.title ?? ''}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setImportTarget(null);
+          }
+        }}
+        onToast={onToast}
+      />
     </div>
   );
 }
