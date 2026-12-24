@@ -6,6 +6,8 @@ export interface AtdPerfHook {
   onPostPollCardRender?: (postId: string) => void;
   onPostImagesGridRender?: () => void;
   onRelatedPostsListRender?: () => void;
+  onMessagesViewRender?: () => void;
+  onMessageComposerRender?: () => void;
 }
 
 declare global {

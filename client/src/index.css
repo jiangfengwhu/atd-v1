@@ -124,6 +124,12 @@
   .lightbox-img-alt-max-h {
     max-height: calc(92vh - 164px);
   }
+  @supports (field-sizing: content) {
+    .composer-field-sizing {
+      field-sizing: content;
+    }
+  }
+
   @supports (height: 1dvh) {
     .max-h-dvh-90 {
       max-height: 90dvh;
