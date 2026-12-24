@@ -274,6 +274,15 @@ export interface CommentPagination {
   nextCursor: string | null;
 }
 
+export interface KnownFollowerPreview {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
 export interface PublicUserProfile {
   id: string;
   nickname: string;
@@ -297,6 +306,10 @@ export interface PublicUserProfile {
   repliesCount: number;
   bookmarksCount?: number;
   isFollowing: boolean;
+  followsYou?: boolean;
+  isMutualFollow?: boolean;
+  knownFollowersCount?: number;
+  knownFollowers?: KnownFollowerPreview[];
   isBlockedByMe?: boolean;
   hasBlockedMe?: boolean;
   isMutedByMe?: boolean;
@@ -410,6 +423,7 @@ export interface FollowUserItem {
   isOfficial?: boolean;
   officialBadge?: string;
   isFollowing: boolean;
+  followsYou?: boolean;
   followedAt: string;
 }
 
@@ -1112,6 +1126,14 @@ export const api = {
       total: number;
     }>(
       `/api/users/${encodeURIComponent(userId)}/follows?type=${type}&limit=${limit}&offset=${offset}`,
+    ),
+
+  getKnownFollowers: (userId: string, limit = 30, offset = 0) =>
+    requestJson<{
+      users: FollowUserItem[];
+      total: number;
+    }>(
+      `/api/users/${encodeURIComponent(userId)}/known-followers?limit=${limit}&offset=${offset}`,
     ),
 
   getUserActivity: <T = PostItem | CommentActivityItem | ReplyActivityItem>(
