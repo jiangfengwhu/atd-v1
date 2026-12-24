@@ -136,6 +136,7 @@ interface SeoPostDetailRow {
   created_at: string;
   updated_at: string | null;
   edited_at: string | null;
+  visibility?: string | null;
   quoted_post_id: string | null;
   quoted_id: string | null;
   quoted_content: string | null;
@@ -808,7 +809,13 @@ export async function buildHomeSeoDocument(
 
   const [siteResult, countResult, postsResult] = await db.batch([
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
-    db.prepare("SELECT COUNT(*) AS cnt FROM posts WHERE visibility = 'public'"),
+    db.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM posts p
+       JOIN users u ON u.id = p.author_id
+       WHERE p.visibility = 'public'
+         AND u.status = 'active'`,
+    ),
     db
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
@@ -817,6 +824,7 @@ export async function buildHomeSeoDocument(
          FROM posts p
          JOIN users u ON u.id = p.author_id
          WHERE p.visibility = 'public'
+           AND u.status = 'active'
          ${orderByClause}
          LIMIT ? OFFSET ?`,
       )
@@ -976,7 +984,7 @@ export async function buildPostSeoDocument(
       .prepare(
         `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
                 p.likes_count, p.comments_count, p.created_at,
-                p.updated_at, p.edited_at, p.quoted_post_id,
+                p.updated_at, p.edited_at, p.visibility, p.quoted_post_id,
                 qp.id AS quoted_id,
                 qp.content AS quoted_content,
                 qp.created_at AS quoted_created_at,
@@ -990,9 +998,18 @@ export async function buildPostSeoDocument(
          JOIN users u ON u.id = p.author_id
          LEFT JOIN user_profiles up ON up.user_id = u.id
          LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         LEFT JOIN posts qp ON qp.id = p.quoted_post_id AND qp.visibility != 'followers'
-         LEFT JOIN users qu ON qu.id = qp.author_id
-         WHERE p.id = ? AND p.visibility != 'followers'
+         LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+           AND qp.visibility != 'followers'
+           AND NOT EXISTS (
+             SELECT 1
+             FROM detached_quotes dq
+             WHERE dq.quoted_post_id = qp.id
+               AND dq.quoting_post_id = p.id
+           )
+         LEFT JOIN users qu ON qu.id = qp.author_id AND qu.status = 'active'
+         WHERE p.id = ?
+           AND p.visibility != 'followers'
+           AND u.status = 'active'
          LIMIT 1`,
       )
       .bind(postId),
@@ -1003,6 +1020,7 @@ export async function buildPostSeoDocument(
          FROM comments c
          JOIN users u ON u.id = c.author_id
          WHERE c.post_id = ?
+           AND u.status = 'active'
          ORDER BY c.created_at ASC
          LIMIT 15`,
       )
@@ -1031,6 +1049,7 @@ export async function buildPostSeoDocument(
            JOIN users u ON u.id = p.author_id
            WHERE pt1.post_id = ?
              AND p.visibility = 'public'
+             AND u.status = 'active'
            GROUP BY p.id
            ORDER BY shared_tags_count DESC, p.likes_count DESC, p.created_at DESC
            LIMIT 5`,
@@ -1337,12 +1356,15 @@ export async function buildPostSeoDocument(
     ].join('');
   }
 
+  const isUnlisted = post.visibility === 'unlisted';
+
   return {
     status: 200,
     title,
     description,
     canonicalUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    robots: isUnlisted ? NOINDEX_ROBOTS : undefined,
     ogType: 'article',
     ogSiteName: siteName,
     ogLocale: 'zh_CN',
@@ -1354,7 +1376,7 @@ export async function buildPostSeoDocument(
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
-    cacheControl: PUBLIC_CACHE_CONTROL,
+    cacheControl: isUnlisted ? PRIVATE_CACHE_CONTROL : PUBLIC_CACHE_CONTROL,
   };
 }
 
@@ -1419,13 +1441,13 @@ export async function buildUserSeoDocument(
            FROM users u
            LEFT JOIN user_profiles up ON up.user_id = u.id
            LEFT JOIN official_accounts oa ON oa.user_id = u.id
-           WHERE u.id = ?
+           WHERE u.id = ? AND u.status = 'active'
            LIMIT 1`,
         )
         .bind(userId),
       db
         .prepare(
-          "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility IN ('public', 'unlisted')",
+          "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility = 'public'",
         )
         .bind(userId),
       db
@@ -1442,7 +1464,7 @@ export async function buildUserSeoDocument(
         .prepare(
           `SELECT id, content, tags_json, likes_count, comments_count, created_at
            FROM posts
-           WHERE author_id = ? AND visibility IN ('public', 'unlisted')
+           WHERE author_id = ? AND visibility = 'public'
            ORDER BY created_at DESC
            LIMIT 12 OFFSET ?`,
         )
@@ -1461,13 +1483,13 @@ export async function buildUserSeoDocument(
                     COALESCE(up.links_json, '[]') AS links_json
              FROM users u
              LEFT JOIN user_profiles up ON up.user_id = u.id
-             WHERE u.id = ?
+             WHERE u.id = ? AND u.status = 'active'
              LIMIT 1`,
           )
           .bind(userId),
         db
           .prepare(
-            "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility IN ('public', 'unlisted')",
+            "SELECT COUNT(*) AS cnt FROM posts WHERE author_id = ? AND visibility = 'public'",
           )
           .bind(userId),
         db
@@ -1727,7 +1749,15 @@ export async function buildTopicSeoDocument(
   const [siteResult, countResult, postsResult] = await db.batch([
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
     db
-      .prepare('SELECT COUNT(*) AS cnt FROM post_tags WHERE tag = ?')
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM post_tags pt
+         JOIN posts p ON p.id = pt.post_id
+         JOIN users u ON u.id = p.author_id
+         WHERE pt.tag = ?
+           AND p.visibility = 'public'
+           AND u.status = 'active'`,
+      )
       .bind(normalizedTag),
     db
       .prepare(
@@ -1738,6 +1768,8 @@ export async function buildTopicSeoDocument(
          JOIN posts p ON p.id = pt.post_id
          JOIN users u ON u.id = p.author_id
          WHERE pt.tag = ?
+           AND p.visibility = 'public'
+           AND u.status = 'active'
          ${orderByClause}
          LIMIT ? OFFSET ?`,
       )
@@ -1774,7 +1806,10 @@ export async function buildTopicSeoDocument(
         `SELECT p.image_url, p.images_json
          FROM post_tags pt
          JOIN posts p ON p.id = pt.post_id
+         JOIN users u ON u.id = p.author_id
          WHERE pt.tag = ?
+           AND p.visibility = 'public'
+           AND u.status = 'active'
            AND (
              TRIM(COALESCE(p.image_url, '')) != ''
              OR TRIM(COALESCE(p.images_json, '')) NOT IN ('', '[]')
@@ -1950,16 +1985,36 @@ export async function buildTopicsIndexSeoDocument(
     db
       .prepare(
         `SELECT COUNT(*) AS cnt
-         FROM topic_stats
-         WHERE posts_count >= ? AND TRIM(tag) != ''`,
+         FROM topic_stats ts
+         WHERE ts.posts_count >= ?
+           AND TRIM(ts.tag) != ''
+           AND EXISTS (
+             SELECT 1
+             FROM post_tags pt
+             JOIN posts p ON p.id = pt.post_id
+             JOIN users u ON u.id = p.author_id
+             WHERE pt.tag = ts.tag
+               AND p.visibility = 'public'
+               AND u.status = 'active'
+           )`,
       )
       .bind(minIndexableTopicPosts),
     db
       .prepare(
-        `SELECT tag, posts_count, heat_score, updated_at
-         FROM topic_stats
-         WHERE posts_count >= ? AND TRIM(tag) != ''
-         ORDER BY heat_score DESC, posts_count DESC, tag ASC
+        `SELECT ts.tag, ts.posts_count, ts.heat_score, ts.updated_at
+         FROM topic_stats ts
+         WHERE ts.posts_count >= ?
+           AND TRIM(ts.tag) != ''
+           AND EXISTS (
+             SELECT 1
+             FROM post_tags pt
+             JOIN posts p ON p.id = pt.post_id
+             JOIN users u ON u.id = p.author_id
+             WHERE pt.tag = ts.tag
+               AND p.visibility = 'public'
+               AND u.status = 'active'
+           )
+         ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC
          LIMIT ? OFFSET ?`,
       )
       .bind(minIndexableTopicPosts, TOPICS_INDEX_SEO_PAGE_SIZE, offset),

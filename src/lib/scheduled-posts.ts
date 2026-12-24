@@ -463,7 +463,9 @@ export async function publishScheduledPostRecord(
       db
         .prepare('UPDATE users SET posts_count = posts_count + 1 WHERE id = ?')
         .bind(author.id),
-      ...buildInsertPostTagsStatements(db, postId, tags, nowIso),
+      ...buildInsertPostTagsStatements(db, postId, tags, nowIso, {
+        visibility,
+      }),
       ...mentions.map((m) =>
         db
           .prepare(

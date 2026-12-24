@@ -1826,7 +1826,9 @@ postRoutes.post('/', async (c) => {
     c.env.DB.prepare(
       'UPDATE users SET posts_count = posts_count + 1 WHERE id = ?',
     ).bind(user.id),
-    ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso),
+    ...buildInsertPostTagsStatements(c.env.DB, postId, tags, nowIso, {
+      visibility,
+    }),
     ...mentions.map((m) =>
       c.env.DB.prepare(
         `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
@@ -2121,7 +2123,9 @@ postRoutes.post('/threads', async (c) => {
         nowIso,
         nowIso,
       ),
-      ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso),
+      ...buildInsertPostTagsStatements(c.env.DB, postId, item.tags, nowIso, {
+        visibility,
+      }),
       ...itemMentions.map((m) =>
         c.env.DB.prepare(
           `INSERT OR IGNORE INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
@@ -2824,7 +2828,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, quote_policy, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, quote_policy, visibility, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -2841,6 +2845,7 @@ postRoutes.patch('/:id', async (c) => {
       is_sensitive?: number | null;
       reply_policy?: string | null;
       quote_policy?: string | null;
+      visibility?: string | null;
       created_at: string;
       updated_at: string;
       edited_at: string | null;
@@ -3069,6 +3074,10 @@ postRoutes.patch('/:id', async (c) => {
         nextTags,
         existing.created_at,
         updatedAtIso,
+        {
+          previousVisibility: normalizePostVisibility(existing.visibility),
+          nextVisibility: normalizePostVisibility(existing.visibility),
+        },
       ),
       c.env.DB.prepare('DELETE FROM post_mentions WHERE post_id = ?').bind(
         postId,
