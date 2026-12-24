@@ -1,5 +1,6 @@
 import { FEED_PAGE_SIZE } from '@shared/feed';
 import { formatLanguageLabel } from '@shared/languages';
+import { extractPostHeadline } from '@shared/post-headline';
 import {
   buildSavedSearchNormalizedKey,
   hasSearchCriteria,
@@ -332,25 +333,6 @@ const ModerationListDetailView = React.lazy(() =>
     default: m.ModerationListDetailView,
   })),
 );
-
-function extractClientPostHeadline(content: string, maxLength = 50): string {
-  const cleaned = content.replace(/\r\n/g, '\n').trim();
-  if (!cleaned) return '社区动态';
-  const firstLine =
-    cleaned
-      .split('\n')
-      .map((line) => line.trim())
-      .find(Boolean) ?? cleaned;
-  const firstSentence =
-    firstLine.split(/(?<=[。！？.!?])\s+/u)[0]?.trim() || firstLine;
-  const sentenceByCjkPunct =
-    firstSentence.split(/[。！？]/u)[0]?.trim() || firstSentence;
-  const candidate =
-    sentenceByCjkPunct.length >= 6 ? sentenceByCjkPunct : firstSentence;
-  const normalized = candidate.replace(/\s+/g, ' ').trim();
-  if (normalized.length <= maxLength) return normalized;
-  return `${normalized.slice(0, maxLength)}...`;
-}
 
 export function CommunityPage() {
   const initialRoute = React.useMemo(
@@ -1190,7 +1172,7 @@ export function CommunityPage() {
       } else {
         const cachedPost = postsRef.current.find((p) => p.id === detailPostId);
         if (cachedPost) {
-          const headline = extractClientPostHeadline(cachedPost.content, 50);
+          const headline = extractPostHeadline(cachedPost.content, 60);
           nextTitle = `${headline} - ${cachedPost.author.nickname} | ${siteName}`;
         }
       }
@@ -4619,7 +4601,7 @@ export function CommunityPage() {
                         setDetailPostMeta({
                           postId: detailPostId,
                           title: loadedPost
-                            ? `${extractClientPostHeadline(loadedPost.content, 50)} - ${loadedPost.author.nickname}`
+                            ? `${extractPostHeadline(loadedPost.content, 60)} - ${loadedPost.author.nickname}`
                             : null,
                           notFound: Boolean(
                             !loadedPost && loadErr && loadMeta?.notFound,
