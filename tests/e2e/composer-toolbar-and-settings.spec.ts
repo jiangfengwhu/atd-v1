@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 function makeEmail(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
@@ -41,6 +42,7 @@ test.describe('PostComposer toolbar refactor, publish settings popover, and thre
     await loginUser(page.request, makeEmail('toolbar-mobile'), '移动端创作者');
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto('/');
+    await openInlineComposer(page);
 
     const form = page.getByTestId('post-composer-form').first();
     await expect(form).toBeVisible();
@@ -114,6 +116,7 @@ test.describe('PostComposer toolbar refactor, publish settings popover, and thre
     await loginUser(page.request, makeEmail('settings-pop'), '设置体验官');
     await page.setViewportSize({ width: 1280, height: 860 });
     await page.goto('/');
+    await openInlineComposer(page);
 
     const form = page.getByTestId('post-composer-form').first();
     await expect(form).toBeVisible();
@@ -202,6 +205,7 @@ test.describe('PostComposer toolbar refactor, publish settings popover, and thre
     await loginUser(page.request, makeEmail('thread-sched'), '串联定时用户');
     await page.setViewportSize({ width: 1280, height: 860 });
     await page.goto('/');
+    await openInlineComposer(page);
 
     const form = page.getByTestId('post-composer-form').first();
     await expect(form).toBeVisible();

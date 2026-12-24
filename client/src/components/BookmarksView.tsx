@@ -39,6 +39,7 @@ import {
 import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
+  filterPostsExcludingSafetyUser,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
@@ -258,6 +259,27 @@ export const BookmarksView = React.memo(function BookmarksView({
     }
 
     if (isMutedWordSafetyAction(event.action)) {
+      if (hidden) {
+        lastLoadedBookmarksKeyRef.current = null;
+        return;
+      }
+      void refreshBookmarksSilent();
+      return;
+    }
+
+    if (event.action === 'block' || event.action === 'mute') {
+      if (event.userId) {
+        setItems((prev) => filterPostsExcludingSafetyUser(prev, event.userId));
+      }
+      if (hidden) {
+        lastLoadedBookmarksKeyRef.current = null;
+        return;
+      }
+      void refreshBookmarksSilent();
+      return;
+    }
+
+    if (event.action === 'unblock' || event.action === 'unmute') {
       if (hidden) {
         lastLoadedBookmarksKeyRef.current = null;
         return;

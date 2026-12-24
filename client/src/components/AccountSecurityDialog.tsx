@@ -25,10 +25,11 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  SettingsDialogBody,
+  SettingsDialogContent,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import {
@@ -597,11 +598,11 @@ export function AccountSecurityDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <SettingsDialogContent
         data-testid="account-security-dialog"
-        className="max-h-[88vh] max-w-xl overflow-y-auto p-5 sm:p-6"
+        className="sm:max-w-xl"
       >
-        <DialogHeader className="pr-8">
+        <DialogHeader className="shrink-0 pr-8">
           <div className="mb-1 inline-flex h-10 w-10 items-center justify-center rounded-2xl bg-accent text-accent-foreground">
             <ShieldCheck className="h-5 w-5" />
           </div>
@@ -611,846 +612,859 @@ export function AccountSecurityDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <Tabs.Root
-          value={tab}
-          onValueChange={(v) => setTab(v as AccountSecurityTab)}
-          className="mt-4"
-        >
-          <Tabs.List className="grid grid-cols-2 gap-1 rounded-2xl border border-line-subtle bg-surface-muted p-1 sm:flex sm:items-center">
-            <Tabs.Trigger
-              value="privacy"
-              data-testid="security-tab-privacy"
-              className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-[1.35]"
-            >
-              <Lock className="h-3.5 w-3.5 shrink-0" />
-              <span>私密与关注审批</span>
-              {followRequestsTotal > 0 && (
-                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-accent-foreground">
-                  {followRequestsTotal > 99 ? '99+' : followRequestsTotal}
-                </span>
-              )}
-            </Tabs.Trigger>
-            <Tabs.Trigger
-              value="sessions"
-              data-testid="security-tab-sessions"
-              className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-1"
-            >
-              <Laptop className="h-3.5 w-3.5 shrink-0" />
-              <span>活跃设备</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger
-              value="email"
-              data-testid="security-tab-email"
-              className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-1"
-            >
-              <Mail className="h-3.5 w-3.5 shrink-0" />
-              <span>绑定邮箱</span>
-            </Tabs.Trigger>
-            <Tabs.Trigger
-              value="lifecycle"
-              data-testid="security-tab-lifecycle"
-              className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-1"
-            >
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              <span>停用与注销</span>
-            </Tabs.Trigger>
-          </Tabs.List>
+        <SettingsDialogBody className="mt-4">
+          <Tabs.Root
+            value={tab}
+            onValueChange={(v) => setTab(v as AccountSecurityTab)}
+          >
+            <Tabs.List className="grid grid-cols-2 gap-1 rounded-2xl border border-line-subtle bg-surface-muted p-1 sm:flex sm:items-center">
+              <Tabs.Trigger
+                value="privacy"
+                data-testid="security-tab-privacy"
+                className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-[1.35]"
+              >
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                <span>私密与关注审批</span>
+                {followRequestsTotal > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-accent px-1 text-[10px] font-bold text-accent-foreground">
+                    {followRequestsTotal > 99 ? '99+' : followRequestsTotal}
+                  </span>
+                )}
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                value="sessions"
+                data-testid="security-tab-sessions"
+                className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-1"
+              >
+                <Laptop className="h-3.5 w-3.5 shrink-0" />
+                <span>活跃设备</span>
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                value="email"
+                data-testid="security-tab-email"
+                className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-1"
+              >
+                <Mail className="h-3.5 w-3.5 shrink-0" />
+                <span>绑定邮箱</span>
+              </Tabs.Trigger>
+              <Tabs.Trigger
+                value="lifecycle"
+                data-testid="security-tab-lifecycle"
+                className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-2 text-xs font-semibold text-ink-secondary transition hover:text-ink-primary data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm sm:flex-1"
+              >
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                <span>停用与注销</span>
+              </Tabs.Trigger>
+            </Tabs.List>
 
-          {/* Tab 0: Private Account & Follow Requests */}
-          <Tabs.Content value="privacy" className="mt-4 space-y-4">
-            <div className="rounded-2xl border border-line-subtle bg-surface p-4 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
-                    <Lock className="h-4 w-4" />
+            {/* Tab 0: Private Account & Follow Requests */}
+            <Tabs.Content value="privacy" className="mt-4 space-y-4">
+              <div className="rounded-2xl border border-line-subtle bg-surface p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
+                      <Lock className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold text-ink-primary">
+                        私密账号
+                      </h3>
+                      <p className="text-xs text-ink-muted">
+                        新关注者需经你手动批准后才能查看仅关注者动态
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-bold text-ink-primary">
-                      私密账号
-                    </h3>
-                    <p className="text-xs text-ink-muted">
-                      新关注者需经你手动批准后才能查看仅关注者动态
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={isPrivate}
-                  aria-label="私密账号开关"
-                  data-testid="private-account-switch"
-                  disabled={privacySaving}
-                  onClick={handleTogglePrivateAccount}
-                  className={cn(
-                    'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-60',
-                    isPrivate ? 'bg-accent' : 'bg-line-strong',
-                  )}
-                >
-                  <span
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isPrivate}
+                    aria-label="私密账号开关"
+                    data-testid="private-account-switch"
+                    disabled={privacySaving}
+                    onClick={handleTogglePrivateAccount}
                     className={cn(
-                      'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200',
-                      isPrivate ? 'translate-x-5' : 'translate-x-0',
+                      'relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 disabled:opacity-60',
+                      isPrivate ? 'bg-accent' : 'bg-line-strong',
                     )}
-                  />
-                </button>
+                  >
+                    <span
+                      className={cn(
+                        'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition duration-200',
+                        isPrivate ? 'translate-x-5' : 'translate-x-0',
+                      )}
+                    />
+                  </button>
+                </div>
+
+                {privacyError && (
+                  <Banner variant="danger">{privacyError}</Banner>
+                )}
+
+                {isPrivate && !visibilityHintDismissed && (
+                  <div
+                    data-testid="private-default-visibility-banner"
+                    className="rounded-xl border border-info-border bg-accent-soft/60 p-3.5 space-y-2.5"
+                  >
+                    <p className="text-xs leading-relaxed text-ink-primary">
+                      {defaultVisibility === 'followers'
+                        ? '已开启私密账号，新动态默认可见性已设为「仅关注者」。'
+                        : '已开启私密账号：建议将新动态默认可见性设为「仅关注者」，让私密动态仅对已批准的关注者可见。'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {defaultVisibility === 'followers' ? (
+                        <span
+                          data-testid="default-visibility-adopted-badge"
+                          className="inline-flex items-center gap-1 rounded-lg border border-info-border bg-surface px-2.5 py-1 text-xs font-semibold text-accent-text"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          已设为仅关注者
+                        </span>
+                      ) : (
+                        <>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="adopt-followers-visibility-btn"
+                            onClick={handleAdoptFollowersDefaultVisibility}
+                            className="h-7 border-info-border bg-surface px-3 text-xs text-accent-text hover:bg-accent-soft"
+                          >
+                            设为仅关注者
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setVisibilityHintDismissed(true)}
+                            className="h-7 px-2.5 text-xs text-ink-muted"
+                          >
+                            暂不修改
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {disableConfirmOpen && (
+                  <div
+                    data-testid="disable-private-confirm-box"
+                    className="rounded-xl border border-warning-border bg-warning-bg/40 p-3.5 space-y-3"
+                  >
+                    <p className="text-xs leading-relaxed text-ink-primary">
+                      当前还有{' '}
+                      <span className="font-bold">{followRequestsTotal}</span>{' '}
+                      条待审批关注申请。关闭私密账号后，如何处理这些申请？
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-testid="disable-private-approve-all-btn"
+                        disabled={privacySaving}
+                        onClick={() =>
+                          void applyPrivacyChange(false, 'approve_all')
+                        }
+                        className="h-8 px-3 text-xs"
+                      >
+                        {privacySaving && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        自动通过全部申请并公开
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="disable-private-keep-btn"
+                        disabled={privacySaving}
+                        onClick={() => void applyPrivacyChange(false, 'keep')}
+                        className="h-8 px-3 text-xs"
+                      >
+                        保留待审批列表并公开
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={privacySaving}
+                        onClick={() => setDisableConfirmOpen(false)}
+                        className="h-8 px-2.5 text-xs"
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </div>
 
-              {privacyError && <Banner variant="danger">{privacyError}</Banner>}
-
-              {isPrivate && !visibilityHintDismissed && (
-                <div
-                  data-testid="private-default-visibility-banner"
-                  className="rounded-xl border border-info-border bg-accent-soft/60 p-3.5 space-y-2.5"
-                >
-                  <p className="text-xs leading-relaxed text-ink-primary">
-                    {defaultVisibility === 'followers'
-                      ? '已开启私密账号，新动态默认可见性已设为「仅关注者」。'
-                      : '已开启私密账号：建议将新动态默认可见性设为「仅关注者」，让私密动态仅对已批准的关注者可见。'}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {defaultVisibility === 'followers' ? (
-                      <span
-                        data-testid="default-visibility-adopted-badge"
-                        className="inline-flex items-center gap-1 rounded-lg border border-info-border bg-surface px-2.5 py-1 text-xs font-semibold text-accent-text"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        已设为仅关注者
-                      </span>
-                    ) : (
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          data-testid="adopt-followers-visibility-btn"
-                          onClick={handleAdoptFollowersDefaultVisibility}
-                          className="h-7 border-info-border bg-surface px-3 text-xs text-accent-text hover:bg-accent-soft"
-                        >
-                          设为仅关注者
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setVisibilityHintDismissed(true)}
-                          className="h-7 px-2.5 text-xs text-ink-muted"
-                        >
-                          暂不修改
-                        </Button>
-                      </>
-                    )}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
+                    <UserCheck className="h-3.5 w-3.5 text-accent-text" />
+                    <span>待审批关注申请 ({followRequestsTotal})</span>
                   </div>
-                </div>
-              )}
-
-              {disableConfirmOpen && (
-                <div
-                  data-testid="disable-private-confirm-box"
-                  className="rounded-xl border border-warning-border bg-warning-bg/40 p-3.5 space-y-3"
-                >
-                  <p className="text-xs leading-relaxed text-ink-primary">
-                    当前还有{' '}
-                    <span className="font-bold">{followRequestsTotal}</span>{' '}
-                    条待审批关注申请。关闭私密账号后，如何处理这些申请？
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      size="sm"
-                      data-testid="disable-private-approve-all-btn"
-                      disabled={privacySaving}
-                      onClick={() =>
-                        void applyPrivacyChange(false, 'approve_all')
-                      }
-                      className="h-8 px-3 text-xs"
-                    >
-                      {privacySaving && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={followRequestsLoading}
+                    onClick={() => void loadFollowRequests()}
+                    className="h-7 px-2.5 text-xs"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        'h-3.5 w-3.5',
+                        followRequestsLoading && 'animate-spin',
                       )}
-                      自动通过全部申请并公开
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="disable-private-keep-btn"
-                      disabled={privacySaving}
-                      onClick={() => void applyPrivacyChange(false, 'keep')}
-                      className="h-8 px-3 text-xs"
-                    >
-                      保留待审批列表并公开
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={privacySaving}
-                      onClick={() => setDisableConfirmOpen(false)}
-                      className="h-8 px-2.5 text-xs"
-                    >
-                      取消
-                    </Button>
-                  </div>
+                    />
+                    刷新
+                  </Button>
                 </div>
-              )}
-            </div>
 
-            <div className="space-y-2.5">
+                {followRequestsError && (
+                  <Banner variant="danger">{followRequestsError}</Banner>
+                )}
+
+                {followRequestsLoading && followRequests.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-8 text-xs text-ink-muted">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    正在加载关注申请...
+                  </div>
+                ) : followRequests.length === 0 ? (
+                  <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 py-8 text-center text-xs text-ink-muted">
+                    当前没有待审批的关注申请
+                  </div>
+                ) : (
+                  <div
+                    data-testid="security-follow-requests-list"
+                    className="space-y-2"
+                  >
+                    {followRequests.map((req) => {
+                      const busy = handlingRequesterId === req.requesterId;
+                      return (
+                        <div
+                          key={req.requesterId}
+                          data-testid={`security-follow-request-${req.requesterId}`}
+                          className="flex items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (onOpenUserProfile) {
+                                onOpenChange(false);
+                                onOpenUserProfile(req.user.id);
+                              }
+                            }}
+                            className="flex min-w-0 flex-1 items-start gap-3 text-left"
+                          >
+                            <AvatarBadge
+                              nickname={req.user.nickname}
+                              seed={req.user.avatarSeed}
+                              avatarUrl={req.user.avatarUrl}
+                              size="md"
+                            />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-sm font-semibold text-ink-primary">
+                                  {req.user.nickname}
+                                </span>
+                                <span className="text-[11px] text-ink-muted">
+                                  · {formatRelativeTime(req.createdAt)}
+                                </span>
+                              </div>
+                              <p className="line-clamp-1 text-xs text-ink-muted">
+                                {req.user.bio?.trim() || '请求关注你'}
+                              </p>
+                            </div>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              data-testid={`security-approve-request-${req.requesterId}`}
+                              disabled={Boolean(handlingRequesterId)}
+                              onClick={() =>
+                                void handleFollowRequestAction(req, 'approve')
+                              }
+                              className="h-8 px-3 text-xs"
+                            >
+                              {busy ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : null}
+                              通过
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              data-testid={`security-reject-request-${req.requesterId}`}
+                              disabled={Boolean(handlingRequesterId)}
+                              onClick={() =>
+                                void handleFollowRequestAction(req, 'reject')
+                              }
+                              className="h-8 px-3 text-xs"
+                            >
+                              拒绝
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </Tabs.Content>
+
+            {/* Tab 1: Active Sessions */}
+            <Tabs.Content value="sessions" className="mt-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
-                  <UserCheck className="h-3.5 w-3.5 text-accent-text" />
-                  <span>待审批关注申请 ({followRequestsTotal})</span>
-                </div>
+                <p className="text-xs text-ink-muted">
+                  共 {sessions.length}{' '}
+                  台活跃设备，仅展示脱敏后的设备摘要与活跃时间。
+                </p>
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  disabled={followRequestsLoading}
-                  onClick={() => void loadFollowRequests()}
+                  disabled={sessionsLoading}
+                  onClick={() => void loadSessions()}
                   className="h-7 px-2.5 text-xs"
                 >
                   <RefreshCw
                     className={cn(
                       'h-3.5 w-3.5',
-                      followRequestsLoading && 'animate-spin',
+                      sessionsLoading && 'animate-spin',
                     )}
                   />
                   刷新
                 </Button>
               </div>
 
-              {followRequestsError && (
-                <Banner variant="danger">{followRequestsError}</Banner>
+              {sessionsError && (
+                <Banner variant="danger">{sessionsError}</Banner>
               )}
 
-              {followRequestsLoading && followRequests.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-8 text-xs text-ink-muted">
+              {sessionsLoading && sessions.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-10 text-xs text-ink-muted">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  正在加载关注申请...
+                  正在加载活跃设备...
                 </div>
-              ) : followRequests.length === 0 ? (
+              ) : sessions.length === 0 ? (
                 <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 py-8 text-center text-xs text-ink-muted">
-                  当前没有待审批的关注申请
+                  暂无活跃设备记录
                 </div>
               ) : (
-                <div
-                  data-testid="security-follow-requests-list"
-                  className="space-y-2"
-                >
-                  {followRequests.map((req) => {
-                    const busy = handlingRequesterId === req.requesterId;
-                    return (
-                      <div
-                        key={req.requesterId}
-                        data-testid={`security-follow-request-${req.requesterId}`}
-                        className="flex items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface p-3.5"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (onOpenUserProfile) {
-                              onOpenChange(false);
-                              onOpenUserProfile(req.user.id);
-                            }
-                          }}
-                          className="flex min-w-0 flex-1 items-start gap-3 text-left"
-                        >
-                          <AvatarBadge
-                            nickname={req.user.nickname}
-                            seed={req.user.avatarSeed}
-                            avatarUrl={req.user.avatarUrl}
-                            size="md"
-                          />
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-sm font-semibold text-ink-primary">
-                                {req.user.nickname}
-                              </span>
-                              <span className="text-[11px] text-ink-muted">
-                                · {formatRelativeTime(req.createdAt)}
-                              </span>
-                            </div>
-                            <p className="line-clamp-1 text-xs text-ink-muted">
-                              {req.user.bio?.trim() || '请求关注你'}
-                            </p>
-                          </div>
-                        </button>
-                        <div className="flex shrink-0 items-center gap-2">
-                          <Button
-                            type="button"
-                            size="sm"
-                            data-testid={`security-approve-request-${req.requesterId}`}
-                            disabled={Boolean(handlingRequesterId)}
-                            onClick={() =>
-                              void handleFollowRequestAction(req, 'approve')
-                            }
-                            className="h-8 px-3 text-xs"
-                          >
-                            {busy ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : null}
-                            通过
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            data-testid={`security-reject-request-${req.requesterId}`}
-                            disabled={Boolean(handlingRequesterId)}
-                            onClick={() =>
-                              void handleFollowRequestAction(req, 'reject')
-                            }
-                            className="h-8 px-3 text-xs"
-                          >
-                            拒绝
-                          </Button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </Tabs.Content>
-
-          {/* Tab 1: Active Sessions */}
-          <Tabs.Content value="sessions" className="mt-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-ink-muted">
-                共 {sessions.length}{' '}
-                台活跃设备，仅展示脱敏后的设备摘要与活跃时间。
-              </p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={sessionsLoading}
-                onClick={() => void loadSessions()}
-                className="h-7 px-2.5 text-xs"
-              >
-                <RefreshCw
-                  className={cn(
-                    'h-3.5 w-3.5',
-                    sessionsLoading && 'animate-spin',
-                  )}
-                />
-                刷新
-              </Button>
-            </div>
-
-            {sessionsError && <Banner variant="danger">{sessionsError}</Banner>}
-
-            {sessionsLoading && sessions.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 rounded-2xl border border-line-subtle bg-surface-muted/50 py-10 text-xs text-ink-muted">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                正在加载活跃设备...
-              </div>
-            ) : sessions.length === 0 ? (
-              <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 py-8 text-center text-xs text-ink-muted">
-                暂无活跃设备记录
-              </div>
-            ) : (
-              <div data-testid="active-sessions-list" className="space-y-2">
-                {sessions.map((session) => (
-                  <div
-                    key={session.id}
-                    data-testid={`session-item-${session.isCurrent ? 'current' : 'other'}`}
-                    className={cn(
-                      'flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition',
-                      session.isCurrent
-                        ? 'border-info-border bg-accent-soft/50'
-                        : 'border-line-subtle bg-surface',
-                    )}
-                  >
-                    <div className="flex min-w-0 items-start gap-3">
-                      <div
-                        className={cn(
-                          'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
-                          session.isCurrent
-                            ? 'bg-accent text-accent-foreground'
-                            : 'bg-surface-muted text-ink-secondary',
-                        )}
-                      >
-                        <DeviceTypeIcon type={session.clientType} />
-                      </div>
-                      <div className="min-w-0 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold text-ink-primary">
-                            {session.deviceLabel}
-                          </span>
-                          {session.isCurrent && (
-                            <span
-                              data-testid="current-device-badge"
-                              className="inline-flex items-center rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold text-accent-foreground"
-                            >
-                              当前设备
-                            </span>
+                <div data-testid="active-sessions-list" className="space-y-2">
+                  {sessions.map((session) => (
+                    <div
+                      key={session.id}
+                      data-testid={`session-item-${session.isCurrent ? 'current' : 'other'}`}
+                      className={cn(
+                        'flex items-center justify-between gap-3 rounded-2xl border p-3.5 transition',
+                        session.isCurrent
+                          ? 'border-info-border bg-accent-soft/50'
+                          : 'border-line-subtle bg-surface',
+                      )}
+                    >
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div
+                          className={cn(
+                            'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
+                            session.isCurrent
+                              ? 'bg-accent text-accent-foreground'
+                              : 'bg-surface-muted text-ink-secondary',
                           )}
+                        >
+                          <DeviceTypeIcon type={session.clientType} />
                         </div>
-                        <p className="text-[11px] text-ink-muted">
-                          最近活跃：{formatRelativeTime(session.lastActiveAt)} ·
-                          登录于 {formatSessionDate(session.createdAt)}
-                        </p>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-sm font-semibold text-ink-primary">
+                              {session.deviceLabel}
+                            </span>
+                            {session.isCurrent && (
+                              <span
+                                data-testid="current-device-badge"
+                                className="inline-flex items-center rounded-full bg-accent px-2 py-0.5 text-[10px] font-bold text-accent-foreground"
+                              >
+                                当前设备
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-ink-muted">
+                            最近活跃：{formatRelativeTime(session.lastActiveAt)}{' '}
+                            · 登录于 {formatSessionDate(session.createdAt)}
+                          </p>
+                        </div>
                       </div>
-                    </div>
 
-                    {!session.isCurrent && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="revoke-session-btn"
-                        disabled={revokingId === session.id || revokingOthers}
-                        onClick={() => void handleRevokeSession(session)}
-                        className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
-                      >
-                        {revokingId === session.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <LogOut className="h-3.5 w-3.5" />
-                        )}
-                        下线
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 p-3.5">
-              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-0.5">
-                  <p className="text-xs font-semibold text-ink-primary">
-                    远程清理其他设备登录态
-                  </p>
-                  <p className="text-[11px] text-ink-muted">
-                    仅下线当前账号在其他设备上的会话，不会影响本设备登录态及本浏览器中的其他切换账号。
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  data-testid="revoke-other-sessions-btn"
-                  disabled={otherSessionsCount === 0 || revokingOthers}
-                  onClick={() => void handleRevokeOthers()}
-                  className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
-                >
-                  {revokingOthers && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  )}
-                  退出其他全部设备
-                  {otherSessionsCount > 0 ? ` (${otherSessionsCount})` : ''}
-                </Button>
-              </div>
-            </div>
-          </Tabs.Content>
-
-          {/* Tab 2: Email Rebinding */}
-          <Tabs.Content value="email" className="mt-4 space-y-4">
-            {isOfficial ? (
-              <Banner variant="warning">
-                官方系统账号受安全护栏保护，不支持更换绑定邮箱。
-              </Banner>
-            ) : (
-              <form
-                onSubmit={handleConfirmChangeEmail}
-                className="space-y-4"
-                data-testid="change-email-form"
-              >
-                <div className="rounded-2xl border border-line-subtle bg-surface-muted/50 p-3.5">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-                    当前绑定邮箱
-                  </p>
-                  <p
-                    data-testid="current-bound-email"
-                    className="mt-1 text-sm font-semibold text-ink-primary"
-                  >
-                    {user.email}
-                  </p>
-                  <p className="mt-1 text-[11px] text-ink-muted">
-                    更换邮箱前需先验证当前邮箱身份，再验证新邮箱；换绑成功后将自动下线其他设备。
-                  </p>
-                </div>
-
-                {/* Step 1: Verify current email */}
-                <div className="space-y-2 rounded-2xl border border-line-subtle p-3.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="security-current-email-code"
-                      className="text-xs font-semibold text-ink-primary"
-                    >
-                      第 1 步：验证原邮箱
-                    </label>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="send-current-email-code-btn"
-                      disabled={sendingCurrentCode || currentCountdown > 0}
-                      onClick={() => void handleSendCurrentEmailCode()}
-                      className="h-7 px-3 text-xs"
-                    >
-                      {sendingCurrentCode ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : currentCountdown > 0 ? (
-                        `${currentCountdown}s 后重试`
-                      ) : (
-                        '发送原邮箱验证码'
-                      )}
-                    </Button>
-                  </div>
-                  <Input
-                    id="security-current-email-code"
-                    data-testid="current-email-code-input"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={currentEmailCode}
-                    onChange={(e) =>
-                      setCurrentEmailCode(
-                        e.target.value.replace(/\D/g, '').slice(0, 6),
-                      )
-                    }
-                    placeholder="输入原邮箱收到的 6 位验证码"
-                  />
-                  {currentDevCode && (
-                    <div className="flex items-center justify-between rounded-xl border border-info-border bg-info-bg px-3 py-2 text-xs text-info-fg">
-                      <span>
-                        开发模式原邮箱验证码：
-                        <strong
-                          data-testid="current-email-dev-code"
-                          className="font-mono tracking-widest"
-                        >
-                          {currentDevCode}
-                        </strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentEmailCode(currentDevCode)}
-                        className="font-semibold underline underline-offset-2"
-                      >
-                        一键填入
-                      </button>
-                    </div>
-                  )}
-                  {currentCodeHint && (
-                    <p className="text-[11px] text-ink-muted">
-                      {currentCodeHint}
-                    </p>
-                  )}
-                </div>
-
-                {/* Step 2: Verify new email */}
-                <div className="space-y-2.5 rounded-2xl border border-line-subtle p-3.5">
-                  <p className="text-xs font-semibold text-ink-primary">
-                    第 2 步：绑定并验证新邮箱
-                  </p>
-                  <div className="flex gap-2">
-                    <Input
-                      id="security-new-email"
-                      data-testid="new-email-input"
-                      type="email"
-                      value={newEmail}
-                      onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder="输入新的常用邮箱地址"
-                      className="flex-1"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid="send-new-email-code-btn"
-                      disabled={sendingNewCode || newCountdown > 0}
-                      onClick={() => void handleSendNewEmailCode()}
-                      className="h-10 shrink-0 px-3 text-xs"
-                    >
-                      {sendingNewCode ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : newCountdown > 0 ? (
-                        `${newCountdown}s`
-                      ) : (
-                        '发送验证码'
-                      )}
-                    </Button>
-                  </div>
-                  <Input
-                    id="security-new-email-code"
-                    data-testid="new-email-code-input"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={newEmailCode}
-                    onChange={(e) =>
-                      setNewEmailCode(
-                        e.target.value.replace(/\D/g, '').slice(0, 6),
-                      )
-                    }
-                    placeholder="输入新邮箱收到的 6 位验证码"
-                  />
-                  {newDevCode && (
-                    <div className="flex items-center justify-between rounded-xl border border-info-border bg-info-bg px-3 py-2 text-xs text-info-fg">
-                      <span>
-                        开发模式新邮箱验证码：
-                        <strong
-                          data-testid="new-email-dev-code"
-                          className="font-mono tracking-widest"
-                        >
-                          {newDevCode}
-                        </strong>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setNewEmailCode(newDevCode)}
-                        className="font-semibold underline underline-offset-2"
-                      >
-                        一键填入
-                      </button>
-                    </div>
-                  )}
-                  {newCodeHint && (
-                    <p className="text-[11px] text-ink-muted">{newCodeHint}</p>
-                  )}
-                </div>
-
-                {emailError && (
-                  <Banner variant="danger" data-testid="change-email-error">
-                    {emailError}
-                  </Banner>
-                )}
-                {emailSuccess && (
-                  <Banner variant="success" data-testid="change-email-success">
-                    <span className="inline-flex items-center gap-1.5">
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      {emailSuccess}
-                    </span>
-                  </Banner>
-                )}
-
-                <div className="flex justify-end">
-                  <Button
-                    type="submit"
-                    data-testid="confirm-change-email-btn"
-                    disabled={confirmingEmail}
-                  >
-                    {confirmingEmail && (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    )}
-                    确认更换邮箱
-                  </Button>
-                </div>
-              </form>
-            )}
-          </Tabs.Content>
-
-          {/* Tab 3: Deactivate & Permanent Delete */}
-          <Tabs.Content value="lifecycle" className="mt-4 space-y-4">
-            {isOfficial ? (
-              <Banner variant="warning">
-                官方系统账号受安全护栏保护，不可停用或注销。
-              </Banner>
-            ) : (
-              <>
-                {/* Temporary Deactivation Card */}
-                <div className="space-y-3 rounded-2xl border border-warning-border bg-warning-bg/30 p-4">
-                  <div className="flex items-start gap-3">
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-warning-bg text-warning-fg">
-                      <PauseCircle className="h-4 w-4" />
-                    </div>
-                    <div className="space-y-1">
-                      <h3 className="text-sm font-bold text-ink-primary">
-                        临时停用账号（可恢复）
-                      </h3>
-                      <p className="text-xs leading-relaxed text-ink-secondary">
-                        停用后将立即清空该账号在所有设备上的登录态并对外隐藏个人主页。你的数据会被保留，后续随时通过原邮箱验证码重新登录即可自动恢复正常使用。
-                      </p>
-                    </div>
-                  </div>
-
-                  {deactivateError && (
-                    <Banner variant="danger">{deactivateError}</Banner>
-                  )}
-
-                  {!deactivateConfirming ? (
-                    <div className="flex justify-end">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="start-deactivate-btn"
-                        onClick={() => setDeactivateConfirming(true)}
-                        className="border-warning-border text-warning-fg hover:bg-warning-bg"
-                      >
-                        临时停用账号
-                      </Button>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-surface p-3">
-                      <p className="text-xs font-medium text-ink-primary">
-                        确认立即停用当前账号并下线所有设备吗？
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={deactivating}
-                          onClick={() => setDeactivateConfirming(false)}
-                        >
-                          取消
-                        </Button>
+                      {!session.isCurrent && (
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
-                          data-testid="confirm-deactivate-btn"
-                          disabled={deactivating}
-                          onClick={() => void handleDeactivateAccount()}
-                          className="border-warning-border bg-warning-bg text-warning-fg hover:opacity-90"
+                          data-testid="revoke-session-btn"
+                          disabled={revokingId === session.id || revokingOthers}
+                          onClick={() => void handleRevokeSession(session)}
+                          className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
                         >
-                          {deactivating && (
+                          {revokingId === session.id ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <LogOut className="h-3.5 w-3.5" />
                           )}
-                          确认停用
+                          下线
                         </Button>
-                      </div>
+                      )}
                     </div>
-                  )}
+                  ))}
                 </div>
+              )}
 
-                {/* Permanent Account Deletion Card */}
+              <div className="rounded-2xl border border-line-subtle bg-surface-muted/40 p-3.5">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-0.5">
+                    <p className="text-xs font-semibold text-ink-primary">
+                      远程清理其他设备登录态
+                    </p>
+                    <p className="text-[11px] text-ink-muted">
+                      仅下线当前账号在其他设备上的会话，不会影响本设备登录态及本浏览器中的其他切换账号。
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    data-testid="revoke-other-sessions-btn"
+                    disabled={otherSessionsCount === 0 || revokingOthers}
+                    onClick={() => void handleRevokeOthers()}
+                    className="h-8 shrink-0 border-danger-border px-3 text-xs text-danger-fg hover:bg-danger-bg"
+                  >
+                    {revokingOthers && (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    )}
+                    退出其他全部设备
+                    {otherSessionsCount > 0 ? ` (${otherSessionsCount})` : ''}
+                  </Button>
+                </div>
+              </div>
+            </Tabs.Content>
+
+            {/* Tab 2: Email Rebinding */}
+            <Tabs.Content value="email" className="mt-4 space-y-4">
+              {isOfficial ? (
+                <Banner variant="warning">
+                  官方系统账号受安全护栏保护，不支持更换绑定邮箱。
+                </Banner>
+              ) : (
                 <form
-                  onSubmit={handleConfirmDeleteAccount}
-                  data-testid="delete-account-form"
-                  className="space-y-3 rounded-2xl border border-danger-border bg-danger-bg/30 p-4"
+                  onSubmit={handleConfirmChangeEmail}
+                  className="space-y-4"
+                  data-testid="change-email-form"
                 >
-                  <div className="flex items-start gap-3">
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-danger-bg text-danger-fg">
-                      <AlertTriangle className="h-4 w-4" />
-                    </div>
-                    <div className="space-y-1">
-                      <h3 className="text-sm font-bold text-danger-fg">
-                        永久注销账号（不可撤销）
-                      </h3>
-                      <p className="text-xs leading-relaxed text-ink-secondary">
-                        永久注销将立即终止全部设备会话，并彻底清除你的账号记录、个人资料、偏好设置、私信、关注与发布的全部内容。此操作无法恢复，请谨慎确认。
-                      </p>
-                    </div>
+                  <div className="rounded-2xl border border-line-subtle bg-surface-muted/50 p-3.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+                      当前绑定邮箱
+                    </p>
+                    <p
+                      data-testid="current-bound-email"
+                      className="mt-1 text-sm font-semibold text-ink-primary"
+                    >
+                      {user.email}
+                    </p>
+                    <p className="mt-1 text-[11px] text-ink-muted">
+                      更换邮箱前需先验证当前邮箱身份，再验证新邮箱；换绑成功后将自动下线其他设备。
+                    </p>
                   </div>
 
-                  <div className="space-y-2 rounded-xl border border-danger-border/60 bg-surface p-3">
+                  {/* Step 1: Verify current email */}
+                  <div className="space-y-2 rounded-2xl border border-line-subtle p-3.5">
                     <div className="flex items-center justify-between gap-2">
                       <label
-                        htmlFor="security-delete-code"
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary"
+                        htmlFor="security-current-email-code"
+                        className="text-xs font-semibold text-ink-primary"
                       >
-                        <KeyRound className="h-3.5 w-3.5 text-danger-fg" />
-                        注销专用验证码（发送至 {user.email}）
+                        第 1 步：验证原邮箱
                       </label>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        data-testid="send-delete-code-btn"
-                        disabled={sendingDeleteCode || deleteCountdown > 0}
-                        onClick={() => void handleSendDeleteCode()}
-                        className="h-7 shrink-0 px-2.5 text-xs"
+                        data-testid="send-current-email-code-btn"
+                        disabled={sendingCurrentCode || currentCountdown > 0}
+                        onClick={() => void handleSendCurrentEmailCode()}
+                        className="h-7 px-3 text-xs"
                       >
-                        {sendingDeleteCode ? (
+                        {sendingCurrentCode ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : deleteCountdown > 0 ? (
-                          `${deleteCountdown}s 后重试`
+                        ) : currentCountdown > 0 ? (
+                          `${currentCountdown}s 后重试`
                         ) : (
-                          '发送注销验证码'
+                          '发送原邮箱验证码'
                         )}
                       </Button>
                     </div>
-
                     <Input
-                      id="security-delete-code"
-                      data-testid="delete-account-code-input"
+                      id="security-current-email-code"
+                      data-testid="current-email-code-input"
                       inputMode="numeric"
                       maxLength={6}
-                      value={deleteCode}
+                      value={currentEmailCode}
                       onChange={(e) =>
-                        setDeleteCode(
+                        setCurrentEmailCode(
                           e.target.value.replace(/\D/g, '').slice(0, 6),
                         )
                       }
-                      placeholder="输入 6 位注销专用数字验证码"
+                      placeholder="输入原邮箱收到的 6 位验证码"
                     />
-
-                    {deleteDevCode && (
+                    {currentDevCode && (
                       <div className="flex items-center justify-between rounded-xl border border-info-border bg-info-bg px-3 py-2 text-xs text-info-fg">
                         <span>
-                          开发模式注销验证码：
+                          开发模式原邮箱验证码：
                           <strong
-                            data-testid="delete-account-dev-code"
+                            data-testid="current-email-dev-code"
                             className="font-mono tracking-widest"
                           >
-                            {deleteDevCode}
+                            {currentDevCode}
                           </strong>
                         </span>
                         <button
                           type="button"
-                          onClick={() => setDeleteCode(deleteDevCode)}
+                          onClick={() => setCurrentEmailCode(currentDevCode)}
                           className="font-semibold underline underline-offset-2"
                         >
                           一键填入
                         </button>
                       </div>
                     )}
-                    {deleteCodeHint && (
+                    {currentCodeHint && (
                       <p className="text-[11px] text-ink-muted">
-                        {deleteCodeHint}
+                        {currentCodeHint}
                       </p>
                     )}
-
-                    <label className="flex cursor-pointer items-start gap-2 pt-1 text-xs text-ink-primary">
-                      <input
-                        type="checkbox"
-                        data-testid="delete-account-ack-checkbox"
-                        checked={deleteAck}
-                        onChange={(e) => setDeleteAck(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-line-strong accent-danger-fg"
-                      />
-                      <span>
-                        我已知晓永久注销不可撤销，且账号与关联数据将被永久清除。
-                      </span>
-                    </label>
                   </div>
 
-                  {deleteError && (
-                    <Banner variant="danger" data-testid="delete-account-error">
-                      {deleteError}
+                  {/* Step 2: Verify new email */}
+                  <div className="space-y-2.5 rounded-2xl border border-line-subtle p-3.5">
+                    <p className="text-xs font-semibold text-ink-primary">
+                      第 2 步：绑定并验证新邮箱
+                    </p>
+                    <div className="flex gap-2">
+                      <Input
+                        id="security-new-email"
+                        data-testid="new-email-input"
+                        type="email"
+                        value={newEmail}
+                        onChange={(e) => setNewEmail(e.target.value)}
+                        placeholder="输入新的常用邮箱地址"
+                        className="flex-1"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="send-new-email-code-btn"
+                        disabled={sendingNewCode || newCountdown > 0}
+                        onClick={() => void handleSendNewEmailCode()}
+                        className="h-10 shrink-0 px-3 text-xs"
+                      >
+                        {sendingNewCode ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : newCountdown > 0 ? (
+                          `${newCountdown}s`
+                        ) : (
+                          '发送验证码'
+                        )}
+                      </Button>
+                    </div>
+                    <Input
+                      id="security-new-email-code"
+                      data-testid="new-email-code-input"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={newEmailCode}
+                      onChange={(e) =>
+                        setNewEmailCode(
+                          e.target.value.replace(/\D/g, '').slice(0, 6),
+                        )
+                      }
+                      placeholder="输入新邮箱收到的 6 位验证码"
+                    />
+                    {newDevCode && (
+                      <div className="flex items-center justify-between rounded-xl border border-info-border bg-info-bg px-3 py-2 text-xs text-info-fg">
+                        <span>
+                          开发模式新邮箱验证码：
+                          <strong
+                            data-testid="new-email-dev-code"
+                            className="font-mono tracking-widest"
+                          >
+                            {newDevCode}
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setNewEmailCode(newDevCode)}
+                          className="font-semibold underline underline-offset-2"
+                        >
+                          一键填入
+                        </button>
+                      </div>
+                    )}
+                    {newCodeHint && (
+                      <p className="text-[11px] text-ink-muted">
+                        {newCodeHint}
+                      </p>
+                    )}
+                  </div>
+
+                  {emailError && (
+                    <Banner variant="danger" data-testid="change-email-error">
+                      {emailError}
+                    </Banner>
+                  )}
+                  {emailSuccess && (
+                    <Banner
+                      variant="success"
+                      data-testid="change-email-success"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        {emailSuccess}
+                      </span>
                     </Banner>
                   )}
 
                   <div className="flex justify-end">
                     <Button
                       type="submit"
-                      variant="outline"
-                      size="sm"
-                      data-testid="confirm-delete-account-btn"
-                      disabled={
-                        deletingAccount ||
-                        !deleteAck ||
-                        !/^\d{6}$/.test(deleteCode.trim())
-                      }
-                      className="border-danger-border bg-danger-bg text-danger-fg hover:opacity-90"
+                      data-testid="confirm-change-email-btn"
+                      disabled={confirmingEmail}
                     >
-                      {deletingAccount ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
+                      {confirmingEmail && (
+                        <Loader2 className="h-4 w-4 animate-spin" />
                       )}
-                      确认永久注销账号
+                      确认更换邮箱
                     </Button>
                   </div>
                 </form>
-              </>
-            )}
-          </Tabs.Content>
-        </Tabs.Root>
-      </DialogContent>
+              )}
+            </Tabs.Content>
+
+            {/* Tab 3: Deactivate & Permanent Delete */}
+            <Tabs.Content value="lifecycle" className="mt-4 space-y-4">
+              {isOfficial ? (
+                <Banner variant="warning">
+                  官方系统账号受安全护栏保护，不可停用或注销。
+                </Banner>
+              ) : (
+                <>
+                  {/* Temporary Deactivation Card */}
+                  <div className="space-y-3 rounded-2xl border border-warning-border bg-warning-bg/30 p-4">
+                    <div className="flex items-start gap-3">
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-warning-bg text-warning-fg">
+                        <PauseCircle className="h-4 w-4" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-bold text-ink-primary">
+                          临时停用账号（可恢复）
+                        </h3>
+                        <p className="text-xs leading-relaxed text-ink-secondary">
+                          停用后将立即清空该账号在所有设备上的登录态并对外隐藏个人主页。你的数据会被保留，后续随时通过原邮箱验证码重新登录即可自动恢复正常使用。
+                        </p>
+                      </div>
+                    </div>
+
+                    {deactivateError && (
+                      <Banner variant="danger">{deactivateError}</Banner>
+                    )}
+
+                    {!deactivateConfirming ? (
+                      <div className="flex justify-end">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid="start-deactivate-btn"
+                          onClick={() => setDeactivateConfirming(true)}
+                          className="border-warning-border text-warning-fg hover:bg-warning-bg"
+                        >
+                          临时停用账号
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-surface p-3">
+                        <p className="text-xs font-medium text-ink-primary">
+                          确认立即停用当前账号并下线所有设备吗？
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={deactivating}
+                            onClick={() => setDeactivateConfirming(false)}
+                          >
+                            取消
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="confirm-deactivate-btn"
+                            disabled={deactivating}
+                            onClick={() => void handleDeactivateAccount()}
+                            className="border-warning-border bg-warning-bg text-warning-fg hover:opacity-90"
+                          >
+                            {deactivating && (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            )}
+                            确认停用
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Permanent Account Deletion Card */}
+                  <form
+                    onSubmit={handleConfirmDeleteAccount}
+                    data-testid="delete-account-form"
+                    className="space-y-3 rounded-2xl border border-danger-border bg-danger-bg/30 p-4"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-danger-bg text-danger-fg">
+                        <AlertTriangle className="h-4 w-4" />
+                      </div>
+                      <div className="space-y-1">
+                        <h3 className="text-sm font-bold text-danger-fg">
+                          永久注销账号（不可撤销）
+                        </h3>
+                        <p className="text-xs leading-relaxed text-ink-secondary">
+                          永久注销将立即终止全部设备会话，并彻底清除你的账号记录、个人资料、偏好设置、私信、关注与发布的全部内容。此操作无法恢复，请谨慎确认。
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 rounded-xl border border-danger-border/60 bg-surface p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="security-delete-code"
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-primary"
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-danger-fg" />
+                          注销专用验证码（发送至 {user.email}）
+                        </label>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid="send-delete-code-btn"
+                          disabled={sendingDeleteCode || deleteCountdown > 0}
+                          onClick={() => void handleSendDeleteCode()}
+                          className="h-7 shrink-0 px-2.5 text-xs"
+                        >
+                          {sendingDeleteCode ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : deleteCountdown > 0 ? (
+                            `${deleteCountdown}s 后重试`
+                          ) : (
+                            '发送注销验证码'
+                          )}
+                        </Button>
+                      </div>
+
+                      <Input
+                        id="security-delete-code"
+                        data-testid="delete-account-code-input"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={deleteCode}
+                        onChange={(e) =>
+                          setDeleteCode(
+                            e.target.value.replace(/\D/g, '').slice(0, 6),
+                          )
+                        }
+                        placeholder="输入 6 位注销专用数字验证码"
+                      />
+
+                      {deleteDevCode && (
+                        <div className="flex items-center justify-between rounded-xl border border-info-border bg-info-bg px-3 py-2 text-xs text-info-fg">
+                          <span>
+                            开发模式注销验证码：
+                            <strong
+                              data-testid="delete-account-dev-code"
+                              className="font-mono tracking-widest"
+                            >
+                              {deleteDevCode}
+                            </strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDeleteCode(deleteDevCode)}
+                            className="font-semibold underline underline-offset-2"
+                          >
+                            一键填入
+                          </button>
+                        </div>
+                      )}
+                      {deleteCodeHint && (
+                        <p className="text-[11px] text-ink-muted">
+                          {deleteCodeHint}
+                        </p>
+                      )}
+
+                      <label className="flex cursor-pointer items-start gap-2 pt-1 text-xs text-ink-primary">
+                        <input
+                          type="checkbox"
+                          data-testid="delete-account-ack-checkbox"
+                          checked={deleteAck}
+                          onChange={(e) => setDeleteAck(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-line-strong accent-danger-fg"
+                        />
+                        <span>
+                          我已知晓永久注销不可撤销，且账号与关联数据将被永久清除。
+                        </span>
+                      </label>
+                    </div>
+
+                    {deleteError && (
+                      <Banner
+                        variant="danger"
+                        data-testid="delete-account-error"
+                      >
+                        {deleteError}
+                      </Banner>
+                    )}
+
+                    <div className="flex justify-end">
+                      <Button
+                        type="submit"
+                        variant="outline"
+                        size="sm"
+                        data-testid="confirm-delete-account-btn"
+                        disabled={
+                          deletingAccount ||
+                          !deleteAck ||
+                          !/^\d{6}$/.test(deleteCode.trim())
+                        }
+                        className="border-danger-border bg-danger-bg text-danger-fg hover:opacity-90"
+                      >
+                        {deletingAccount ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                        确认永久注销账号
+                      </Button>
+                    </div>
+                  </form>
+                </>
+              )}
+            </Tabs.Content>
+          </Tabs.Root>
+        </SettingsDialogBody>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

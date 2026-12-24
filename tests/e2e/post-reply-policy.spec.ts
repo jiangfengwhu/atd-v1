@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 function makeEmail(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 7);
@@ -53,6 +54,7 @@ test.describe('Post 4-tier reply policy UI & enforcement', () => {
 
       // 1. Author visits feed, selects "仅我关注的人" in PostComposer, and publishes
       await page.goto('/');
+      await openInlineComposer(page);
       await expect(page.getByTestId('post-composer-form')).toBeVisible();
 
       await page.getByTestId('composer-publish-settings-button').click();

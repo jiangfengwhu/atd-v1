@@ -201,6 +201,14 @@ while (staticQueue.length > 0) {
         `Initial load chunk ${current} statically imports ${importedFile}. Admin API must not be loaded on CommunityPage.`,
       );
     }
+    if (
+      importedFile.startsWith('PostComposer-') ||
+      importedFile.startsWith('useMentionAutocomplete-')
+    ) {
+      fail(
+        `Initial load chunk ${current} statically imports ${importedFile}. PostComposer and useMentionAutocomplete must be lazy-loaded on demand.`,
+      );
+    }
     const matchedLazyPrefix = LAZY_COMMUNITY_CHUNK_PREFIXES.find((prefix) =>
       importedFile.startsWith(prefix),
     );

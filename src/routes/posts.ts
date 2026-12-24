@@ -1507,8 +1507,35 @@ postRoutes.get('/', async (c) => {
         listBindings = unboundedFollowingBindings;
       }
     } else {
-      const publicConditions = ["p.visibility = 'public'", ...conditions];
+      const visibilityConditions: string[] = [];
+      const visibilityParams: (string | number)[] = [];
+
+      if (user && parsedSearch.inBookmarks) {
+        visibilityConditions.push(`(
+          p.visibility IN ('public', 'unlisted')
+          OR (
+            p.visibility = 'followers'
+            AND (
+              p.author_id = ?
+              OR EXISTS (
+                SELECT 1 FROM user_follows uf_vis
+                WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+              )
+              OR EXISTS (
+                SELECT 1 FROM post_mentions pm_vis
+                WHERE pm_vis.post_id = p.id AND pm_vis.mentioned_user_id = ?
+              )
+            )
+          )
+        )`);
+        visibilityParams.push(user.id, user.id, user.id);
+      } else if (!(user && parsedSearch.requireCurrentUser)) {
+        visibilityConditions.push("p.visibility = 'public'");
+      }
+
+      const publicConditions = [...visibilityConditions, ...conditions];
       const publicWhereSql = `WHERE ${publicConditions.join(' AND ')}`;
+      const publicWhereBindings = [...visibilityParams, ...filterParams];
       const fromPostsSql = tag
         ? 'FROM post_tags pt JOIN posts p ON p.id = pt.post_id'
         : 'FROM posts p';
@@ -1544,7 +1571,7 @@ postRoutes.get('/', async (c) => {
       } else if (isTagOnlyFirstPage && tag) {
         if (viewerHasActiveMutedWords) {
           countQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
-          countBindings = [...filterParams];
+          countBindings = [...publicWhereBindings];
         } else {
           countQuery =
             "SELECT COUNT(*) AS total FROM post_tags pt JOIN posts p ON p.id = pt.post_id WHERE pt.tag = ? AND p.visibility = 'public' AND p.parent_post_id IS NULL";
@@ -1554,7 +1581,7 @@ postRoutes.get('/', async (c) => {
 
       if (useWindowCount) {
         fallbackCountQuery = `SELECT COUNT(*) AS total ${fromPostsSql} ${publicWhereSql}`;
-        fallbackCountBindings = [...filterParams];
+        fallbackCountBindings = [...publicWhereBindings];
       }
 
       listQuery = buildPostSelectQuery({
@@ -1573,11 +1600,11 @@ postRoutes.get('/', async (c) => {
             user.id,
             user.id,
             user.id,
-            ...filterParams,
+            ...publicWhereBindings,
             fetchLimit,
             offset,
           ]
-        : [...filterParams, fetchLimit, offset];
+        : [...publicWhereBindings, fetchLimit, offset];
     }
 
     type PostRowWithTotal = PostRow & {
@@ -2967,8 +2994,11 @@ postRoutes.get('/:id', async (c) => {
   const followUpStmts: D1PreparedStatement[] = [];
 
   const quotedStmt = row.quoted_post_id
-    ? (buildQuotedPostsStatementsForIds(c.env.DB, [row.quoted_post_id])[0] ??
-      null)
+    ? (buildQuotedPostsStatementsForIds(c.env.DB, [row.quoted_post_id], {
+        viewerId: user?.id,
+        nowIso,
+        includeMutedWordsFilter: viewerHasActiveMutedWords,
+      })[0] ?? null)
     : null;
   const quotedStart = followUpStmts.length;
   if (quotedStmt) {

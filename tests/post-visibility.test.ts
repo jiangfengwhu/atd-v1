@@ -228,6 +228,9 @@ describe('Post visibility end-to-end API integration', () => {
       for (const postId of createdPostIds) {
         cleanupStmts.push(
           db
+            .prepare('DELETE FROM post_bookmarks WHERE post_id = ?')
+            .bind(postId),
+          db
             .prepare('DELETE FROM post_mentions WHERE post_id = ?')
             .bind(postId),
           db.prepare('DELETE FROM post_tags WHERE post_id = ?').bind(postId),
@@ -622,5 +625,218 @@ describe('Post visibility end-to-end API integration', () => {
     assert.ok(topicRssRes.text.includes(pubId));
     assert.ok(!topicRssRes.text.includes(unlistedId));
     assert.ok(!topicRssRes.text.includes(followersId));
+  });
+
+  it('enforces personal search scope visibility for from:me and in:bookmarks across default latest and hot feeds', async () => {
+    const scopeKeyword = `vispersonal_${runSuffix}`;
+
+    const pubRes = await requestJson('/api/posts', {
+      method: 'POST',
+      cookie: authorCookie,
+      body: {
+        content: `Personal public ${scopeKeyword}`,
+        visibility: 'public',
+      },
+    });
+    assert.equal(pubRes.status, 201);
+    const pubId = (pubRes.json?.post as { id: string } | undefined)?.id ?? '';
+    assert.ok(pubId);
+    createdPostIds.push(pubId);
+
+    const unlistedRes = await requestJson('/api/posts', {
+      method: 'POST',
+      cookie: authorCookie,
+      body: {
+        content: `Personal unlisted ${scopeKeyword}`,
+        visibility: 'unlisted',
+      },
+    });
+    assert.equal(unlistedRes.status, 201);
+    const unlistedId =
+      (unlistedRes.json?.post as { id: string } | undefined)?.id ?? '';
+    assert.ok(unlistedId);
+    createdPostIds.push(unlistedId);
+
+    const followersMentionRes = await requestJson('/api/posts', {
+      method: 'POST',
+      cookie: authorCookie,
+      body: {
+        content: `Personal followers mention @${mentionedNickname} ${scopeKeyword}`,
+        visibility: 'followers',
+      },
+    });
+    assert.equal(followersMentionRes.status, 201);
+    const followersMentionId =
+      (followersMentionRes.json?.post as { id: string } | undefined)?.id ?? '';
+    assert.ok(followersMentionId);
+    createdPostIds.push(followersMentionId);
+
+    const followersOnlyRes = await requestJson('/api/posts', {
+      method: 'POST',
+      cookie: authorCookie,
+      body: {
+        content: `Personal followers only ${scopeKeyword}`,
+        visibility: 'followers',
+      },
+    });
+    assert.equal(followersOnlyRes.status, 201);
+    const followersOnlyId =
+      (followersOnlyRes.json?.post as { id: string } | undefined)?.id ?? '';
+    assert.ok(followersOnlyId);
+    createdPostIds.push(followersOnlyId);
+
+    const nowIso = new Date().toISOString();
+    await db.batch([
+      // Follower bookmarks all 4 posts
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(followerId, pubId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(followerId, unlistedId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(followerId, followersMentionId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(followerId, followersOnlyId, nowIso),
+      // Mentioned user bookmarks both followers posts
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(mentionedId, followersMentionId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(mentionedId, followersOnlyId, nowIso),
+      // Stranger bookmarks unlisted and followers-only posts
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(strangerId, unlistedId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(strangerId, followersOnlyId, nowIso),
+    ]);
+
+    for (const sort of ['latest', 'hot'] as const) {
+      // Unauthenticated user: personal operators rejected with 401, public search only recalls public post
+      const unauthFromMe = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(`from:me ${scopeKeyword}`)}`,
+      );
+      assert.equal(unauthFromMe.status, 401);
+
+      const unauthBookmarks = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(`in:bookmarks ${scopeKeyword}`)}`,
+      );
+      assert.equal(unauthBookmarks.status, 401);
+
+      const unauthSearch = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(scopeKeyword)}`,
+      );
+      assert.equal(unauthSearch.status, 200);
+      assert.equal(unauthSearch.json?.total, 1);
+      assert.deepEqual(
+        ((unauthSearch.json?.posts as Array<{ id: string }>) ?? []).map(
+          (p) => p.id,
+        ),
+        [pubId],
+      );
+
+      // Author using from:me recalls public, unlisted, and followers posts
+      const authorFromMe = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(`from:me ${scopeKeyword}`)}`,
+        { cookie: authorCookie },
+      );
+      assert.equal(authorFromMe.status, 200);
+      assert.equal(authorFromMe.json?.total, 4);
+      const authorFromMeIds = (
+        (authorFromMe.json?.posts as Array<{ id: string }>) ?? []
+      ).map((p) => p.id);
+      assert.ok(authorFromMeIds.includes(pubId));
+      assert.ok(authorFromMeIds.includes(unlistedId));
+      assert.ok(authorFromMeIds.includes(followersMentionId));
+      assert.ok(authorFromMeIds.includes(followersOnlyId));
+
+      // Follower using in:bookmarks recalls all 4 bookmarked posts while following author
+      const followerBookmarks = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(`in:bookmarks ${scopeKeyword}`)}`,
+        { cookie: followerCookie },
+      );
+      assert.equal(followerBookmarks.status, 200);
+      assert.equal(followerBookmarks.json?.total, 4);
+      const followerBookmarkIds = (
+        (followerBookmarks.json?.posts as Array<{ id: string }>) ?? []
+      ).map((p) => p.id);
+      assert.ok(followerBookmarkIds.includes(pubId));
+      assert.ok(followerBookmarkIds.includes(unlistedId));
+      assert.ok(followerBookmarkIds.includes(followersMentionId));
+      assert.ok(followerBookmarkIds.includes(followersOnlyId));
+
+      // Mentioned user recalls mentioned followers post, not unmentioned followers post
+      const mentionedBookmarks = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(`in:bookmarks ${scopeKeyword}`)}`,
+        { cookie: mentionedCookie },
+      );
+      assert.equal(mentionedBookmarks.status, 200);
+      assert.equal(mentionedBookmarks.json?.total, 1);
+      assert.deepEqual(
+        ((mentionedBookmarks.json?.posts as Array<{ id: string }>) ?? []).map(
+          (p) => p.id,
+        ),
+        [followersMentionId],
+      );
+
+      // Stranger recalls unlisted bookmark, never followers bookmark
+      const strangerBookmarks = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(`in:bookmarks ${scopeKeyword}`)}`,
+        { cookie: strangerCookie },
+      );
+      assert.equal(strangerBookmarks.status, 200);
+      assert.equal(strangerBookmarks.json?.total, 1);
+      assert.deepEqual(
+        ((strangerBookmarks.json?.posts as Array<{ id: string }>) ?? []).map(
+          (p) => p.id,
+        ),
+        [unlistedId],
+      );
+    }
+
+    // Follower unfollows author: followers-only bookmarks must no longer be recalled
+    await db
+      .prepare(
+        'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+      )
+      .bind(followerId, authorId)
+      .run();
+
+    for (const sort of ['latest', 'hot'] as const) {
+      const afterUnfollow = await requestJson(
+        `/api/posts?sort=${sort}&q=${encodeURIComponent(`in:bookmarks ${scopeKeyword}`)}`,
+        { cookie: followerCookie },
+      );
+      assert.equal(afterUnfollow.status, 200);
+      assert.equal(afterUnfollow.json?.total, 2);
+      const afterUnfollowIds = (
+        (afterUnfollow.json?.posts as Array<{ id: string }>) ?? []
+      ).map((p) => p.id);
+      assert.ok(afterUnfollowIds.includes(pubId));
+      assert.ok(afterUnfollowIds.includes(unlistedId));
+      assert.ok(!afterUnfollowIds.includes(followersMentionId));
+      assert.ok(!afterUnfollowIds.includes(followersOnlyId));
+    }
   });
 });

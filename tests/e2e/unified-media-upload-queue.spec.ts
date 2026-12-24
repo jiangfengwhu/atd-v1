@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
@@ -44,6 +45,7 @@ test.describe('选图即传统一多图上传队列（PostComposer & PostEditorF
 
     await loginUser(page.request, makeEmail('upload-queue-comp'), '队列测试员');
     await page.goto('/');
+    await openInlineComposer(page);
 
     const inlineForm = page
       .locator('main form[data-testid="post-composer-form"]')

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 async function loginViaApi(page: Page, email: string, nickname: string) {
   const sendRes = await page.request.post('/api/auth/send-code', {
@@ -32,6 +33,7 @@ test.describe('Multi-post thread composer and atomic publishing E2E', () => {
       await skipOnboarding.click();
     }
 
+    await openInlineComposer(page);
     const composerForm = page.getByTestId('post-composer-form').first();
     await expect(composerForm).toBeVisible();
 

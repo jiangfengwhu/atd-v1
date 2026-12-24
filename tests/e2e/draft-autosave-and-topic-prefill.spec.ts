@@ -5,6 +5,7 @@ import {
   type Page,
   test,
 } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 async function openPublishSettings(scope: Page | Locator): Promise<void> {
   const popover = scope.getByTestId('composer-publish-settings-popover');
@@ -67,8 +68,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     const seedPost = (await seedRes.json()).post;
 
     await page.goto('/');
-    const inlineTextarea = page.locator('#inline-post-content');
-    await expect(inlineTextarea).toBeVisible();
+    const inlineTextarea = await openInlineComposer(page);
 
     const draftText = `首页内联长文草稿验证 ${Date.now()} #工程效率`;
     await inlineTextarea.fill(draftText);
@@ -128,7 +128,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
       .toContain(publishText);
 
     const inlineForm = page.locator('form[data-testid="post-composer-form"]');
-    await inlineForm.getByRole('button', { name: '发布' }).click();
+    await inlineForm.getByRole('button', { name: '发布', exact: true }).click();
     await expect(inlineTextarea).toHaveValue('');
     const afterPublish = await page.evaluate(
       (k) => window.localStorage.getItem(k),
@@ -142,6 +142,9 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
   }) => {
     await loginUser(page.request, makeEmail('draft-dialog'), '弹窗创作者');
     await page.goto('/');
+    await expect(
+      page.getByTestId('inline-post-composer-trigger'),
+    ).toBeVisible();
 
     // Open compose dialog via sidebar button
     await page.getByRole('button', { name: '发布动态' }).first().click();
@@ -197,6 +200,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(previewImg).toBeVisible();
 
     // 3. Click backdrop overlay -> opens ConfirmDialog, then confirm discard
+    // Yield a macrotask so Radix DismissableLayer finishes re-attaching its
+    // outside pointerdown listener after ConfirmDialog unmounts.
+    await page.evaluate(
+      () => new Promise((resolve) => setTimeout(resolve, 50)),
+    );
     await page.mouse.click(8, 8);
     await expect(confirmDialog).toBeVisible();
     await confirmDialog.getByRole('button', { name: '放弃配图并关闭' }).click();
@@ -232,6 +240,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     // Close dialog and navigate home -> unmodified auto-prefill should NOT pollute personal draft
     await page.keyboard.press('Escape');
     await page.goto('/');
+    await openInlineComposer(page);
     await expect(inlineTextarea).toHaveValue('');
 
     // Write a real personal draft (without the topic tag)
@@ -270,13 +279,12 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     });
 
     await page.goto('/');
-    const inlineTextarea = page.locator('#inline-post-content');
-    await expect(inlineTextarea).toBeVisible();
+    const inlineTextarea = await openInlineComposer(page);
 
     const postText = `无痕禁用存储环境发帖验证 ${Date.now()}`;
     await inlineTextarea.fill(postText);
     const inlineForm = page.locator('form[data-testid="post-composer-form"]');
-    await inlineForm.getByRole('button', { name: '发布' }).click();
+    await inlineForm.getByRole('button', { name: '发布', exact: true }).click();
 
     await expect(inlineTextarea).toHaveValue('');
     await expect(page.getByText(postText).first()).toBeVisible();
@@ -292,7 +300,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
       '隔离用户A',
     );
     await page.goto('/');
-    const inlineTextarea = page.locator('#inline-post-content');
+    const inlineTextarea = await openInlineComposer(page);
     const secretDraftA = `仅属于用户A的草稿 ${Date.now()}`;
     await inlineTextarea.fill(secretDraftA);
     await inlineTextarea.blur();
@@ -307,6 +315,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     // Log in as User B in the same browser context
     await loginUser(page.request, makeEmail('draft-user-b'), '隔离用户B');
     await page.reload();
+    await openInlineComposer(page);
     await expect(inlineTextarea).toHaveValue('');
     await expect(page.getByTestId('composer-draft-banner')).toBeHidden();
   });
@@ -321,8 +330,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     );
     await page.goto('/');
 
-    const inlineTextarea = page.locator('#inline-post-content');
-    await expect(inlineTextarea).toBeVisible();
+    const inlineTextarea = await openInlineComposer(page);
 
     // 1. Configure CW, Poll (3 options, multiple, 3 days), and replyPolicy without text first
     await page.getByTestId('composer-cw-toggle-button').click();
@@ -409,8 +417,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await loginUser(page.request, makeEmail('draft-multi'), '多草稿创作者');
     await page.goto('/');
 
-    const inlineTextarea = page.locator('#inline-post-content');
-    await expect(inlineTextarea).toBeVisible();
+    const inlineTextarea = await openInlineComposer(page);
 
     // Draft 1 with poll & replyPolicy
     const draft1Text = `第一份架构提案草稿 ${Date.now()}`;
@@ -484,7 +491,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(inlineTextarea).toHaveValue(draft2Text);
 
     const inlineForm = page.locator('form[data-testid="post-composer-form"]');
-    await inlineForm.getByRole('button', { name: '发布' }).click();
+    await inlineForm.getByRole('button', { name: '发布', exact: true }).click();
 
     await expect(inlineTextarea).toHaveValue('');
     await expect(draftsToggleBtn).toContainText('草稿箱 (1)');
@@ -519,7 +526,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     });
 
     await page.goto('/');
-    await expect(page.locator('#inline-post-content')).toBeVisible();
+    await openInlineComposer(page);
     await page.getByRole('button', { name: '发布动态' }).first().click();
 
     const dialog = page.getByRole('dialog');
@@ -588,8 +595,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     );
 
     await page.goto('/');
-    const inlineTextarea = page.locator('#inline-post-content');
-    await expect(inlineTextarea).toBeVisible();
+    const inlineTextarea = await openInlineComposer(page);
 
     // Open a second tab to verify cross-tab sync
     const page2 = await context.newPage();
@@ -601,7 +607,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
       }),
     );
     await page2.goto('/');
-    await expect(page2.locator('#inline-post-content')).toBeVisible();
+    await openInlineComposer(page2);
 
     // Post #1: followers visibility + text
     await openPublishSettings(page);
@@ -754,9 +760,9 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     }, user.id);
     await page.reload();
 
+    const inlineTextarea = await openInlineComposer(page);
     await openPublishSettings(page);
     const visibilitySelect = page.getByTestId('composer-visibility-select');
-    const inlineTextarea = page.locator('#inline-post-content');
     await expect(visibilitySelect).toHaveValue('followers');
     await closePublishSettings(page);
 
@@ -805,7 +811,7 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     });
 
     await page.goto('/');
-    await expect(page.locator('#inline-post-content')).toBeVisible();
+    await openInlineComposer(page);
     await page.getByRole('button', { name: '发布动态' }).first().click();
 
     const dialog = page.getByRole('dialog');

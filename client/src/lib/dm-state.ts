@@ -1,7 +1,38 @@
-import type { ConversationItem, PublicUserProfile } from '@/lib/api';
+import type {
+  ConversationItem,
+  DirectMessageItem,
+  PublicUserProfile,
+} from '@/lib/api';
 
 export const NEAR_BOTTOM_THRESHOLD_PX = 120;
 export const DEFAULT_DM_BLOCKED_REASON = '对方暂不接收私信';
+
+export function shouldMarkThreadRead(params: {
+  peerId: string;
+  activePeerId: string | null;
+  currentUserId: string;
+  messages: readonly Pick<DirectMessageItem, 'receiverId' | 'isRead'>[];
+  conversations: readonly Pick<ConversationItem, 'peer' | 'unreadCount'>[];
+  silent: boolean;
+  isDocumentVisible?: boolean;
+}): boolean {
+  if (params.activePeerId !== params.peerId) {
+    return false;
+  }
+  if (params.silent && params.isDocumentVisible === false) {
+    return false;
+  }
+  const hasUnreadMessage = params.messages.some(
+    (m) => m.receiverId === params.currentUserId && !m.isRead,
+  );
+  if (hasUnreadMessage) {
+    return true;
+  }
+  const conversation = params.conversations.find(
+    (c) => c.peer.id === params.peerId,
+  );
+  return (conversation?.unreadCount ?? 0) > 0;
+}
 
 export interface LocalReadResult {
   conversations: ConversationItem[];
