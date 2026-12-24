@@ -78,18 +78,47 @@ jobs:
     steps:
       - name: Resolve Target Branch & Model Settings
         id: target
+        env:
+          BRANCH: ${{ inputs.pr_branch || github.head_ref }}
+          MODEL: ${{ inputs.agy_model || 'gemini-4-hydrogen-high' }}
+          MODE: ${{ inputs.agy_mode || 'auto' }}
+          PR_NUM: ${{ inputs.pr_number || github.event.pull_request.number || '' }}
+          E2E_PATH: ${{ inputs.e2e_test_path || '' }}
         shell: bash
         run: |
-          BRANCH="${{ inputs.pr_branch || github.head_ref }}"
-          MODEL="${{ inputs.agy_model || 'gemini-4-hydrogen-high' }}"
-          MODE="${{ inputs.agy_mode || 'auto' }}"
-          PR_NUM="${{ inputs.pr_number || github.event.pull_request.number || '' }}"
-          E2E_PATH="${{ inputs.e2e_test_path || '' }}"
-          echo "branch=${BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "model=${MODEL}" >> "$GITHUB_OUTPUT"
-          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
-          echo "pr_number=${PR_NUM}" >> "$GITHUB_OUTPUT"
-          echo "e2e_test_path=${E2E_PATH}" >> "$GITHUB_OUTPUT"
+          if [[ ! "${BRANCH}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${BRANCH}" == -* ]] || [[ "${BRANCH}" == *".."* ]]; then
+            echo "::error::Invalid target branch name: ${BRANCH}"
+            exit 1
+          fi
+          if [[ ! "${PR_NUM}" =~ ^[0-9]*$ ]]; then
+            echo "::error::Invalid PR number: ${PR_NUM}"
+            exit 1
+          fi
+          case "${MODE}" in
+            auto|accept-edits|plan) ;;
+            *)
+              echo "::error::Invalid AGY execution mode: ${MODE}"
+              exit 1
+              ;;
+          esac
+          if [[ ! "${MODEL}" =~ ^[A-Za-z0-9._:/-]+$ ]] || [[ "${MODEL}" == -* ]] || [[ "${MODEL}" == *".."* ]]; then
+            echo "::error::Invalid AGY model identifier: ${MODEL}"
+            exit 1
+          fi
+          if [ -n "${E2E_PATH}" ]; then
+            if [[ ! "${E2E_PATH}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${E2E_PATH}" == -* ]] || [[ "${E2E_PATH}" == /* ]] || [[ "${E2E_PATH}" == *".."* ]]; then
+              echo "::error::Invalid E2E test path: ${E2E_PATH}"
+              exit 1
+            fi
+          fi
+          DELIM="EOF_$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+          {
+            printf 'branch<<%s\n%s\n%s\n' "${DELIM}" "${BRANCH}" "${DELIM}"
+            printf 'model<<%s\n%s\n%s\n' "${DELIM}" "${MODEL}" "${DELIM}"
+            printf 'mode<<%s\n%s\n%s\n' "${DELIM}" "${MODE}" "${DELIM}"
+            printf 'pr_number<<%s\n%s\n%s\n' "${DELIM}" "${PR_NUM}" "${DELIM}"
+            printf 'e2e_test_path<<%s\n%s\n%s\n' "${DELIM}" "${E2E_PATH}" "${DELIM}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Checkout PR Branch
         uses: actions/checkout@v7
@@ -101,6 +130,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TARGET_REPO: ${{ github.repository }}
         run: |
           export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
           echo "Workspace CWD: $(pwd)"
@@ -118,7 +148,7 @@ jobs:
           git config user.name "AutoDev AGY Runner"
           git config user.email "autodev-runner@users.noreply.github.com"
           if [ -n "${GH_TOKEN}" ]; then
-            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+            git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${TARGET_REPO}.git"
           fi
 
           if [ -f "package.json" ] && [ ! -d "node_modules" ]; then
@@ -1144,24 +1174,37 @@ jobs:
         if: always() && steps.target.outputs.pr_number != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERIFIED_COMPLETE: ${{ steps.agy.outputs.verified_complete }}
+          RESOLVED_MODEL: ${{ steps.agy.outputs.resolved_model || steps.target.outputs.model }}
+          TARGET_MODE: ${{ steps.target.outputs.mode }}
+          COMMIT_SHA: ${{ steps.agy.outputs.commit_sha }}
+          REPAIR_ROUNDS: ${{ steps.agy.outputs.repair_rounds || 0 }}
+          PASSED_COUNT: ${{ steps.agy.outputs.passed_count }}
+          FAILED_COUNT: ${{ steps.agy.outputs.failed_count }}
+          AGY_EXIT: ${{ steps.agy.outputs.agy_exit }}
+          PR_NUMBER: ${{ steps.target.outputs.pr_number }}
         shell: bash
         run: |
-          if [ "${{ steps.agy.outputs.verified_complete }}" = "true" ]; then
-            cat > /tmp/autodev-pr-summary.md <<'COMMENT_EOF'
-          ### AutoDev VPS AGY 编码完成 · 自动化 E2E 验收通过
-          - Model: `${{ steps.agy.outputs.resolved_model || steps.target.outputs.model }}` · Mode: `${{ steps.target.outputs.mode }}`
-          - Commit: `${{ steps.agy.outputs.commit_sha }}` · 自动修复返工轮次：${{ steps.agy.outputs.repair_rounds || 0 }}
-          - E2E 验收校验：${{ steps.agy.outputs.passed_count }} 项通过 / ${{ steps.agy.outputs.failed_count }} 项失败
-          - 请前往 AutoDev Studio「验收签批部」进行人工验收与一键发布。
-          COMMENT_EOF
-          else
-            cat > /tmp/autodev-pr-summary.md <<'COMMENT_EOF'
-          ### AutoDev VPS AGY 执行结束 · E2E 校验仍有待修复项
-          - Model: `${{ steps.agy.outputs.resolved_model || steps.target.outputs.model }}` · Mode: `${{ steps.target.outputs.mode }}`
-          - Commit: `${{ steps.agy.outputs.commit_sha }}` · AGY Exit: `${{ steps.agy.outputs.agy_exit }}` · 已自动返工修复：${{ steps.agy.outputs.repair_rounds || 0 }} 轮
-          - E2E 验收校验：${{ steps.agy.outputs.passed_count }} 项通过 / ${{ steps.agy.outputs.failed_count }} 项失败
-          - 完整结构化测试报告已同步至 AutoDev Studio「质检进化圣殿 (RSI)」。
-          COMMENT_EOF
+          if [[ ! "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid PR number: ${PR_NUMBER}"
+            exit 1
           fi
-          gh pr comment "${{ steps.target.outputs.pr_number }}" --body-file /tmp/autodev-pr-summary.md || true
+          if [ "${VERIFIED_COMPLETE}" = "true" ]; then
+            printf '%s\n' \
+              "### AutoDev VPS AGY 编码完成 · 自动化 E2E 验收通过" \
+              "- Model: \`${RESOLVED_MODEL}\` · Mode: \`${TARGET_MODE}\`" \
+              "- Commit: \`${COMMIT_SHA}\` · 自动修复返工轮次：${REPAIR_ROUNDS}" \
+              "- E2E 验收校验：${PASSED_COUNT} 项通过 / ${FAILED_COUNT} 项失败" \
+              "- 请前往 AutoDev Studio「验收签批部」进行人工验收与一键发布。" \
+              > /tmp/autodev-pr-summary.md
+          else
+            printf '%s\n' \
+              "### AutoDev VPS AGY 执行结束 · E2E 校验仍有待修复项" \
+              "- Model: \`${RESOLVED_MODEL}\` · Mode: \`${TARGET_MODE}\`" \
+              "- Commit: \`${COMMIT_SHA}\` · AGY Exit: \`${AGY_EXIT}\` · 已自动返工修复：${REPAIR_ROUNDS} 轮" \
+              "- E2E 验收校验：${PASSED_COUNT} 项通过 / ${FAILED_COUNT} 项失败" \
+              "- 完整结构化测试报告已同步至 AutoDev Studio「质检进化圣殿 (RSI)」。" \
+              > /tmp/autodev-pr-summary.md
+          fi
+          gh pr comment "${PR_NUMBER}" --body-file /tmp/autodev-pr-summary.md || true
           rm -f /tmp/autodev-pr-summary.md
