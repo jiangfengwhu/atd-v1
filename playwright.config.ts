@@ -23,6 +23,9 @@ function resolveChromiumExecutable(): string | undefined {
 
 const fallbackExecutablePath = resolveChromiumExecutable();
 
+const e2eAdminInitialPassword =
+  process.env.ADMIN_INITIAL_PASSWORD || 'e2e-test-admin-password-2026';
+
 export default defineConfig({
   testDir: './tests/e2e',
   timeout: 45_000,
@@ -41,8 +44,7 @@ export default defineConfig({
       : {}),
   },
   webServer: {
-    command:
-      'npm run build:client && npx wrangler d1 migrations apply DB --local && npx wrangler dev --port 8787 --ip 127.0.0.1',
+    command: `npm run build:client && npx wrangler d1 migrations apply DB --local && npx wrangler dev --port 8787 --ip 127.0.0.1 --var ADMIN_INITIAL_PASSWORD:${e2eAdminInitialPassword}`,
     url: 'http://127.0.0.1:8787/api/health',
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

@@ -534,7 +534,10 @@ async function issueAndDeliverOtp(
     )
     .run();
 
-  const config = await ensureAdminConfig(c.env.DB);
+  const config = await ensureAdminConfig(
+    c.env.DB,
+    c.env.ADMIN_INITIAL_PASSWORD,
+  );
   const resendApiKey =
     config.resend_api_key.trim() || (c.env.RESEND_API_KEY ?? '').trim();
   const fromEmail =

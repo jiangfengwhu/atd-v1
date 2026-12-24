@@ -179,7 +179,6 @@ export function AdminPage() {
     Partial<Record<AdminTab, HTMLButtonElement | null>>
   >({});
   const currentPasswordInputRef = React.useRef<HTMLInputElement | null>(null);
-  const pendingPasswordFocusRef = React.useRef(false);
   const [checking, setChecking] = React.useState(true);
   const [authenticated, setAuthenticated] = React.useState(false);
   const [mustChangeDefault, setMustChangeDefault] = React.useState(false);
@@ -595,35 +594,10 @@ export function AdminPage() {
     [selectTab],
   );
 
-  const handleJumpToPasswordSettings = React.useCallback(() => {
-    pendingPasswordFocusRef.current = true;
-    if (activeTab === 'settings' && currentPasswordInputRef.current) {
-      pendingPasswordFocusRef.current = false;
-      currentPasswordInputRef.current.focus();
-      currentPasswordInputRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      });
-      return;
-    }
-    selectTab('settings');
-  }, [activeTab, selectTab]);
-
   React.useEffect(() => {
-    if (
-      !pendingPasswordFocusRef.current ||
-      activeTab !== 'settings' ||
-      !authenticated ||
-      (loadingDashboard && !hasLoadedDashboardOnce)
-    ) {
-      return;
-    }
-    const inputEl = currentPasswordInputRef.current;
-    if (!inputEl) return;
-    pendingPasswordFocusRef.current = false;
-    inputEl.focus();
-    inputEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }, [activeTab, authenticated, loadingDashboard, hasLoadedDashboardOnce]);
+    if (!authenticated || !mustChangeDefault) return;
+    currentPasswordInputRef.current?.focus();
+  }, [authenticated, mustChangeDefault]);
 
   React.useEffect(() => {
     return subscribeUnauthorized('admin', () => {
@@ -649,10 +623,13 @@ export function AdminPage() {
       .adminMe()
       .then((res) => {
         if (res.authenticated) {
+          const mustChange = Boolean(res.mustChangeDefaultPassword);
           setAuthenticated(true);
-          setMustChangeDefault(Boolean(res.mustChangeDefaultPassword));
+          setMustChangeDefault(mustChange);
           setChecking(false);
-          void loadDashboard();
+          if (!mustChange) {
+            void loadDashboard();
+          }
         } else {
           setChecking(false);
         }
@@ -674,10 +651,13 @@ export function AdminPage() {
     try {
       const res = await adminApi.adminLogin(loginPassword);
       resetUnauthorizedThrottle('admin');
+      const mustChange = Boolean(res.mustChangeDefaultPassword);
       setAuthenticated(true);
-      setMustChangeDefault(res.mustChangeDefaultPassword);
+      setMustChangeDefault(mustChange);
       setLoginPassword('');
-      await loadDashboard();
+      if (!mustChange) {
+        await loadDashboard();
+      }
     } catch (err) {
       setLoginError(err instanceof ApiError ? err.message : '登录失败');
     } finally {
@@ -760,8 +740,8 @@ export function AdminPage() {
       setPwdErr('新密码不能设置为默认密码 admin');
       return;
     }
-    if (newPassword.length < 6 || newPassword.length > 128) {
-      setPwdErr('新密码长度需在 6 到 128 个字符之间');
+    if (newPassword.length < 12 || newPassword.length > 128) {
+      setPwdErr('新密码长度需在 12 到 128 个字符之间');
       return;
     }
     if (!confirmPassword) {
@@ -774,12 +754,16 @@ export function AdminPage() {
     }
     setSavingPwd(true);
     try {
+      const wasMustChange = mustChangeDefault;
       await adminApi.adminChangePassword(currentPassword, newPassword);
       setMustChangeDefault(false);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       showToast('管理员密码修改成功', 'success');
+      if (wasMustChange) {
+        void loadDashboard();
+      }
     } catch (err) {
       setPwdErr(err instanceof ApiError ? err.message : '修改密码失败');
     } finally {
@@ -1159,7 +1143,113 @@ export function AdminPage() {
       </header>
 
       <main className="mx-auto max-w-5xl space-y-4 px-4 py-5 sm:space-y-5 sm:px-6">
-        {loadingDashboard && !hasLoadedDashboardOnce ? (
+        {mustChangeDefault ? (
+          <div
+            data-testid="admin-force-password-change-panel"
+            className="mx-auto max-w-lg space-y-4 py-4"
+          >
+            <Banner
+              variant="warning"
+              data-testid="admin-default-pwd-banner"
+              className="rounded-2xl p-4"
+            >
+              <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+                <div>
+                  <p className="text-sm font-bold text-warning-fg">
+                    安全强制要求：请先修改默认管理员密码
+                  </p>
+                  <p className="mt-0.5 text-warning-fg/90">
+                    当前实例仍在使用默认初始密码，在完成高强度密码（至少 12
+                    位）轮换前，所有高权限管理功能已被锁定。
+                  </p>
+                </div>
+              </div>
+            </Banner>
+
+            <section className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-card">
+              <div className="mb-4 flex items-center gap-2">
+                <Key className="h-4 w-4 text-mention-fg" />
+                <h2 className="text-base font-bold text-ink-primary">
+                  修改管理员密码
+                </h2>
+              </div>
+
+              <form
+                onSubmit={handleChangePassword}
+                noValidate
+                className="space-y-4"
+              >
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="cur-pwd"
+                    className="text-xs font-semibold text-ink-secondary"
+                  >
+                    当前密码
+                  </label>
+                  <Input
+                    ref={currentPasswordInputRef}
+                    id="cur-pwd"
+                    type="password"
+                    required
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="输入当前管理员密码"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="new-pwd"
+                    className="text-xs font-semibold text-ink-secondary"
+                  >
+                    新密码（至少 12 位）
+                  </label>
+                  <Input
+                    id="new-pwd"
+                    type="password"
+                    required
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="输入至少 12 位新密码"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="confirm-pwd"
+                    className="text-xs font-semibold text-ink-secondary"
+                  >
+                    确认新密码
+                  </label>
+                  <Input
+                    id="confirm-pwd"
+                    type="password"
+                    required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="再次输入新密码"
+                  />
+                </div>
+
+                {pwdErr && (
+                  <Banner variant="danger" onDismiss={() => setPwdErr(null)}>
+                    {pwdErr}
+                  </Banner>
+                )}
+
+                <Button
+                  type="submit"
+                  disabled={savingPwd}
+                  className="w-full rounded-xl"
+                >
+                  {savingPwd && <Loader2 className="h-4 w-4 animate-spin" />}
+                  更新管理员密码并进入后台
+                </Button>
+              </form>
+            </section>
+          </div>
+        ) : loadingDashboard && !hasLoadedDashboardOnce ? (
           <div
             role="status"
             data-testid="admin-dashboard-skeleton"
@@ -1234,39 +1324,6 @@ export function AdminPage() {
                 <div className="flex items-start gap-2.5 text-xs leading-relaxed">
                   <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{settingsLoadErr}</span>
-                </div>
-              </Banner>
-            )}
-
-            {mustChangeDefault && (
-              <Banner
-                variant="warning"
-                data-testid="admin-default-pwd-banner"
-                className="flex-wrap items-center rounded-2xl p-3.5 sm:p-4"
-                action={
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="admin-default-pwd-cta"
-                    onClick={handleJumpToPasswordSettings}
-                    className="shrink-0 rounded-xl border-warning-border bg-surface text-warning-fg hover:bg-warning-bg"
-                  >
-                    <Key className="h-3.5 w-3.5" />
-                    前往修改密码
-                  </Button>
-                }
-              >
-                <div className="flex items-start gap-2.5 text-xs leading-relaxed">
-                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-                  <div>
-                    <p className="text-sm font-bold text-warning-fg">
-                      安全提醒：当前仍在使用默认初始密码 admin
-                    </p>
-                    <p className="mt-0.5 text-warning-fg/90">
-                      为防止后台被未授权访问，请尽快前往「系统设置」修改高强度管理员密码。
-                    </p>
-                  </div>
                 </div>
               </Banner>
             )}
@@ -1533,7 +1590,7 @@ export function AdminPage() {
                           htmlFor="new-pwd"
                           className="text-xs font-semibold text-ink-secondary"
                         >
-                          新密码（至少 6 位）
+                          新密码（至少 12 位）
                         </label>
                         <Input
                           id="new-pwd"

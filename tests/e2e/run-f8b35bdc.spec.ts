@@ -405,13 +405,15 @@ test.describe
         const wrongLoginRes = await wrongLoginPromise;
         expect(wrongLoginRes.status()).toBe(401);
 
-        // 初始密码 admin 登录成功
+        // 初始密钥密码登录成功
+        const initialAdminPwd =
+          process.env.ADMIN_INITIAL_PASSWORD || 'e2e-test-admin-password-2026';
         const okLoginPromise = page.waitForResponse(
           (res) =>
             res.url().includes('/api/admin/login') &&
             res.request().method() === 'POST',
         );
-        await pwdInput.fill('admin');
+        await pwdInput.fill(initialAdminPwd);
         await adminLoginBtn.click();
         const okLoginRes = await okLoginPromise;
         expect(okLoginRes.status()).toBe(200);
@@ -456,13 +458,13 @@ test.describe
         expect(badOldPwd.status()).toBe(401);
 
         const shortPwd = await page.request.post('/api/admin/password', {
-          data: { currentPassword: 'admin', newPassword: '123' },
+          data: { currentPassword: initialAdminPwd, newPassword: '123' },
         });
         expect(shortPwd.status()).toBe(400);
 
         // 合法修改管理员密码，并验证旧密码失效、新密码可登录
         const changePwdRes = await page.request.post('/api/admin/password', {
-          data: { currentPassword: 'admin', newPassword: newAdminPwd },
+          data: { currentPassword: initialAdminPwd, newPassword: newAdminPwd },
         });
         expect(changePwdRes.status()).toBe(200);
         passwordChanged = true;
@@ -470,7 +472,7 @@ test.describe
         const verifyCtx = await browser.newContext();
         try {
           const oldPwdLogin = await verifyCtx.request.post('/api/admin/login', {
-            data: { password: 'admin' },
+            data: { password: initialAdminPwd },
           });
           expect(oldPwdLogin.status()).toBe(401);
 
@@ -485,7 +487,10 @@ test.describe
         // 严格回滚全局管理员配置，保证测试套件可重复无污染运行
         const cleanupCtx = await browser.newContext();
         try {
-          const activePwd = passwordChanged ? newAdminPwd : 'admin';
+          const initialAdminPwd =
+            process.env.ADMIN_INITIAL_PASSWORD ||
+            'e2e-test-admin-password-2026';
+          const activePwd = passwordChanged ? newAdminPwd : initialAdminPwd;
           const loginRes = await cleanupCtx.request.post('/api/admin/login', {
             data: { password: activePwd },
           });
@@ -497,7 +502,10 @@ test.describe
             }
             if (passwordChanged) {
               await cleanupCtx.request.post('/api/admin/password', {
-                data: { currentPassword: newAdminPwd, newPassword: 'admin' },
+                data: {
+                  currentPassword: newAdminPwd,
+                  newPassword: initialAdminPwd,
+                },
               });
             }
           }

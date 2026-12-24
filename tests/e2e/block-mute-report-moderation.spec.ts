@@ -372,7 +372,11 @@ test.describe('User safety (block/mute/report) & admin moderation queue', () => 
 
       // 9. Admin login & moderation queue actions
       const adminLoginRes = await ctxAdmin.post('/api/admin/login', {
-        data: { password: 'admin' },
+        data: {
+          password:
+            process.env.ADMIN_INITIAL_PASSWORD ||
+            'e2e-test-admin-password-2026',
+        },
       });
       expect(adminLoginRes.status()).toBe(200);
 
@@ -521,7 +525,11 @@ test.describe('User safety (block/mute/report) & admin moderation queue', () => 
 
       // Visit /admin -> login -> verify reports moderation queue
       await page.goto('/admin', { waitUntil: 'networkidle' });
-      await page.locator('#admin-password').fill('admin');
+      await page
+        .locator('#admin-password')
+        .fill(
+          process.env.ADMIN_INITIAL_PASSWORD || 'e2e-test-admin-password-2026',
+        );
       await page.getByRole('button', { name: '进入后台' }).click();
 
       const reportsSection = page.locator(
