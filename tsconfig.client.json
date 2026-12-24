@@ -37,6 +37,7 @@
     "tests/reply-policy-labels.test.ts",
     "tests/safety-sync.test.ts",
     "tests/shared-parsing.test.ts",
+    "tests/use-thread-mute-toggle.test.ts",
     "tests/user-hover-card-client.test.ts",
     "tests/e2e/**/*.ts",
     "playwright.config.ts",

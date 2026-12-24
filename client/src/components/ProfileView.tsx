@@ -63,6 +63,7 @@ import {
   sortProfilePostsWithPinned,
   usePostActions,
 } from '@/hooks/usePostActions';
+import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
 import {
   ApiError,
   api,
@@ -1523,6 +1524,19 @@ export function ProfileView({
     [activity.setItems, isPostTab, onPollUpdated],
   );
 
+  const { toggleMuteThread: handleToggleMuteThreadLocal } = useThreadMuteToggle(
+    {
+      currentUser,
+      onRequireAuth,
+      onToast,
+      onSuccess: (res, nextMuted) => {
+        activity.setItems((prev) =>
+          applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+        );
+      },
+    },
+  );
+
   if (loadingProfile) {
     return (
       <div className="space-y-6">
@@ -1568,41 +1582,6 @@ export function ProfileView({
     loadingMore: activity.loadingMore,
     error: activity.loadMoreError,
     onLoadMore: activity.loadMore,
-  };
-
-  const handleToggleMuteThreadLocal = async (post: PostItem) => {
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    const currentlyMuted = Boolean(post.isThreadMuted);
-    try {
-      const res = currentlyMuted
-        ? await api.unmuteThread(post.id)
-        : await api.muteThread(post.id);
-      const nextMuted = Boolean(res.isThreadMuted);
-      activity.setItems((prev) =>
-        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
-      );
-      emitSafetySync({
-        userId: '',
-        action: nextMuted ? 'thread_mute' : 'thread_unmute',
-        rootPostId: res.rootPostId,
-        postId: post.id,
-        unreadCount: res.unreadCount,
-        unreadByType: res.unreadByType,
-      });
-      onToast?.(nextMuted ? '已静音此对话通知' : '已取消静音此对话通知');
-    } catch (err) {
-      onToast?.(
-        err instanceof ApiError
-          ? err.message
-          : currentlyMuted
-            ? '取消静音失败，请稍后重试'
-            : '静音对话失败，请稍后重试',
-        'error',
-      );
-    }
   };
 
   const sharedPostCardProps = {

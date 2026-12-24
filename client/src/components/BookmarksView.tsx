@@ -27,8 +27,8 @@ import {
   type ShareSyncState,
   usePostActions,
 } from '@/hooks/usePostActions';
+import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
 import {
-  ApiError,
   api,
   type BookmarkCollectionItem,
   type PollSummary,
@@ -42,7 +42,6 @@ import {
 } from '@/lib/postCardActions';
 import {
   applyThreadMuteStateToPosts,
-  emitSafetySync,
   filterPostsExcludingSafetyUser,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
@@ -336,39 +335,16 @@ export const BookmarksView = React.memo(function BookmarksView({
     }
   });
 
-  const handleToggleMuteThread = React.useCallback(
-    async (post: PostItem) => {
-      const currentlyMuted = Boolean(post.isThreadMuted);
-      try {
-        const res = currentlyMuted
-          ? await api.unmuteThread(post.id)
-          : await api.muteThread(post.id);
-        const nextMuted = Boolean(res.isThreadMuted);
-        setItems((prev) =>
-          applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
-        );
-        emitSafetySync({
-          userId: '',
-          action: nextMuted ? 'thread_mute' : 'thread_unmute',
-          rootPostId: res.rootPostId,
-          postId: post.id,
-          unreadCount: res.unreadCount,
-          unreadByType: res.unreadByType,
-        });
-        onToast?.(nextMuted ? '已静音此对话通知' : '已取消静音此对话通知');
-      } catch (err) {
-        onToast?.(
-          err instanceof ApiError
-            ? err.message
-            : currentlyMuted
-              ? '取消静音失败，请稍后重试'
-              : '静音对话失败，请稍后重试',
-          'error',
-        );
-      }
+  const { toggleMuteThread: handleToggleMuteThread } = useThreadMuteToggle({
+    currentUser,
+    onRequireAuth,
+    onToast,
+    onSuccess: (res, nextMuted) => {
+      setItems((prev) =>
+        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+      );
     },
-    [onToast, setItems],
-  );
+  });
 
   const handleActionError = React.useCallback(
     (msg: string) => onToast?.(msg, 'error'),

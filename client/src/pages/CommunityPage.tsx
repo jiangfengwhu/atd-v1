@@ -70,6 +70,7 @@ import {
   usePostActions,
 } from '@/hooks/usePostActions';
 import { useTheme } from '@/hooks/useTheme';
+import { useThreadMuteToggle } from '@/hooks/useThreadMuteToggle';
 import { useTopicFollow } from '@/hooks/useTopicFollow';
 import {
   type AccountMenuActionId,
@@ -2087,49 +2088,17 @@ export function CommunityPage() {
     [handleProfilePinChanged, showToast],
   );
 
-  const handleToggleMuteThread = React.useCallback(
-    (post: PostItem) => {
-      const runToggle = async () => {
-        const currentlyMuted = Boolean(post.isThreadMuted);
-        try {
-          const res = currentlyMuted
-            ? await api.unmuteThread(post.id)
-            : await api.muteThread(post.id);
-          const nextMuted = Boolean(res.isThreadMuted);
-          setPosts((prev) =>
-            applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
-          );
-          setNotificationsUnread(res.unreadCount);
-          emitSafetySync({
-            userId: '',
-            action: nextMuted ? 'thread_mute' : 'thread_unmute',
-            rootPostId: res.rootPostId,
-            postId: post.id,
-            unreadCount: res.unreadCount,
-            unreadByType: res.unreadByType,
-          });
-          showToast(nextMuted ? '已静音此对话通知' : '已取消静音此对话通知');
-        } catch (err) {
-          showToast(
-            err instanceof ApiError
-              ? err.message
-              : currentlyMuted
-                ? '取消静音失败，请稍后重试'
-                : '静音对话失败，请稍后重试',
-            'error',
-          );
-        }
-      };
-      if (!userRef.current) {
-        requireAuthThen(() => {
-          void runToggle();
-        });
-        return;
-      }
-      void runToggle();
+  const { toggleMuteThread: handleToggleMuteThread } = useThreadMuteToggle({
+    currentUser: user,
+    requireAuthThen,
+    onToast: showToast,
+    onSuccess: (res, nextMuted) => {
+      setPosts((prev) =>
+        applyThreadMuteStateToPosts(prev, res.rootPostId, nextMuted),
+      );
+      setNotificationsUnread(res.unreadCount);
     },
-    [requireAuthThen, setPosts, showToast],
-  );
+  });
 
   const handleMuteAuthor = React.useCallback(
     (author: PostItem['author']) => {
