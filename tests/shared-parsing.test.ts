@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { isClientNoiseError as sharedIsClientNoiseError } from '@shared/clientErrorNoise';
 import {
@@ -12,6 +13,12 @@ import {
   extractMentionTokens as sharedExtractMentionTokens,
   OFFICIAL_FEEDBACK_ALIASES as sharedOfficialAliases,
 } from '@shared/mentions';
+import {
+  DEFAULT_POST_HEADLINE_FALLBACK,
+  DEFAULT_POST_HEADLINE_MAX_LENGTH,
+  DEFAULT_POST_HEADLINE_MIN_SENTENCE_BREAK_LENGTH,
+  extractPostHeadline as sharedExtractPostHeadline,
+} from '@shared/post-headline';
 import {
   EXTERNAL_LINK_REL,
   extractUrlsFromContent as sharedExtractUrls,
@@ -373,4 +380,136 @@ test('postTextParser: single-pass parsePostContent matches legacy 3-stage split,
       g.__ATD_PERF_HOOK__ = prevHook;
     }
   }
+});
+
+test('post-headline: shared, backend, and frontend use unified smart headline extraction rules', () => {
+  assert.equal(DEFAULT_POST_HEADLINE_FALLBACK, '社区动态');
+  assert.equal(DEFAULT_POST_HEADLINE_MAX_LENGTH, 60);
+  assert.equal(DEFAULT_POST_HEADLINE_MIN_SENTENCE_BREAK_LENGTH, 32);
+
+  // Verify frontend and backend modules import shared post-headline and have no duplicate implementations
+  const communityPageSource = readFileSync(
+    new URL('../client/src/pages/CommunityPage.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.equal(
+    communityPageSource.includes('@shared/post-headline'),
+    true,
+    'CommunityPage.tsx must import extractPostHeadline from @shared/post-headline',
+  );
+  assert.equal(
+    communityPageSource.includes('extractClientPostHeadline'),
+    false,
+    'CommunityPage.tsx must not retain duplicate extractClientPostHeadline implementation',
+  );
+
+  const edgeSeoSource = readFileSync(
+    new URL('../src/lib/edge-seo.ts', import.meta.url),
+    'utf8',
+  );
+  assert.equal(
+    edgeSeoSource.includes('../../shared/post-headline'),
+    true,
+    'edge-seo.ts must import extractPostHeadline from ../../shared/post-headline',
+  );
+  assert.equal(
+    edgeSeoSource.includes('function extractPostHeadline('),
+    false,
+    'edge-seo.ts must not retain a local extractPostHeadline implementation',
+  );
+
+  const seoRoutesSource = readFileSync(
+    new URL('../src/routes/seo.ts', import.meta.url),
+    'utf8',
+  );
+  assert.equal(
+    seoRoutesSource.includes('../../shared/post-headline'),
+    true,
+    'seo.ts must import extractPostHeadline from ../../shared/post-headline',
+  );
+
+  // 1. Typical hotspot samples keep core product/entity names across short hooks
+  const casioSample =
+    '把 AI 聊天塞进 98KB！开发者在 Casio fx-9750GIII 图形计算器离线跑起 USTM-1 模型，仅 15.5 万参数';
+  const casioDetailHeadline = sharedExtractPostHeadline(casioSample);
+  assert.equal(
+    casioDetailHeadline,
+    '把 AI 聊天塞进 98KB！开发者在 Casio fx-9750GIII 图形计算器离线跑起 USTM-1 模型...',
+  );
+  assert.equal(casioDetailHeadline.includes('Casio fx-9750GIII'), true);
+  assert.equal(casioDetailHeadline.includes('USTM-1'), true);
+  assert.equal(sharedExtractPostHeadline(casioSample, 80), casioSample);
+
+  const awsSample =
+    '跨区多账号运维提效！AWS Systems Manager Quick Setup 新增含台北在内的 15 个区域，强化主机基线与漂移自动修复';
+  const awsDetailHeadline = sharedExtractPostHeadline(awsSample);
+  assert.equal(
+    awsDetailHeadline,
+    '跨区多账号运维提效！AWS Systems Manager Quick Setup 新增含台北在内的 15 个区域...',
+  );
+  assert.equal(
+    awsDetailHeadline.includes('AWS Systems Manager Quick Setup'),
+    true,
+  );
+  assert.equal(sharedExtractPostHeadline(awsSample, 80), awsSample);
+
+  const m365Sample =
+    '圣诞前夕终于松口气！困扰企业 IT 管理员逾一周的 Microsoft 365 桌面与网页端「无限重登」故障获修复';
+  assert.equal(sharedExtractPostHeadline(m365Sample), m365Sample);
+
+  // 2. Natural sentence break once accumulated prefix reaches minSentenceBreakLength (32)
+  const longFirstSentence =
+    'Workers HTMLRewriter 边缘 SEO 实践分享。包含更多部署细节与缓存命中率实测数据';
+  assert.equal(
+    sharedExtractPostHeadline(longFirstSentence),
+    'Workers HTMLRewriter 边缘 SEO 实践分享',
+  );
+
+  // English sentence break requires whitespace after [.!?] so version numbers (11.4, Node.js) are preserved
+  const englishVersionSample =
+    'Node.js 22.11.4 LTS improves Cloudflare Workers parity! Read the full migration benchmark now.';
+  assert.equal(
+    sharedExtractPostHeadline(englishVersionSample),
+    'Node.js 22.11.4 LTS improves Cloudflare Workers parity',
+  );
+
+  // 3. ASCII model/version tokens are never sliced in half during character fallback truncation
+  const tightModelSample =
+    '开发者在图形计算器上离线部署超轻量推理引擎fx-9750GIII并完成端到端交互测试';
+  const tightModelHeadline = sharedExtractPostHeadline(tightModelSample, 24);
+  assert.equal(
+    tightModelHeadline,
+    '开发者在图形计算器上离线部署超轻量推理引擎...',
+  );
+  assert.equal(tightModelHeadline.includes('fx-'), false);
+
+  const versionBoundarySample =
+    '系统底层内核升级至版本11.456789并带来显著延迟下降和内存优化';
+  const versionBoundaryHeadline = sharedExtractPostHeadline(
+    versionBoundarySample,
+    14,
+  );
+  assert.equal(versionBoundaryHeadline, '系统底层内核升级至版本...');
+
+  // 4. Multiline content uses first non-empty line, collapses whitespace, and blank content falls back
+  assert.equal(
+    sharedExtractPostHeadline(
+      '\n\n  First   line   title  \nSecond line details',
+    ),
+    'First line title',
+  );
+  assert.equal(sharedExtractPostHeadline('   \r\n\t  '), '社区动态');
+
+  // 5. Options object supports custom maxLength, minSentenceBreakLength, and fallback
+  assert.equal(
+    sharedExtractPostHeadline('边缘 SEO 实战总结。后面还有很多详细内容', {
+      maxLength: 60,
+      minSentenceBreakLength: 8,
+    }),
+    '边缘 SEO 实战总结',
+  );
+  assert.equal(
+    sharedExtractPostHeadline('   ', { fallback: '默认标题' }),
+    '默认标题',
+  );
 });

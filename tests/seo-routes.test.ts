@@ -528,7 +528,9 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
       ),
     );
     assert.ok(
-      postsXml.includes('<image:title>高清图文热点帖标题</image:title>'),
+      postsXml.includes(
+        '<image:title>高清图文热点帖标题。这是更多正文描述</image:title>',
+      ),
     );
     // Post with invalid image_url still outputs <url> without <image:image>
     assert.ok(
@@ -799,7 +801,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.ok(
       postsXml.includes(
-        '<image:title>深入分析 &lt;Rust&gt; &amp; &quot;Wasm&quot; 性能实战</image:title>',
+        '<image:title>深入分析 &lt;Rust&gt; &amp; &quot;Wasm&quot; 性能实战。更多内容</image:title>',
       ),
     );
     assert.ok(!postsXml.includes('<script>'));
@@ -1164,7 +1166,7 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://cdn.example.com/m2.png?w=800&amp;q=90</image:loc>\n      <image:title>多图动态主标题</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://cdn.example.com/m2.png?w=800&amp;q=90</image:loc>\n      <image:title>多图动态主标题。这里是详细正文</image:title>\n    </image:image>',
       ),
     );
     assert.ok(
@@ -1199,14 +1201,14 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     // post-legacy: falls back to image_url and post headline
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/legacy-only</image:loc>\n      <image:title>历史单图帖子标题</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/legacy-only</image:loc>\n      <image:title>历史单图帖子标题。正文</image:title>\n    </image:image>',
       ),
     );
 
     // post-broken-json: tolerates malformed images_json and falls back to image_url
     assert.ok(
       xml.includes(
-        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/broken-fallback</image:loc>\n      <image:title>损坏 JSON 回退测试</image:title>\n    </image:image>',
+        '    <image:image>\n      <image:loc>https://multi.example.com/api/uploads/broken-fallback</image:loc>\n      <image:title>损坏 JSON 回退测试。正文</image:title>\n    </image:image>',
       ),
     );
 
@@ -1391,6 +1393,42 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     assert.ok(xml.includes('<media:description>首图描述</media:description>'));
     assert.ok(!xml.includes('<script>'));
+  });
+
+  it('preserves core entities past short hooks in /rss.xml titles with 80-char cap', async () => {
+    const casioContent =
+      '把 AI 聊天塞进 98KB！开发者在 Casio fx-9750GIII 图形计算器离线跑起 USTM-1 模型，仅 15.5 万参数';
+    const awsContent =
+      '跨区多账号运维提效！AWS Systems Manager Quick Setup 新增含台北在内的 15 个区域，强化主机基线与漂移自动修复';
+    const { db } = createMockD1({
+      posts: [
+        {
+          id: 'rss-hotspot-casio',
+          content: casioContent,
+          image_url: null,
+          images_json: null,
+          updated_at: '2026-12-24T18:00:00Z',
+          created_at: '2026-12-24T18:00:00Z',
+        },
+        {
+          id: 'rss-hotspot-aws',
+          content: awsContent,
+          image_url: null,
+          images_json: null,
+          updated_at: '2026-12-24T17:55:00Z',
+          created_at: '2026-12-24T17:55:00Z',
+        },
+      ],
+    });
+
+    const res = await app.fetch(
+      new Request('https://community.example.com/rss.xml'),
+      { DB: db } as never,
+    );
+    assert.equal(res.status, 200);
+    const xml = await res.text();
+    assert.ok(xml.includes(`<title>${casioContent}</title>`));
+    assert.ok(xml.includes(`<title>${awsContent}</title>`));
   });
 
   it('serves /rss.xml and /topics/:tag/rss.xml from local D1 with strict escaping, cover selection, Chinese tags, and 404 handling', async () => {
@@ -1769,11 +1807,13 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
         ),
       );
       assert.ok(
-        xml.includes('<image:title>长文含图帖子核心标题</image:title>'),
+        xml.includes(
+          '<image:title>长文含图帖子核心标题。这是一段非常长的技术正文内容用于模拟五千字符上限</image:title>',
+        ),
       );
       assert.ok(
         xml.includes(
-          '<image:loc>https://community.example.com/api/uploads/json_only_img_1</image:loc>\n      <image:title>多图字段回退标题</image:title>',
+          '<image:loc>https://community.example.com/api/uploads/json_only_img_1</image:loc>\n      <image:title>多图字段回退标题！补充说明文本内容。补充说明文本内容。补充说明文本内容</image:title>',
         ),
       );
       assert.ok(

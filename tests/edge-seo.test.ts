@@ -8,6 +8,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { FEED_PAGE_SIZE } from '../shared/feed';
+import { extractPostHeadline as sharedExtractPostHeadline } from '../shared/post-headline';
 import {
   appendVaryHeader,
   applySeoRewriter,
@@ -254,9 +255,25 @@ describe('edge-seo helpers', () => {
   });
 
   it('extracts concise post headlines from Chinese and English content', () => {
+    assert.equal(extractPostHeadline, sharedExtractPostHeadline);
+    // Short hook before CJK punctuation (< 32 chars) preserves subsequent entity context
     assert.equal(
       extractPostHeadline('边缘 SEO 实战总结。后面还有很多详细内容'),
-      '边缘 SEO 实战总结',
+      '边缘 SEO 实战总结。后面还有很多详细内容',
+    );
+    // Once prefix reaches 32 chars, natural sentence break drops trailing sentences
+    assert.equal(
+      extractPostHeadline(
+        'Workers HTMLRewriter 边缘 SEO 实践分享。后面还有很多详细内容与部署参数',
+      ),
+      'Workers HTMLRewriter 边缘 SEO 实践分享',
+    );
+    // Hotspot post retains core entities across short hook and breaks cleanly on clause boundary
+    assert.equal(
+      extractPostHeadline(
+        '把 AI 聊天塞进 98KB！开发者在 Casio fx-9750GIII 图形计算器离线跑起 USTM-1 模型，仅 15.5 万参数',
+      ),
+      '把 AI 聊天塞进 98KB！开发者在 Casio fx-9750GIII 图形计算器离线跑起 USTM-1 模型...',
     );
     assert.equal(
       extractPostHeadline('First line title\nSecond line details'),
@@ -2185,7 +2202,10 @@ describe('buildPostSeoDocument', () => {
     assert.ok(shared);
     assert.equal(shared['@type'], 'DiscussionForumPosting');
     assert.equal(shared.url, 'https://dev.example.com/posts/orig-42');
-    assert.equal(shared.headline, '原帖分享 Cloudflare D1 批处理优化心得');
+    assert.equal(
+      shared.headline,
+      '原帖分享 Cloudflare D1 批处理优化心得。包含 <script>alert("q")</script>...',
+    );
     assert.equal(shared.datePublished, '2026-04-08T06:00:00.000Z');
     assert.deepEqual(shared.author, {
       '@type': 'Person',
@@ -2265,7 +2285,10 @@ describe('buildPostSeoDocument', () => {
       taggedDoc.ogImage,
       'https://dev.example.com/api/uploads/img12345',
     );
-    assert.equal(taggedDoc.ogImageAlt, '带图与标签的 "SEO" <test> 帖子');
+    assert.equal(
+      taggedDoc.ogImageAlt,
+      '带图与标签的 "SEO" <test> 帖子。正文内容',
+    );
     assert.equal(taggedDoc.twitterCard, 'summary_large_image');
 
     assert.equal(taggedDoc.extraJsonLd?.length, 1);
@@ -2290,7 +2313,7 @@ describe('buildPostSeoDocument', () => {
       {
         '@type': 'ListItem',
         position: 3,
-        name: '带图与标签的 "SEO" <test> 帖子',
+        name: '带图与标签的 "SEO" <test> 帖子。正文内容',
         item: 'https://dev.example.com/posts/post-100',
       },
     ]);
@@ -2313,13 +2336,13 @@ describe('buildPostSeoDocument', () => {
     );
     assert.equal(
       headHtml.includes(
-        '<meta property="og:image:alt" content="带图与标签的 &quot;SEO&quot; &lt;test&gt; 帖子" />',
+        '<meta property="og:image:alt" content="带图与标签的 &quot;SEO&quot; &lt;test&gt; 帖子。正文内容" />',
       ),
       true,
     );
     assert.equal(
       headHtml.includes(
-        '<meta name="twitter:image:alt" content="带图与标签的 &quot;SEO&quot; &lt;test&gt; 帖子" />',
+        '<meta name="twitter:image:alt" content="带图与标签的 &quot;SEO&quot; &lt;test&gt; 帖子。正文内容" />',
       ),
       true,
     );
@@ -2356,13 +2379,13 @@ describe('buildPostSeoDocument', () => {
       {
         '@type': 'ListItem',
         position: 2,
-        name: '无标签帖子标题',
+        name: '无标签帖子标题。正文内容',
         item: 'https://dev.example.com/posts/post-100',
       },
     ]);
     assert.equal(
       untaggedDoc.fallbackHtml.includes(
-        '<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li aria-current="page">无标签帖子标题</li></ol></nav>',
+        '<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li aria-current="page">无标签帖子标题。正文内容</li></ol></nav>',
       ),
       true,
     );
@@ -2488,7 +2511,7 @@ describe('buildPostSeoDocument', () => {
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题。这是正文详情" referrerpolicy="no-referrer" /></figure>',
       ),
       true,
     );
@@ -2520,10 +2543,10 @@ describe('buildPostSeoDocument', () => {
       legacyDoc.ogImage,
       'https://dev.example.com/api/uploads/legacy-single',
     );
-    assert.equal(legacyDoc.ogImageAlt, '历史单图帖子标题');
+    assert.equal(legacyDoc.ogImageAlt, '历史单图帖子标题。正文');
     assert.equal(
       legacyDoc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题。正文" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
       ),
       true,
     );
@@ -2544,10 +2567,58 @@ describe('buildPostSeoDocument', () => {
       'https://cdn.example.com/fallback.png',
     ]);
     assert.equal(brokenDoc.ogImage, 'https://cdn.example.com/fallback.png');
-    assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试');
+    assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试。正文');
     assert.equal(
       brokenDoc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试。正文" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+      ),
+      true,
+    );
+  });
+
+  it('preserves core entities across title, og:title, twitter:title, h1, breadcrumb, and JSON-LD headline for short-hook hotspot posts', async () => {
+    const hotspotContent =
+      '把 AI 聊天塞进 98KB！开发者在 Casio fx-9750GIII 图形计算器离线跑起 USTM-1 模型，仅 15.5 万参数\n\n第二段补充实现细节。';
+    const expectedHeadline =
+      '把 AI 聊天塞进 98KB！开发者在 Casio fx-9750GIII 图形计算器离线跑起 USTM-1 模型...';
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-casio-ustm1',
+        author_nickname: '热点观察',
+        content: hotspotContent,
+        tags_json: JSON.stringify(['AI']),
+      }),
+      topicStats: [{ tag: 'AI', posts_count: 10, heat_score: 200 }],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-casio-ustm1',
+    );
+    assert.equal(doc.title, `${expectedHeadline} - 热点观察 | dev社区`);
+    assert.equal(doc.jsonLd?.headline, expectedHeadline);
+
+    const headHtml = buildHeadTagsHtml(doc);
+    assert.equal(
+      headHtml.includes(
+        `<meta property="og:title" content="${expectedHeadline} - 热点观察 | dev社区" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      headHtml.includes(
+        `<meta name="twitter:title" content="${expectedHeadline} - 热点观察 | dev社区" />`,
+      ),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(`<h1>${expectedHeadline}</h1>`),
+      true,
+    );
+    assert.equal(
+      doc.fallbackHtml.includes(
+        `<li aria-current="page">${expectedHeadline}</li>`,
       ),
       true,
     );
@@ -5083,13 +5154,13 @@ describe('Edge SSR internal linking fixes and /topics directory hub', () => {
       {
         '@type': 'ListItem',
         position: 3,
-        name: '边缘缓存优化实战指南',
+        name: '边缘缓存优化实战指南。详细介绍 D1 与 Cache API。',
         item: 'https://dev.example.com/posts/post-indexable-tag',
       },
     ]);
     assert.ok(
       doc.fallbackHtml.includes(
-        `<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li><a href="/topics/${encodeURIComponent('AI工程')}">#AI工程</a></li><li aria-current="page">边缘缓存优化实战指南</li></ol></nav>`,
+        `<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li><a href="/topics/${encodeURIComponent('AI工程')}">#AI工程</a></li><li aria-current="page">边缘缓存优化实战指南。详细介绍 D1 与 Cache API。</li></ol></nav>`,
       ),
     );
     assert.ok(
@@ -5133,7 +5204,7 @@ describe('Edge SSR internal linking fixes and /topics directory hub', () => {
       {
         '@type': 'ListItem',
         position: 2,
-        name: '全新冷门话题探索笔记',
+        name: '全新冷门话题探索笔记。正文内容。',
         item: 'https://dev.example.com/posts/post-thin-tags',
       },
     ]);

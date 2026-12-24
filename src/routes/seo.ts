@@ -1,9 +1,9 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { Hono } from 'hono';
+import { extractPostHeadline } from '../../shared/post-headline';
 import { runInBackground } from '../lib/background';
 import {
   classifySeoRoute,
-  extractPostHeadline,
   MIN_INDEXABLE_TOPIC_POSTS,
   resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
