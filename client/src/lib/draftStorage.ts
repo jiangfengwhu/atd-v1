@@ -1,5 +1,5 @@
 import { MAX_HASHTAG_LENGTH } from '@shared/hashtags';
-import type { CreatePollPayload, ReplyPolicy } from '@/lib/api';
+import type { CreatePollPayload, QuotePolicy, ReplyPolicy } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 
 export const MAX_DRAFT_CONTENT_LENGTH = 5000;
@@ -19,6 +19,12 @@ const VALID_REPLY_POLICIES = new Set<ReplyPolicy>([
   'following',
   'mentioned',
   'none',
+]);
+
+const VALID_QUOTE_POLICIES = new Set<QuotePolicy>([
+  'everyone',
+  'followers',
+  'nobody',
 ]);
 
 const VALID_POLL_DURATIONS = new Set<CreatePollPayload['durationSeconds']>([
@@ -47,6 +53,7 @@ export interface PostDraft {
   contentWarning?: string;
   isSensitive?: boolean;
   replyPolicy?: ReplyPolicy;
+  quotePolicy?: QuotePolicy;
   updatedAt: number;
 }
 
@@ -65,6 +72,7 @@ export interface PostDraftInput {
   contentWarning?: string;
   isSensitive?: boolean;
   replyPolicy?: string;
+  quotePolicy?: string;
   updatedAt?: number;
 }
 
@@ -289,6 +297,14 @@ export function hasPostDraftContent(
   if (policy !== 'everyone') {
     return true;
   }
+  const quotePolicy =
+    typeof draft.quotePolicy === 'string' &&
+    VALID_QUOTE_POLICIES.has(draft.quotePolicy as QuotePolicy)
+      ? (draft.quotePolicy as QuotePolicy)
+      : 'everyone';
+  if (quotePolicy !== 'everyone') {
+    return true;
+  }
   return false;
 }
 
@@ -334,6 +350,11 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
   const contentWarning = cwEnabled ? rawCw : '';
   const isSensitive = Boolean(record.isSensitive);
   const replyPolicy = sanitizeReplyPolicy(record.replyPolicy);
+  const quotePolicy =
+    typeof record.quotePolicy === 'string' &&
+    VALID_QUOTE_POLICIES.has(record.quotePolicy as QuotePolicy)
+      ? (record.quotePolicy as QuotePolicy)
+      : 'everyone';
   const updatedAt =
     typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
       ? record.updatedAt
@@ -348,6 +369,7 @@ export function sanitizePostDraft(raw: unknown): PostDraft | null {
     ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
     ...(isSensitive ? { isSensitive: true } : {}),
     ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
+    ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),
     updatedAt,
   };
 

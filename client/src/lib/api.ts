@@ -4,6 +4,7 @@ export type { ProfileLink };
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
+export type QuotePolicy = 'everyone' | 'followers' | 'nobody';
 export type PostVisibility = 'public' | 'unlisted' | 'followers';
 
 export interface UserProfile {
@@ -101,6 +102,7 @@ export interface MentionCandidateItem {
 export interface QuotedPostSummary {
   id: string;
   unavailable: boolean;
+  detached?: boolean;
   content: string;
   imageUrl: string;
   images: PostImageItem[];
@@ -176,9 +178,12 @@ export interface PostItem {
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   replyPolicy?: ReplyPolicy;
+  quotePolicy?: QuotePolicy;
   visibility?: PostVisibility;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  canQuote?: boolean;
+  quoteDisabledReason?: string | null;
   threadRootId?: string | null;
   parentPostId?: string | null;
   threadPosition?: number;
@@ -1236,6 +1241,7 @@ export const api = {
     isSensitive?: boolean;
     quotedPostId?: string;
     replyPolicy?: ReplyPolicy;
+    quotePolicy?: QuotePolicy;
     visibility?: PostVisibility;
     poll?: CreatePollPayload;
   }) =>
@@ -1256,6 +1262,7 @@ export const api = {
       poll?: CreatePollPayload;
     }>;
     replyPolicy?: ReplyPolicy;
+    quotePolicy?: QuotePolicy;
     visibility?: PostVisibility;
   }) =>
     requestJson<{
@@ -1287,6 +1294,7 @@ export const api = {
       contentWarning?: string;
       isSensitive?: boolean;
       replyPolicy?: ReplyPolicy;
+      quotePolicy?: QuotePolicy;
     },
   ) =>
     requestJson<{ ok: true; post: PostItem }>(
@@ -1294,6 +1302,32 @@ export const api = {
       {
         method: 'PATCH',
         body: JSON.stringify(payload),
+      },
+    ),
+
+  detachQuote: (quotedPostId: string, quotingPostId: string) =>
+    requestJson<{
+      ok: true;
+      detached: boolean;
+      quotedPostId: string;
+      quotingPostId: string;
+    }>(
+      `/api/posts/${encodeURIComponent(quotedPostId)}/quotes/${encodeURIComponent(quotingPostId)}/detach`,
+      {
+        method: 'POST',
+      },
+    ),
+
+  restoreQuote: (quotedPostId: string, quotingPostId: string) =>
+    requestJson<{
+      ok: true;
+      detached: boolean;
+      quotedPostId: string;
+      quotingPostId: string;
+    }>(
+      `/api/posts/${encodeURIComponent(quotedPostId)}/quotes/${encodeURIComponent(quotingPostId)}/detach`,
+      {
+        method: 'DELETE',
       },
     ),
 

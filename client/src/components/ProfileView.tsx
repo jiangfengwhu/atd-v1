@@ -129,6 +129,10 @@ interface ProfilePostListTabProps {
   ) => void;
   onTogglePin?: (post: PostItem) => void;
   onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (
     postId: string,
@@ -153,6 +157,7 @@ function ProfilePostListTab({
   onToggleRepost,
   onTogglePin,
   onQuotePost,
+  onDetachQuote,
   onShareViaDm,
   onPostShared,
   onPollUpdated,
@@ -180,6 +185,7 @@ function ProfilePostListTab({
               onToggleRepost={onToggleRepost}
               onTogglePin={onTogglePin}
               onQuotePost={onQuotePost}
+              onDetachQuote={onDetachQuote}
               onShareViaDm={onShareViaDm}
               onPostShared={onPostShared}
               onPollUpdated={onPollUpdated}
@@ -242,6 +248,10 @@ interface ProfileViewProps {
   onOpenUserProfile: (userId: string) => void;
   onStartMessage: (peerId: string) => void;
   onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -280,6 +290,7 @@ export function ProfileView({
   onOpenUserProfile,
   onStartMessage,
   onQuotePost,
+  onDetachQuote,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -1155,6 +1166,7 @@ export function ProfileView({
     onToggleBookmark: handleTogglePostBookmark,
     onToggleRepost: handleTogglePostRepost,
     onQuotePost,
+    onDetachQuote,
     onShareViaDm,
     onPostShared: handlePostSharedLocal,
     onPollUpdated: handlePollUpdatedLocal,

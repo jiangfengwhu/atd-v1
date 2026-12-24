@@ -71,6 +71,10 @@ interface PostCardProps {
     e?: React.MouseEvent,
   ) => void;
   onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm?: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -102,6 +106,7 @@ export const PostCard = React.memo(function PostCard({
   bookmarkCollectionNames,
   onToggleRepost,
   onQuotePost,
+  onDetachQuote,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -530,6 +535,10 @@ export const PostCard = React.memo(function PostCard({
                 <QuotedPostCard
                   quotedPost={post.quotedPost}
                   onOpenPost={onOpen}
+                  quotingPostId={post.id}
+                  quotingPostAuthorId={post.author.id}
+                  currentUserId={currentUserId}
+                  onDetachQuote={onDetachQuote}
                 />
               )}
             </>

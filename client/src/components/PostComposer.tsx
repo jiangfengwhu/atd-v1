@@ -15,6 +15,7 @@ import {
   Loader2,
   Lock,
   Plus,
+  Quote,
   Save,
   Trash2,
   UserCheck,
@@ -45,6 +46,7 @@ import {
   type MentionCandidateItem,
   type PostItem,
   type PostVisibility,
+  type QuotePolicy,
   type ReplyPolicy,
   type UserProfile,
 } from '@/lib/api';
@@ -82,6 +84,7 @@ import {
   splitEditorTextByMentions,
 } from '@/lib/mentions';
 import { POST_VISIBILITY_OPTIONS } from '@/lib/postVisibility';
+import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
 import { getReplyPolicyOption, REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import {
   extractUrlsFromContent,
@@ -343,6 +346,7 @@ export function PostComposer({
         posts: savedPosts,
         activeIndex: savedActiveIdx,
         replyPolicy: saved.replyPolicy ?? ('everyone' as ReplyPolicy),
+        quotePolicy: saved.quotePolicy ?? ('everyone' as QuotePolicy),
         restored: true,
         autoPrefilledText: null as string | null,
         activeDraftId,
@@ -354,6 +358,7 @@ export function PostComposer({
         posts: [createComposerPostItem(initialTagPrefix, [])],
         activeIndex: 0,
         replyPolicy: 'everyone' as ReplyPolicy,
+        quotePolicy: 'everyone' as QuotePolicy,
         restored: false,
         autoPrefilledText: initialTagPrefix,
         activeDraftId: null as string | null,
@@ -364,6 +369,7 @@ export function PostComposer({
       posts: [createComposerPostItem('', [])],
       activeIndex: 0,
       replyPolicy: 'everyone' as ReplyPolicy,
+      quotePolicy: 'everyone' as QuotePolicy,
       restored: false,
       autoPrefilledText: null as string | null,
       activeDraftId: null as string | null,
@@ -613,6 +619,9 @@ export function PostComposer({
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     initialDraftBootstrap.replyPolicy,
   );
+  const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
+    initialDraftBootstrap.quotePolicy,
+  );
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [resolvedMentionLookup, setResolvedMentionLookup] = React.useState<
@@ -649,6 +658,7 @@ export function PostComposer({
     threadPosts,
     activePostIndex: safeActiveIndex,
     replyPolicy,
+    quotePolicy,
   });
   draftStateRef.current = {
     userId,
@@ -658,6 +668,7 @@ export function PostComposer({
     threadPosts,
     activePostIndex: safeActiveIndex,
     replyPolicy,
+    quotePolicy,
   };
 
   const { disposeAll: disposeAllQueues } = threadQueues;
@@ -669,12 +680,14 @@ export function PostComposer({
         setThreadPosts([createComposerPostItem('', [])]);
         setActivePostIndex(0);
         setReplyPolicy('everyone');
+        setQuotePolicy('everyone');
         return;
       }
       const { posts, activeIndex } = createComposerPostsFromDraft(draft);
       setThreadPosts(posts);
       setActivePostIndex(activeIndex);
       setReplyPolicy(draft.replyPolicy ?? 'everyone');
+      setQuotePolicy(draft.quotePolicy ?? 'everyone');
     },
     [disposeAllQueues],
   );
@@ -702,6 +715,7 @@ export function PostComposer({
       contentWarning: primary.cwEnabled ? primary.contentWarning : '',
       isSensitive: primary.isSensitive,
       replyPolicy: s.replyPolicy,
+      quotePolicy: s.quotePolicy,
     };
   }, []);
 
@@ -730,7 +744,8 @@ export function PostComposer({
         Boolean(primary?.cwEnabled) ||
         Boolean(primary?.contentWarning.trim().length) ||
         Boolean(primary?.isSensitive) ||
-        s.replyPolicy !== 'everyone';
+        s.replyPolicy !== 'everyone' ||
+        s.quotePolicy !== 'everyone';
 
       if (
         s.threadPosts.length === 1 &&
@@ -838,6 +853,7 @@ export function PostComposer({
       setThreadPosts([createComposerPostItem(initialTagPrefix, [])]);
       setActivePostIndex(0);
       setReplyPolicy('everyone');
+      setQuotePolicy('everyone');
       setRestoredDraft(false);
       if (autoFocus) {
         pendingCaretRef.current = initialTagPrefix.length;
@@ -870,7 +886,8 @@ export function PostComposer({
       Boolean(primary?.cwEnabled) ||
       Boolean(primary?.contentWarning.trim().length) ||
       Boolean(primary?.isSensitive) ||
-      replyPolicy !== 'everyone';
+      replyPolicy !== 'everyone' ||
+      quotePolicy !== 'everyone';
     const isEmptyOrUnmodifiedPrefill =
       !hasExtraConfig &&
       currentPosts.length === 1 &&
@@ -895,6 +912,7 @@ export function PostComposer({
   }, [
     initialTagPrefix,
     replyPolicy,
+    quotePolicy,
     autoFocus,
     cancelPendingDraftSave,
     updatePostAtIndex,
@@ -905,6 +923,7 @@ export function PostComposer({
       JSON.stringify({
         activeIndex: safeActiveIndex,
         replyPolicy,
+        quotePolicy,
         posts: threadPosts.map((p, idx) => ({
           content: p.content,
           dismissedImageUrls: p.dismissedImageUrls,
@@ -921,7 +940,7 @@ export function PostComposer({
             : {}),
         })),
       }),
-    [threadPosts, safeActiveIndex, replyPolicy],
+    [threadPosts, safeActiveIndex, replyPolicy, quotePolicy],
   );
 
   // Debounced autosave to localStorage
@@ -944,7 +963,8 @@ export function PostComposer({
       Boolean(primary?.cwEnabled) ||
       Boolean(primary?.contentWarning.trim().length) ||
       Boolean(primary?.isSensitive) ||
-      replyPolicy !== 'everyone';
+      replyPolicy !== 'everyone' ||
+      quotePolicy !== 'everyone';
 
     if (
       latestPosts.length === 1 &&
@@ -1010,6 +1030,7 @@ export function PostComposer({
     isMultiDraftMode,
     activeDraftId,
     replyPolicy,
+    quotePolicy,
     draftSignature,
     instanceId,
     cancelPendingDraftSave,
@@ -1105,6 +1126,7 @@ export function PostComposer({
           );
         }
         setReplyPolicy(draft.replyPolicy ?? 'everyone');
+        setQuotePolicy(draft.quotePolicy ?? 'everyone');
       }
     };
     window.addEventListener(POST_DRAFT_SYNC_EVENT, handleDraftSync);
@@ -1130,12 +1152,14 @@ export function PostComposer({
   );
   const hasSensitiveFlag = threadPosts.some((p) => p.isSensitive);
   const hasNonDefaultReplyPolicy = replyPolicy !== 'everyone';
+  const hasNonDefaultQuotePolicy = quotePolicy !== 'everyone';
   const hasDraftChanges =
     hasTextContent ||
     hasPollConfig ||
     hasContentWarning ||
     hasSensitiveFlag ||
-    hasNonDefaultReplyPolicy;
+    hasNonDefaultReplyPolicy ||
+    hasNonDefaultQuotePolicy;
 
   const shouldGuardUnload =
     hasUnsavedLocalMedia || (draftSaveFailed && hasDraftChanges);
@@ -2098,6 +2122,7 @@ export function PostComposer({
           ...builtPayloads[0],
           visibility: effectiveVisibility,
           replyPolicy,
+          quotePolicy,
         });
         resetForm();
         onCreated(res.post);
@@ -2106,6 +2131,7 @@ export function PostComposer({
           posts: builtPayloads,
           visibility: effectiveVisibility,
           replyPolicy,
+          quotePolicy,
         });
         resetForm();
         onCreated(res.post);
@@ -3410,6 +3436,41 @@ export function PostComposer({
                       className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {REPLY_POLICY_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label
+                    className={cn(
+                      'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
+                      quotePolicy === 'followers'
+                        ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
+                        : quotePolicy === 'nobody'
+                          ? 'border-warning-border bg-warning-bg/60 text-warning-fg'
+                          : 'border-line-subtle',
+                    )}
+                  >
+                    {quotePolicy === 'everyone' ? (
+                      <Quote className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+                    ) : quotePolicy === 'followers' ? (
+                      <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                    ) : (
+                      <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
+                    )}
+                    <select
+                      aria-label="引用权限"
+                      data-testid="composer-quote-policy-select"
+                      value={quotePolicy}
+                      onChange={(e) =>
+                        setQuotePolicy(e.target.value as QuotePolicy)
+                      }
+                      disabled={submitting}
+                      className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {QUOTE_POLICY_OPTIONS.map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>

@@ -147,6 +147,10 @@ interface PostDetailViewProps {
   onPostUpdated: (post: PostItem, meta?: PostDetailUpdateMeta) => void;
   onPostDeleted: (postId: string) => void;
   onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm?: (post: PostItem) => void;
   onPostShared?: (
     postId: string,
@@ -181,6 +185,7 @@ export function PostDetailView({
   onPostUpdated,
   onPostDeleted,
   onQuotePost,
+  onDetachQuote,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -1386,7 +1391,7 @@ export function PostDetailView({
                     )}
                   </div>
                   <div className="min-w-0 flex-1 pb-3">
-                    <div className="overflow-hidden rounded-2xl border border-line-subtle bg-surface shadow-card transition-colors hover:border-line-strong">
+                    <div className="rounded-2xl border border-line-subtle bg-surface shadow-card transition-colors hover:border-line-strong">
                       <div className="flex items-center justify-between gap-2 border-b border-line-subtle/70 px-4 py-2.5">
                         <div className="flex min-w-0 items-center gap-2">
                           <a
@@ -1494,6 +1499,10 @@ export function PostDetailView({
                               <QuotedPostCard
                                 quotedPost={item.quotedPost}
                                 onOpenPost={onOpenPost}
+                                quotingPostId={item.id}
+                                quotingPostAuthorId={item.author.id}
+                                currentUserId={currentUser?.id ?? null}
+                                onDetachQuote={onDetachQuote}
                               />
                             )}
                           </>
@@ -1644,7 +1653,7 @@ export function PostDetailView({
                     {/* Main Semantic Article */}
                     <article
                       className={cn(
-                        'overflow-hidden rounded-2xl border bg-surface shadow-card',
+                        'rounded-2xl border bg-surface shadow-card',
                         hasMultiPostThread
                           ? 'border-accent/60 ring-2 ring-accent/20'
                           : 'border-line-subtle',
@@ -2041,6 +2050,10 @@ export function PostDetailView({
                                   <QuotedPostCard
                                     quotedPost={post.quotedPost}
                                     onOpenPost={onOpenPost}
+                                    quotingPostId={post.id}
+                                    quotingPostAuthorId={post.author.id}
+                                    currentUserId={currentUser?.id ?? null}
+                                    onDetachQuote={onDetachQuote}
                                   />
                                 )}
 

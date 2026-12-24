@@ -24,6 +24,10 @@ export interface FeedPostListProps {
     e?: React.MouseEvent,
   ) => void;
   onQuotePost: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (
     postId: string,
@@ -70,6 +74,7 @@ function areFeedPostListPropsEqual(
     prev.onToggleBookmark === next.onToggleBookmark &&
     prev.onToggleRepost === next.onToggleRepost &&
     prev.onQuotePost === next.onQuotePost &&
+    prev.onDetachQuote === next.onDetachQuote &&
     prev.onShareViaDm === next.onShareViaDm &&
     prev.onPostShared === next.onPostShared &&
     prev.onRequireAuth === next.onRequireAuth &&
@@ -102,6 +107,7 @@ export const FeedPostList = React.memo(function FeedPostList({
   onToggleBookmark,
   onToggleRepost,
   onQuotePost,
+  onDetachQuote,
   onShareViaDm,
   onPostShared,
   onRequireAuth,
@@ -129,6 +135,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           onToggleBookmark={onToggleBookmark}
           onToggleRepost={onToggleRepost}
           onQuotePost={onQuotePost}
+          onDetachQuote={onDetachQuote}
           onShareViaDm={onShareViaDm}
           onPostShared={onPostShared}
           onRequireAuth={onRequireAuth}

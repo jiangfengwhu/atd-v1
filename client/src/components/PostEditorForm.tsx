@@ -9,7 +9,9 @@ import {
   Loader2,
   Lock,
   Plus,
+  Quote,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
@@ -28,6 +30,7 @@ import {
   api,
   type PostImageItem,
   type PostItem,
+  type QuotePolicy,
   type ReplyPolicy,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
@@ -37,6 +40,7 @@ import {
   MAX_POST_IMAGES,
   MAX_UPLOAD_CONCURRENCY,
 } from '@/lib/mediaUploadQueue';
+import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
 import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import { cn } from '@/lib/utils';
 
@@ -102,6 +106,9 @@ export function PostEditorForm({
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
     post.replyPolicy ?? 'everyone',
   );
+  const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
+    post.quotePolicy ?? 'everyone',
+  );
   const mediaQueue = useMediaUploadQueue({
     initialImages: toInitialMediaImages(post),
     maxImages: MAX_POST_IMAGES,
@@ -133,6 +140,7 @@ export function PostEditorForm({
     setContentWarning(post.contentWarning ?? '');
     setIsSensitive(Boolean(post.isSensitive));
     setReplyPolicy(post.replyPolicy ?? 'everyone');
+    setQuotePolicy(post.quotePolicy ?? 'everyone');
     resetMediaQueue(toInitialMediaImages(post));
     setImageUrlInput('');
     setEditingAltId(null);
@@ -334,6 +342,7 @@ export function PostEditorForm({
         contentWarning: trimmedCw,
         isSensitive: hasPoll ? false : isSensitive,
         replyPolicy,
+        quotePolicy,
       });
       onSaved(res.post);
     } catch (err) {
@@ -627,41 +636,86 @@ export function PostEditorForm({
         </div>
       )}
 
-      {/* Reply policy selector */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle/60 px-3 py-2.5">
-        <div className="space-y-0.5">
-          <span className="block text-xs font-semibold text-ink-secondary">
-            评论权限
-          </span>
-          <span className="block text-[11px] text-ink-muted">
-            仅调整评论权限不会生成内容编辑历史
-          </span>
+      {/* Reply & Quote policy selectors */}
+      <div className="space-y-2.5 rounded-xl border border-line-subtle bg-surface-subtle/60 px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <span className="block text-xs font-semibold text-ink-secondary">
+              评论权限
+            </span>
+            <span className="block text-[11px] text-ink-muted">
+              仅调整评论或引用权限不会生成内容编辑历史
+            </span>
+          </div>
+          <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
+            {replyPolicy === 'everyone' ? (
+              <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+            ) : replyPolicy === 'following' ? (
+              <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+            ) : replyPolicy === 'mentioned' ? (
+              <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+            ) : (
+              <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
+            )}
+            <select
+              aria-label="评论权限"
+              data-testid="edit-reply-policy-select"
+              value={replyPolicy}
+              onChange={(e) => setReplyPolicy(e.target.value as ReplyPolicy)}
+              disabled={saving}
+              className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {REPLY_POLICY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
-        <label className="relative inline-flex shrink-0 items-center rounded-full border border-line-subtle bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20">
-          {replyPolicy === 'everyone' ? (
-            <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-          ) : replyPolicy === 'following' ? (
-            <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-          ) : replyPolicy === 'mentioned' ? (
-            <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-          ) : (
-            <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
-          )}
-          <select
-            aria-label="评论权限"
-            data-testid="edit-reply-policy-select"
-            value={replyPolicy}
-            onChange={(e) => setReplyPolicy(e.target.value as ReplyPolicy)}
-            disabled={saving}
-            className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle/60 pt-2.5">
+          <div className="space-y-0.5">
+            <span className="block text-xs font-semibold text-ink-secondary">
+              引用权限
+            </span>
+            <span className="block text-[11px] text-ink-muted">
+              控制谁可以引用转发这条动态（作者本人始终可引用）
+            </span>
+          </div>
+          <label
+            className={cn(
+              'relative inline-flex shrink-0 items-center rounded-full border bg-surface pl-2.5 pr-2 py-1.5 text-xs font-medium text-ink-primary transition hover:bg-surface-subtle focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
+              quotePolicy === 'followers'
+                ? 'border-accent/40 bg-accent-soft/50 text-accent-text'
+                : quotePolicy === 'nobody'
+                  ? 'border-warning-border bg-warning-bg/60 text-warning-fg'
+                  : 'border-line-subtle',
+            )}
           >
-            {REPLY_POLICY_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            {quotePolicy === 'everyone' ? (
+              <Quote className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
+            ) : quotePolicy === 'followers' ? (
+              <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
+            ) : (
+              <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
+            )}
+            <select
+              aria-label="引用权限"
+              data-testid="edit-quote-policy-select"
+              value={quotePolicy}
+              onChange={(e) => setQuotePolicy(e.target.value as QuotePolicy)}
+              disabled={saving}
+              className="cursor-pointer bg-transparent pr-1 text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {QUOTE_POLICY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
       </div>
 
       {/* Optional Content Warning & Sensitive Media Controls */}

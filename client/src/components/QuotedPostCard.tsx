@@ -1,4 +1,4 @@
-import { AlertCircle, AlertTriangle, ImageOff } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ImageOff, Link2Off } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
@@ -22,6 +22,7 @@ export function toQuotedPostSummary(post: PostItem): QuotedPostSummary {
     tags: post.tags,
     contentWarning: post.contentWarning ?? '',
     isSensitive: Boolean(post.isSensitive),
+    visibility: post.visibility,
     author: post.author,
     createdAt: post.createdAt,
     editedAt: post.editedAt ?? null,
@@ -32,6 +33,13 @@ interface QuotedPostCardProps {
   quotedPost: QuotedPostSummary;
   interactive?: boolean;
   onOpenPost?: (postId: string) => void;
+  quotingPostId?: string;
+  quotingPostAuthorId?: string;
+  currentUserId?: string | null;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   className?: string;
 }
 
@@ -39,9 +47,16 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   quotedPost,
   interactive = true,
   onOpenPost,
+  quotingPostId,
+  quotingPostAuthorId,
+  currentUserId,
+  onDetachQuote,
   className,
 }: QuotedPostCardProps) {
   const [imgError, setImgError] = React.useState(false);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
+  const [detaching, setDetaching] = React.useState(false);
+  const confirmContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   const mediaImages = React.useMemo(
     () => normalizePostImages(quotedPost),
@@ -55,19 +70,55 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
     void quotedPost.id;
     void firstImageUrl;
     setImgError(false);
+    setConfirmOpen(false);
   }, [quotedPost.id, firstImageUrl]);
 
+  React.useEffect(() => {
+    if (!confirmOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        confirmContainerRef.current &&
+        !confirmContainerRef.current.contains(event.target as Node)
+      ) {
+        setConfirmOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setConfirmOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [confirmOpen]);
+
   if (quotedPost.unavailable || !quotedPost.author) {
+    const isDetached = Boolean(quotedPost.detached);
     return (
       <div
         data-testid="quoted-post-unavailable"
+        data-detached={isDetached ? 'true' : undefined}
         className={cn(
           'flex items-center gap-2 rounded-xl border border-line-subtle bg-surface-muted/70 px-3.5 py-3 text-xs text-ink-muted',
           className,
         )}
       >
-        <AlertCircle className="h-4 w-4 shrink-0 text-ink-muted" />
-        <span>原动态已删除或不可见</span>
+        {isDetached ? (
+          <Link2Off
+            aria-hidden="true"
+            className="h-4 w-4 shrink-0 text-ink-muted"
+          />
+        ) : (
+          <AlertCircle
+            aria-hidden="true"
+            className="h-4 w-4 shrink-0 text-ink-muted"
+          />
+        )}
+        <span>{isDetached ? '作者已解除引用' : '原动态已删除或不可见'}</span>
       </div>
     );
   }
@@ -78,94 +129,114 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
   const thumbnailAlt =
     firstImage?.alt.trim() || quotedPost.content.slice(0, 30) || '引用配图';
 
-  const content = (
-    <div className="space-y-1.5">
-      <div className="flex items-center gap-1.5 min-w-0">
-        <AvatarBadge
-          nickname={author.nickname}
-          seed={author.avatarSeed}
-          avatarUrl={author.avatarUrl}
-          size="sm"
+  const canDetach = Boolean(
+    interactive &&
+      currentUserId &&
+      author.id === currentUserId &&
+      quotingPostId &&
+      quotingPostAuthorId &&
+      quotingPostAuthorId !== currentUserId &&
+      onDetachQuote,
+  );
+
+  const handleConfirmDetach = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (!onDetachQuote || !quotingPostId || detaching) return;
+    setDetaching(true);
+    try {
+      await onDetachQuote(quotedPost.id, quotingPostId);
+      setConfirmOpen(false);
+    } finally {
+      setDetaching(false);
+    }
+  };
+
+  const renderBody = () =>
+    quotedWarning ? (
+      <div
+        data-testid="quoted-post-cw"
+        className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
+      >
+        <AlertTriangle
+          aria-hidden="true"
+          className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
         />
-        <span className="truncate text-xs font-bold text-ink-primary">
-          {author.nickname}
-        </span>
-        {author.isOfficial && <OfficialBadge label={author.officialBadge} />}
-        {quotedPost.createdAt && (
-          <span className="shrink-0 text-[11px] text-ink-muted">
-            ·{' '}
-            <time dateTime={quotedPost.createdAt}>
-              {formatRelativeTime(quotedPost.createdAt)}
-            </time>
-          </span>
+        <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
+          <span className="font-semibold text-warning-fg">内容警告：</span>
+          {quotedWarning}
+        </p>
+      </div>
+    ) : (
+      <div className="flex items-start gap-2.5">
+        <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
+          {quotedPost.content}
+        </p>
+        {firstImageUrl && (
+          <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
+            {!imgError ? (
+              <img
+                src={firstImageUrl}
+                alt={thumbnailAlt}
+                loading="lazy"
+                onError={() => setImgError(true)}
+                className={cn(
+                  'h-full w-full object-cover',
+                  quotedPost.isSensitive && 'scale-110 blur-md',
+                )}
+              />
+            ) : (
+              <div
+                data-testid="quoted-post-image-fallback"
+                role="img"
+                aria-label={
+                  mediaImages.length > 1
+                    ? `图片加载失败（共 ${mediaImages.length} 张图片）`
+                    : '图片加载失败'
+                }
+                className={cn(
+                  'flex h-full w-full flex-col items-center justify-center gap-0.5 bg-surface-muted px-1 text-ink-muted',
+                  extraImagesCount > 0 && 'pb-3',
+                )}
+              >
+                <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="text-[10px] leading-none">图片失效</span>
+              </div>
+            )}
+            {extraImagesCount > 0 && (
+              <span
+                data-testid="quoted-post-image-count"
+                title={`共 ${mediaImages.length} 张图片`}
+                className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
+              >
+                <span aria-hidden="true">+{extraImagesCount}</span>
+                <span className="sr-only">共 {mediaImages.length} 张图片</span>
+              </span>
+            )}
+          </div>
         )}
       </div>
+    );
 
-      {quotedWarning ? (
-        <div
-          data-testid="quoted-post-cw"
-          className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg px-2.5 py-1.5 text-xs"
-        >
-          <AlertTriangle
-            aria-hidden="true"
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-fg"
-          />
-          <p className="min-w-0 flex-1 line-clamp-2 text-ink-primary">
-            <span className="font-semibold text-warning-fg">内容警告：</span>
-            {quotedWarning}
-          </p>
-        </div>
-      ) : (
-        <div className="flex items-start gap-2.5">
-          <p className="min-w-0 flex-1 line-clamp-3 whitespace-pre-wrap text-xs leading-relaxed text-ink-secondary">
-            {quotedPost.content}
-          </p>
-          {firstImageUrl && (
-            <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-line-subtle bg-surface-muted">
-              {!imgError ? (
-                <img
-                  src={firstImageUrl}
-                  alt={thumbnailAlt}
-                  loading="lazy"
-                  onError={() => setImgError(true)}
-                  className={cn(
-                    'h-full w-full object-cover',
-                    quotedPost.isSensitive && 'scale-110 blur-md',
-                  )}
-                />
-              ) : (
-                <div
-                  data-testid="quoted-post-image-fallback"
-                  role="img"
-                  aria-label={
-                    mediaImages.length > 1
-                      ? `图片加载失败（共 ${mediaImages.length} 张图片）`
-                      : '图片加载失败'
-                  }
-                  className={cn(
-                    'flex h-full w-full flex-col items-center justify-center gap-0.5 bg-surface-muted px-1 text-ink-muted',
-                    extraImagesCount > 0 && 'pb-3',
-                  )}
-                >
-                  <ImageOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span className="text-[10px] leading-none">图片失效</span>
-                </div>
-              )}
-              {extraImagesCount > 0 && (
-                <span
-                  data-testid="quoted-post-image-count"
-                  title={`共 ${mediaImages.length} 张图片`}
-                  className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-black/75 px-1 py-0.5 text-[10px] font-semibold leading-none text-white"
-                >
-                  <span aria-hidden="true">+{extraImagesCount}</span>
-                  <span className="sr-only">
-                    共 {mediaImages.length} 张图片
-                  </span>
-                </span>
-              )}
-            </div>
-          )}
-        </div>
+  const authorMeta = (
+    <div className="flex items-center gap-1.5 min-w-0">
+      <AvatarBadge
+        nickname={author.nickname}
+        seed={author.avatarSeed}
+        avatarUrl={author.avatarUrl}
+        size="sm"
+      />
+      <span className="truncate text-xs font-bold text-ink-primary">
+        {author.nickname}
+      </span>
+      {author.isOfficial && <OfficialBadge label={author.officialBadge} />}
+      {quotedPost.createdAt && (
+        <span className="shrink-0 text-[11px] text-ink-muted">
+          ·{' '}
+          <time dateTime={quotedPost.createdAt}>
+            {formatRelativeTime(quotedPost.createdAt)}
+          </time>
+        </span>
       )}
     </div>
   );
@@ -179,29 +250,134 @@ export const QuotedPostCard = React.memo(function QuotedPostCard({
           className,
         )}
       >
-        {content}
+        <div className="space-y-1.5">
+          {authorMeta}
+          {renderBody()}
+        </div>
       </div>
     );
   }
 
+  if (!canDetach) {
+    return (
+      <a
+        href={href}
+        data-testid="quoted-post-card"
+        aria-label={`查看引用的 ${author.nickname} 的原动态`}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isModifiedClick(e)) return;
+          if (onOpenPost) {
+            handleClientNavigation(e, () => onOpenPost(quotedPost.id));
+          }
+        }}
+        className={cn(
+          'relative z-[1] block rounded-xl border border-line-subtle bg-surface-subtle/60 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/60',
+          className,
+        )}
+      >
+        <div className="space-y-1.5">
+          {authorMeta}
+          {renderBody()}
+        </div>
+      </a>
+    );
+  }
+
   return (
-    <a
-      href={href}
+    // biome-ignore lint/a11y/noStaticElementInteractions: Container stops click/key propagation to parent PostCard while housing interactive links and detach button
+    <div
+      ref={confirmContainerRef}
       data-testid="quoted-post-card"
-      aria-label={`查看引用的 ${author.nickname} 的原动态`}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (isModifiedClick(e)) return;
-        if (onOpenPost) {
-          handleClientNavigation(e, () => onOpenPost(quotedPost.id));
-        }
-      }}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => e.stopPropagation()}
       className={cn(
-        'relative z-[1] block rounded-xl border border-line-subtle bg-surface-subtle/60 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/60',
+        'relative z-[1] rounded-xl border border-line-subtle bg-surface-subtle/60 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-muted/60',
         className,
       )}
     >
-      {content}
-    </a>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <a
+            href={href}
+            aria-label={`查看引用的 ${author.nickname} 的原动态`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (isModifiedClick(e)) return;
+              if (onOpenPost) {
+                handleClientNavigation(e, () => onOpenPost(quotedPost.id));
+              }
+            }}
+            className="min-w-0 flex-1"
+          >
+            {authorMeta}
+          </a>
+          <button
+            type="button"
+            data-testid="detach-quote-trigger"
+            disabled={detaching}
+            onClick={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              setConfirmOpen((prev) => !prev);
+            }}
+            className="shrink-0 rounded-lg px-2 py-0.5 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-accent-text disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            解除引用
+          </button>
+        </div>
+
+        <a
+          href={href}
+          aria-label={`查看引用的 ${author.nickname} 的原动态正文`}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (isModifiedClick(e)) return;
+            if (onOpenPost) {
+              handleClientNavigation(e, () => onOpenPost(quotedPost.id));
+            }
+          }}
+          className="block"
+        >
+          {renderBody()}
+        </a>
+
+        {confirmOpen && (
+          <div
+            data-testid="detach-quote-confirm-popover"
+            role="dialog"
+            aria-label="确认解除引用"
+            className="mt-2 ml-auto w-full sm:w-72 rounded-xl border border-line-strong bg-surface p-3.5 shadow-lg"
+          >
+            <p className="text-xs leading-relaxed text-ink-primary">
+              解除后该引用帖将不再显示你的原动态
+            </p>
+            <div className="mt-3 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                data-testid="detach-quote-cancel"
+                disabled={detaching}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmOpen(false);
+                }}
+                className="h-7 rounded-lg border border-line-strong bg-surface px-3 text-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary disabled:opacity-50"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                data-testid="detach-quote-confirm"
+                disabled={detaching}
+                onClick={handleConfirmDetach}
+                className="h-7 rounded-lg bg-accent px-3 text-xs font-medium text-accent-foreground transition-colors hover:bg-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {detaching ? '解除中...' : '确认解除'}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 });
