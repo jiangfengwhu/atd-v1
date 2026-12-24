@@ -40,6 +40,7 @@ import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostCard } from '@/components/PostCard';
 import { ReportDialog, type ReportTarget } from '@/components/ReportDialog';
 import { SafetyActionMenu } from '@/components/SafetyActionMenu';
+import { invalidateUserHoverCardCache } from '@/components/UserHoverCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -780,6 +781,7 @@ export function ProfileView({
         userId: targetId,
         unblockUser: async (id) => {
           const res = await api.unblockUser(id);
+          invalidateUserHoverCardCache(id);
           emitSafetySync({
             userId: id,
             action: 'unblock',
@@ -896,6 +898,7 @@ export function ProfileView({
               }
             : prev,
         );
+        invalidateUserHoverCardCache(targetId);
         if (!prevFollowing && resRequested && !prevRequested) {
           onToast?.('已发送关注申请，等待对方审批');
         } else if (prevRequested && !resRequested && !res.following) {
@@ -926,9 +929,18 @@ export function ProfileView({
     e.stopPropagation();
     const targetId = targetUser.id;
     const prevFollowing = targetUser.isFollowing;
-    const nextFollowing = !prevFollowing;
+    const prevRequested = Boolean(
+      !prevFollowing && targetUser.hasRequestedFollow,
+    );
+    const isPrivateTarget = Boolean(targetUser.isPrivate);
+    const nextFollowing = prevFollowing ? false : !isPrivateTarget;
+    const nextRequested = prevFollowing
+      ? false
+      : isPrivateTarget
+        ? !prevRequested
+        : false;
     const isSelfProfile = Boolean(profile?.isSelf);
-    const optimisticDelta = nextFollowing ? 1 : -1;
+    const optimisticDelta = (nextFollowing ? 1 : 0) - (prevFollowing ? 1 : 0);
 
     await toggleFollow({
       targetId,
@@ -936,11 +948,15 @@ export function ProfileView({
         follows.setItems((prev) =>
           prev.map((item) =>
             item.id === targetId
-              ? { ...item, isFollowing: nextFollowing }
+              ? {
+                  ...item,
+                  isFollowing: nextFollowing,
+                  hasRequestedFollow: nextRequested,
+                }
               : item,
           ),
         );
-        if (isSelfProfile) {
+        if (isSelfProfile && optimisticDelta !== 0) {
           setProfile((prev) =>
             prev?.isSelf
               ? {
@@ -955,36 +971,57 @@ export function ProfileView({
         }
       },
       onSuccess: (res) => {
+        const resRequested = Boolean(
+          !res.following &&
+            (res.requested || res.followRequestStatus === 'pending'),
+        );
         follows.setItems((prev) =>
           prev.map((item) =>
             item.id === targetId
-              ? { ...item, isFollowing: res.following }
+              ? {
+                  ...item,
+                  isFollowing: res.following,
+                  hasRequestedFollow: resRequested,
+                  isPrivate: item.isPrivate || resRequested,
+                }
               : item,
           ),
         );
-        if (isSelfProfile && res.following !== nextFollowing) {
+        const actualDelta = (res.following ? 1 : 0) - (prevFollowing ? 1 : 0);
+        const deltaCorrection = actualDelta - optimisticDelta;
+        if (isSelfProfile && deltaCorrection !== 0) {
           setProfile((prev) =>
             prev?.isSelf
               ? {
                   ...prev,
                   followingCount: Math.max(
                     0,
-                    prev.followingCount - optimisticDelta,
+                    prev.followingCount + deltaCorrection,
                   ),
                 }
               : prev,
           );
+        }
+        invalidateUserHoverCardCache(targetId);
+        if (!prevFollowing && resRequested && !prevRequested) {
+          onToast?.('已发送关注申请，等待对方审批');
+        } else if (prevRequested && !resRequested && !res.following) {
+          onToast?.('已撤回关注申请');
         }
       },
       onRollback: () => {
         follows.setItems((prev) =>
           prev.map((item) =>
             item.id === targetId
-              ? { ...item, isFollowing: prevFollowing }
+              ? {
+                  ...item,
+                  isFollowing: prevFollowing,
+                  hasRequestedFollow: prevRequested,
+                }
               : item,
           ),
         );
-        if (isSelfProfile) {
+        if (isSelfProfile && optimisticDelta !== 0) {
           setProfile((prev) =>
             prev?.isSelf
               ? {
@@ -2383,6 +2420,16 @@ export function ProfileView({
                             <p className="truncate text-sm font-semibold text-ink-primary">
                               {u.nickname}
                             </p>
+                            {u.isPrivate && (
+                              <span
+                                data-testid="follows-modal-private-badge"
+                                title="私密账号：新关注需经本人手动审批"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-text"
+                              >
+                                <Lock className="h-2.5 w-2.5" />
+                                私密
+                              </span>
+                            )}
                             {u.isOfficial && (
                               <OfficialBadge label={u.officialBadge} />
                             )}
@@ -2408,31 +2455,63 @@ export function ProfileView({
                           </p>
                         </div>
                       </div>
-                      {!isSelfItem && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant={u.isFollowing ? 'outline' : 'default'}
-                          disabled={pending}
-                          onClick={(e) => handleToggleModalFollow(u, e)}
-                          onKeyDown={(e) => e.stopPropagation()}
-                          className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
-                        >
-                          {pending ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : u.isFollowing ? (
-                            <>
-                              <UserCheck className="h-3 w-3" />
-                              已关注
-                            </>
-                          ) : (
-                            <>
-                              <UserPlus className="h-3 w-3" />
-                              {u.followsYou ? '回关' : '关注'}
-                            </>
-                          )}
-                        </Button>
-                      )}
+                      {!isSelfItem &&
+                        (() => {
+                          const isRequested = Boolean(
+                            !u.isFollowing && u.hasRequestedFollow,
+                          );
+                          return (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={
+                                u.isFollowing || isRequested
+                                  ? 'outline'
+                                  : 'default'
+                              }
+                              data-testid={
+                                u.isFollowing
+                                  ? 'follows-modal-following-btn'
+                                  : isRequested
+                                    ? 'follows-modal-follow-pending-btn'
+                                    : u.isPrivate
+                                      ? 'follows-modal-request-follow-btn'
+                                      : 'follows-modal-follow-btn'
+                              }
+                              title={
+                                isRequested ? '点击撤回关注申请' : undefined
+                              }
+                              disabled={pending}
+                              onClick={(e) => handleToggleModalFollow(u, e)}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
+                            >
+                              {pending ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : u.isFollowing ? (
+                                <>
+                                  <UserCheck className="h-3 w-3" />
+                                  已关注
+                                </>
+                              ) : isRequested ? (
+                                <>
+                                  <Clock className="h-3 w-3" />
+                                  已申请
+                                </>
+                              ) : u.isPrivate ? (
+                                <>
+                                  <Lock className="h-3 w-3" />
+                                  {u.followsYou ? '申请回关' : '申请关注'}
+                                </>
+                              ) : (
+                                <>
+                                  <UserPlus className="h-3 w-3" />
+                                  {u.followsYou ? '回关' : '关注'}
+                                </>
+                              )}
+                            </Button>
+                          );
+                        })()}
                     </li>
                   );
                 })}
@@ -2485,6 +2564,7 @@ export function ProfileView({
           setSafetyError(null);
           try {
             const res = await api.blockUser(profile.id);
+            invalidateUserHoverCardCache(profile.id);
             setProfile((prev) =>
               prev
                 ? {

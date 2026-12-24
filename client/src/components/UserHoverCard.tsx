@@ -1,10 +1,11 @@
-import { ExternalLink, Loader2 } from 'lucide-react';
+import { Clock, ExternalLink, Loader2, Lock } from 'lucide-react';
 import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { api, type PublicUserProfile } from '@/lib/api';
 import { formatKnownFollowersText } from '@/lib/known-followers';
+import { subscribeSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
 
 interface HoverInitialUser {
@@ -14,6 +15,7 @@ interface HoverInitialUser {
   bio?: string;
   isOfficial?: boolean;
   officialBadge?: string;
+  isPrivate?: boolean;
   handle?: string;
 }
 
@@ -26,11 +28,29 @@ interface UserHoverCardProps {
 }
 
 const profileCache = new Map<string, PublicUserProfile>();
+const cacheInvalidationListeners = new Set<(userId?: string) => void>();
 const activeCardClosers = new Map<symbol, () => void>();
 const HOVER_OPEN_DELAY_MS = 180;
 const FOCUS_OPEN_DELAY_MS = 350;
 const CLOSE_DELAY_MS = 160;
 const MAX_SCROLL_DRIFT_PX = 400;
+
+export function invalidateUserHoverCardCache(userId?: string): void {
+  if (userId) {
+    profileCache.delete(userId);
+  } else {
+    profileCache.clear();
+  }
+  for (const listener of Array.from(cacheInvalidationListeners)) {
+    listener(userId);
+  }
+}
+
+subscribeSafetySync((event) => {
+  if (event.action === 'block' || event.action === 'unblock') {
+    invalidateUserHoverCardCache(event.userId);
+  }
+});
 
 function isFinePointerDevice(): boolean {
   if (
@@ -101,6 +121,23 @@ export function UserHoverCard({
     openTriggerTopRef.current = null;
     setOpen(false);
   }, [clearOpenTimer, clearCloseTimer, cancelPositionRaf]);
+
+  React.useEffect(() => {
+    setProfile(profileCache.get(userId) ?? null);
+    setError(false);
+  }, [userId]);
+
+  React.useEffect(() => {
+    const handleInvalidate = (targetUserId?: string) => {
+      if (!targetUserId || targetUserId === userId) {
+        setProfile(null);
+      }
+    };
+    cacheInvalidationListeners.add(handleInvalidate);
+    return () => {
+      cacheInvalidationListeners.delete(handleInvalidate);
+    };
+  }, [userId]);
 
   React.useEffect(() => {
     const key = instanceKeyRef.current;
@@ -334,6 +371,8 @@ export function UserHoverCard({
   const displayIsOfficial =
     profile?.isOfficial ?? initialUser?.isOfficial ?? false;
   const displayBadge = profile?.officialBadge ?? initialUser?.officialBadge;
+  const displayIsPrivate =
+    profile?.isPrivate ?? initialUser?.isPrivate ?? false;
   const displayHandle = profile?.handle ?? initialUser?.handle;
 
   return (
@@ -390,6 +429,16 @@ export function UserHoverCard({
                     <span className="truncate text-sm font-bold text-ink-primary">
                       {displayNickname}
                     </span>
+                    {displayIsPrivate && (
+                      <span
+                        data-testid="hover-card-private-badge"
+                        title="私密账号：新关注需经本人手动审批"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-text"
+                      >
+                        <Lock className="h-2.5 w-2.5" />
+                        私密账号
+                      </span>
+                    )}
                     {displayIsOfficial && (
                       <OfficialBadge label={displayBadge} />
                     )}
@@ -413,6 +462,21 @@ export function UserHoverCard({
                           关注了你
                         </span>
                       ) : null)}
+                    {profile &&
+                      !profile.isSelf &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe &&
+                      !profile.isFollowing &&
+                      (profile.hasRequestedFollow ||
+                        profile.followRequestStatus === 'pending') && (
+                        <span
+                          data-testid="hover-card-pending-badge"
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-line-strong bg-surface-subtle px-2 py-0.5 text-[10px] font-medium text-ink-secondary"
+                        >
+                          <Clock className="h-2.5 w-2.5" />
+                          已申请
+                        </span>
+                      )}
                   </div>
                   <p className="truncate text-[11px] text-ink-muted">
                     @{displayHandle || displayNickname}
