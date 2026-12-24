@@ -43,4 +43,4 @@ tag = "v1"
 new_sqlite_classes = ["UserRealtimeHub"]
 
 [triggers]
-crons = ["0 */4 * * *"]
+crons = ["0 */4 * * *", "*/5 * * * *"]

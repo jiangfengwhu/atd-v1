@@ -107,6 +107,9 @@ function buildViewerPostVisibilityCondition(viewerId: string | null): {
   };
 }
 
+const POST_HAS_MEDIA_CONDITION =
+  "(COALESCE(p.image_url, '') != '' OR COALESCE(p.images_json, '') NOT IN ('', '[]'))";
+
 const PROFILE_POSTS_EVENTS_CTE = buildProfilePostsEventsCte(true);
 const PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY = buildProfilePostsEventsCte(false);
 
@@ -407,7 +410,17 @@ interface FollowUserRow {
   is_official: number;
   official_badge: string;
   is_following: number;
+  follows_you: number;
   followed_at: string;
+}
+
+interface KnownFollowerPreviewRow {
+  id: string;
+  nickname: string;
+  avatar_seed: string;
+  avatar_url: string;
+  is_official: number;
+  official_badge: string;
 }
 
 interface CommentActivityRow {
@@ -1056,6 +1069,9 @@ userRoutes.get('/:id', async (c) => {
 
   const isSelf = Boolean(sessionUser && sessionUser.id === targetId);
   const checkFollowRel = Boolean(sessionUser && !isSelf);
+  const profileVisFilter = buildViewerPostVisibilityCondition(
+    sessionUser?.id ?? null,
+  );
 
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
@@ -1134,6 +1150,17 @@ userRoutes.get('/:id', async (c) => {
     ),
   ];
 
+  const mediaIdx = statements.length;
+  statements.push(
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM posts p
+       WHERE p.author_id = ?
+         AND ${POST_HAS_MEDIA_CONDITION}
+         AND ${profileVisFilter.clause}`,
+    ).bind(targetId, ...profileVisFilter.params),
+  );
+
   let bookmarksIdx = -1;
   if (isSelf) {
     bookmarksIdx = statements.length;
@@ -1152,31 +1179,34 @@ userRoutes.get('/:id', async (c) => {
   let blockedByMeIdx = -1;
   let hasBlockedMeIdx = -1;
   let mutedByMeIdx = -1;
-  if (checkFollowRel) {
+  let knownFollowersCountIdx = -1;
+  let knownFollowersPreviewIdx = -1;
+  if (checkFollowRel && sessionUser) {
     const nowIso = new Date().toISOString();
+    const viewerId = sessionUser.id;
     followRelIdx = statements.length;
     statements.push(
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-      ).bind(sessionUser!.id, targetId),
+      ).bind(viewerId, targetId),
     );
     targetFollowsMeIdx = statements.length;
     statements.push(
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-      ).bind(targetId, sessionUser!.id),
+      ).bind(targetId, viewerId),
     );
     blockedByMeIdx = statements.length;
     statements.push(
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
-      ).bind(sessionUser!.id, targetId),
+      ).bind(viewerId, targetId),
     );
     hasBlockedMeIdx = statements.length;
     statements.push(
       c.env.DB.prepare(
         'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
-      ).bind(targetId, sessionUser!.id),
+      ).bind(targetId, viewerId),
     );
     mutedByMeIdx = statements.length;
     statements.push(
@@ -1186,7 +1216,52 @@ userRoutes.get('/:id', async (c) => {
          WHERE muter_id = ? AND muted_id = ?
            AND (expires_at IS NULL OR expires_at > ?)
          LIMIT 1`,
-      ).bind(sessionUser!.id, targetId, nowIso),
+      ).bind(viewerId, targetId, nowIso),
+    );
+    knownFollowersCountIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM user_follows uf_me
+         JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
+         JOIN users u ON u.id = uf_me.following_id
+         WHERE uf_me.follower_id = ?
+           AND uf_target.following_id = ?
+           AND u.status = 'active'
+           AND NOT EXISTS (
+             SELECT 1 FROM user_blocks ub
+             WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+                OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
+                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+           )`,
+      ).bind(viewerId, targetId, viewerId, viewerId, targetId, targetId),
+    );
+    knownFollowersPreviewIdx = statements.length;
+    statements.push(
+      c.env.DB.prepare(
+        `SELECT u.id, u.nickname, u.avatar_seed,
+                COALESCE(up.avatar_url, '') AS avatar_url,
+                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                COALESCE(oa.badge_label, '') AS official_badge
+         FROM user_follows uf_me
+         JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
+         JOIN users u ON u.id = uf_me.following_id
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN official_accounts oa ON oa.user_id = u.id
+         WHERE uf_me.follower_id = ?
+           AND uf_target.following_id = ?
+           AND u.status = 'active'
+           AND NOT EXISTS (
+             SELECT 1 FROM user_blocks ub
+             WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+                OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
+                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+           )
+         ORDER BY uf_target.created_at DESC, u.id ASC
+         LIMIT 3`,
+      ).bind(viewerId, targetId, viewerId, viewerId, targetId, targetId),
     );
   }
 
@@ -1210,6 +1285,9 @@ userRoutes.get('/:id', async (c) => {
     | { cnt: number }
     | undefined;
   const repliesRow = batchResults[6]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
+  const mediaRow = batchResults[mediaIdx]?.results?.[0] as
     | { cnt: number }
     | undefined;
   const bookmarksRow =
@@ -1246,20 +1324,53 @@ userRoutes.get('/:id', async (c) => {
           | { mute_notifications: number; expires_at: string | null }
           | undefined)
       : undefined;
+  const knownFollowersCountRow =
+    knownFollowersCountIdx >= 0
+      ? (batchResults[knownFollowersCountIdx]?.results?.[0] as
+          | { cnt: number }
+          | undefined)
+      : undefined;
+  const knownFollowersPreviewRows =
+    knownFollowersPreviewIdx >= 0
+      ? ((batchResults[knownFollowersPreviewIdx]?.results ??
+          []) as KnownFollowerPreviewRow[])
+      : [];
 
   const isOfficial = Boolean(row.is_official);
   const dmPolicy = normalizeDmPolicy(row.dm_policy);
   const isBlockedByMe = Boolean(blockedByMeRel?.ok);
   const hasBlockedMe = Boolean(hasBlockedMeRel?.ok);
+  const hasBlock = isBlockedByMe || hasBlockedMe;
+  const isFollowing = Boolean(followRel?.ok);
+  const followsYou = !isSelf && !hasBlock && Boolean(targetFollowsMeRel?.ok);
+  const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
+  const knownFollowersCount =
+    checkFollowRel && !hasBlock ? Number(knownFollowersCountRow?.cnt ?? 0) : 0;
+  const knownFollowers =
+    checkFollowRel && !hasBlock
+      ? knownFollowersPreviewRows.map((kf) => {
+          const kfOfficial = Boolean(kf.is_official);
+          return {
+            id: kf.id,
+            nickname: kf.nickname,
+            avatarSeed: kf.avatar_seed,
+            avatarUrl: kf.avatar_url ?? '',
+            isOfficial: kfOfficial,
+            ...(kfOfficial
+              ? { officialBadge: kf.official_badge || '官方' }
+              : {}),
+          };
+        })
+      : [];
   const dmPermission = !isSelf
     ? evaluateDmPermission({
         dmPolicy,
         recipientFollowsSender: Boolean(targetFollowsMeRel?.ok),
-        isBlocked: isBlockedByMe || hasBlockedMe,
+        isBlocked: hasBlock,
       })
     : null;
 
-  const canSeeTargetFollowers = isSelf || Boolean(followRel?.ok);
+  const canSeeTargetFollowers = isSelf || isFollowing;
   const visiblePinnedPostId =
     row.pinned_post_id &&
     (canSeeTargetFollowers ||
@@ -1285,12 +1396,17 @@ userRoutes.get('/:id', async (c) => {
       : {}),
     createdAt: row.created_at,
     postsCount: Number(postsRow?.cnt ?? 0),
+    mediaCount: Number(mediaRow?.cnt ?? 0),
     followingCount: Number(followingRow?.cnt ?? 0),
     followersCount: Number(followersRow?.cnt ?? 0),
     likesCount: Number(likesRow?.cnt ?? 0),
     commentsCount: Number(commentsRow?.cnt ?? 0),
     repliesCount: Number(repliesRow?.cnt ?? 0),
-    isFollowing: Boolean(followRel?.ok),
+    isFollowing,
+    followsYou,
+    isMutualFollow,
+    knownFollowersCount,
+    knownFollowers,
     isBlockedByMe,
     hasBlockedMe,
     isMutedByMe: Boolean(mutedByMeRel),
@@ -1663,7 +1779,10 @@ userRoutes.get('/:id/follows', async (c) => {
               uf.created_at AS followed_at,
               CASE WHEN ? != '' AND EXISTS (
                 SELECT 1 FROM user_follows f2 WHERE f2.follower_id = ? AND f2.following_id = u.id
-              ) THEN 1 ELSE 0 END AS is_following
+              ) THEN 1 ELSE 0 END AS is_following,
+              CASE WHEN ? != '' AND EXISTS (
+                SELECT 1 FROM user_follows f3 WHERE f3.follower_id = u.id AND f3.following_id = ?
+              ) THEN 1 ELSE 0 END AS follows_you
        FROM user_follows uf
        JOIN users u ON u.id = ${joinField}
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -1671,7 +1790,7 @@ userRoutes.get('/:id/follows', async (c) => {
        WHERE ${whereField} = ?
        ORDER BY uf.created_at DESC
        LIMIT ? OFFSET ?`,
-    ).bind(viewerId, viewerId, targetId, limit, offset),
+    ).bind(viewerId, viewerId, viewerId, viewerId, targetId, limit, offset),
   ]);
 
   const targetUser =
@@ -1697,6 +1816,145 @@ userRoutes.get('/:id/follows', async (c) => {
         isOfficial,
         ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
         isFollowing: Boolean(u.is_following),
+        followsYou: Boolean(u.follows_you),
+        followedAt: u.followed_at,
+      };
+    }),
+    total: Number(countRow?.total ?? 0),
+  });
+});
+
+userRoutes.get('/:id/known-followers', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const rawId = c.req.param('id');
+  const targetId = rawId === 'me' ? sessionUser.id : rawId;
+
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 30;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 50 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '查询参数无效' }, 400);
+  }
+
+  const viewerId = sessionUser.id;
+  if (targetId === viewerId) {
+    c.header('Vary', 'Cookie');
+    c.header('Cache-Control', 'private, no-store');
+    return c.json({ users: [], total: 0 });
+  }
+
+  const [targetUserRes, blockRes, countRes, listRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      "SELECT id FROM users WHERE id = ? AND status = 'active' LIMIT 1",
+    ).bind(targetId),
+    c.env.DB.prepare(
+      `SELECT 1 AS ok FROM user_blocks
+       WHERE (blocker_id = ? AND blocked_id = ?)
+          OR (blocker_id = ? AND blocked_id = ?)
+       LIMIT 1`,
+    ).bind(viewerId, targetId, targetId, viewerId),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS total
+       FROM user_follows uf_me
+       JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
+       JOIN users u ON u.id = uf_me.following_id
+       WHERE uf_me.follower_id = ?
+         AND uf_target.following_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+              OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
+              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+         )`,
+    ).bind(viewerId, targetId, viewerId, viewerId, targetId, targetId),
+    c.env.DB.prepare(
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              uf_target.created_at AS followed_at,
+              1 AS is_following,
+              CASE WHEN EXISTS (
+                SELECT 1 FROM user_follows f3 WHERE f3.follower_id = u.id AND f3.following_id = ?
+              ) THEN 1 ELSE 0 END AS follows_you
+       FROM user_follows uf_me
+       JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
+       JOIN users u ON u.id = uf_me.following_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE uf_me.follower_id = ?
+         AND uf_target.following_id = ?
+         AND u.status = 'active'
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks ub
+           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+              OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
+              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+         )
+       ORDER BY uf_target.created_at DESC, u.id ASC
+       LIMIT ? OFFSET ?`,
+    ).bind(
+      viewerId,
+      viewerId,
+      targetId,
+      viewerId,
+      viewerId,
+      targetId,
+      targetId,
+      limit,
+      offset,
+    ),
+  ]);
+
+  const targetUser =
+    (targetUserRes.results?.[0] as { id: string } | undefined) ?? null;
+  if (!targetUser) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+
+  const isBlocked = Boolean(
+    (blockRes.results?.[0] as { ok: number } | undefined)?.ok,
+  );
+  if (isBlocked) {
+    return c.json({ users: [], total: 0 });
+  }
+
+  const countRow =
+    (countRes.results?.[0] as { total: number } | undefined) ?? null;
+  const rows = (listRes.results ?? []) as FollowUserRow[];
+
+  return c.json({
+    users: rows.map((u) => {
+      const isOfficial = Boolean(u.is_official);
+      return {
+        id: u.id,
+        nickname: u.nickname,
+        avatarSeed: u.avatar_seed,
+        avatarUrl: u.avatar_url ?? '',
+        bio: u.bio ?? '',
+        isOfficial,
+        ...(isOfficial ? { officialBadge: u.official_badge || '官方' } : {}),
+        isFollowing: Boolean(u.is_following),
+        followsYou: Boolean(u.follows_you),
         followedAt: u.followed_at,
       };
     }),
@@ -1777,6 +2035,7 @@ userRoutes.get('/:id/activity', async (c) => {
 
   if (
     (tab !== 'posts' &&
+      tab !== 'media' &&
       tab !== 'likes' &&
       tab !== 'comments' &&
       tab !== 'replies' &&
@@ -2145,6 +2404,64 @@ ${buildPostSelectQuery({
       c.env.DB,
       targetId,
       countStmt,
+      listStmt,
+      sessionUser?.id,
+    );
+    if (!result) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+    return c.json({ tab, items: result.items, total: result.total });
+  }
+
+  if (tab === 'media') {
+    const mutedWords =
+      viewerHasActiveMutedWords && sessionUser
+        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
+        : null;
+    const mediaWhereConditions = [
+      'p.author_id = ?',
+      POST_HAS_MEDIA_CONDITION,
+      visFilter.clause,
+    ];
+    const mediaFilterParams: (string | number)[] = [
+      targetId,
+      ...visFilter.params,
+    ];
+    if (mutedWords) {
+      mediaWhereConditions.push(...mutedWords.clauses);
+      mediaFilterParams.push(...mutedWords.params);
+    }
+    const mediaWhereClause = `WHERE ${mediaWhereConditions.join(' AND ')}`;
+
+    const mediaListSql = buildPostSelectQuery({
+      includeViewerState: Boolean(sessionUser),
+      whereClause: mediaWhereClause,
+      orderByClause: 'ORDER BY p.created_at DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    });
+    const listStmt = sessionUser
+      ? c.env.DB.prepare(mediaListSql).bind(
+          sessionUser.id,
+          sessionUser.id,
+          sessionUser.id,
+          ...mediaFilterParams,
+          limit,
+          offset,
+        )
+      : c.env.DB.prepare(mediaListSql).bind(
+          ...mediaFilterParams,
+          limit,
+          offset,
+        );
+
+    const result = await runUserActivityPostsBatch(
+      c.env.DB,
+      targetId,
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS total
+         FROM posts p
+         ${mediaWhereClause}`,
+      ).bind(...mediaFilterParams),
       listStmt,
       sessionUser?.id,
     );

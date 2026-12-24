@@ -5,7 +5,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { handleEdgeSeoRequest } from './lib/edge-seo';
-import { runTrendsSync } from './lib/trends';
+import { dispatchScheduledCron } from './lib/scheduled-cron';
 import { adminRoutes } from './routes/admin';
 import { authRoutes, getSessionUser } from './routes/auth';
 import { bookmarkCollectionRoutes } from './routes/bookmark-collections';
@@ -17,6 +17,7 @@ import { messageRoutes } from './routes/messages';
 import { notificationRoutes } from './routes/notifications';
 import { postRoutes } from './routes/posts';
 import { reportRoutes } from './routes/reports';
+import { scheduledPostRoutes } from './routes/scheduled-posts';
 import {
   isNoIndexPath,
   noIndexApiMiddleware,
@@ -90,6 +91,7 @@ app.get('/api/health', async (c) => {
 app.route('/api/auth', authRoutes);
 app.route('/api/admin', adminRoutes);
 app.route('/api/posts', postRoutes);
+app.route('/api/scheduled-posts', scheduledPostRoutes);
 app.route('/api/uploads', uploadRoutes);
 app.route('/api/users', userRoutes);
 app.route('/api/exports', exportRoutes);
@@ -157,17 +159,7 @@ const workerHandler: ExportedHandler<Bindings> = {
     env: Bindings,
     ctx: ExecutionContext,
   ) {
-    const scheduledNow = controller.scheduledTime
-      ? new Date(controller.scheduledTime)
-      : new Date();
-    ctx.waitUntil(
-      runTrendsSync(env.DB, {
-        triggerSource: 'cron',
-        now: scheduledNow,
-      }).catch((err) => {
-        console.error('Scheduled trends sync failed:', err);
-      }),
-    );
+    dispatchScheduledCron(controller, env, ctx);
   },
 };
 
