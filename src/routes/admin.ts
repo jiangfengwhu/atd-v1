@@ -849,6 +849,7 @@ protectedAdmin.post('/trends/sync', async (c) => {
       geo?: unknown;
       maxPostsPerRun?: unknown;
       filterMode?: unknown;
+      publishTemplates?: unknown;
     }>()
     .catch(() => ({}));
 
@@ -897,9 +898,16 @@ protectedAdmin.post('/trends/sync', async (c) => {
     filterModeOverride = body.filterMode;
   }
 
+  const publishTemplates =
+    body &&
+    typeof body === 'object' &&
+    'publishTemplates' in body &&
+    body.publishTemplates === true;
+
   const result = await runTrendsSync(c.env.DB, {
     triggerSource: 'manual',
     force: true,
+    publishPosts: publishTemplates,
     geo: geoOverride,
     maxPostsPerRun: maxPostsOverride,
     filterMode: filterModeOverride,

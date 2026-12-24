@@ -23,6 +23,7 @@ import {
   extractCoverImageFromHtml,
   fetchArticleCoverImage,
   fetchGoogleTrendsRss,
+  getTrendsAdminStatus,
   isBlockedSsrfHost,
   isLowResTrendThumbnailUrl,
   MAX_TREND_IMAGE_URL_LENGTH,
@@ -365,12 +366,13 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.equal(cronSecond.publishedPostIds.length, 0);
     assert.equal(cronFetchCalls, 0);
 
-    // Clear observed topics and verify manual sync still publishes idempotently
+    // Clear observed topics and verify explicit publishPosts: true manual sync publishes idempotently
     await db.prepare('DELETE FROM trend_topics').run();
 
     const first = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 2,
       filterMode: 'tech_only',
@@ -407,6 +409,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const second = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 2,
       filterMode: 'tech_only',
@@ -541,12 +544,14 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       assert.equal(syncRes.status, 200);
       const syncJson = (await syncRes.json()) as {
         ok: boolean;
-        run: { status: string; triggerSource: string };
+        run: { status: string; triggerSource: string; publishedCount: number };
         publishedPostIds: string[];
       };
       assert.equal(syncJson.ok, true);
       assert.equal(syncJson.run.status, 'success');
       assert.equal(syncJson.run.triggerSource, 'manual');
+      assert.equal(syncJson.run.publishedCount, 0);
+      assert.equal(syncJson.publishedPostIds.length, 0);
       createdPostIds.push(...syncJson.publishedPostIds);
     } finally {
       globalThis.fetch = originalFetch;
@@ -564,11 +569,28 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       recentRuns: unknown[];
       recentTopics: unknown[];
       stats: { totalRuns: number; totalPublished: number };
+      pipelineHealth: {
+        totalPublishedPosts: number;
+        latestPublishedAt: string | null;
+        isStaleOver6h: boolean;
+        missingCoverCount: number;
+        missingLanguageCount: number;
+      };
     };
     assert.equal(statusJson.config.geo, 'JP');
     assert.ok(statusJson.recentRuns.length >= 3);
     assert.ok(statusJson.recentTopics.length >= 3);
     assert.ok(statusJson.stats.totalPublished >= 2);
+    assert.equal(
+      typeof statusJson.pipelineHealth.totalPublishedPosts,
+      'number',
+    );
+    assert.equal(typeof statusJson.pipelineHealth.isStaleOver6h, 'boolean');
+    assert.equal(typeof statusJson.pipelineHealth.missingCoverCount, 'number');
+    assert.equal(
+      typeof statusJson.pipelineHealth.missingLanguageCount,
+      'number',
+    );
   });
 
   it('7. Extracts <ht:picture> with <ht:news_item_picture> fallback and blocks non-HTTPS or overlong URLs', () => {
@@ -828,6 +850,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const first = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 3,
       filterMode: 'tech_only',
@@ -900,6 +923,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const second = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 3,
       filterMode: 'tech_only',
@@ -951,6 +975,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const third = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 3,
       filterMode: 'tech_only',
@@ -986,6 +1011,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const fourth = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 3,
       filterMode: 'tech_only',
@@ -1275,6 +1301,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const run1 = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 3,
       filterMode: 'tech_only',
@@ -1344,6 +1371,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const run2 = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 3,
       filterMode: 'tech_only',
@@ -1868,6 +1896,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const run1 = await runTrendsSync(spy1.proxyDb, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 10,
       filterMode: 'tech_only',
@@ -1952,6 +1981,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const run2 = await runTrendsSync(spy2.proxyDb, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 10,
       filterMode: 'tech_only',
@@ -2062,6 +2092,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const res = await runTrendsSync(db, {
       triggerSource: 'manual',
       force: true,
+      publishPosts: true,
       geo: 'US',
       maxPostsPerRun: 6,
       filterMode: 'tech_only',
@@ -2377,5 +2408,207 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     } finally {
       memDb.close();
     }
+  });
+
+  it('20. POST /api/admin/trends/sync defaults to observe-only and publishes with language=zh only when publishTemplates: true', async () => {
+    await db.batch([
+      db.prepare('DELETE FROM trend_topics'),
+      db.prepare('DELETE FROM trend_runs'),
+    ]);
+
+    const postsBefore =
+      (
+        await db
+          .prepare('SELECT COUNT(*) AS c FROM posts WHERE author_id = ?')
+          .bind(OFFICIAL_TRENDS_USER_ID)
+          .first<{ c: number }>()
+      )?.c ?? 0;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(makeSampleRssXml(false), {
+        status: 200,
+        headers: { 'content-type': 'application/rss+xml; charset=utf-8' },
+      })) as typeof fetch;
+
+    try {
+      // 1. Default empty/standard payload -> observe-only, 0 posts published
+      const defaultRes = await app.fetch(
+        new Request('http://127.0.0.1/api/admin/trends/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie: adminCookie,
+          },
+          body: JSON.stringify({
+            geo: 'US',
+            maxPostsPerRun: 2,
+            filterMode: 'tech_only',
+          }),
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(defaultRes.status, 200);
+      const defaultJson = (await defaultRes.json()) as {
+        ok: boolean;
+        run: {
+          status: string;
+          publishedCount: number;
+          matchedCount: number;
+        };
+        publishedPostIds: string[];
+      };
+      assert.equal(defaultJson.ok, true);
+      assert.equal(defaultJson.run.status, 'success');
+      assert.equal(defaultJson.run.matchedCount, 3);
+      assert.equal(defaultJson.run.publishedCount, 0);
+      assert.deepEqual(defaultJson.publishedPostIds, []);
+
+      const postsAfterDefault =
+        (
+          await db
+            .prepare('SELECT COUNT(*) AS c FROM posts WHERE author_id = ?')
+            .bind(OFFICIAL_TRENDS_USER_ID)
+            .first<{ c: number }>()
+        )?.c ?? 0;
+      assert.equal(postsAfterDefault, postsBefore);
+
+      const observedRows = await db
+        .prepare('SELECT status, post_id FROM trend_topics')
+        .all<{ status: string; post_id: string | null }>();
+      assert.equal(observedRows.results?.length, 3);
+      for (const row of observedRows.results ?? []) {
+        assert.equal(row.status, 'observed');
+        assert.equal(row.post_id, null);
+      }
+
+      // 2. Non-boolean truthy publishTemplates ('true') must still stay observe-only
+      await db.prepare('DELETE FROM trend_topics').run();
+      const nonBoolRes = await app.fetch(
+        new Request('http://127.0.0.1/api/admin/trends/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie: adminCookie,
+          },
+          body: JSON.stringify({
+            geo: 'US',
+            maxPostsPerRun: 2,
+            filterMode: 'tech_only',
+            publishTemplates: 'true',
+          }),
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(nonBoolRes.status, 200);
+      const nonBoolJson = (await nonBoolRes.json()) as {
+        ok: boolean;
+        run: { publishedCount: number };
+        publishedPostIds: string[];
+      };
+      assert.equal(nonBoolJson.ok, true);
+      assert.equal(nonBoolJson.run.publishedCount, 0);
+      assert.deepEqual(nonBoolJson.publishedPostIds, []);
+
+      // 3. Explicit publishTemplates: true -> publishes posts with language = 'zh'
+      await db.prepare('DELETE FROM trend_topics').run();
+      const publishRes = await app.fetch(
+        new Request('http://127.0.0.1/api/admin/trends/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie: adminCookie,
+          },
+          body: JSON.stringify({
+            geo: 'US',
+            maxPostsPerRun: 2,
+            filterMode: 'tech_only',
+            publishTemplates: true,
+          }),
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(publishRes.status, 200);
+      const publishJson = (await publishRes.json()) as {
+        ok: boolean;
+        run: { status: string; publishedCount: number };
+        publishedPostIds: string[];
+      };
+      assert.equal(publishJson.ok, true);
+      assert.equal(publishJson.run.status, 'success');
+      assert.equal(publishJson.run.publishedCount, 2);
+      assert.equal(publishJson.publishedPostIds.length, 2);
+      createdPostIds.push(...publishJson.publishedPostIds);
+
+      for (const postId of publishJson.publishedPostIds) {
+        const postRow = await db
+          .prepare('SELECT author_id, language FROM posts WHERE id = ?')
+          .bind(postId)
+          .first<{ author_id: string; language: string | null }>();
+        assert.ok(postRow);
+        assert.equal(postRow.author_id, OFFICIAL_TRENDS_USER_ID);
+        assert.equal(postRow.language, 'zh');
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('21. getTrendsAdminStatus() aggregates official_trends posts telemetry including stale-over-6h, missing cover, and missing language counts', async () => {
+    const baseline = await getTrendsAdminStatus(db);
+    const freshPostId = `test_health_fresh_${Date.now()}`;
+    const missingCoverAndLangPostId = `test_health_missing_${Date.now()}`;
+    const latestIso = '2029-05-01T12:00:00.000Z';
+    const earlierIso = '2029-05-01T10:00:00.000Z';
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '健康度测试正常帖', 'https://cdn.example.com/health-ok.jpg', '[{"url":"https://cdn.example.com/health-ok.jpg","alt":"测试图"}]', '["AI"]', 'zh', 0, 0, ?, ?)`,
+        )
+        .bind(freshPostId, OFFICIAL_TRENDS_USER_ID, latestIso, latestIso),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, '健康度测试无封面无语言帖', '', '[]', '["AI"]', NULL, 0, 0, ?, ?)`,
+        )
+        .bind(
+          missingCoverAndLangPostId,
+          OFFICIAL_TRENDS_USER_ID,
+          earlierIso,
+          earlierIso,
+        ),
+    ]);
+    createdPostIds.push(freshPostId, missingCoverAndLangPostId);
+
+    // Within 6 hours of latestIso -> isStaleOver6h = false
+    const freshStatus = await getTrendsAdminStatus(db, {
+      now: new Date('2029-05-01T15:00:00.000Z'),
+    });
+    assert.equal(
+      freshStatus.pipelineHealth.totalPublishedPosts,
+      baseline.pipelineHealth.totalPublishedPosts + 2,
+    );
+    assert.equal(freshStatus.pipelineHealth.latestPublishedAt, latestIso);
+    assert.equal(freshStatus.pipelineHealth.isStaleOver6h, false);
+    assert.equal(
+      freshStatus.pipelineHealth.missingCoverCount,
+      baseline.pipelineHealth.missingCoverCount + 1,
+    );
+    assert.equal(
+      freshStatus.pipelineHealth.missingLanguageCount,
+      baseline.pipelineHealth.missingLanguageCount + 1,
+    );
+    // Backward-compatible stats fields remain present
+    assert.equal(typeof freshStatus.stats.totalRuns, 'number');
+    assert.equal(typeof freshStatus.stats.totalPublished, 'number');
+
+    // More than 6 hours after latestIso -> isStaleOver6h = true
+    const staleStatus = await getTrendsAdminStatus(db, {
+      now: new Date('2029-05-01T18:05:00.000Z'),
+    });
+    assert.equal(staleStatus.pipelineHealth.latestPublishedAt, latestIso);
+    assert.equal(staleStatus.pipelineHealth.isStaleOver6h, true);
   });
 });

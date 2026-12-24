@@ -31,8 +31,9 @@ export const TOPIC_ALIAS_LOWER_MAP = new Map(
 
 export const LEGACY_BASELINE_PREFIX = 37;
 export const LANGUAGE_REQUIRED_AFTER_PREFIX = 61;
-export const TAXONOMY_REQUIRED_AFTER_PREFIX = 65;
+export const TAXONOMY_REQUIRED_AFTER_PREFIX = 66;
 export const MIN_INDEXABLE_TOPIC_POSTS = 2;
+export const STRICT_TREND_CONTENT_AFTER_PREFIX = 64;
 export const SUPPORTED_POST_LANGUAGES = new Set([
   'zh',
   'en',
@@ -607,6 +608,111 @@ function validatePostImagesJson(
   return errors;
 }
 
+const REQUIRED_EDITORIAL_MARKERS = ['深度观察：', '讨论引导：', '参考出处：'];
+
+function validateTagsParity(file, postId, tagsJson, postTagsSet) {
+  const errors = [];
+  let parsedTags;
+  try {
+    parsedTags = JSON.parse(typeof tagsJson === 'string' ? tagsJson : '');
+  } catch {
+    return [
+      {
+        rule: 'tags-parity',
+        file,
+        postId,
+        message: `Post "${postId}" in ${file} has invalid tags_json (expected a non-empty JSON string array).`,
+      },
+    ];
+  }
+
+  if (!Array.isArray(parsedTags) || parsedTags.length === 0) {
+    return [
+      {
+        rule: 'tags-parity',
+        file,
+        postId,
+        message: `Post "${postId}" in ${file} must have a non-empty tags_json array.`,
+      },
+    ];
+  }
+
+  const jsonTagSet = new Set();
+  for (const item of parsedTags) {
+    const normalized = typeof item === 'string' ? item.trim() : '';
+    if (!normalized) {
+      errors.push({
+        rule: 'tags-parity',
+        file,
+        postId,
+        message: `Post "${postId}" in ${file} contains an empty or non-string tag in tags_json.`,
+      });
+      continue;
+    }
+    jsonTagSet.add(normalized);
+  }
+
+  if (jsonTagSet.size === 0) {
+    return errors;
+  }
+
+  const tableTagSet = postTagsSet ?? new Set();
+  const missingInTable = [...jsonTagSet].filter((t) => !tableTagSet.has(t));
+  const extraInTable = [...tableTagSet].filter((t) => !jsonTagSet.has(t));
+
+  if (
+    tableTagSet.size === 0 ||
+    missingInTable.length > 0 ||
+    extraInTable.length > 0
+  ) {
+    errors.push({
+      rule: 'tags-parity',
+      file,
+      postId,
+      message: `Post "${postId}" in ${file} has tags_json / post_tags mismatch (missing in post_tags: ${JSON.stringify(missingInTable)}; extra in post_tags: ${JSON.stringify(extraInTable)}).`,
+    });
+  }
+
+  return errors;
+}
+
+function validateEditorialStructure(file, postId, content) {
+  const errors = [];
+  const text = typeof content === 'string' ? content : '';
+
+  const missingMarkers = REQUIRED_EDITORIAL_MARKERS.filter(
+    (marker) => !text.includes(marker),
+  );
+  if (missingMarkers.length > 0) {
+    errors.push({
+      rule: 'editorial-structure',
+      file,
+      postId,
+      message: `Post "${postId}" in ${file} is missing required editorial section(s): ${missingMarkers.join(', ')}.`,
+    });
+  }
+
+  const refMarker = '参考出处：';
+  const refIdx = text.indexOf(refMarker);
+  if (refIdx >= 0) {
+    const refSlice = text.slice(refIdx + refMarker.length);
+    const rawUrls = (refSlice.match(URL_IN_TEXT_RE) ?? [])
+      .map((raw) => raw.replace(/[),.;]+$/, ''))
+      .filter(Boolean);
+    const validHttpsRefs = rawUrls.filter((u) => isValidHttpsUrl(u));
+    if (validHttpsRefs.length === 0) {
+      errors.push({
+        rule: 'editorial-structure',
+        file,
+        postId,
+        message: `Post "${postId}" in ${file} must include at least one valid https:// reference URL after "${refMarker}".`,
+      });
+    }
+  }
+
+  return errors;
+}
+
 /**
  * Validate all migrations in `migrationsDir`.
  * Returns `{ ok, summary, errors }`.
@@ -618,6 +724,7 @@ export function validateTrendMigrations(options = {}) {
     languageRequiredAfterPrefix = LANGUAGE_REQUIRED_AFTER_PREFIX,
     taxonomyRequiredAfterPrefix = TAXONOMY_REQUIRED_AFTER_PREFIX,
     minIndexableTopicPosts = MIN_INDEXABLE_TOPIC_POSTS,
+    strictTrendContentAfterPrefix = STRICT_TREND_CONTENT_AFTER_PREFIX,
     legacyBaselineFiles = LEGACY_BASELINE_FILES,
     legacyConflictPrefixes = LEGACY_CONFLICT_PREFIXES,
     legacyDuplicateRefAllowlist = LEGACY_DUPLICATE_REF_ALLOWLIST,
@@ -650,12 +757,9 @@ export function validateTrendMigrations(options = {}) {
   const idempotentFiles = files.filter(
     (name) => TREND_MIGRATION_RE.test(name) || TAXONOMY_MIGRATION_RE.test(name),
   );
-  const maxMigrationPrefix = files.reduce((max, name) => {
-    const parsed = parseMigrationPrefix(name);
-    return parsed !== null && parsed.num > max ? parsed.num : max;
-  }, 0);
-  const enforcePostReplayTaxonomy =
-    maxMigrationPrefix > taxonomyRequiredAfterPrefix;
+  const enforcePostReplayTaxonomy = files.some((name) =>
+    TAXONOMY_MIGRATION_RE.test(name),
+  );
 
   // Rule 4: Migration prefix uniqueness & strict monotonicity
   errors.push(
@@ -870,10 +974,13 @@ export function validateTrendMigrations(options = {}) {
       for (const row of db
         .prepare('SELECT post_id, tag FROM post_tags')
         .all()) {
-        if (!postTagsByPostId.has(row.post_id)) {
-          postTagsByPostId.set(row.post_id, []);
+        const pid = typeof row.post_id === 'string' ? row.post_id : '';
+        const tag = typeof row.tag === 'string' ? row.tag.trim() : '';
+        if (!pid || !tag) continue;
+        if (!postTagsByPostId.has(pid)) {
+          postTagsByPostId.set(pid, new Set());
         }
-        postTagsByPostId.get(row.post_id).push(String(row.tag ?? '').trim());
+        postTagsByPostId.get(pid).add(tag);
       }
     }
 
@@ -886,6 +993,18 @@ export function validateTrendMigrations(options = {}) {
           String(row.tag ?? '').trim(),
           Number(row.posts_count ?? 0),
         );
+      }
+    }
+
+    const topics = tableExists(db, 'trend_topics')
+      ? db
+          .prepare('SELECT id, post_id, news_items_json FROM trend_topics')
+          .all()
+      : [];
+    const topicLinkedPostIds = new Set();
+    for (const topic of topics) {
+      if (typeof topic.post_id === 'string' && topic.post_id.trim()) {
+        topicLinkedPostIds.add(topic.post_id.trim());
       }
     }
 
@@ -924,10 +1043,8 @@ export function validateTrendMigrations(options = {}) {
 
       if (shouldCheckTaxonomy) {
         const fileLabel = originFile ?? 'migrations';
-        const postTableTags = (postTagsByPostId.get(post.id) ?? []).filter(
-          Boolean,
-        );
-        const postTableTagSet = new Set(postTableTags);
+        const postTableTagSet = postTagsByPostId.get(post.id) ?? new Set();
+        const postTableTags = [...postTableTagSet];
 
         let parsedTagsJson = null;
         if (typeof post.tags_json !== 'string' || !post.tags_json.trim()) {
@@ -1134,15 +1251,38 @@ export function validateTrendMigrations(options = {}) {
           );
         }
       }
+
+      // Rule 5: Strict tags-parity, topic-linkage, and editorial-structure gates (> strictTrendContentAfterPrefix)
+      if (
+        post.author_id === 'official_trends' &&
+        parsedPrefix !== null &&
+        parsedPrefix.num > strictTrendContentAfterPrefix
+      ) {
+        errors.push(
+          ...validateTagsParity(
+            originFile,
+            post.id,
+            post.tags_json,
+            postTagsByPostId.get(post.id),
+          ),
+        );
+
+        if (!topicLinkedPostIds.has(post.id)) {
+          errors.push({
+            rule: 'topic-linkage',
+            file: originFile,
+            postId: post.id,
+            message: `Post "${post.id}" in ${originFile} must have at least one linked trend_topics row with post_id = "${post.id}".`,
+          });
+        }
+
+        errors.push(
+          ...validateEditorialStructure(originFile, post.id, post.content),
+        );
+      }
     }
 
     // Extract reference URLs from trend_topics.news_items_json
-    const topics = tableExists(db, 'trend_topics')
-      ? db
-          .prepare('SELECT id, post_id, news_items_json FROM trend_topics')
-          .all()
-      : [];
-
     for (const topic of topics) {
       const originFile = topicToFile.get(topic.id);
       if (!originFile || !TREND_MIGRATION_RE.test(originFile)) continue;
