@@ -432,4 +432,122 @@ test.describe
         msgLink.locator('span.bg-danger[aria-hidden="true"]'),
       ).toHaveCount(1);
     });
+
+    test('4. PostComposer 提及弹层共享组件 ARIA 语义、键盘/点击选中与视口翻转定位', async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      const suffix = Date.now().toString().slice(-4);
+      await loginUser(
+        page.request,
+        makeEmail('composer-mention-a11y'),
+        `发帖提及${suffix}`,
+      );
+
+      await page.goto('/');
+
+      const expandComposerBtn = page.getByRole('button', {
+        name: '展开动态输入框',
+      });
+      await expect(expandComposerBtn).toBeVisible({ timeout: 15000 });
+      await expandComposerBtn.click();
+
+      const inlineForm = page
+        .locator('main form[data-testid="post-composer-form"]')
+        .first();
+      const composerInput = inlineForm
+        .locator('textarea[role="combobox"]')
+        .first();
+      await expect(composerInput).toBeVisible({ timeout: 15000 });
+      await expect(composerInput).toHaveAttribute('aria-expanded', 'false');
+      await expect(composerInput).toHaveAttribute('aria-autocomplete', 'list');
+
+      // 1) 正常位置触发 @，验证 combobox ARIA 关联、键盘导航与点击插入
+      await composerInput.click();
+      await composerInput.fill('测试提及 @');
+
+      const popover = inlineForm.getByTestId('mention-popover');
+      await expect(popover).toBeVisible({ timeout: 8000 });
+      await expect(popover).toHaveAttribute('data-placement', 'bottom');
+      await expect(popover).toContainText('ESC 关闭');
+
+      const options = popover.getByRole('option');
+      await expect(options.first()).toBeVisible({ timeout: 8000 });
+      const optionCount = await options.count();
+      expect(optionCount).toBeGreaterThanOrEqual(1);
+
+      const listboxId = await popover.getAttribute('id');
+      expect(listboxId).toBeTruthy();
+      await expect(composerInput).toHaveAttribute('aria-expanded', 'true');
+      await expect(composerInput).toHaveAttribute(
+        'aria-controls',
+        listboxId ?? '',
+      );
+
+      const firstOptionId = await options.nth(0).getAttribute('id');
+      expect(firstOptionId).toBeTruthy();
+      await expect(composerInput).toHaveAttribute(
+        'aria-activedescendant',
+        firstOptionId ?? '',
+      );
+      await expect(options.nth(0)).toHaveAttribute('aria-selected', 'true');
+
+      if (optionCount >= 2) {
+        await composerInput.press('ArrowDown');
+        const secondOptionId = await options.nth(1).getAttribute('id');
+        expect(secondOptionId).toBeTruthy();
+        await expect(composerInput).toHaveAttribute(
+          'aria-activedescendant',
+          secondOptionId ?? '',
+        );
+        await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');
+      }
+
+      // 点击候选人插入，确认 onMouseDown preventDefault 避免提前 blur 关闭弹层
+      await popover.getByTestId('mention-option-official_feedback').click();
+      await expect(popover).toBeHidden();
+      await expect(composerInput).toHaveAttribute('aria-expanded', 'false');
+      await expect(composerInput).toHaveValue('测试提及 @官方反馈 ');
+
+      // 2) 将发帖输入框置于视口底部附近，验证自动向上翻转（data-placement="top"）
+      await page.setViewportSize({ width: 1280, height: 600 });
+      await inlineForm.evaluate((el) => {
+        (el as HTMLElement).style.marginTop = '340px';
+      });
+      await composerInput.evaluate((el) => {
+        el.scrollIntoView({ block: 'end' });
+        const rect = el.getBoundingClientRect();
+        const delta = rect.bottom - (window.innerHeight - 60);
+        if (Math.abs(delta) > 5) {
+          window.scrollBy(0, delta);
+        }
+      });
+      await page.waitForTimeout(100);
+
+      await composerInput.click();
+      await composerInput.fill('@');
+
+      await expect(popover).toBeVisible({ timeout: 8000 });
+      await expect(popover).toHaveAttribute('data-placement', 'top');
+      await expect(popover).toHaveClass(/bottom-full/);
+
+      const inputBox = await composerInput.boundingBox();
+      const popoverBox = await popover.boundingBox();
+      expect(inputBox).not.toBeNull();
+      expect(popoverBox).not.toBeNull();
+      if (inputBox && popoverBox) {
+        expect(popoverBox.y + popoverBox.height).toBeLessThanOrEqual(
+          inputBox.y + 2,
+        );
+        expect(popoverBox.y).toBeGreaterThanOrEqual(0);
+      }
+
+      await page.screenshot({
+        path: '/tmp/verify-post-composer-mention-popover-top.png',
+      });
+
+      await composerInput.press('Escape');
+      await expect(popover).toBeHidden();
+      await expect(composerInput).toHaveAttribute('aria-expanded', 'false');
+    });
   });

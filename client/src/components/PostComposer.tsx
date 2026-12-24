@@ -29,6 +29,10 @@ import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ComposerPublishSettingsPopover } from '@/components/ComposerPublishSettingsPopover';
 import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
+import {
+  MentionPopover,
+  useMentionPopoverPlacement,
+} from '@/components/MentionPopover';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostImageAltEditor } from '@/components/PostImageAltEditor';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
@@ -1604,6 +1608,22 @@ export function PostComposer({
     onSubmitShortcut: handleSubmitShortcut,
   });
 
+  const textareaId = compact ? 'inline-post-content' : 'dialog-post-content';
+  const isMentionPopoverOpen = mentionTrigger !== null;
+  const {
+    popoverRef: mentionPopoverRef,
+    placement: mentionPopoverPlacement,
+    listboxId: mentionListboxId,
+    getOptionId: getMentionOptionId,
+    activeDescendantId: mentionActiveDescendantId,
+  } = useMentionPopoverPlacement({
+    anchorRef: textareaRef,
+    isOpen: isMentionPopoverOpen,
+    candidates: mentionCandidates,
+    activeIndex: activeMentionIndex,
+    idPrefix: textareaId,
+  });
+
   const syncBackdropScroll = React.useCallback(() => {
     if (backdropRef.current && textareaRef.current) {
       backdropRef.current.scrollTop = textareaRef.current.scrollTop;
@@ -3161,7 +3181,14 @@ export function PostComposer({
 
               <Textarea
                 ref={textareaRef}
-                id={compact ? 'inline-post-content' : 'dialog-post-content'}
+                id={textareaId}
+                role="combobox"
+                aria-expanded={isMentionPopoverOpen}
+                aria-controls={
+                  isMentionPopoverOpen ? mentionListboxId : undefined
+                }
+                aria-autocomplete="list"
+                aria-activedescendant={mentionActiveDescendantId}
                 aria-label="动态正文"
                 value={content}
                 onScroll={syncBackdropScroll}
@@ -3200,82 +3227,20 @@ export function PostComposer({
                 )}
               />
 
-              {mentionTrigger !== null && (
-                <div
-                  role="listbox"
-                  aria-label="提及用户列表"
-                  data-testid="mention-popover"
-                  className="absolute left-0 right-0 top-full z-30 mt-1.5 max-h-60 overflow-y-auto rounded-2xl border border-line-subtle bg-surface-elevated p-1.5 shadow-xl"
-                >
-                  <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-ink-muted">
-                    <span className="inline-flex items-center gap-1">
-                      <AtSign className="h-3 w-3 text-accent-text" />
-                      选择要提及的账号
-                    </span>
-                    <span>↑↓ 选择 · Enter 插入</span>
-                  </div>
-
-                  {mentionLoading && mentionCandidates.length === 0 ? (
-                    <div className="flex items-center gap-2 px-3 py-2.5 text-xs text-ink-muted">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                      <span>正在匹配用户...</span>
-                    </div>
-                  ) : mentionCandidates.length === 0 ? (
-                    <div className="px-3 py-2.5 text-xs text-ink-muted">
-                      未找到匹配用户，可直接发布保留文本
-                    </div>
-                  ) : (
-                    <div className="space-y-0.5">
-                      {mentionCandidates.map((candidate, idx) => {
-                        const isActive = idx === activeMentionIndex;
-                        return (
-                          <button
-                            key={candidate.id}
-                            type="button"
-                            role="option"
-                            aria-selected={isActive}
-                            data-testid={`mention-option-${candidate.id}`}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onMouseEnter={() => setActiveMentionIndex(idx)}
-                            onClick={() => insertMention(candidate)}
-                            className={cn(
-                              'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition',
-                              isActive
-                                ? 'bg-accent-soft text-ink-primary'
-                                : candidate.isOfficial
-                                  ? 'bg-accent-soft/50 text-ink-primary hover:bg-accent-soft'
-                                  : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
-                            )}
-                          >
-                            <AvatarBadge
-                              nickname={candidate.nickname}
-                              seed={candidate.avatarSeed}
-                              avatarUrl={candidate.avatarUrl}
-                              size="sm"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-xs font-bold text-ink-primary">
-                                  {candidate.nickname}
-                                </span>
-                                {candidate.isOfficial && (
-                                  <OfficialBadge
-                                    label={candidate.officialBadge}
-                                  />
-                                )}
-                              </div>
-                              <p className="truncate text-[11px] text-ink-muted">
-                                {candidate.bio ||
-                                  `@${candidate.handle || candidate.nickname}`}
-                              </p>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
+              <MentionPopover
+                open={isMentionPopoverOpen}
+                popoverRef={mentionPopoverRef}
+                listboxId={mentionListboxId}
+                placement={mentionPopoverPlacement}
+                candidates={mentionCandidates}
+                loading={mentionLoading}
+                activeIndex={activeMentionIndex}
+                getOptionId={getMentionOptionId}
+                onActiveIndexChange={setActiveMentionIndex}
+                onSelect={insertMention}
+                className="right-0 max-w-none"
+                emptyText="未找到匹配用户，可直接发布保留文本"
+              />
             </div>
 
             {resolvedMentionsInEditor.length > 0 && (
