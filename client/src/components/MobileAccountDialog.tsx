@@ -7,6 +7,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   User as UserIcon,
   UserPlus,
 } from 'lucide-react';
@@ -19,8 +20,25 @@ import {
   SettingsDialogBody,
   SettingsDialogContent,
 } from '@/components/ui/dialog';
+import {
+  type AccountMenuActionId,
+  getAccountMenuItemTestId,
+  SHARED_ACCOUNT_MENU_ITEMS,
+} from '@/lib/accountMenu';
 import type { AccountSummary, UserProfile } from '@/lib/api';
 import { cn } from '@/lib/utils';
+
+const ACCOUNT_MENU_ICONS: Record<AccountMenuActionId, typeof UserPlus> = {
+  'add-account': UserPlus,
+  'view-profile': UserIcon,
+  'settings-center': SlidersHorizontal,
+  'edit-profile': Settings,
+  'user-lists': List,
+  notifications: Bell,
+  'privacy-safety': Shield,
+  'account-security': ShieldCheck,
+  'data-export': Download,
+};
 
 interface MobileAccountDialogProps {
   open: boolean;
@@ -31,6 +49,7 @@ interface MobileAccountDialogProps {
   onSwitchAccount: (targetUserId: string) => void;
   onAddAccount: () => void;
   onViewProfile: () => void;
+  onOpenSettingsCenter?: () => void;
   onEditProfile: () => void;
   onOpenUserLists?: () => void;
   onOpenNotificationSettings: () => void;
@@ -49,6 +68,7 @@ export function MobileAccountDialog({
   onSwitchAccount,
   onAddAccount,
   onViewProfile,
+  onOpenSettingsCenter,
   onEditProfile,
   onOpenUserLists,
   onOpenNotificationSettings,
@@ -58,6 +78,18 @@ export function MobileAccountDialog({
   onLogout,
 }: MobileAccountDialogProps) {
   if (!user) return null;
+
+  const actionHandlers: Partial<Record<AccountMenuActionId, () => void>> = {
+    'add-account': onAddAccount,
+    'view-profile': onViewProfile,
+    'settings-center': onOpenSettingsCenter,
+    'edit-profile': onEditProfile,
+    'user-lists': onOpenUserLists,
+    notifications: onOpenNotificationSettings,
+    'privacy-safety': onOpenSafetyLists,
+    'account-security': onOpenAccountSecurity,
+    'data-export': onOpenDataExport,
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -134,110 +166,27 @@ export function MobileAccountDialog({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              onOpenChange(false);
-              onAddAccount();
-            }}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-          >
-            <UserPlus className="h-4 w-4 text-ink-secondary" />
-            <span>添加其他账号</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onOpenChange(false);
-              onViewProfile();
-            }}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-          >
-            <UserIcon className="h-4 w-4 text-ink-secondary" />
-            <span>查看主页</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onOpenChange(false);
-              onEditProfile();
-            }}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-          >
-            <Settings className="h-4 w-4 text-ink-secondary" />
-            <span>编辑资料</span>
-          </button>
-
-          {onOpenUserLists && (
-            <button
-              type="button"
-              data-testid="mobile-account-user-lists-btn"
-              onClick={() => {
-                onOpenChange(false);
-                onOpenUserLists();
-              }}
-              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-            >
-              <List className="h-4 w-4 text-ink-secondary" />
-              <span>管理自定义列表</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            data-testid="mobile-account-notification-settings-btn"
-            onClick={() => {
-              onOpenChange(false);
-              onOpenNotificationSettings();
-            }}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-          >
-            <Bell className="h-4 w-4 text-ink-secondary" />
-            <span>通知设置</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="mobile-account-safety-lists-btn"
-            onClick={() => {
-              onOpenChange(false);
-              onOpenSafetyLists();
-            }}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-          >
-            <Shield className="h-4 w-4 text-ink-secondary" />
-            <span>隐私与安全</span>
-          </button>
-
-          {onOpenAccountSecurity && (
-            <button
-              type="button"
-              data-testid="mobile-account-security-btn"
-              onClick={() => {
-                onOpenChange(false);
-                onOpenAccountSecurity();
-              }}
-              className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-            >
-              <ShieldCheck className="h-4 w-4 text-ink-secondary" />
-              <span>账号与安全</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            data-testid="mobile-account-data-export-btn"
-            onClick={() => {
-              onOpenChange(false);
-              onOpenDataExport();
-            }}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
-          >
-            <Download className="h-4 w-4 text-ink-secondary" />
-            <span>数据导出与备份</span>
-          </button>
+          {SHARED_ACCOUNT_MENU_ITEMS.map((item) => {
+            const handler = actionHandlers[item.id];
+            if (!handler) return null;
+            const Icon = ACCOUNT_MENU_ICONS[item.id];
+            const testId = getAccountMenuItemTestId('mobile', item);
+            return (
+              <button
+                key={item.id}
+                type="button"
+                data-testid={testId}
+                onClick={() => {
+                  onOpenChange(false);
+                  handler();
+                }}
+                className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-ink-primary transition hover:bg-surface-muted"
+              >
+                <Icon className="h-4 w-4 text-ink-secondary" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
 
           <div className="my-2 border-t border-line-subtle" />
 

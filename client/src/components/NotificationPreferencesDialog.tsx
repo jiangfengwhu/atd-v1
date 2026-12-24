@@ -140,17 +140,23 @@ function PreferenceSwitch({
   );
 }
 
+export interface NotificationPreferencesPanelProps {
+  active: boolean;
+  onClose?: () => void;
+  onToast?: ShowToastFn;
+}
+
 export interface NotificationPreferencesDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onToast?: ShowToastFn;
 }
 
-export function NotificationPreferencesDialog({
-  open,
-  onOpenChange,
+export function NotificationPreferencesPanel({
+  active,
+  onClose,
   onToast,
-}: NotificationPreferencesDialogProps) {
+}: NotificationPreferencesPanelProps) {
   const [preferences, setPreferences] =
     React.useState<NotificationPreferences>(DEFAULT_PREFERENCES);
   const [savingKeys, setSavingKeys] = React.useState<SavingPreferenceKeys>({});
@@ -226,13 +232,13 @@ export function NotificationPreferencesDialog({
   }, []);
 
   React.useEffect(() => {
-    if (open) {
+    if (active) {
       void loadPreferences();
     } else {
       loadRequestIdRef.current += 1;
       setSaveError(null);
     }
-  }, [open, loadPreferences]);
+  }, [active, loadPreferences]);
 
   const handleTogglePreference = (key: NotificationPreferenceKey) => {
     if (loadingPreferences || savingKeys[key]) return;
@@ -242,6 +248,173 @@ export function NotificationPreferencesDialog({
 
   const hasSavingKeys = Object.values(savingKeys).some(Boolean);
 
+  return (
+    <>
+      {loadingPreferences ? (
+        <div className="flex h-44 items-center justify-center">
+          <Loader2 className="h-5 w-5 animate-spin text-accent-text" />
+        </div>
+      ) : preferencesError ? (
+        <div className="space-y-3">
+          <Banner variant="danger" className="rounded-2xl px-4">
+            {preferencesError}
+          </Banner>
+          <div className="flex justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => void loadPreferences()}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              重新加载
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {saveError && (
+            <Banner
+              variant="danger"
+              data-testid="notification-preferences-save-error"
+              onDismiss={() => setSaveError(null)}
+              className="rounded-2xl px-4"
+            >
+              {saveError}
+            </Banner>
+          )}
+
+          <div className="rounded-2xl border border-line-subtle bg-surface-subtle p-3.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface text-accent-text">
+                  <UserCheck className="h-4 w-4" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-ink-primary">
+                    仅接收我关注的人的通知
+                  </p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
+                    开启后仅接收你已关注用户的互动提醒，未关注用户产生的新互动与关注提醒将不会推送。
+                  </p>
+                </div>
+              </div>
+              <PreferenceSwitch
+                checked={preferences.onlyFromFollowing}
+                disabled={Boolean(savingKeys.onlyFromFollowing)}
+                saving={Boolean(savingKeys.onlyFromFollowing)}
+                label="仅接收我关注的人的通知"
+                testId="pref-switch-onlyFromFollowing"
+                onToggle={() => handleTogglePreference('onlyFromFollowing')}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <p className="px-1 text-xs font-semibold text-ink-muted">
+              通知类型
+            </p>
+            <div className="divide-y divide-line-subtle rounded-2xl border border-line-subtle bg-surface">
+              {PREFERENCE_TYPE_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isSavingItem = Boolean(savingKeys[item.key]);
+                const isFollowRestricted =
+                  item.key === 'follow' && preferences.onlyFromFollowing;
+                return (
+                  <div
+                    key={item.key}
+                    data-testid={`pref-row-${item.key}`}
+                    className={cn(
+                      'flex justify-between gap-3 px-3.5 py-3',
+                      isFollowRestricted ? 'items-start' : 'items-center',
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'flex min-w-0 gap-2.5',
+                        isFollowRestricted ? 'items-start' : 'items-center',
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary',
+                          isFollowRestricted && 'mt-0.5',
+                        )}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-sm font-medium text-ink-primary">
+                            {item.label}
+                          </p>
+                          {isFollowRestricted && (
+                            <Badge
+                              variant="warning"
+                              data-testid="follow-preference-restricted-badge"
+                              className="px-2 py-0 text-[10px]"
+                            >
+                              仅已关注用户生效
+                            </Badge>
+                          )}
+                        </div>
+                        {isFollowRestricted ? (
+                          <p
+                            data-testid="follow-preference-restricted-note"
+                            className="mt-0.5 text-xs leading-relaxed text-warning-fg"
+                          >
+                            已开启“仅接收我关注的人的通知”：当前仅对已关注用户生效，未关注新粉丝的关注提醒将被拦截。
+                          </p>
+                        ) : (
+                          <p className="truncate text-xs text-ink-muted">
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    <div className={cn(isFollowRestricted && 'pt-1')}>
+                      <PreferenceSwitch
+                        checked={preferences[item.key]}
+                        disabled={isSavingItem}
+                        saving={isSavingItem}
+                        label={item.label}
+                        testId={`pref-switch-${item.key}`}
+                        onToggle={() => handleTogglePreference(item.key)}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between pt-1 text-xs text-ink-muted">
+            <span>
+              {hasSavingKeys ? '正在保存设置...' : '修改将自动保存并即时生效'}
+            </span>
+            {onClose && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onClose}
+                className="h-8 rounded-full px-4 text-xs"
+              >
+                完成
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function NotificationPreferencesDialog({
+  open,
+  onOpenChange,
+  onToast,
+}: NotificationPreferencesDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent
@@ -256,162 +429,11 @@ export function NotificationPreferencesDialog({
         </DialogHeader>
 
         <SettingsDialogBody className="mt-4">
-          {loadingPreferences ? (
-            <div className="flex h-44 items-center justify-center">
-              <Loader2 className="h-5 w-5 animate-spin text-accent-text" />
-            </div>
-          ) : preferencesError ? (
-            <div className="space-y-3">
-              <Banner variant="danger" className="rounded-2xl px-4">
-                {preferencesError}
-              </Banner>
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void loadPreferences()}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  重新加载
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {saveError && (
-                <Banner
-                  variant="danger"
-                  data-testid="notification-preferences-save-error"
-                  onDismiss={() => setSaveError(null)}
-                  className="rounded-2xl px-4"
-                >
-                  {saveError}
-                </Banner>
-              )}
-
-              <div className="rounded-2xl border border-line-subtle bg-surface-subtle p-3.5">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-2.5">
-                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface text-accent-text">
-                      <UserCheck className="h-4 w-4" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-semibold text-ink-primary">
-                        仅接收我关注的人的通知
-                      </p>
-                      <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
-                        开启后仅接收你已关注用户的互动提醒，未关注用户产生的新互动与关注提醒将不会推送。
-                      </p>
-                    </div>
-                  </div>
-                  <PreferenceSwitch
-                    checked={preferences.onlyFromFollowing}
-                    disabled={Boolean(savingKeys.onlyFromFollowing)}
-                    saving={Boolean(savingKeys.onlyFromFollowing)}
-                    label="仅接收我关注的人的通知"
-                    testId="pref-switch-onlyFromFollowing"
-                    onToggle={() => handleTogglePreference('onlyFromFollowing')}
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <p className="px-1 text-xs font-semibold text-ink-muted">
-                  通知类型
-                </p>
-                <div className="divide-y divide-line-subtle rounded-2xl border border-line-subtle bg-surface">
-                  {PREFERENCE_TYPE_ITEMS.map((item) => {
-                    const Icon = item.icon;
-                    const isSavingItem = Boolean(savingKeys[item.key]);
-                    const isFollowRestricted =
-                      item.key === 'follow' && preferences.onlyFromFollowing;
-                    return (
-                      <div
-                        key={item.key}
-                        data-testid={`pref-row-${item.key}`}
-                        className={cn(
-                          'flex justify-between gap-3 px-3.5 py-3',
-                          isFollowRestricted ? 'items-start' : 'items-center',
-                        )}
-                      >
-                        <div
-                          className={cn(
-                            'flex min-w-0 gap-2.5',
-                            isFollowRestricted ? 'items-start' : 'items-center',
-                          )}
-                        >
-                          <div
-                            className={cn(
-                              'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary',
-                              isFollowRestricted && 'mt-0.5',
-                            )}
-                          >
-                            <Icon className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <p className="text-sm font-medium text-ink-primary">
-                                {item.label}
-                              </p>
-                              {isFollowRestricted && (
-                                <Badge
-                                  variant="warning"
-                                  data-testid="follow-preference-restricted-badge"
-                                  className="px-2 py-0 text-[10px]"
-                                >
-                                  仅已关注用户生效
-                                </Badge>
-                              )}
-                            </div>
-                            {isFollowRestricted ? (
-                              <p
-                                data-testid="follow-preference-restricted-note"
-                                className="mt-0.5 text-xs leading-relaxed text-warning-fg"
-                              >
-                                已开启“仅接收我关注的人的通知”：当前仅对已关注用户生效，未关注新粉丝的关注提醒将被拦截。
-                              </p>
-                            ) : (
-                              <p className="truncate text-xs text-ink-muted">
-                                {item.description}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        <div className={cn(isFollowRestricted && 'pt-1')}>
-                          <PreferenceSwitch
-                            checked={preferences[item.key]}
-                            disabled={isSavingItem}
-                            saving={isSavingItem}
-                            label={item.label}
-                            testId={`pref-switch-${item.key}`}
-                            onToggle={() => handleTogglePreference(item.key)}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-1 text-xs text-ink-muted">
-                <span>
-                  {hasSavingKeys
-                    ? '正在保存设置...'
-                    : '修改将自动保存并即时生效'}
-                </span>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => onOpenChange(false)}
-                  className="h-8 rounded-full px-4 text-xs"
-                >
-                  完成
-                </Button>
-              </div>
-            </div>
-          )}
+          <NotificationPreferencesPanel
+            active={open}
+            onClose={() => onOpenChange(false)}
+            onToast={onToast}
+          />
         </SettingsDialogBody>
       </SettingsDialogContent>
     </Dialog>

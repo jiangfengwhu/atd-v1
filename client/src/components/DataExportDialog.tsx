@@ -36,7 +36,12 @@ import {
   getExportStatus,
 } from '@/lib/exportApi';
 
-interface DataExportDialogProps {
+export interface DataExportPanelProps {
+  active: boolean;
+  onToast?: (message: string) => void;
+}
+
+export interface DataExportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onToast?: (message: string) => void;
@@ -80,11 +85,7 @@ const CSV_EXPORT_ITEMS: Array<{
   },
 ];
 
-export function DataExportDialog({
-  open,
-  onOpenChange,
-  onToast,
-}: DataExportDialogProps) {
+export function DataExportPanel({ active, onToast }: DataExportPanelProps) {
   const [statusLoading, setStatusLoading] = React.useState(false);
   const [status, setStatus] = React.useState<ExportStatusResponse | null>(null);
   const [error, setError] = React.useState<string | null>(null);
@@ -110,11 +111,11 @@ export function DataExportDialog({
   }, []);
 
   React.useEffect(() => {
-    if (open) {
+    if (active) {
       setLastArchiveResult(null);
       void loadStatus();
     }
-  }, [open, loadStatus]);
+  }, [active, loadStatus]);
 
   const fullJsonInCooldown = Boolean(status && !status.fullJson.available);
   const fullJsonCooldownText = status?.fullJson.retryAfterSeconds
@@ -194,6 +195,214 @@ export function DataExportDialog({
   };
 
   return (
+    <div className="space-y-5">
+      {error && (
+        <Banner variant="danger" data-testid="data-export-error">
+          {error}
+        </Banner>
+      )}
+
+      {/* Full JSON Archive Section */}
+      <section className="rounded-2xl border border-line-subtle bg-surface-subtle p-4">
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface text-accent-text shadow-sm ring-1 ring-line-subtle">
+            <FileJson className="h-4 w-4" />
+          </div>
+          <div className="min-w-0 flex-1 space-y-2">
+            <div>
+              <h3 className="text-sm font-bold text-ink-primary">
+                完整个人数据存档（JSON）
+              </h3>
+              <p className="mt-0.5 text-xs leading-relaxed text-ink-secondary">
+                包含个人资料与偏好设置、全部动态与编辑历史、评论与回复、收藏/点赞/转发、关注与粉丝、自定义列表，以及拉黑/屏蔽与屏蔽词规则。
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-muted">
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck className="h-3.5 w-3.5 text-accent-text" />
+                不含登录令牌、验证码或他人私信全文
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <Clock className="h-3.5 w-3.5" />每{' '}
+                {status
+                  ? formatExportCooldown(status.fullJson.cooldownSeconds)
+                  : '24 小时'}{' '}
+                可导出一次
+              </span>
+            </div>
+
+            {statusLoading && !status ? (
+              <div className="flex items-center gap-2 py-2 text-xs text-ink-muted">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                正在检查导出冷却状态...
+              </div>
+            ) : fullJsonInCooldown ? (
+              <div
+                data-testid="full-json-cooldown-notice"
+                className="rounded-xl border border-info-border bg-accent-soft/60 px-3 py-2 text-xs text-ink-primary"
+              >
+                <p className="font-semibold">
+                  全量存档冷却中，距离下次可导出还剩 {fullJsonCooldownText}
+                </p>
+                {status?.fullJson.nextAvailableAt && (
+                  <p className="mt-0.5 text-[11px] text-ink-secondary">
+                    下次可导出时间：
+                    {formatExportDateTime(status.fullJson.nextAvailableAt)}
+                    （冷却期间仍可随时导出下方分项 CSV 名单）
+                  </p>
+                )}
+              </div>
+            ) : null}
+
+            {lastArchiveResult && (
+              <div
+                data-testid="full-json-export-summary"
+                className="rounded-xl border border-success-border bg-success-bg px-3 py-2.5 text-xs text-ink-primary"
+              >
+                <div className="flex items-center gap-1.5 font-semibold text-success-fg">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>已完成导出：{lastArchiveResult.filename}</span>
+                </div>
+                {lastArchiveResult.summary && (
+                  <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
+                    包含动态 {lastArchiveResult.summary.posts} 条、编辑历史{' '}
+                    {lastArchiveResult.summary.postEditHistory} 条、评论与回复{' '}
+                    {lastArchiveResult.summary.comments +
+                      lastArchiveResult.summary.commentReplies}{' '}
+                    条、收藏 {lastArchiveResult.summary.bookmarks} 条、关注{' '}
+                    {lastArchiveResult.summary.follows} 人、粉丝{' '}
+                    {lastArchiveResult.summary.followers} 人、安全名单与规则{' '}
+                    {lastArchiveResult.summary.blocks +
+                      lastArchiveResult.summary.mutes +
+                      lastArchiveResult.summary.mutedWords}{' '}
+                    条。
+                  </p>
+                )}
+                {lastArchiveResult.truncated && (
+                  <p className="mt-1 text-[11px] font-medium text-warning-fg">
+                    提示：部分分类数据量超过单次安全保护上限，已在 JSON
+                    元信息中标注 truncated 标志。
+                  </p>
+                )}
+                {lastArchiveResult.nextAvailableAt && (
+                  <p className="mt-1 text-[11px] text-ink-muted">
+                    下次全量存档可导出时间：
+                    {formatExportDateTime(lastArchiveResult.nextAvailableAt)}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="pt-1">
+              <Button
+                type="button"
+                variant="gradient"
+                size="sm"
+                data-testid="export-full-json-btn"
+                disabled={
+                  downloadingJson || fullJsonInCooldown || statusLoading
+                }
+                onClick={() => void handleDownloadFullJson()}
+                className="h-9 px-4"
+              >
+                {downloadingJson ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    正在生成完整存档...
+                  </>
+                ) : fullJsonInCooldown ? (
+                  <>
+                    <Clock className="h-3.5 w-3.5" />
+                    冷却中（剩余 {fullJsonCooldownText}）
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-3.5 w-3.5" />
+                    下载完整数据存档（JSON）
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Per-Category CSV Section */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileSpreadsheet className="h-4 w-4 text-accent-text" />
+            <h3 className="text-sm font-bold text-ink-primary">
+              分项名单导出（CSV）
+            </h3>
+          </div>
+          <span className="text-[11px] text-ink-muted">
+            UTF-8 BOM · 兼容 Excel / 迁移工具
+          </span>
+        </div>
+
+        <div className="space-y-2">
+          {CSV_EXPORT_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isBusy = downloadingCsv === item.category;
+            return (
+              <div
+                key={item.category}
+                className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
+              >
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface text-ink-secondary ring-1 ring-line-subtle">
+                    <Icon className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-ink-primary">
+                      {item.title}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-ink-muted">
+                      {item.description}
+                    </p>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid={`export-csv-${item.category}-btn`}
+                  disabled={downloadingCsv !== null}
+                  onClick={() =>
+                    void handleDownloadCsv(item.category, item.title)
+                  }
+                  className="h-8 shrink-0 px-3 text-xs"
+                >
+                  {isBusy ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      导出中
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-3.5 w-3.5" />
+                      导出 CSV
+                    </>
+                  )}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+export function DataExportDialog({
+  open,
+  onOpenChange,
+  onToast,
+}: DataExportDialogProps) {
+  return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent
         data-testid="data-export-dialog"
@@ -211,207 +420,8 @@ export function DataExportDialog({
           </DialogHeader>
         </div>
 
-        <SettingsDialogBody className="mt-5 space-y-5">
-          {error && (
-            <Banner variant="danger" data-testid="data-export-error">
-              {error}
-            </Banner>
-          )}
-
-          {/* Full JSON Archive Section */}
-          <section className="rounded-2xl border border-line-subtle bg-surface-subtle p-4">
-            <div className="flex items-start gap-3">
-              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-surface text-accent-text shadow-sm ring-1 ring-line-subtle">
-                <FileJson className="h-4 w-4" />
-              </div>
-              <div className="min-w-0 flex-1 space-y-2">
-                <div>
-                  <h3 className="text-sm font-bold text-ink-primary">
-                    完整个人数据存档（JSON）
-                  </h3>
-                  <p className="mt-0.5 text-xs leading-relaxed text-ink-secondary">
-                    包含个人资料与偏好设置、全部动态与编辑历史、评论与回复、收藏/点赞/转发、关注与粉丝、自定义列表，以及拉黑/屏蔽与屏蔽词规则。
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-ink-muted">
-                  <span className="inline-flex items-center gap-1">
-                    <ShieldCheck className="h-3.5 w-3.5 text-accent-text" />
-                    不含登录令牌、验证码或他人私信全文
-                  </span>
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3.5 w-3.5" />每{' '}
-                    {status
-                      ? formatExportCooldown(status.fullJson.cooldownSeconds)
-                      : '24 小时'}{' '}
-                    可导出一次
-                  </span>
-                </div>
-
-                {statusLoading && !status ? (
-                  <div className="flex items-center gap-2 py-2 text-xs text-ink-muted">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                    正在检查导出冷却状态...
-                  </div>
-                ) : fullJsonInCooldown ? (
-                  <div
-                    data-testid="full-json-cooldown-notice"
-                    className="rounded-xl border border-info-border bg-accent-soft/60 px-3 py-2 text-xs text-ink-primary"
-                  >
-                    <p className="font-semibold">
-                      全量存档冷却中，距离下次可导出还剩 {fullJsonCooldownText}
-                    </p>
-                    {status?.fullJson.nextAvailableAt && (
-                      <p className="mt-0.5 text-[11px] text-ink-secondary">
-                        下次可导出时间：
-                        {formatExportDateTime(status.fullJson.nextAvailableAt)}
-                        （冷却期间仍可随时导出下方分项 CSV 名单）
-                      </p>
-                    )}
-                  </div>
-                ) : null}
-
-                {lastArchiveResult && (
-                  <div
-                    data-testid="full-json-export-summary"
-                    className="rounded-xl border border-success-border bg-success-bg px-3 py-2.5 text-xs text-ink-primary"
-                  >
-                    <div className="flex items-center gap-1.5 font-semibold text-success-fg">
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
-                      <span>已完成导出：{lastArchiveResult.filename}</span>
-                    </div>
-                    {lastArchiveResult.summary && (
-                      <p className="mt-1 text-[11px] leading-relaxed text-ink-secondary">
-                        包含动态 {lastArchiveResult.summary.posts} 条、编辑历史{' '}
-                        {lastArchiveResult.summary.postEditHistory}{' '}
-                        条、评论与回复{' '}
-                        {lastArchiveResult.summary.comments +
-                          lastArchiveResult.summary.commentReplies}{' '}
-                        条、收藏 {lastArchiveResult.summary.bookmarks} 条、关注{' '}
-                        {lastArchiveResult.summary.follows} 人、粉丝{' '}
-                        {lastArchiveResult.summary.followers} 人、安全名单与规则{' '}
-                        {lastArchiveResult.summary.blocks +
-                          lastArchiveResult.summary.mutes +
-                          lastArchiveResult.summary.mutedWords}{' '}
-                        条。
-                      </p>
-                    )}
-                    {lastArchiveResult.truncated && (
-                      <p className="mt-1 text-[11px] font-medium text-warning-fg">
-                        提示：部分分类数据量超过单次安全保护上限，已在 JSON
-                        元信息中标注 truncated 标志。
-                      </p>
-                    )}
-                    {lastArchiveResult.nextAvailableAt && (
-                      <p className="mt-1 text-[11px] text-ink-muted">
-                        下次全量存档可导出时间：
-                        {formatExportDateTime(
-                          lastArchiveResult.nextAvailableAt,
-                        )}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                <div className="pt-1">
-                  <Button
-                    type="button"
-                    variant="gradient"
-                    size="sm"
-                    data-testid="export-full-json-btn"
-                    disabled={
-                      downloadingJson || fullJsonInCooldown || statusLoading
-                    }
-                    onClick={() => void handleDownloadFullJson()}
-                    className="h-9 px-4"
-                  >
-                    {downloadingJson ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        正在生成完整存档...
-                      </>
-                    ) : fullJsonInCooldown ? (
-                      <>
-                        <Clock className="h-3.5 w-3.5" />
-                        冷却中（剩余 {fullJsonCooldownText}）
-                      </>
-                    ) : (
-                      <>
-                        <Download className="h-3.5 w-3.5" />
-                        下载完整数据存档（JSON）
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          {/* Per-Category CSV Section */}
-          <section className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <FileSpreadsheet className="h-4 w-4 text-accent-text" />
-                <h3 className="text-sm font-bold text-ink-primary">
-                  分项名单导出（CSV）
-                </h3>
-              </div>
-              <span className="text-[11px] text-ink-muted">
-                UTF-8 BOM · 兼容 Excel / 迁移工具
-              </span>
-            </div>
-
-            <div className="space-y-2">
-              {CSV_EXPORT_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const isBusy = downloadingCsv === item.category;
-                return (
-                  <div
-                    key={item.category}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
-                  >
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface text-ink-secondary ring-1 ring-line-subtle">
-                        <Icon className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-ink-primary">
-                          {item.title}
-                        </p>
-                        <p className="mt-0.5 text-[11px] text-ink-muted">
-                          {item.description}
-                        </p>
-                      </div>
-                    </div>
-
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      data-testid={`export-csv-${item.category}-btn`}
-                      disabled={downloadingCsv !== null}
-                      onClick={() =>
-                        void handleDownloadCsv(item.category, item.title)
-                      }
-                      className="h-8 shrink-0 px-3 text-xs"
-                    >
-                      {isBusy ? (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          导出中
-                        </>
-                      ) : (
-                        <>
-                          <Download className="h-3.5 w-3.5" />
-                          导出 CSV
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
+        <SettingsDialogBody className="mt-5">
+          <DataExportPanel active={open} onToast={onToast} />
         </SettingsDialogBody>
       </SettingsDialogContent>
     </Dialog>

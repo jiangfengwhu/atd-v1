@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Clock,
   Compass,
+  Download,
   Edit3,
   Flame,
   Hash,
@@ -22,6 +23,7 @@ import {
   Settings,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Terminal,
   User as UserIcon,
   UserPlus,
@@ -46,6 +48,7 @@ import {
   InlineComposerSkeleton,
   ViewFallback,
 } from '@/components/ResilienceFallbacks';
+import type { SafetyListsTab } from '@/components/SafetyListsDialog';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -67,6 +70,11 @@ import {
 import { useTheme } from '@/hooks/useTheme';
 import { useTopicFollow } from '@/hooks/useTopicFollow';
 import {
+  type AccountMenuActionId,
+  getAccountMenuItemTestId,
+  SHARED_ACCOUNT_MENU_ITEMS,
+} from '@/lib/accountMenu';
+import {
   type AccountSummary,
   ApiError,
   api,
@@ -84,6 +92,7 @@ import {
   type ComposerInitialHandoff,
   hasLocalInlineComposerDraft,
 } from '@/lib/inlineComposerDraftCheck';
+import { navigateToPath } from '@/lib/navigation';
 import {
   getAdminSessionCacheKey,
   shouldRefreshDiscoverForPostUpdate,
@@ -436,6 +445,8 @@ export function CommunityPage() {
   const [notificationSettingsOpen, setNotificationSettingsOpen] =
     React.useState(false);
   const [safetyListsOpen, setSafetyListsOpen] = React.useState(false);
+  const [safetyListsTab, setSafetyListsTab] =
+    React.useState<SafetyListsTab>('blocks');
   const [accountSecurityOpen, setAccountSecurityOpen] = React.useState(false);
   const [accountSecurityTab, setAccountSecurityTab] =
     React.useState<AccountSecurityTab>('sessions');
@@ -2568,15 +2579,16 @@ export function CommunityPage() {
                     ref={accountMenuListRef}
                     role="menu"
                     aria-label="个人资料选项"
+                    data-testid="desktop-account-menu"
                     onKeyDown={handleAccountMenuKeyDown}
-                    className="absolute bottom-full left-0 right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-line-subtle bg-surface-elevated p-1.5 shadow-xl"
+                    className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain rounded-2xl border border-line-subtle bg-surface-elevated p-1.5 shadow-xl"
                   >
                     {accounts.length > 0 && (
                       <div className="mb-1">
                         <p className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-ink-muted">
                           切换账号 ({accounts.length}/5)
                         </p>
-                        <div className="max-h-44 space-y-0.5 overflow-y-auto">
+                        <div className="space-y-0.5">
                           {accounts.map((acc) => (
                             <button
                               key={acc.id}
@@ -2615,94 +2627,81 @@ export function CommunityPage() {
                       </div>
                     )}
 
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setAuthMode('add');
-                        setAuthOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
-                    >
-                      <UserPlus className="h-3.5 w-3.5 text-ink-secondary" />
-                      添加其他账号
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={goMyProfile}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
-                    >
-                      <UserIcon className="h-3.5 w-3.5 text-ink-secondary" />
-                      查看主页
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setProfileOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
-                    >
-                      <Settings className="h-3.5 w-3.5 text-ink-secondary" />
-                      编辑资料
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="desktop-account-user-lists-btn"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setListsManagerInitialId(activeListId || null);
-                        setListsManagerOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
-                    >
-                      <List className="h-3.5 w-3.5 text-ink-secondary" />
-                      管理自定义列表
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="desktop-account-notification-settings-btn"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setNotificationSettingsOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
-                    >
-                      <Bell className="h-3.5 w-3.5 text-ink-secondary" />
-                      通知设置
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="desktop-account-safety-lists-btn"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setSafetyListsOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
-                    >
-                      <Shield className="h-3.5 w-3.5 text-ink-secondary" />
-                      隐私与安全
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      data-testid="desktop-account-security-btn"
-                      onClick={() => {
-                        setAccountMenuOpen(false);
-                        setAccountSecurityTab('sessions');
-                        setAccountSecurityOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
-                    >
-                      <ShieldCheck className="h-3.5 w-3.5 text-ink-secondary" />
-                      账号与安全
-                    </button>
+                    {SHARED_ACCOUNT_MENU_ITEMS.map((item) => {
+                      const iconMap: Record<
+                        AccountMenuActionId,
+                        typeof UserPlus
+                      > = {
+                        'add-account': UserPlus,
+                        'view-profile': UserIcon,
+                        'settings-center': SlidersHorizontal,
+                        'edit-profile': Settings,
+                        'user-lists': List,
+                        notifications: Bell,
+                        'privacy-safety': Shield,
+                        'account-security': ShieldCheck,
+                        'data-export': Download,
+                      };
+                      const handlerMap: Record<
+                        AccountMenuActionId,
+                        () => void
+                      > = {
+                        'add-account': () => {
+                          setAccountMenuOpen(false);
+                          setAuthMode('add');
+                          setAuthOpen(true);
+                        },
+                        'view-profile': goMyProfile,
+                        'settings-center': () => {
+                          setAccountMenuOpen(false);
+                          navigateToPath('/settings/profile');
+                        },
+                        'edit-profile': () => {
+                          setAccountMenuOpen(false);
+                          setProfileOpen(true);
+                        },
+                        'user-lists': () => {
+                          setAccountMenuOpen(false);
+                          setListsManagerInitialId(activeListId || null);
+                          setListsManagerOpen(true);
+                        },
+                        notifications: () => {
+                          setAccountMenuOpen(false);
+                          setNotificationSettingsOpen(true);
+                        },
+                        'privacy-safety': () => {
+                          setAccountMenuOpen(false);
+                          setSafetyListsTab('blocks');
+                          setSafetyListsOpen(true);
+                        },
+                        'account-security': () => {
+                          setAccountMenuOpen(false);
+                          setAccountSecurityTab('sessions');
+                          setAccountSecurityOpen(true);
+                        },
+                        'data-export': () => {
+                          setAccountMenuOpen(false);
+                          setDataExportOpen(true);
+                        },
+                      };
+                      const Icon = iconMap[item.id];
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitem"
+                          data-testid={getAccountMenuItemTestId(
+                            'desktop',
+                            item,
+                          )}
+                          onClick={handlerMap[item.id]}
+                          className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-primary transition hover:bg-surface-muted"
+                        >
+                          <Icon className="h-3.5 w-3.5 text-ink-secondary" />
+                          {item.label}
+                        </button>
+                      );
+                    })}
                     <div className="my-1 border-t border-line-subtle" />
                     {accounts.length > 1 ? (
                       <>
@@ -3980,8 +3979,11 @@ export function CommunityPage() {
                           postSync={postSync}
                           onRequireAuth={() => requireAuthThen()}
                           onOpenEditProfile={() => setProfileOpen(true)}
-                          onOpenSafetyLists={() => setSafetyListsOpen(true)}
-                          onOpenAccountSecurity={(tab = 'privacy') => {
+                          onOpenSafetyLists={(tab = 'blocks') => {
+                            setSafetyListsTab(tab);
+                            setSafetyListsOpen(true);
+                          }}
+                          onOpenAccountSecurity={(tab = 'sessions') => {
                             setAccountSecurityTab(tab);
                             setAccountSecurityOpen(true);
                           }}
@@ -4409,6 +4411,7 @@ export function CommunityPage() {
                 setAuthOpen(true);
               }}
               onViewProfile={goMyProfile}
+              onOpenSettingsCenter={() => navigateToPath('/settings/profile')}
               onEditProfile={() => setProfileOpen(true)}
               onOpenUserLists={() => {
                 setListsManagerInitialId(activeListId || null);
@@ -4417,7 +4420,10 @@ export function CommunityPage() {
               onOpenNotificationSettings={() =>
                 setNotificationSettingsOpen(true)
               }
-              onOpenSafetyLists={() => setSafetyListsOpen(true)}
+              onOpenSafetyLists={() => {
+                setSafetyListsTab('blocks');
+                setSafetyListsOpen(true);
+              }}
               onOpenAccountSecurity={() => {
                 setAccountSecurityTab('sessions');
                 setAccountSecurityOpen(true);
@@ -4454,12 +4460,21 @@ export function CommunityPage() {
           <React.Suspense fallback={<DialogLoadingFallback />}>
             <SafetyListsDialog
               open={safetyListsOpen}
+              user={user}
+              initialTab={safetyListsTab}
               onOpenChange={setSafetyListsOpen}
               onOpenUser={goUserProfile}
               onOpenPost={openPostDetail}
               onOpenDataExport={() => setDataExportOpen(true)}
-              onChanged={(msg) => {
-                showToast(msg);
+              onPrivacyUpdated={(nextPrivate) => {
+                setUser((prev) =>
+                  prev ? { ...prev, isPrivate: nextPrivate } : prev,
+                );
+                setProfileRefreshKey((k) => k + 1);
+                void loadUnreadSummary(user);
+              }}
+              onChanged={(msg, tone = 'info') => {
+                showToast(msg, tone);
                 void loadUnreadSummary(user);
               }}
             />
@@ -4516,14 +4531,6 @@ export function CommunityPage() {
                   );
                 }
               }}
-              onPrivacyUpdated={(nextPrivate) => {
-                setUser((prev) =>
-                  prev ? { ...prev, isPrivate: nextPrivate } : prev,
-                );
-                setProfileRefreshKey((k) => k + 1);
-                void loadUnreadSummary(user);
-              }}
-              onOpenUserProfile={(targetId) => goUserProfile(targetId)}
               onOpenDataExport={() => {
                 setAccountSecurityOpen(false);
                 setDataExportOpen(true);
