@@ -18,11 +18,13 @@ import {
   buildUnavailableQuotedPost,
   fetchPostEnrichments,
   hydratePosts,
+  LIST_POST_CONTENT_MAX_CHARS,
   type PostRow,
   parsePostImages,
   type QuotedPostRow,
   serializePost,
   serializeQuotedPost,
+  truncatePostContentForList,
 } from '../src/lib/posts-query';
 import {
   MAX_CONTENT_WARNING_LENGTH,
@@ -1220,5 +1222,278 @@ describe('Comment pagination indexes, EXPLAIN QUERY PLAN, and per-comment reply 
       `${prefix}_c_04`,
       `${prefix}_c_05`,
     ]);
+  });
+
+  it('truncatePostContentForList preserves surrogate pairs, Emoji ZWJ clusters, hashtags, mentions, and URLs', () => {
+    const short = '短文测试 🚀 #React @Alice https://example.com';
+    assert.deepEqual(truncatePostContentForList(short, 300), {
+      content: short,
+      truncated: false,
+    });
+
+    // Surrogate pair / ZWJ Emoji straddling the maxChars boundary must not be split
+    const familyEmoji = '👨‍👩‍👧‍👦'; // 11 UTF-16 code units
+    const emojiPrefix = 'a'.repeat(295);
+    const emojiContent = `${emojiPrefix}${familyEmoji} 后续正文内容`;
+    const emojiResult = truncatePostContentForList(emojiContent, 300);
+    assert.equal(emojiResult.truncated, true);
+    assert.equal(emojiResult.content, emojiPrefix);
+    assert.equal(
+      emojiResult.content.includes('\uFFFD'),
+      false,
+      'must not produce replacement chars',
+    );
+    const lastCode = emojiResult.content.charCodeAt(
+      emojiResult.content.length - 1,
+    );
+    assert.equal(lastCode >= 0xd800 && lastCode <= 0xdbff, false);
+
+    // Hashtag straddling the boundary must not be cut mid-tag
+    const tagPrefix = 'a'.repeat(295);
+    const tagContent = `${tagPrefix} #CloudflareWorkers 其余说明`;
+    const tagResult = truncatePostContentForList(tagContent, 300);
+    assert.equal(tagResult.truncated, true);
+    assert.equal(tagResult.content, tagPrefix);
+    assert.equal(tagResult.content.includes('#Cloud'), false);
+
+    // Mention straddling the boundary must not be cut mid-mention
+    const mentionPrefix = 'a'.repeat(296);
+    const mentionContent = `${mentionPrefix} @Alice_Developer 后续讨论`;
+    const mentionResult = truncatePostContentForList(mentionContent, 300);
+    assert.equal(mentionResult.truncated, true);
+    assert.equal(mentionResult.content, mentionPrefix);
+    assert.equal(mentionResult.content.includes('@Ali'), false);
+
+    // URL straddling the boundary must not be cut mid-URL
+    const urlPrefix = 'a'.repeat(290);
+    const urlContent = `${urlPrefix} https://example.com/articles/deep-dive-2026 补充内容`;
+    const urlResult = truncatePostContentForList(urlContent, 300);
+    assert.equal(urlResult.truncated, true);
+    assert.equal(urlResult.content, urlPrefix);
+    assert.equal(urlResult.content.includes('https://'), false);
+
+    // Multi-line content exceeding 6 lines is safely truncated above line-clamp-5
+    const multiLine = [
+      '第一行内容',
+      '第二行内容',
+      '第三行内容',
+      '第四行内容',
+      '第五行内容',
+      '第六行内容',
+      '第七行内容',
+    ].join('\n');
+    const multiLineResult = truncatePostContentForList(multiLine, 300);
+    assert.equal(multiLineResult.truncated, true);
+    assert.equal(multiLineResult.content.includes('第六行内容'), true);
+    assert.equal(multiLineResult.content.includes('第七行内容'), false);
+  });
+
+  it('serializePost mode=list omits default empty fields and duplicate imageUrl while preserving non-default business fields and pre-truncation primaryPreviewUrl', () => {
+    const longContentWithTailUrl = `${'这是一段用于测试列表精简投影的长文内容。'.repeat(25)}\n参考链接：https://example.com/docs/lean-projection`;
+
+    // 1. Default empty fields + no image -> extracts primaryPreviewUrl before truncation, omits empty fields
+    const leanNoImage = serializePost(
+      {
+        id: 'lean-1',
+        author_id: 'u-1',
+        content: longContentWithTailUrl,
+        image_url: '',
+        images_json: null,
+        tags_json: '["性能"]',
+        likes_count: 5,
+        comments_count: 2,
+        views_count: 100,
+        bookmarks_count: 1,
+        shares_count: 0,
+        reposts_count: 0,
+        quotes_count: 0,
+        created_at: '2026-12-24T06:00:00.000Z',
+        updated_at: '2026-12-24T06:00:00.000Z',
+        edited_at: null,
+        author_nickname: 'Alice',
+        author_avatar_seed: 'seed-a',
+        author_avatar_url: '',
+        author_is_official: 0,
+        liked_by_me: 0,
+        bookmarked_by_me: 0,
+        reposted_by_me: 0,
+        is_thread_muted: 0,
+        is_pinned: 0,
+      },
+      [],
+      null,
+      null,
+      false,
+      null,
+      undefined,
+      { canQuote: true, quoteDisabledReason: null },
+      { mode: 'list' },
+    );
+
+    assert.equal(leanNoImage.contentTruncated, true);
+    assert.ok(leanNoImage.content.length <= LIST_POST_CONTENT_MAX_CHARS);
+    assert.equal(
+      leanNoImage.primaryPreviewUrl,
+      'https://example.com/docs/lean-projection',
+    );
+    assert.equal('imageUrl' in leanNoImage, false);
+    assert.equal('images' in leanNoImage, false);
+    assert.equal('contentWarning' in leanNoImage, false);
+    assert.equal('isSensitive' in leanNoImage, false);
+    assert.equal('mentions' in leanNoImage, false);
+    assert.equal('feedbackTicket' in leanNoImage, false);
+    assert.equal('quotedPost' in leanNoImage, false);
+    assert.equal('repostsCount' in leanNoImage, false);
+    assert.equal('quotesCount' in leanNoImage, false);
+    assert.equal('repostedByMe' in leanNoImage, false);
+    assert.equal('isThreadMuted' in leanNoImage, false);
+    assert.equal('isPinned' in leanNoImage, false);
+    assert.equal('replyPolicy' in leanNoImage, false);
+    assert.equal('quotePolicy' in leanNoImage, false);
+    assert.equal('visibility' in leanNoImage, false);
+    assert.equal('canQuote' in leanNoImage, false);
+    assert.equal('quoteDisabledReason' in leanNoImage, false);
+    assert.equal('threadRootId' in leanNoImage, false);
+    assert.equal('parentPostId' in leanNoImage, false);
+    assert.equal('threadPosition' in leanNoImage, false);
+    assert.equal('threadCount' in leanNoImage, false);
+    assert.equal('updatedAt' in leanNoImage, false);
+    assert.equal('editedAt' in leanNoImage, false);
+    assert.equal('avatarUrl' in leanNoImage.author, false);
+    assert.equal('isOfficial' in leanNoImage.author, false);
+
+    // 2. With images + non-default business fields -> omits imageUrl & primaryPreviewUrl, keeps all non-default fields
+    const leanRich = serializePost(
+      {
+        id: 'lean-2',
+        author_id: 'u-2',
+        content: longContentWithTailUrl,
+        image_url: 'https://cdn.example.com/cover.webp',
+        images_json: JSON.stringify([
+          { url: 'https://cdn.example.com/cover.webp', alt: '封面图' },
+        ]),
+        tags_json: '["AI"]',
+        content_warning: '包含剧透',
+        is_sensitive: 1,
+        reply_policy: 'following',
+        quote_policy: 'nobody',
+        visibility: 'followers',
+        thread_root_id: 'root-1',
+        parent_post_id: 'parent-1',
+        thread_position: 2,
+        thread_count: 3,
+        likes_count: 10,
+        comments_count: 4,
+        reposts_count: 3,
+        quotes_count: 2,
+        created_at: '2026-12-24T06:00:00.000Z',
+        updated_at: '2026-12-24T07:00:00.000Z',
+        edited_at: '2026-12-24T07:00:00.000Z',
+        author_nickname: 'Official',
+        author_avatar_seed: 'seed-o',
+        author_avatar_url: '/avatars/official.svg',
+        author_is_official: 1,
+        author_official_badge: '官方热点',
+        liked_by_me: 1,
+        bookmarked_by_me: 1,
+        reposted_by_me: 1,
+        is_thread_muted: 1,
+        is_pinned: 1,
+      },
+      [
+        {
+          userId: 'u-3',
+          nickname: 'Bob',
+          matchedText: 'Bob',
+          isOfficial: false,
+        },
+      ],
+      null,
+      buildUnavailableQuotedPost('q-1'),
+      true,
+      null,
+      undefined,
+      { canQuote: false, quoteDisabledReason: '作者禁止引用' },
+      { mode: 'list' },
+    );
+
+    assert.equal('imageUrl' in leanRich, false);
+    assert.equal('primaryPreviewUrl' in leanRich, false);
+    assert.deepEqual(leanRich.images, [
+      { url: 'https://cdn.example.com/cover.webp', alt: '封面图' },
+    ]);
+    assert.equal(leanRich.contentWarning, '包含剧透');
+    assert.equal(leanRich.isSensitive, true);
+    assert.equal(leanRich.mentions?.length, 1);
+    assert.equal(leanRich.quotedPost?.id, 'q-1');
+    assert.equal(leanRich.replyPolicy, 'following');
+    assert.equal(leanRich.quotePolicy, 'nobody');
+    assert.equal(leanRich.visibility, 'followers');
+    assert.equal(leanRich.canQuote, false);
+    assert.equal(leanRich.quoteDisabledReason, '作者禁止引用');
+    assert.equal(leanRich.threadRootId, 'root-1');
+    assert.equal(leanRich.parentPostId, 'parent-1');
+    assert.equal(leanRich.threadPosition, 2);
+    assert.equal(leanRich.threadCount, 3);
+    assert.equal(leanRich.repostsCount, 3);
+    assert.equal(leanRich.quotesCount, 2);
+    assert.equal(leanRich.repostedByMe, true);
+    assert.equal(leanRich.isThreadMuted, true);
+    assert.equal(leanRich.isPinned, true);
+    assert.equal(leanRich.updatedAt, '2026-12-24T07:00:00.000Z');
+    assert.equal(leanRich.editedAt, '2026-12-24T07:00:00.000Z');
+    assert.equal(leanRich.author.avatarUrl, '/avatars/official.svg');
+    assert.equal(leanRich.author.isOfficial, true);
+    assert.equal(leanRich.author.officialBadge, '官方热点');
+  });
+
+  it('GET /api/posts returns <30 KB lean payload for 24 feed posts while GET /api/posts/:id preserves full untruncated content and contract', async () => {
+    const listRes = await app.fetch(
+      new Request('http://localhost/api/posts?sort=latest&limit=24&offset=0'),
+      { DB: db } as never,
+    );
+    assert.equal(listRes.status, 200);
+    const rawListText = await listRes.text();
+    const listPayloadBytes = new TextEncoder().encode(rawListText).byteLength;
+
+    const listBody = JSON.parse(rawListText) as {
+      posts: Array<Record<string, unknown>>;
+    };
+    assert.equal(listBody.posts.length, 24);
+    assert.ok(
+      listPayloadBytes < 30 * 1024,
+      `Expected 24-post GET /api/posts payload < 30720 bytes, got ${listPayloadBytes} bytes`,
+    );
+
+    const truncatedPost = listBody.posts.find(
+      (p) => p.contentTruncated === true,
+    );
+    assert.ok(
+      truncatedPost,
+      'Expected at least one long trend post to be truncated in GET /api/posts',
+    );
+    assert.equal('imageUrl' in truncatedPost, false);
+    assert.equal('contentWarning' in truncatedPost, false);
+    assert.equal('editedAt' in truncatedPost, false);
+
+    // Detail endpoint must return full untruncated content and full field contract
+    const detailRes = await app.fetch(
+      new Request(`http://localhost/api/posts/${String(truncatedPost.id)}`),
+      { DB: db } as never,
+    );
+    assert.equal(detailRes.status, 200);
+    const detailBody = (await detailRes.json()) as {
+      post: Record<string, unknown>;
+    };
+    assert.equal(detailBody.post.contentTruncated, undefined);
+    assert.ok(
+      String(detailBody.post.content).length >
+        String(truncatedPost.content).length,
+      'GET /api/posts/:id must return full untruncated content',
+    );
+    assert.equal('imageUrl' in detailBody.post, true);
+    assert.equal('contentWarning' in detailBody.post, true);
+    assert.equal('editedAt' in detailBody.post, true);
+    assert.equal('threadCount' in detailBody.post, true);
   });
 });

@@ -17,6 +17,8 @@ import {
 } from '@shared/mentions';
 import {
   EXTERNAL_LINK_REL,
+  extractUrlsFromContent as sharedExtractUrls,
+  getPrimaryPreviewUrl as sharedGetPrimaryPreviewUrl,
   normalizeExternalUrl as sharedNormalizeExternalUrl,
   splitTextByUrls as sharedSplitTextByUrls,
 } from '@shared/urls';
@@ -26,12 +28,16 @@ import {
   splitContentByHashtags,
 } from '@/lib/hashtags';
 import {
+  buildMentionLookup,
   extractMentionTokens as clientExtractMentionTokens,
   OFFICIAL_MENTION_ALIASES,
   splitContentByMentions,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
+import { parsePostContent } from '@/lib/postTextParser';
 import {
+  extractUrlsFromContent as clientExtractUrls,
+  getPrimaryPreviewUrl as clientGetPrimaryPreviewUrl,
   normalizeExternalUrl as clientNormalizeExternalUrl,
   splitTextByUrls as clientSplitTextByUrls,
 } from '@/lib/urlParser';
@@ -260,6 +266,8 @@ test('errorReporter: drops Script error. before calling fetch and reports real e
 test('urls: shared/urls and client urlParser expose identical safe URL parsing and ugc nofollow rel', () => {
   assert.equal(clientNormalizeExternalUrl, sharedNormalizeExternalUrl);
   assert.equal(clientSplitTextByUrls, sharedSplitTextByUrls);
+  assert.equal(clientExtractUrls, sharedExtractUrls);
+  assert.equal(clientGetPrimaryPreviewUrl, sharedGetPrimaryPreviewUrl);
   assert.equal(EXTERNAL_LINK_REL, 'ugc nofollow noopener noreferrer');
 
   assert.equal(
@@ -280,4 +288,114 @@ test('urls: shared/urls and client urlParser expose identical safe URL parsing a
     { type: 'url', value: 'https://example.com/docs' },
     { type: 'text', value: '，以及 javascript:alert(1)' },
   ]);
+});
+
+test('postTextParser: single-pass parsePostContent matches legacy 3-stage split, inline tags, and primaryPreviewUrl', () => {
+  const mentions = [
+    {
+      userId: 'u-alice',
+      nickname: 'Alice',
+      matchedText: 'Alice',
+      isOfficial: false,
+    },
+    {
+      userId: 'official_feedback',
+      nickname: '官方反馈',
+      matchedText: '官方',
+      isOfficial: true,
+      officialBadge: '官方',
+    },
+  ];
+  const sample =
+    '🚀 欢迎 @Alice 和 @官方 体验 #Cloudflare 与 #AI安全！忽略 #106、@unknown 与 dev@example.com，详情见 https://en.wikipedia.org/wiki/Foo_(bar))，备用链接 https://example.com/second。';
+
+  let parseCalls = 0;
+  const g = globalThis as {
+    __ATD_PERF_HOOK__?: { onHashtagTextParse?: (content: string) => void };
+  };
+  const prevHook = g.__ATD_PERF_HOOK__;
+  g.__ATD_PERF_HOOK__ = {
+    onHashtagTextParse: () => {
+      parseCalls += 1;
+    },
+  };
+
+  try {
+    const parsed = parsePostContent(sample, mentions);
+    assert.equal(parseCalls, 1);
+
+    // Compare against legacy 3-stage pipeline (coalescing adjacent plain tokens)
+    const lookup = buildMentionLookup(mentions);
+    const legacyTokens: Array<
+      | { type: 'url'; value: string }
+      | { type: 'tag'; value: string; raw: string }
+      | { type: 'mention'; raw: string; userId: string }
+      | { type: 'plain'; value: string }
+    > = [];
+    const pushPlain = (val: string) => {
+      const last = legacyTokens[legacyTokens.length - 1];
+      if (last && last.type === 'plain') {
+        last.value += val;
+      } else {
+        legacyTokens.push({ type: 'plain', value: val });
+      }
+    };
+    for (const part of sharedSplitTextByUrls(sample)) {
+      if (part.type === 'url') {
+        legacyTokens.push({ type: 'url', value: part.value });
+        continue;
+      }
+      for (const seg of splitContentByHashtags(part.value)) {
+        if (seg.type === 'tag') {
+          legacyTokens.push({ type: 'tag', value: seg.value, raw: seg.raw });
+          continue;
+        }
+        for (const mSeg of splitContentByMentions(seg.value, lookup)) {
+          if (mSeg.type === 'mention') {
+            legacyTokens.push({
+              type: 'mention',
+              raw: mSeg.raw,
+              userId: mSeg.mention.userId,
+            });
+          } else {
+            pushPlain(mSeg.value);
+          }
+        }
+      }
+    }
+
+    const actualTokens = parsed.nodes.map((node) => {
+      if (node.type === 'mention') {
+        return {
+          type: 'mention' as const,
+          raw: node.raw,
+          userId: node.mention.userId,
+        };
+      }
+      if (node.type === 'tag') {
+        return { type: 'tag' as const, value: node.value, raw: node.raw };
+      }
+      if (node.type === 'url') {
+        return { type: 'url' as const, value: node.value };
+      }
+      return { type: 'plain' as const, value: node.value };
+    });
+
+    assert.deepEqual(actualTokens, legacyTokens);
+    assert.deepEqual(
+      Array.from(parsed.inlineTags),
+      sharedExtractHashtags(sample),
+    );
+    assert.equal(parsed.primaryPreviewUrl, sharedGetPrimaryPreviewUrl(sample));
+    assert.equal(
+      parsed.primaryPreviewUrl,
+      'https://en.wikipedia.org/wiki/Foo_(bar)',
+    );
+  } finally {
+    if (prevHook === undefined) {
+      delete g.__ATD_PERF_HOOK__;
+    } else {
+      g.__ATD_PERF_HOOK__ = prevHook;
+    }
+  }
 });

@@ -17,7 +17,7 @@ export function toQuotedPostSummary(post: PostItem): QuotedPostSummary {
     id: post.id,
     unavailable: false,
     content: post.content,
-    imageUrl: post.imageUrl || images[0]?.url || '',
+    imageUrl: post.images?.[0]?.url || post.imageUrl || '',
     images,
     tags: post.tags,
     contentWarning: post.contentWarning ?? '',

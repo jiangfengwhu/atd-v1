@@ -2,6 +2,14 @@ import type {
   D1Database,
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
+import { HASHTAG_PATTERN } from '../../shared/hashtags';
+import { MENTION_PATTERN } from '../../shared/mentions';
+import {
+  getPrimaryPreviewUrl,
+  normalizeExternalUrl,
+  stripTrailingPunctuation,
+  URL_PATTERN,
+} from '../../shared/urls';
 import {
   buildFeedbackTicketsStatementsForPostIds,
   type FeedbackTicketRow,
@@ -149,6 +157,8 @@ export interface PostRow {
 export interface SerializedPost {
   id: string;
   content: string;
+  contentTruncated?: boolean;
+  primaryPreviewUrl?: string;
   imageUrl: string;
   images: PostImageItem[];
   tags: string[];
@@ -194,6 +204,234 @@ export interface SerializedPost {
   createdAt: string;
   updatedAt: string;
   editedAt: string | null;
+}
+
+export interface LeanSerializedPost {
+  id: string;
+  content: string;
+  contentTruncated?: boolean;
+  primaryPreviewUrl?: string;
+  imageUrl?: string;
+  images?: PostImageItem[];
+  tags: string[];
+  contentWarning?: string;
+  isSensitive?: boolean;
+  mentions?: ResolvedMention[];
+  feedbackTicket?: FeedbackTicketSummary | null;
+  poll?: PollSummary | null;
+  likesCount: number;
+  commentsCount: number;
+  viewsCount: number;
+  bookmarksCount: number;
+  sharesCount: number;
+  repostsCount?: number;
+  quotesCount?: number;
+  likedByMe: boolean;
+  bookmarkedByMe: boolean;
+  repostedByMe?: boolean;
+  isThreadMuted?: boolean;
+  isPinned?: boolean;
+  quotedPost?: QuotedPostSummary | null;
+  repostedBy?: RepostedByMeta;
+  matchedTopicTag?: string;
+  replyPolicy?: ReplyPolicy;
+  quotePolicy?: QuotePolicy;
+  visibility?: PostVisibility;
+  canReply?: boolean;
+  replyDisabledReason?: string | null;
+  canQuote?: boolean;
+  quoteDisabledReason?: string | null;
+  threadRootId?: string | null;
+  parentPostId?: string | null;
+  threadPosition?: number;
+  threadCount?: number;
+  author: {
+    id: string;
+    nickname: string;
+    avatarSeed: string;
+    avatarUrl?: string;
+    isOfficial?: boolean;
+    officialBadge?: string;
+  };
+  createdAt: string;
+  updatedAt?: string;
+  editedAt?: string | null;
+}
+
+export type PostSerializationMode = 'full' | 'list';
+
+export interface SerializePostOptions {
+  mode?: PostSerializationMode;
+  maxContentChars?: number;
+}
+
+export const LIST_POST_CONTENT_MAX_CHARS = 300;
+const LIST_POST_CONTENT_LINE_UNITS = 88;
+const LIST_POST_CONTENT_MAX_LINES = 6;
+
+type GraphemeSegmenterLike = {
+  segment(input: string): Iterable<{ segment: string; index: number }>;
+};
+
+let cachedGraphemeSegmenter: GraphemeSegmenterLike | null | undefined;
+
+function getGraphemeSegmenter(): GraphemeSegmenterLike | null {
+  if (cachedGraphemeSegmenter !== undefined) {
+    return cachedGraphemeSegmenter;
+  }
+  const intlWithSegmenter = Intl as typeof Intl & {
+    Segmenter?: new (
+      locales?: string | string[],
+      options?: { granularity?: 'grapheme' | 'word' | 'sentence' },
+    ) => GraphemeSegmenterLike;
+  };
+  cachedGraphemeSegmenter =
+    typeof intlWithSegmenter.Segmenter === 'function'
+      ? new intlWithSegmenter.Segmenter(undefined, { granularity: 'grapheme' })
+      : null;
+  return cachedGraphemeSegmenter;
+}
+
+function getSegmentVisualUnits(segment: string): number {
+  const code = segment.codePointAt(0) ?? 0;
+  // CJK ideographs, full-width forms, Hangul, Kana, and supplementary-plane Emoji occupy ~2 columns
+  if (code > 0x2e7f) {
+    return 2;
+  }
+  return 1;
+}
+
+function findGraphemeAndLineSafeCut(
+  content: string,
+  maxChars: number,
+  maxLines = LIST_POST_CONTENT_MAX_LINES,
+  lineUnits = LIST_POST_CONTENT_LINE_UNITS,
+): number {
+  const segmenter = getGraphemeSegmenter();
+  let lastSafeEnd = 0;
+  let lines = 0;
+  let col = 0;
+
+  if (segmenter) {
+    for (const seg of segmenter.segment(content)) {
+      const segEnd = seg.index + seg.segment.length;
+      if (segEnd > maxChars) {
+        break;
+      }
+      if (seg.segment === '\n' || seg.segment === '\r\n') {
+        lines += 1;
+        col = 0;
+        if (lines >= maxLines) {
+          break;
+        }
+        lastSafeEnd = segEnd;
+        continue;
+      }
+      const w = getSegmentVisualUnits(seg.segment);
+      if (col + w > lineUnits) {
+        lines += 1;
+        col = w;
+        if (lines >= maxLines) {
+          break;
+        }
+      } else {
+        col += w;
+      }
+      lastSafeEnd = segEnd;
+    }
+    return lastSafeEnd;
+  }
+
+  let i = 0;
+  while (i < content.length && i < maxChars) {
+    const code = content.charCodeAt(i);
+    const step =
+      code >= 0xd800 && code <= 0xdbff && i + 1 < content.length ? 2 : 1;
+    if (i + step > maxChars) break;
+    if (code === 10) {
+      lines += 1;
+      col = 0;
+      if (lines >= maxLines) break;
+      i += step;
+      lastSafeEnd = i;
+      continue;
+    }
+    const w = step === 2 || code > 0x2e7f ? 2 : 1;
+    if (col + w > lineUnits) {
+      lines += 1;
+      col = w;
+      if (lines >= maxLines) break;
+    } else {
+      col += w;
+    }
+    i += step;
+    lastSafeEnd = i;
+  }
+  return lastSafeEnd;
+}
+
+/**
+ * Safely truncate post content for list views without splitting UTF-16 surrogate
+ * pairs, grapheme clusters (Emoji ZWJ sequences), #hashtags, @mentions, or URLs.
+ * Caps both total character length and estimated visual lines (above line-clamp-5).
+ */
+export function truncatePostContentForList(
+  content: string,
+  maxChars = LIST_POST_CONTENT_MAX_CHARS,
+): { content: string; truncated: boolean } {
+  if (!content || maxChars <= 0) {
+    return { content, truncated: false };
+  }
+
+  let cut = findGraphemeAndLineSafeCut(content, maxChars);
+  if (cut >= content.length) {
+    return { content, truncated: false };
+  }
+
+  const adjustForSpan = (start: number, end: number) => {
+    if (start < cut && cut < end) {
+      if (start > 0) {
+        cut = start;
+      } else {
+        // Token starts at index 0: keep the whole token instead of returning empty text
+        cut = end;
+      }
+    }
+  };
+
+  for (const match of content.matchAll(URL_PATTERN)) {
+    const start = match.index ?? 0;
+    if (start >= cut) break;
+    const cleaned = stripTrailingPunctuation(match[0]);
+    if (!normalizeExternalUrl(cleaned)) continue;
+    adjustForSpan(start, start + cleaned.length);
+  }
+
+  for (const match of content.matchAll(HASHTAG_PATTERN)) {
+    const start = match.index ?? 0;
+    if (start >= cut) break;
+    adjustForSpan(start, start + match[0].length);
+  }
+
+  for (const match of content.matchAll(MENTION_PATTERN)) {
+    const start = match.index ?? 0;
+    if (start >= cut) break;
+    adjustForSpan(start, start + match[0].length);
+  }
+
+  if (cut >= content.length) {
+    return { content, truncated: false };
+  }
+
+  const sliced = content.slice(0, cut);
+  const trimmed = sliced.trimEnd();
+  const result = trimmed.length > 0 ? trimmed : sliced;
+
+  if (result.length >= content.length) {
+    return { content, truncated: false };
+  }
+
+  return { content: result, truncated: true };
 }
 
 export interface BuildPostSelectQueryOptions {
@@ -309,6 +547,32 @@ export function buildUnavailableQuotedPost(
 
 export function serializePost(
   row: PostRow,
+  mentions?: ResolvedMention[],
+  feedbackTicket?: FeedbackTicketSummary | null,
+  quotedPost?: QuotedPostSummary | null,
+  repostedByMeOverride?: boolean,
+  poll?: PollSummary | null,
+  replyPermission?: { canReply: boolean; replyDisabledReason: string | null },
+  quotePermission?: { canQuote: boolean; quoteDisabledReason: string | null },
+  options?: { mode?: 'full'; maxContentChars?: number },
+): SerializedPost;
+export function serializePost(
+  row: PostRow,
+  mentions: ResolvedMention[] | undefined,
+  feedbackTicket: FeedbackTicketSummary | null | undefined,
+  quotedPost: QuotedPostSummary | null | undefined,
+  repostedByMeOverride: boolean | undefined,
+  poll: PollSummary | null | undefined,
+  replyPermission:
+    | { canReply: boolean; replyDisabledReason: string | null }
+    | undefined,
+  quotePermission:
+    | { canQuote: boolean; quoteDisabledReason: string | null }
+    | undefined,
+  options: { mode: 'list'; maxContentChars?: number },
+): LeanSerializedPost;
+export function serializePost(
+  row: PostRow,
   mentions: ResolvedMention[] = [],
   feedbackTicket: FeedbackTicketSummary | null = null,
   quotedPost: QuotedPostSummary | null = null,
@@ -316,7 +580,8 @@ export function serializePost(
   poll: PollSummary | null = null,
   replyPermission?: { canReply: boolean; replyDisabledReason: string | null },
   quotePermission?: { canQuote: boolean; quoteDisabledReason: string | null },
-): SerializedPost {
+  options?: SerializePostOptions,
+): SerializedPost | LeanSerializedPost {
   const isOfficial = Boolean(row.author_is_official);
   const repostedBy: RepostedByMeta | undefined =
     row.reposted_by_id && row.reposted_by_nickname
@@ -331,15 +596,118 @@ export function serializePost(
 
   const images = parsePostImages(row.images_json, row.image_url);
   const imageUrl = row.image_url || images[0]?.url || '';
+  const tags = parseTagsJson(row.tags_json);
+  const contentWarning = row.content_warning ?? '';
+  const isSensitive = Boolean(row.is_sensitive);
+  const repostsCount = Number(row.reposts_count ?? 0);
+  const quotesCount = Number(row.quotes_count ?? 0);
+  const repostedByMe =
+    repostedByMeOverride !== undefined
+      ? repostedByMeOverride
+      : Boolean(row.reposted_by_me);
+  const isThreadMuted = Boolean(row.is_thread_muted);
+  const isPinned = Boolean(row.is_pinned);
+  const replyPolicy = normalizeReplyPolicy(row.reply_policy);
+  const quotePolicy = normalizeQuotePolicy(row.quote_policy);
+  const visibility = normalizePostVisibility(row.visibility);
+  const threadRootId = row.thread_root_id ?? null;
+  const parentPostId = row.parent_post_id ?? null;
+  const threadPosition = Number(row.thread_position ?? 0);
+  const threadCount = Number(row.thread_count ?? 1);
+  const authorAvatarUrl = row.author_avatar_url ?? '';
+  const updatedAt = row.updated_at || row.created_at;
+  const editedAt = row.edited_at ?? null;
+
+  if (options?.mode === 'list') {
+    const primaryPreviewUrl =
+      images.length === 0 ? getPrimaryPreviewUrl(row.content) : null;
+    const { content, truncated } = truncatePostContentForList(
+      row.content,
+      options.maxContentChars ?? LIST_POST_CONTENT_MAX_CHARS,
+    );
+
+    const leanAuthor: LeanSerializedPost['author'] = {
+      id: row.author_id,
+      nickname: row.author_nickname,
+      avatarSeed: row.author_avatar_seed,
+      ...(authorAvatarUrl ? { avatarUrl: authorAvatarUrl } : {}),
+      ...(isOfficial
+        ? {
+            isOfficial: true,
+            officialBadge: row.author_official_badge || '官方',
+          }
+        : {}),
+    };
+
+    return {
+      id: row.id,
+      content,
+      ...(truncated ? { contentTruncated: true } : {}),
+      ...(primaryPreviewUrl ? { primaryPreviewUrl } : {}),
+      ...(images.length > 0 ? { images } : imageUrl ? { imageUrl } : {}),
+      tags,
+      ...(contentWarning ? { contentWarning } : {}),
+      ...(isSensitive ? { isSensitive: true } : {}),
+      ...(mentions.length > 0 ? { mentions } : {}),
+      ...(feedbackTicket ? { feedbackTicket } : {}),
+      ...(poll ? { poll } : {}),
+      likesCount: Number(row.likes_count),
+      commentsCount: Number(row.comments_count),
+      viewsCount: Number(row.views_count ?? 0),
+      bookmarksCount: Number(row.bookmarks_count ?? 0),
+      sharesCount: Number(row.shares_count ?? 0),
+      ...(repostsCount > 0 ? { repostsCount } : {}),
+      ...(quotesCount > 0 ? { quotesCount } : {}),
+      likedByMe: Boolean(row.liked_by_me),
+      bookmarkedByMe: Boolean(row.bookmarked_by_me),
+      ...(repostedByMe ? { repostedByMe: true } : {}),
+      ...(isThreadMuted ? { isThreadMuted: true } : {}),
+      ...(isPinned ? { isPinned: true } : {}),
+      ...(quotedPost ? { quotedPost } : {}),
+      ...(repostedBy ? { repostedBy } : {}),
+      ...(row.matched_topic_tag
+        ? { matchedTopicTag: row.matched_topic_tag }
+        : {}),
+      ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
+      ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),
+      ...(visibility !== 'public' ? { visibility } : {}),
+      ...(replyPermission &&
+      (!replyPermission.canReply || replyPermission.replyDisabledReason)
+        ? {
+            canReply: replyPermission.canReply,
+            ...(replyPermission.replyDisabledReason
+              ? { replyDisabledReason: replyPermission.replyDisabledReason }
+              : {}),
+          }
+        : {}),
+      ...(quotePermission &&
+      (!quotePermission.canQuote || quotePermission.quoteDisabledReason)
+        ? {
+            canQuote: quotePermission.canQuote,
+            ...(quotePermission.quoteDisabledReason
+              ? { quoteDisabledReason: quotePermission.quoteDisabledReason }
+              : {}),
+          }
+        : {}),
+      ...(threadRootId ? { threadRootId } : {}),
+      ...(parentPostId ? { parentPostId } : {}),
+      ...(threadPosition > 0 ? { threadPosition } : {}),
+      ...(threadCount > 1 ? { threadCount } : {}),
+      author: leanAuthor,
+      createdAt: row.created_at,
+      ...(updatedAt !== row.created_at ? { updatedAt } : {}),
+      ...(editedAt ? { editedAt } : {}),
+    };
+  }
 
   return {
     id: row.id,
     content: row.content,
     imageUrl,
     images,
-    tags: parseTagsJson(row.tags_json),
-    contentWarning: row.content_warning ?? '',
-    isSensitive: Boolean(row.is_sensitive),
+    tags,
+    contentWarning,
+    isSensitive,
     mentions,
     feedbackTicket,
     ...(poll ? { poll } : {}),
@@ -348,24 +716,21 @@ export function serializePost(
     viewsCount: Number(row.views_count ?? 0),
     bookmarksCount: Number(row.bookmarks_count ?? 0),
     sharesCount: Number(row.shares_count ?? 0),
-    repostsCount: Number(row.reposts_count ?? 0),
-    quotesCount: Number(row.quotes_count ?? 0),
+    repostsCount,
+    quotesCount,
     likedByMe: Boolean(row.liked_by_me),
     bookmarkedByMe: Boolean(row.bookmarked_by_me),
-    repostedByMe:
-      repostedByMeOverride !== undefined
-        ? repostedByMeOverride
-        : Boolean(row.reposted_by_me),
-    isThreadMuted: Boolean(row.is_thread_muted),
-    isPinned: Boolean(row.is_pinned),
+    repostedByMe,
+    isThreadMuted,
+    isPinned,
     quotedPost,
     ...(repostedBy ? { repostedBy } : {}),
     ...(row.matched_topic_tag
       ? { matchedTopicTag: row.matched_topic_tag }
       : {}),
-    replyPolicy: normalizeReplyPolicy(row.reply_policy),
-    quotePolicy: normalizeQuotePolicy(row.quote_policy),
-    visibility: normalizePostVisibility(row.visibility),
+    replyPolicy,
+    quotePolicy,
+    visibility,
     ...(replyPermission
       ? {
           canReply: replyPermission.canReply,
@@ -378,23 +743,23 @@ export function serializePost(
           quoteDisabledReason: quotePermission.quoteDisabledReason,
         }
       : {}),
-    threadRootId: row.thread_root_id ?? null,
-    parentPostId: row.parent_post_id ?? null,
-    threadPosition: Number(row.thread_position ?? 0),
-    threadCount: Number(row.thread_count ?? 1),
+    threadRootId,
+    parentPostId,
+    threadPosition,
+    threadCount,
     author: {
       id: row.author_id,
       nickname: row.author_nickname,
       avatarSeed: row.author_avatar_seed,
-      avatarUrl: row.author_avatar_url ?? '',
+      avatarUrl: authorAvatarUrl,
       isOfficial,
       ...(isOfficial
         ? { officialBadge: row.author_official_badge || '官方' }
         : {}),
     },
     createdAt: row.created_at,
-    updatedAt: row.updated_at || row.created_at,
-    editedAt: row.edited_at ?? null,
+    updatedAt,
+    editedAt,
   };
 }
 
@@ -823,7 +1188,20 @@ export async function hydratePosts(
   db: D1Database,
   rows: PostRow[],
   viewerId?: string | null,
-): Promise<SerializedPost[]> {
+  options?: { mode?: 'full'; maxContentChars?: number },
+): Promise<SerializedPost[]>;
+export async function hydratePosts(
+  db: D1Database,
+  rows: PostRow[],
+  viewerId: string | null | undefined,
+  options: { mode: 'list'; maxContentChars?: number },
+): Promise<LeanSerializedPost[]>;
+export async function hydratePosts(
+  db: D1Database,
+  rows: PostRow[],
+  viewerId?: string | null,
+  options?: SerializePostOptions,
+): Promise<Array<SerializedPost | LeanSerializedPost>> {
   if (rows.length === 0) {
     return [];
   }
@@ -911,15 +1289,27 @@ export async function hydratePosts(
           buildUnavailableQuotedPost(row.quoted_post_id))
       : null;
     const repostedByMe = Boolean(row.reposted_by_me);
-    return serializePost(
-      row,
-      mentionsMap.get(row.id) ?? [],
-      ticketsMap.get(row.id) ?? null,
-      quotedPost,
-      repostedByMe,
-      pollsMap.get(row.id) ?? null,
-      undefined,
-      quotePermissionsMap.get(row.id),
-    );
+    return options?.mode === 'list'
+      ? serializePost(
+          row,
+          mentionsMap.get(row.id) ?? [],
+          ticketsMap.get(row.id) ?? null,
+          quotedPost,
+          repostedByMe,
+          pollsMap.get(row.id) ?? null,
+          undefined,
+          quotePermissionsMap.get(row.id),
+          { mode: 'list', maxContentChars: options.maxContentChars },
+        )
+      : serializePost(
+          row,
+          mentionsMap.get(row.id) ?? [],
+          ticketsMap.get(row.id) ?? null,
+          quotedPost,
+          repostedByMe,
+          pollsMap.get(row.id) ?? null,
+          undefined,
+          quotePermissionsMap.get(row.id),
+        );
   });
 }

@@ -1721,7 +1721,9 @@ postRoutes.get('/', async (c) => {
       total = offset + postResults.length + (hasMore ? 1 : 0);
     }
 
-    const posts = await hydratePosts(c.env.DB, postResults, user?.id);
+    const posts = await hydratePosts(c.env.DB, postResults, user?.id, {
+      mode: 'list',
+    });
 
     const isPublicCacheableFeed =
       !hasAnySessionCookie &&
@@ -1756,7 +1758,7 @@ postRoutes.get('/', async (c) => {
       {
         prefix: 'posts',
         routePath: '/api/posts',
-        queryParams: { sort, limit, offset },
+        queryParams: { sort, limit, offset, proj: 'list-v1' },
         ttlSeconds: PUBLIC_FEED_CACHE_TTL_SECONDS,
         swrSeconds: PUBLIC_FEED_CACHE_SWR_SECONDS,
         cacheControl: PUBLIC_FEED_CACHE_CONTROL,

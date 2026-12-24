@@ -148,9 +148,9 @@ export function ShareViaDmDialog({
                   {post.content}
                 </p>
               </div>
-              {post.imageUrl && (
+              {(post.images?.[0]?.url || post.imageUrl) && (
                 <img
-                  src={post.imageUrl}
+                  src={post.images?.[0]?.url || post.imageUrl || ''}
                   alt="动态缩略图"
                   className="h-12 w-12 shrink-0 rounded-lg border border-line-subtle object-cover"
                 />

@@ -157,7 +157,9 @@ export interface CreatePollPayload {
 export interface PostItem {
   id: string;
   content: string;
-  imageUrl: string;
+  contentTruncated?: boolean;
+  primaryPreviewUrl?: string;
+  imageUrl?: string;
   images?: PostImageItem[];
   tags: string[];
   contentWarning?: string;
