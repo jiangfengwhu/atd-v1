@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   Bookmark,
   Camera,
+  ChevronRight,
   CornerDownRight,
   Download,
   Edit3,
@@ -73,6 +74,7 @@ import {
   executeUnblockAndRefreshProfile,
   getProfileDmActionState,
 } from '@/lib/dm-state';
+import { getKnownFollowersSummaryParts } from '@/lib/known-followers';
 import {
   emitSafetySync,
   isMutedWordSafetyAction,
@@ -323,7 +325,7 @@ export function ProfileView({
     bookmark: null,
   });
   const [followsModalType, setFollowsModalType] = React.useState<
-    'following' | 'followers' | null
+    'following' | 'followers' | 'known-followers' | null
   >(null);
 
   const [cropSrc, setCropSrc] = React.useState<string | null>(null);
@@ -432,12 +434,10 @@ export function ProfileView({
       if (!profile || !followsModalType) {
         return { items: [], total: 0 };
       }
-      const res = await api.getFollows(
-        profile.id,
-        followsModalType,
-        limit,
-        offset,
-      );
+      const res =
+        followsModalType === 'known-followers'
+          ? await api.getKnownFollowers(profile.id, limit, offset)
+          : await api.getFollows(profile.id, followsModalType, limit, offset);
       return {
         items: res.users,
         total: res.total,
@@ -592,6 +592,7 @@ export function ProfileView({
     const targetId = profile.id;
     const prevFollowing = profile.isFollowing;
     const prevFollowersCount = profile.followersCount;
+    const prevMutualFollow = Boolean(profile.isMutualFollow);
     const nextFollowing = !prevFollowing;
     const nextFollowersCount = Math.max(
       0,
@@ -606,6 +607,12 @@ export function ProfileView({
             ? {
                 ...prev,
                 isFollowing: nextFollowing,
+                isMutualFollow: Boolean(
+                  nextFollowing &&
+                    prev.followsYou &&
+                    !prev.isBlockedByMe &&
+                    !prev.hasBlockedMe,
+                ),
                 followersCount: nextFollowersCount,
               }
             : prev,
@@ -617,6 +624,12 @@ export function ProfileView({
             ? {
                 ...prev,
                 isFollowing: res.following,
+                isMutualFollow: Boolean(
+                  res.following &&
+                    prev.followsYou &&
+                    !prev.isBlockedByMe &&
+                    !prev.hasBlockedMe,
+                ),
                 followersCount: res.followersCount,
               }
             : prev,
@@ -628,6 +641,7 @@ export function ProfileView({
             ? {
                 ...prev,
                 isFollowing: prevFollowing,
+                isMutualFollow: prevMutualFollow,
                 followersCount: prevFollowersCount,
               }
             : prev,
@@ -718,11 +732,16 @@ export function ProfileView({
     });
   };
 
-  const handleOpenFollows = async (type: 'following' | 'followers') => {
+  const handleOpenFollows = async (
+    type: 'following' | 'followers' | 'known-followers',
+  ) => {
     if (!profile) return;
     setFollowsModalType(type);
     await follows.loadInitial(async (offset, limit) => {
-      const res = await api.getFollows(profile.id, type, limit, offset);
+      const res =
+        type === 'known-followers'
+          ? await api.getKnownFollowers(profile.id, limit, offset)
+          : await api.getFollows(profile.id, type, limit, offset);
       return {
         items: res.users,
         total: res.total,
@@ -1300,7 +1319,11 @@ export function ProfileView({
                     ) : (
                       <>
                         <UserPlus className="h-3.5 w-3.5" />
-                        关注
+                        {!profile.isBlockedByMe &&
+                        !profile.hasBlockedMe &&
+                        profile.followsYou
+                          ? '回关'
+                          : '关注'}
                       </>
                     )}
                   </Button>
@@ -1414,6 +1437,25 @@ export function ProfileView({
               {profile.isOfficial && (
                 <OfficialBadge label={profile.officialBadge} size="lg" />
               )}
+              {!profile.isSelf &&
+                !profile.isBlockedByMe &&
+                !profile.hasBlockedMe &&
+                (profile.isMutualFollow ||
+                (profile.isFollowing && profile.followsYou) ? (
+                  <span
+                    data-testid="profile-relation-badge"
+                    className="inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-medium text-accent-text"
+                  >
+                    互相关注
+                  </span>
+                ) : profile.followsYou ? (
+                  <span
+                    data-testid="profile-relation-badge"
+                    className="inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-medium text-accent-text"
+                  >
+                    关注了你
+                  </span>
+                ) : null)}
             </div>
             {profile.isSelf && profile.email && (
               <p className="mt-0.5 break-all text-xs text-ink-muted">
@@ -1546,6 +1588,83 @@ export function ProfileView({
               <span className="text-xs text-ink-secondary">粉丝</span>
             </button>
           </div>
+
+          {(() => {
+            if (
+              profile.isSelf ||
+              profile.isBlockedByMe ||
+              profile.hasBlockedMe
+            ) {
+              return null;
+            }
+            const summary = getKnownFollowersSummaryParts(
+              profile.knownFollowers,
+              profile.knownFollowersCount,
+            );
+            if (!summary) return null;
+            const previewAvatars = (profile.knownFollowers ?? []).slice(0, 3);
+            return (
+              <button
+                type="button"
+                data-testid="profile-known-followers-bar"
+                onClick={() => handleOpenFollows('known-followers')}
+                className="group -mx-2.5 mt-3 flex w-[calc(100%+1.25rem)] items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-surface-subtle"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  {previewAvatars.length > 0 && (
+                    <div className="flex shrink-0 -space-x-2">
+                      {previewAvatars.map((kf) => (
+                        <AvatarBadge
+                          key={kf.id}
+                          nickname={kf.nickname}
+                          seed={kf.avatarSeed}
+                          avatarUrl={kf.avatarUrl}
+                          size="sm"
+                          className="ring-2 ring-surface"
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <span className="truncate text-xs text-ink-secondary transition-colors group-hover:text-ink-primary">
+                    {summary.items.length === 0 ? (
+                      <>
+                        你关注的{' '}
+                        <span className="font-medium tabular-nums text-ink-primary">
+                          {summary.totalCount}
+                        </span>{' '}
+                        人也关注了 TA
+                      </>
+                    ) : (
+                      <>
+                        你关注的{' '}
+                        {summary.items.map((item, idx) => (
+                          <React.Fragment key={item.id}>
+                            {idx > 0 && '、'}
+                            <span className="font-medium text-ink-primary">
+                              {item.nickname}
+                            </span>
+                          </React.Fragment>
+                        ))}
+                        {summary.showEtcCount ? (
+                          <>
+                            {' '}
+                            等{' '}
+                            <span className="tabular-nums">
+                              {summary.totalCount}
+                            </span>{' '}
+                            人也关注了 TA
+                          </>
+                        ) : (
+                          ' 也关注了 TA'
+                        )}
+                      </>
+                    )}
+                  </span>
+                </div>
+                <ChevronRight className="h-4 w-4 shrink-0 text-ink-muted transition-transform group-hover:translate-x-0.5" />
+              </button>
+            );
+          })()}
         </div>
       </section>
 
@@ -1777,9 +1896,17 @@ export function ProfileView({
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {followsModalType === 'following' ? '关注列表' : '粉丝列表'}
+              {followsModalType === 'following'
+                ? '关注列表'
+                : followsModalType === 'followers'
+                  ? '粉丝列表'
+                  : '共同关注'}
             </DialogTitle>
-            <DialogDescription>{profile.nickname} 的社交关系</DialogDescription>
+            <DialogDescription>
+              {followsModalType === 'known-followers'
+                ? `你关注的人中也关注了 ${profile.nickname} 的用户`
+                : `${profile.nickname} 的社交关系`}
+            </DialogDescription>
           </DialogHeader>
 
           {follows.loading ? (
@@ -1807,7 +1934,9 @@ export function ProfileView({
             <p className="py-10 text-center text-sm text-ink-muted">
               {followsModalType === 'following'
                 ? '还没有关注任何人'
-                : '还没有粉丝'}
+                : followsModalType === 'followers'
+                  ? '还没有粉丝'
+                  : '暂无共同关注'}
             </p>
           ) : (
             <div className="mt-3 max-h-80 overflow-y-auto pr-1">
@@ -1848,13 +1977,29 @@ export function ProfileView({
                           size="md"
                         />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <p className="truncate text-sm font-semibold text-ink-primary">
                               {u.nickname}
                             </p>
                             {u.isOfficial && (
                               <OfficialBadge label={u.officialBadge} />
                             )}
+                            {!isSelfItem &&
+                              (u.isFollowing && u.followsYou ? (
+                                <span
+                                  data-testid="follows-modal-relation-badge"
+                                  className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent-text"
+                                >
+                                  互相关注
+                                </span>
+                              ) : u.followsYou ? (
+                                <span
+                                  data-testid="follows-modal-relation-badge"
+                                  className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent-text"
+                                >
+                                  关注了你
+                                </span>
+                              ) : null)}
                           </div>
                           <p className="truncate text-xs text-ink-muted">
                             {u.bio || '暂无个人简介'}
@@ -1881,7 +2026,7 @@ export function ProfileView({
                           ) : (
                             <>
                               <UserPlus className="h-3 w-3" />
-                              关注
+                              {u.followsYou ? '回关' : '关注'}
                             </>
                           )}
                         </Button>

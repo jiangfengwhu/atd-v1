@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { api, type PublicUserProfile } from '@/lib/api';
+import { formatKnownFollowersText } from '@/lib/known-followers';
 import { cn } from '@/lib/utils';
 
 interface HoverInitialUser {
@@ -385,13 +386,33 @@ export function UserHoverCard({
                   size="lg"
                 />
                 <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-sm font-bold text-ink-primary">
                       {displayNickname}
                     </span>
                     {displayIsOfficial && (
                       <OfficialBadge label={displayBadge} />
                     )}
+                    {profile &&
+                      !profile.isSelf &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe &&
+                      (profile.isMutualFollow ||
+                      (profile.isFollowing && profile.followsYou) ? (
+                        <span
+                          data-testid="hover-card-relation-badge"
+                          className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent-text"
+                        >
+                          互相关注
+                        </span>
+                      ) : profile.followsYou ? (
+                        <span
+                          data-testid="hover-card-relation-badge"
+                          className="inline-flex shrink-0 items-center rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent-text"
+                        >
+                          关注了你
+                        </span>
+                      ) : null)}
                   </div>
                   <p className="truncate text-[11px] text-ink-muted">
                     @{displayHandle || displayNickname}
@@ -452,6 +473,38 @@ export function UserHoverCard({
                 </>
               ) : null}
             </div>
+
+            {profile &&
+              !profile.isSelf &&
+              !profile.isBlockedByMe &&
+              !profile.hasBlockedMe &&
+              (profile.knownFollowersCount ?? 0) > 0 && (
+                <div
+                  data-testid="hover-card-known-followers"
+                  className="mt-2.5 flex items-center gap-2 border-t border-line-subtle pt-2.5"
+                >
+                  {(profile.knownFollowers?.length ?? 0) > 0 && (
+                    <div className="flex shrink-0 -space-x-1.5">
+                      {(profile.knownFollowers ?? []).slice(0, 3).map((kf) => (
+                        <AvatarBadge
+                          key={kf.id}
+                          nickname={kf.nickname}
+                          seed={kf.avatarSeed}
+                          avatarUrl={kf.avatarUrl}
+                          size="sm"
+                          className="h-5 w-5 text-[10px] ring-2 ring-surface"
+                        />
+                      ))}
+                    </div>
+                  )}
+                  <span className="min-w-0 truncate text-[11px] text-ink-muted">
+                    {formatKnownFollowersText(
+                      profile.knownFollowers,
+                      profile.knownFollowersCount,
+                    )}
+                  </span>
+                </div>
+              )}
           </section>,
           document.body,
         )}
