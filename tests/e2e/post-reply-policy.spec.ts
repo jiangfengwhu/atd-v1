@@ -57,17 +57,22 @@ test.describe('Post 4-tier reply policy UI & enforcement', () => {
       await openInlineComposer(page);
       await expect(page.getByTestId('post-composer-form')).toBeVisible();
 
+      await page.getByTestId('composer-publish-settings-button').click();
       const policySelect = page.getByTestId('composer-reply-policy-select');
       await expect(policySelect).toBeVisible();
       await expect(policySelect).toHaveValue('everyone');
 
       const postContent = `动态评论权限测试 ${tag}：仅我关注的人可评论`;
+      await policySelect.selectOption('following');
+      await expect(policySelect).toHaveValue('following');
+      await page.keyboard.press('Escape');
+      await expect(
+        page.getByTestId('composer-summary-reply-policy'),
+      ).toContainText('仅作者关注的人可评论');
       await page
         .getByTestId('post-composer-form')
         .locator('textarea')
         .fill(postContent);
-      await policySelect.selectOption('following');
-      await expect(policySelect).toHaveValue('following');
 
       const [createRes] = await Promise.all([
         page.waitForResponse(
@@ -93,7 +98,7 @@ test.describe('Post 4-tier reply policy UI & enforcement', () => {
       await expect(postCard).toBeVisible();
       await expect(
         postCard.getByTestId('post-reply-policy-badge'),
-      ).toContainText('仅关注者可评论');
+      ).toContainText('仅作者关注的人可评论');
 
       if (shouldCapture) {
         await page.screenshot({
@@ -124,7 +129,7 @@ test.describe('Post 4-tier reply policy UI & enforcement', () => {
       ).toBeVisible();
       await expect(
         visitorPage.getByTestId('detail-reply-policy-badge'),
-      ).toContainText('仅关注者可评论');
+      ).toContainText('仅作者关注的人可评论');
 
       // Comment form is replaced by disabled notice
       const disabledNotice = visitorPage.getByTestId('reply-disabled-notice');

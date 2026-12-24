@@ -34,6 +34,7 @@
     "tests/post-sync-patch.test.ts",
     "tests/profile-media.test.ts",
     "tests/realtime-client.test.ts",
+    "tests/reply-policy-labels.test.ts",
     "tests/safety-sync.test.ts",
     "tests/shared-parsing.test.ts",
     "tests/user-hover-card-client.test.ts",

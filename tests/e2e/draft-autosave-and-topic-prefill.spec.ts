@@ -1,5 +1,27 @@
-import { type APIRequestContext, expect, test } from '@playwright/test';
+import {
+  type APIRequestContext,
+  expect,
+  type Locator,
+  type Page,
+  test,
+} from '@playwright/test';
 import { openInlineComposer } from './helpers/composer';
+
+async function openPublishSettings(scope: Page | Locator): Promise<void> {
+  const popover = scope.getByTestId('composer-publish-settings-popover');
+  if (!(await popover.isVisible())) {
+    await scope.getByTestId('composer-publish-settings-button').click();
+    await expect(popover).toBeVisible();
+  }
+}
+
+async function closePublishSettings(scope: Page | Locator): Promise<void> {
+  const popover = scope.getByTestId('composer-publish-settings-popover');
+  if (await popover.isVisible()) {
+    await scope.getByTestId('composer-publish-settings-close').click();
+    await expect(popover).toBeHidden();
+  }
+}
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -120,6 +142,9 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
   }) => {
     await loginUser(page.request, makeEmail('draft-dialog'), '弹窗创作者');
     await page.goto('/');
+    await expect(
+      page.getByTestId('inline-post-composer-trigger'),
+    ).toBeVisible();
 
     // Open compose dialog via sidebar button
     await page.getByRole('button', { name: '发布动态' }).first().click();
@@ -175,6 +200,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(previewImg).toBeVisible();
 
     // 3. Click backdrop overlay -> opens ConfirmDialog, then confirm discard
+    // Yield a macrotask so Radix DismissableLayer finishes re-attaching its
+    // outside pointerdown listener after ConfirmDialog unmounts.
+    await page.evaluate(
+      () => new Promise((resolve) => setTimeout(resolve, 50)),
+    );
     await page.mouse.click(8, 8);
     await expect(confirmDialog).toBeVisible();
     await confirmDialog.getByRole('button', { name: '放弃配图并关闭' }).click();
@@ -314,9 +344,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await page
       .getByTestId('composer-poll-duration-select')
       .selectOption('259200');
+    await openPublishSettings(page);
     await page
       .getByTestId('composer-reply-policy-select')
       .selectOption('following');
+    await closePublishSettings(page);
 
     // Wait for debounced autosave (even with empty content, non-default config must persist)
     await expect(page.getByTestId('composer-drafts-toggle-btn')).toBeVisible();
@@ -343,17 +375,21 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(page.getByTestId('composer-poll-duration-select')).toHaveValue(
       '259200',
     );
+    await openPublishSettings(page);
     await expect(page.getByTestId('composer-reply-policy-select')).toHaveValue(
       'following',
     );
+    await closePublishSettings(page);
 
     // 2. Clear draft -> resets all settings
     await page.getByTestId('composer-clear-draft-btn').click();
     await expect(page.getByTestId('composer-poll-panel')).toBeHidden();
     await expect(page.getByTestId('composer-cw-panel')).toBeHidden();
+    await openPublishSettings(page);
     await expect(page.getByTestId('composer-reply-policy-select')).toHaveValue(
       'everyone',
     );
+    await closePublishSettings(page);
 
     // 3. Test sensitive flag with external image URL survives reload without being reset
     await page.route('https://example.com/demo.png', (route) =>
@@ -389,9 +425,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await page.getByTestId('composer-poll-toggle-button').click();
     await page.getByTestId('composer-poll-option-0').fill('Rust');
     await page.getByTestId('composer-poll-option-1').fill('Go');
+    await openPublishSettings(page);
     await page
       .getByTestId('composer-reply-policy-select')
       .selectOption('mentioned');
+    await closePublishSettings(page);
     await inlineTextarea.blur();
 
     const draftsToggleBtn = page.getByTestId('composer-drafts-toggle-btn');
@@ -438,9 +476,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(page.getByTestId('composer-poll-option-0')).toHaveValue(
       'Rust',
     );
+    await openPublishSettings(page);
     await expect(page.getByTestId('composer-reply-policy-select')).toHaveValue(
       'mentioned',
     );
+    await closePublishSettings(page);
 
     // Switch to Draft 2 and publish it -> only Draft 2 is removed, Draft 1 remains!
     await draftsToggleBtn.click();
@@ -498,9 +538,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await dialog.getByTestId('composer-poll-toggle-button').click();
     await dialog.getByTestId('composer-poll-option-0').fill('选项一');
     await dialog.getByTestId('composer-poll-option-1').fill('选项二');
+    await openPublishSettings(dialog);
     await dialog
       .getByTestId('composer-reply-policy-select')
       .selectOption('none');
+    await closePublishSettings(dialog);
 
     // Press Escape -> should trigger ConfirmDialog instead of silently losing settings
     await page.keyboard.press('Escape');
@@ -568,9 +610,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await openInlineComposer(page2);
 
     // Post #1: followers visibility + text
+    await openPublishSettings(page);
     await page
       .getByTestId('composer-visibility-select')
       .selectOption('followers');
+    await closePublishSettings(page);
     await inlineTextarea.fill('串联主帖仅关注者可见');
 
     // Post #2: poll config
@@ -598,9 +642,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await expect(draftsToggleBtn).toContainText('草稿箱 (1)');
 
     // 1. Verify two-tab sync on page2
+    await openPublishSettings(page2);
     await expect(page2.getByTestId('composer-visibility-select')).toHaveValue(
       'followers',
     );
+    await closePublishSettings(page2);
     await expect(page2.locator('#inline-post-content')).toHaveValue(
       '串联第三条含敏感图 https://example.com/thread-3.png',
     );
@@ -626,9 +672,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await draftsToggleBtn.click();
     await page.getByTestId('composer-new-draft-btn').click();
     await expect(inlineTextarea).toHaveValue('');
+    await openPublishSettings(page);
     await expect(page.getByTestId('composer-visibility-select')).toHaveValue(
       'public',
     );
+    await closePublishSettings(page);
 
     await draftsToggleBtn.click();
     await page
@@ -636,9 +684,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
       .filter({ hasText: '串联主帖仅关注者可见' })
       .click();
 
+    await openPublishSettings(page);
     await expect(page.getByTestId('composer-visibility-select')).toHaveValue(
       'followers',
     );
+    await closePublishSettings(page);
     await expect(inlineTextarea).toHaveValue('串联第二条投票内容');
     await expect(page.getByTestId('composer-poll-option-0')).toHaveValue(
       '次帖选项甲',
@@ -658,9 +708,11 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
 
     // 3. Reload page and verify all 3 posts and visibility are restored intact
     await page.reload();
+    await openPublishSettings(page);
     await expect(page.getByTestId('composer-visibility-select')).toHaveValue(
       'followers',
     );
+    await closePublishSettings(page);
     await expect(page.getByTestId('composer-cw-input')).toHaveValue(
       '第三条内容警告',
     );
@@ -709,8 +761,10 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     await page.reload();
 
     const inlineTextarea = await openInlineComposer(page);
+    await openPublishSettings(page);
     const visibilitySelect = page.getByTestId('composer-visibility-select');
     await expect(visibilitySelect).toHaveValue('followers');
+    await closePublishSettings(page);
 
     // Publish a post -> form resets but visibility remains 'followers'
     const postText = `默认仅关注者发帖后重置验证 ${Date.now()}`;
@@ -718,18 +772,24 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     const inlineForm = page.locator('form[data-testid="post-composer-form"]');
     await inlineForm.getByRole('button', { name: '发布', exact: true }).click();
     await expect(inlineTextarea).toHaveValue('');
+    await openPublishSettings(page);
     await expect(visibilitySelect).toHaveValue('followers');
 
     // Type draft, switch to unlisted, reload to restore, then clear draft -> visibility returns to user default 'followers'
-    await inlineTextarea.fill('准备清空的草稿');
     await visibilitySelect.selectOption('unlisted');
+    await closePublishSettings(page);
+    await inlineTextarea.fill('准备清空的草稿');
     await expect(page.getByTestId('composer-drafts-toggle-btn')).toBeVisible();
     await page.reload();
+    await openPublishSettings(page);
     await expect(visibilitySelect).toHaveValue('unlisted');
+    await closePublishSettings(page);
     await expect(page.getByTestId('composer-clear-draft-btn')).toBeVisible();
     await page.getByTestId('composer-clear-draft-btn').click();
     await expect(inlineTextarea).toHaveValue('');
+    await openPublishSettings(page);
     await expect(visibilitySelect).toHaveValue('followers');
+    await closePublishSettings(page);
   });
 
   test('ComposeDialog close guard reports quotePolicy and visibility when storage is blocked', async ({
@@ -757,12 +817,14 @@ test.describe('Draft autosave, unsaved media guard, and topic prefill', () => {
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 
+    await openPublishSettings(dialog);
     await dialog
       .getByTestId('composer-visibility-select')
       .selectOption('followers');
     await dialog
       .getByTestId('composer-quote-policy-select')
       .selectOption('nobody');
+    await closePublishSettings(dialog);
 
     await page.keyboard.press('Escape');
     const confirmDialog = page.getByTestId('compose-discard-media-dialog');
