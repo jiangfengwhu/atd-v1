@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type {
@@ -9,6 +10,7 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
+import { classifySeoRoute } from '../src/lib/edge-seo';
 import {
   buildRssFeedXml,
   buildRssItemDescription,
@@ -388,6 +390,8 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.match(body, /^Disallow: \/notifications$/m);
     assert.match(body, /^Disallow: \/messages$/m);
     assert.match(body, /^Disallow: \/profile$/m);
+    assert.match(body, /^Disallow: \/settings$/m);
+    assert.match(body, /^Disallow: \/moderation-lists$/m);
     assert.match(
       body,
       /^Sitemap: https:\/\/community\.example\.com\/sitemap\.xml$/m,
@@ -956,7 +960,19 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.equal(isNoIndexPath('/admin'), true);
     assert.equal(isNoIndexPath('/admin/settings'), true);
     assert.equal(isNoIndexPath('/api/health'), true);
+    assert.equal(isNoIndexPath('/bookmarks'), true);
+    assert.equal(isNoIndexPath('/notifications'), true);
+    assert.equal(isNoIndexPath('/messages'), true);
+    assert.equal(isNoIndexPath('/profile'), true);
+    assert.equal(isNoIndexPath('/settings'), true);
+    assert.equal(isNoIndexPath('/settings/security'), true);
+    assert.equal(isNoIndexPath('/moderation-lists'), true);
+    assert.equal(isNoIndexPath('/moderation-lists/list-1'), true);
     assert.equal(isNoIndexPath('/'), false);
+    assert.equal(isNoIndexPath('/posts/post-1'), false);
+    assert.equal(isNoIndexPath('/users/user-1'), false);
+    assert.equal(isNoIndexPath('/topics'), false);
+    assert.equal(isNoIndexPath('/topics/rust'), false);
 
     const apiHealthRes = await app.fetch(
       new Request('https://community.example.com/api/health'),
@@ -982,6 +998,94 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     assert.equal(publicRes.status, 200);
     assert.equal(publicRes.headers.get('x-robots-tag'), null);
     assert.equal(fetchedUrls.length, 1);
+  });
+
+  it('keeps private routes aligned across robots.txt, wrangler.toml run_worker_first, classifySeoRoute, and isNoIndexPath', async () => {
+    const robotsRes = await app.fetch(
+      new Request('https://community.example.com/robots.txt'),
+      { DB: rawDb } as never,
+    );
+    assert.equal(robotsRes.status, 200);
+    const robotsBody = await robotsRes.text();
+
+    const wranglerToml = readFileSync(
+      path.resolve(process.cwd(), 'wrangler.toml'),
+      'utf8',
+    );
+    const runWorkerFirstMatch = wranglerToml.match(
+      /run_worker_first\s*=\s*\[([\s\S]*?)\]/,
+    );
+    assert.ok(
+      runWorkerFirstMatch,
+      'wrangler.toml must define run_worker_first array',
+    );
+    const runWorkerFirstEntries = Array.from(
+      runWorkerFirstMatch[1].matchAll(/"([^"]+)"/g),
+      (m) => m[1],
+    );
+
+    const expectedDisallowPrefixes = [
+      '/admin',
+      '/api/',
+      '/bookmarks',
+      '/notifications',
+      '/messages',
+      '/profile',
+      '/settings',
+      '/moderation-lists',
+    ];
+    for (const prefix of expectedDisallowPrefixes) {
+      assert.ok(
+        robotsBody.includes(`Disallow: ${prefix}`),
+        `/robots.txt missing Disallow: ${prefix}`,
+      );
+    }
+
+    const expectedWorkerFirstPatterns = [
+      '/api/*',
+      '/admin',
+      '/admin/*',
+      '/bookmarks',
+      '/notifications',
+      '/messages',
+      '/profile',
+      '/settings',
+      '/settings/*',
+      '/moderation-lists',
+      '/moderation-lists/*',
+    ];
+    for (const pattern of expectedWorkerFirstPatterns) {
+      assert.ok(
+        runWorkerFirstEntries.includes(pattern),
+        `wrangler.toml run_worker_first missing ${pattern}`,
+      );
+    }
+
+    const expectedPrivatePaths = [
+      '/admin',
+      '/admin/reports',
+      '/bookmarks',
+      '/notifications',
+      '/messages',
+      '/profile',
+      '/settings',
+      '/settings/account',
+      '/moderation-lists/list-123',
+    ];
+    for (const privatePath of expectedPrivatePaths) {
+      assert.equal(
+        classifySeoRoute(privatePath).kind,
+        'private',
+        `classifySeoRoute(${privatePath}) must be private`,
+      );
+      assert.equal(
+        isNoIndexPath(privatePath),
+        true,
+        `isNoIndexPath(${privatePath}) must be true`,
+      );
+    }
+    assert.equal(isNoIndexPath('/moderation-lists'), true);
+    assert.equal(isNoIndexPath('/api/posts'), true);
   });
 
   it('outputs up to 4 deduplicated images with XML-escaped custom alt, legacy fallback, and malformed images_json tolerance in /sitemap-posts-1.xml', async () => {

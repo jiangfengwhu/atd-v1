@@ -2508,25 +2508,25 @@ describe('buildPostSeoDocument', () => {
     // All 4 images rendered in fallbackHtml with per-image alt (3rd falls back to headline)
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/img-alpha" alt="封面 &quot;架构图&quot; &amp; &lt;v2&gt;" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://cdn.example.com/img-b.png" alt="第二张实拍图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题。这是正文详情" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/img-gamma" alt="多图与自定义 Alt 帖子标题。这是正文详情" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
       true,
     );
     assert.equal(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://cdn.example.com/img-d.webp" alt="第四张总结图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
       true,
     );
@@ -2555,10 +2555,11 @@ describe('buildPostSeoDocument', () => {
     assert.equal(legacyDoc.ogImageAlt, '历史单图帖子标题。正文');
     assert.equal(
       legacyDoc.fallbackHtml.includes(
-        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题。正文" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://dev.example.com/api/uploads/legacy-single" alt="历史单图帖子标题。正文" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
       true,
     );
+    assert.equal(legacyDoc.fallbackHtml.includes('loading="lazy"'), false);
 
     const brokenMock = createPostMockD1({
       post: makeBasePostRow({
@@ -2579,7 +2580,7 @@ describe('buildPostSeoDocument', () => {
     assert.equal(brokenDoc.ogImageAlt, '损坏 JSON 容错测试。正文');
     assert.equal(
       brokenDoc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试。正文" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://cdn.example.com/fallback.png" alt="损坏 JSON 容错测试。正文" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
       true,
     );
@@ -2912,6 +2913,7 @@ function createUserMockD1(options: {
     banner_url?: string;
     links_json?: string;
     created_at: string;
+    is_private?: number;
     is_official?: number;
     official_badge?: string;
   } | null;
@@ -4866,7 +4868,7 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
     );
   });
 
-  it('adds referrerpolicy="no-referrer" to all crawler fallback images and fetchpriority="high" only to the first image', async () => {
+  it('adds referrerpolicy="no-referrer" and decoding="async" to all crawler fallback images, fetchpriority="high" only to the first, and loading="lazy" to subsequent images', async () => {
     const mockDb = {
       prepare(sql: string) {
         const stmt = {
@@ -4949,18 +4951,20 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
     assert.equal(doc.status, 200);
     assert.ok(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/first.jpg" alt="第一张配图" referrerpolicy="no-referrer" fetchpriority="high" /></figure>',
+        '<figure><img src="https://cdn.example.com/first.jpg" alt="第一张配图" referrerpolicy="no-referrer" decoding="async" fetchpriority="high" /></figure>',
       ),
     );
     assert.ok(
       doc.fallbackHtml.includes(
-        '<figure><img src="https://cdn.example.com/second.jpg" alt="第二张配图" referrerpolicy="no-referrer" /></figure>',
+        '<figure><img src="https://cdn.example.com/second.jpg" alt="第二张配图" referrerpolicy="no-referrer" decoding="async" loading="lazy" /></figure>',
       ),
     );
+    assert.equal((doc.fallbackHtml.match(/decoding="async"/g) ?? []).length, 2);
     assert.equal(
       (doc.fallbackHtml.match(/fetchpriority="high"/g) ?? []).length,
       1,
     );
+    assert.equal((doc.fallbackHtml.match(/loading="lazy"/g) ?? []).length, 1);
   });
 
   it('paginates /users/:id edge SSR archive with OFFSET, prev/next links, out-of-range noindex, and cache key page isolation', async () => {
@@ -5919,6 +5923,271 @@ describe('Edge SSR internal linking fixes and /topics directory hub', () => {
       ]);
       await proxy.dispose();
     }
+  });
+});
+
+describe('Edge SEO user profile privacy and zero-post noindex guards', () => {
+  it('returns 200, noindex/nofollow, private no-store, and strips sensitive SSR data for private users in both crawler and browser modes', async () => {
+    const privateUserSnapshot = {
+      siteName: '极客社区',
+      user: {
+        id: 'priv-1',
+        nickname: '私密作者',
+        bio: '绝密个人简介不应暴露',
+        avatar_url: '/api/uploads/priv-avatar',
+        banner_url: '/api/uploads/priv-banner',
+        links_json: JSON.stringify([
+          { label: '私密外链', url: 'https://secret.example.com/profile' },
+        ]),
+        created_at: '2026-04-01T00:00:00.000Z',
+        is_private: 1,
+        is_official: 0,
+        official_badge: '',
+      },
+      postsCount: 25,
+      followersCount: 88,
+      followingCount: 15,
+      recentPosts: [
+        {
+          id: 'priv-post-1',
+          content: '私密用户的帖子正文绝不能出现在SSR回退中',
+          tags_json: '["Secret"]',
+          likes_count: 9,
+          comments_count: 3,
+          created_at: '2026-04-02T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const crawlerMock = createUserMockD1(privateUserSnapshot);
+    const browserMock = createUserMockD1(privateUserSnapshot);
+
+    const crawlerDoc = await buildUserSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'priv-1',
+      new URLSearchParams('page=2'),
+      { visitorMode: 'crawler' },
+    );
+    const browserDoc = await buildUserSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'priv-1',
+      new URLSearchParams('page=2'),
+      { visitorMode: 'browser' },
+    );
+
+    assert.ok(
+      crawlerMock.queries.some((q) => q.includes('u.is_private')),
+      'crawler SQL query must select u.is_private',
+    );
+    assert.ok(
+      browserMock.queries.some((q) => q.includes('u.is_private')),
+      'browser SQL query must select u.is_private',
+    );
+
+    for (const doc of [crawlerDoc, browserDoc]) {
+      assert.equal(doc.status, 200);
+      assert.equal(doc.robots, 'noindex, nofollow');
+      assert.equal(doc.cacheControl, 'private, no-store');
+      assert.equal(doc.jsonLd, undefined);
+      assert.equal(doc.extraJsonLd, undefined);
+      assert.equal(doc.ogImage, undefined);
+      assert.equal(doc.prevUrl, undefined);
+      assert.equal(doc.nextUrl, undefined);
+      assert.equal(doc.canonicalUrl, undefined);
+      assert.equal(doc.description.includes('绝密个人简介'), false);
+      assert.equal(doc.description.includes('25'), false);
+      assert.equal(doc.description.includes('88'), false);
+    }
+
+    assert.equal(browserDoc.fallbackHtml, '');
+    assert.ok(crawlerDoc.fallbackHtml.includes('data-edge-seo="user"'));
+    assert.ok(crawlerDoc.fallbackHtml.includes('私密账号'));
+    assert.equal(crawlerDoc.fallbackHtml.includes('私密用户的帖子正文'), false);
+    assert.equal(crawlerDoc.fallbackHtml.includes('绝密个人简介'), false);
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('https://secret.example.com/profile'),
+      false,
+    );
+    assert.equal(crawlerDoc.fallbackHtml.includes('ProfilePage'), false);
+
+    // Verify handleEdgeSeoRequest bypasses edge cache and outputs private headers
+    const globalObj = globalThis as unknown as { HTMLRewriter?: unknown };
+    const originalHtmlRewriter = globalObj.HTMLRewriter;
+    const headAppends: string[] = [];
+    const rootContents: string[] = [];
+
+    class MockHTMLRewriter {
+      private handlers = new Map<string, { element: (el: unknown) => void }>();
+
+      on(selector: string, handler: { element: (el: unknown) => void }) {
+        this.handlers.set(selector, handler);
+        return this;
+      }
+
+      transform(res: Response) {
+        const headHandler = this.handlers.get('head');
+        if (headHandler) {
+          headHandler.element({
+            append(content: string) {
+              headAppends.push(content);
+            },
+          });
+        }
+        const rootHandler = this.handlers.get('#root');
+        if (rootHandler) {
+          rootHandler.element({
+            setInnerContent(content: string) {
+              rootContents.push(content);
+            },
+          });
+        }
+        return res;
+      }
+    }
+
+    globalObj.HTMLRewriter = MockHTMLRewriter;
+    try {
+      const app = new Hono<AppEnv>();
+      app.all('*', handleEdgeSeoRequest);
+      const assets: Fetcher = {
+        fetch: async () =>
+          new Response(
+            '<!doctype html><html><head><title>App</title></head><body><div id="root"></div></body></html>',
+            { headers: { 'content-type': 'text/html; charset=utf-8' } },
+          ),
+      } as unknown as Fetcher;
+
+      const edgeRes = await app.fetch(
+        new Request('https://dev.example.com/users/priv-1?page=2', {
+          headers: { 'user-agent': 'Googlebot/2.1' },
+        }),
+        {
+          DB: createUserMockD1(privateUserSnapshot).db,
+          ASSETS: assets,
+        } as never,
+      );
+      assert.equal(edgeRes.status, 200);
+      assert.equal(edgeRes.headers.get('cache-control'), 'private, no-store');
+      assert.equal(edgeRes.headers.get('x-edge-seo-cache'), 'BYPASS');
+      const injectedHead = headAppends.join('');
+      const injectedRoot = rootContents.join('');
+      assert.ok(
+        injectedHead.includes(
+          '<meta name="robots" content="noindex, nofollow" />',
+        ),
+      );
+      assert.equal(injectedHead.includes('application/ld+json'), false);
+      assert.equal(injectedRoot.includes('私密用户的帖子正文'), false);
+      assert.ok(injectedRoot.includes('私密账号'));
+    } finally {
+      if (originalHtmlRewriter === undefined) {
+        delete globalObj.HTMLRewriter;
+      } else {
+        globalObj.HTMLRewriter = originalHtmlRewriter;
+      }
+    }
+  });
+
+  it('returns noindex, follow for zero-post public users and keeps active public paginated users indexable', async () => {
+    const emptyPublicSnapshot = {
+      siteName: '极客社区',
+      user: {
+        id: 'empty-pub-1',
+        nickname: '新注册用户',
+        bio: '刚刚加入社区',
+        avatar_url: '/api/uploads/empty-avatar',
+        created_at: '2026-04-05T00:00:00.000Z',
+        is_private: 0,
+        is_official: 0,
+        official_badge: '',
+      },
+      postsCount: 0,
+      followersCount: 3,
+      followingCount: 5,
+      recentPosts: [],
+    };
+
+    const emptyCrawlerDoc = await buildUserSeoDocument(
+      createUserMockD1(emptyPublicSnapshot).db,
+      'https://dev.example.com',
+      'empty-pub-1',
+      { visitorMode: 'crawler' },
+    );
+    const emptyBrowserDoc = await buildUserSeoDocument(
+      createUserMockD1(emptyPublicSnapshot).db,
+      'https://dev.example.com',
+      'empty-pub-1',
+      { visitorMode: 'browser' },
+    );
+
+    for (const doc of [emptyCrawlerDoc, emptyBrowserDoc]) {
+      assert.equal(doc.status, 200);
+      assert.equal(doc.robots, 'noindex, follow');
+      assert.equal(
+        doc.cacheControl,
+        'public, max-age=60, s-maxage=120, stale-while-revalidate=300',
+      );
+      assert.equal(
+        doc.canonicalUrl,
+        'https://dev.example.com/users/empty-pub-1',
+      );
+    }
+
+    const activePaginatedDoc = await buildUserSeoDocument(
+      createUserMockD1({
+        siteName: '极客社区',
+        user: {
+          id: 'active-pub-1',
+          nickname: '活跃作者',
+          bio: '持续分享技术动态',
+          avatar_url: '/api/uploads/active-avatar',
+          created_at: '2026-03-01T00:00:00.000Z',
+          is_private: 0,
+          is_official: 0,
+          official_badge: '',
+        },
+        postsCount: 25,
+        followersCount: 50,
+        followingCount: 10,
+        recentPosts: [
+          {
+            id: 'p-page-2',
+            content: '第2页公开动态内容',
+            tags_json: '["TypeScript"]',
+            likes_count: 4,
+            comments_count: 1,
+            created_at: '2026-04-01T00:00:00.000Z',
+          },
+        ],
+      }).db,
+      'https://dev.example.com',
+      'active-pub-1',
+      new URLSearchParams('page=2'),
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(activePaginatedDoc.status, 200);
+    assert.equal(activePaginatedDoc.robots, undefined);
+    assert.equal(
+      activePaginatedDoc.canonicalUrl,
+      'https://dev.example.com/users/active-pub-1?page=2',
+    );
+    assert.equal(
+      activePaginatedDoc.prevUrl,
+      'https://dev.example.com/users/active-pub-1',
+    );
+    assert.equal(
+      activePaginatedDoc.nextUrl,
+      'https://dev.example.com/users/active-pub-1?page=3',
+    );
+    const activeHead = buildHeadTagsHtml(activePaginatedDoc);
+    assert.ok(
+      activeHead.includes(
+        `<meta name="robots" content="${DEFAULT_INDEX_ROBOTS}" />`,
+      ),
+    );
   });
 });
 

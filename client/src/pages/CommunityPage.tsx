@@ -409,6 +409,9 @@ export function CommunityPage() {
   const [topicsPage, setTopicsPage] = React.useState(
     initialRoute.view === 'topics' ? initialRoute.page : 1,
   );
+  const [profilePage, setProfilePage] = React.useState(
+    initialRoute.view === 'profile' ? initialRoute.page : 1,
+  );
 
   const [userLists, setUserLists] = React.useState<UserListItem[]>([]);
   const [userListsLoading, setUserListsLoading] = React.useState(false);
@@ -641,7 +644,7 @@ export function CommunityPage() {
         if (!profileId || profileId === 'me' || profileId === currentUserId) {
           return '/profile';
         }
-        return buildUserHref(profileId);
+        return buildUserHref(profileId, feedOpts?.page);
       }
       return buildFeedBrowserUrl({
         tag: feedOpts?.tag,
@@ -743,6 +746,8 @@ export function CommunityPage() {
         setPage(parsed.page);
       } else if (parsed.view === 'topics') {
         setTopicsPage(parsed.page);
+      } else if (parsed.view === 'profile') {
+        setProfilePage(parsed.page);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -1254,7 +1259,12 @@ export function CommunityPage() {
       until: untilFilter,
       lang: langFilter,
       sort,
-      page: activeNav === 'topics' ? topicsPage : page,
+      page:
+        activeNav === 'topics'
+          ? topicsPage
+          : activeNav === 'profile'
+            ? profilePage
+            : page,
     });
     let canonicalLink = document.querySelector<HTMLLinkElement>(
       'link[rel="canonical"]',
@@ -1321,6 +1331,7 @@ export function CommunityPage() {
     sort,
     page,
     topicsPage,
+    profilePage,
     detailPostId,
     detailPostMeta,
     viewingProfileMeta,
@@ -1517,7 +1528,12 @@ export function CommunityPage() {
           since: sinceFilter,
           until: untilFilter,
           lang: langFilter,
-          page,
+          page:
+            target.view === 'topics'
+              ? topicsPage
+              : target.view === 'profile'
+                ? profilePage
+                : page,
         }),
       );
     }
@@ -1827,6 +1843,7 @@ export function CommunityPage() {
         setDetailPostId(null);
         setActiveNav('profile');
         setViewingUserId('me');
+        setProfilePage(1);
         syncUrl('/profile');
       });
       return;
@@ -1834,6 +1851,7 @@ export function CommunityPage() {
     setDetailPostId(null);
     setActiveNav('profile');
     setViewingUserId(user.id);
+    setProfilePage(1);
     syncUrl('/profile');
   };
 
@@ -1843,6 +1861,7 @@ export function CommunityPage() {
       setAccountMenuOpen(false);
       setActiveNav('profile');
       setViewingUserId(targetId);
+      setProfilePage(1);
       const currentUser = userRef.current;
       syncUrl(
         currentUser && targetId === currentUser.id
@@ -4020,6 +4039,7 @@ export function CommunityPage() {
                           activeTag={activeTag}
                           sort={sort}
                           onSelectTag={selectTopicTag}
+                          onOpenTopicsIndex={() => goTopicsIndex(1)}
                           onOpenDiscover={() => setDiscoverDrawerOpen(true)}
                         />
                       </React.Suspense>

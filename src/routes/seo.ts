@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { extractPostHeadline } from '../../shared/post-headline';
 import { runInBackground } from '../lib/background';
 import {
+  classifySeoRoute,
   MIN_INDEXABLE_TOPIC_POSTS,
   resolveMinIndexableTopicPosts,
   resolvePublicImageUrl,
@@ -120,10 +121,15 @@ export interface SitemapIndexEntry {
 }
 
 export function isNoIndexPath(pathname: string): boolean {
+  const normalized =
+    pathname.length > 1 && pathname.endsWith('/')
+      ? pathname.slice(0, -1)
+      : pathname;
   return (
     pathname.startsWith('/api/') ||
-    pathname === '/admin' ||
-    pathname.startsWith('/admin/')
+    normalized === '/moderation-lists' ||
+    normalized.startsWith('/moderation-lists/') ||
+    classifySeoRoute(pathname).kind === 'private'
   );
 }
 
@@ -981,6 +987,7 @@ seoRoutes.get('/robots.txt', (c) => {
     'Disallow: /messages',
     'Disallow: /profile',
     'Disallow: /settings',
+    'Disallow: /moderation-lists',
     '',
     `Sitemap: ${origin}/sitemap.xml`,
     '',
