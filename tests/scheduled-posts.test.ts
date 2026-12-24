@@ -726,4 +726,267 @@ describe('scheduled-posts D1 API & Cron integration', () => {
     assert.equal(reeditData.scheduledPost.status, 'pending');
     assert.equal(reeditData.scheduledPost.errorMessage, '');
   });
+
+  it('persists quotePolicy on create, update, and due/publish-now publication', async () => {
+    const futureIso = new Date(Date.now() + 20 * 60 * 1000).toISOString();
+
+    // Reject invalid quotePolicy
+    const invalidRes = await app.fetch(
+      new Request('http://localhost/api/scheduled-posts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionAToken),
+        },
+        body: JSON.stringify({
+          content: 'Invalid quote policy test',
+          scheduledAt: futureIso,
+          quotePolicy: 'invalid_value',
+        }),
+      }),
+      env,
+    );
+    assert.equal(invalidRes.status, 400);
+
+    // Create with quotePolicy = 'followers'
+    const createRes = await app.fetch(
+      new Request('http://localhost/api/scheduled-posts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionAToken),
+        },
+        body: JSON.stringify({
+          content: 'Scheduled post with custom quote policy',
+          scheduledAt: futureIso,
+          quotePolicy: 'followers',
+        }),
+      }),
+      env,
+    );
+    assert.equal(createRes.status, 201);
+    const createData = (await createRes.json()) as {
+      scheduledPost: { id: string; quotePolicy: string };
+    };
+    assert.equal(createData.scheduledPost.quotePolicy, 'followers');
+    const schedId = createData.scheduledPost.id;
+    createdScheduledIds.push(schedId);
+
+    // Update quotePolicy to 'nobody'
+    const patchRes = await app.fetch(
+      new Request(`http://localhost/api/scheduled-posts/${schedId}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionAToken),
+        },
+        body: JSON.stringify({
+          content: 'Scheduled post updated to nobody quote policy',
+          quotePolicy: 'nobody',
+        }),
+      }),
+      env,
+    );
+    assert.equal(patchRes.status, 200);
+    const patchData = (await patchRes.json()) as {
+      scheduledPost: { quotePolicy: string };
+    };
+    assert.equal(patchData.scheduledPost.quotePolicy, 'nobody');
+
+    // Publish now and verify the created post retains quote_policy = 'nobody'
+    const pubNowRes = await app.fetch(
+      new Request(
+        `http://localhost/api/scheduled-posts/${schedId}/publish-now`,
+        {
+          method: 'POST',
+          headers: {
+            cookie: authCookie(sessionAToken),
+          },
+        },
+      ),
+      env,
+    );
+    assert.equal(pubNowRes.status, 200);
+    const pubNowData = (await pubNowRes.json()) as {
+      ok: boolean;
+      postId: string;
+    };
+    assert.ok(pubNowData.postId);
+    createdPostIds.push(pubNowData.postId);
+
+    const postRow = await db
+      .prepare('SELECT quote_policy FROM posts WHERE id = ?')
+      .bind(pubNowData.postId)
+      .first<{ quote_policy: string }>();
+    assert.equal(postRow?.quote_policy, 'nobody');
+  });
+
+  it('enforces checkQuotePermission at schedule creation, update, and due publish stages', async () => {
+    const nowIso = new Date().toISOString();
+    const futureIso = new Date(Date.now() + 25 * 60 * 1000).toISOString();
+
+    const nobodyPostId = `quote_nobody_${runSuffix}`;
+    const followersOnlyQuotePostId = `quote_followers_${runSuffix}`;
+    const revocablePostId = `quote_revocable_${runSuffix}`;
+    createdPostIds.push(
+      nobodyPostId,
+      followersOnlyQuotePostId,
+      revocablePostId,
+    );
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quote_policy, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Nobody can quote this', '', '[]', '[]', 'nobody', 'public', ?, ?)`,
+        )
+        .bind(nobodyPostId, userAId, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quote_policy, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Followers can quote this', '', '[]', '[]', 'followers', 'public', ?, ?)`,
+        )
+        .bind(followersOnlyQuotePostId, userAId, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quote_policy, visibility, created_at, updated_at)
+           VALUES (?, ?, 'Initially quotable post', '', '[]', '[]', 'everyone', 'public', ?, ?)`,
+        )
+        .bind(revocablePostId, userAId, nowIso, nowIso),
+    ]);
+
+    // 1. User B cannot schedule a quote of User A's 'nobody' post -> 403
+    const nobodySchedRes = await app.fetch(
+      new Request('http://localhost/api/scheduled-posts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionBToken),
+        },
+        body: JSON.stringify({
+          content: 'Trying to quote nobody post via schedule',
+          quotedPostId: nobodyPostId,
+          scheduledAt: futureIso,
+        }),
+      }),
+      env,
+    );
+    assert.equal(nobodySchedRes.status, 403);
+
+    // 2. User B (not following A) cannot schedule a quote of User A's 'followers' post -> 403
+    const followersSchedRes = await app.fetch(
+      new Request('http://localhost/api/scheduled-posts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionBToken),
+        },
+        body: JSON.stringify({
+          content: 'Trying to quote followers-only post without following',
+          quotedPostId: followersOnlyQuotePostId,
+          scheduledAt: futureIso,
+        }),
+      }),
+      env,
+    );
+    assert.equal(followersSchedRes.status, 403);
+
+    // 3. Author A can self-quote their own 'nobody' post
+    const selfQuoteRes = await app.fetch(
+      new Request('http://localhost/api/scheduled-posts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionAToken),
+        },
+        body: JSON.stringify({
+          content: 'Author self-quoting own nobody post',
+          quotedPostId: nobodyPostId,
+          scheduledAt: futureIso,
+        }),
+      }),
+      env,
+    );
+    assert.equal(selfQuoteRes.status, 201);
+    const selfQuoteData = (await selfQuoteRes.json()) as {
+      scheduledPost: { id: string };
+    };
+    createdScheduledIds.push(selfQuoteData.scheduledPost.id);
+
+    // 4. User B schedules a quote of revocablePostId (currently 'everyone') -> 201
+    const okSchedRes = await app.fetch(
+      new Request('http://localhost/api/scheduled-posts', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionBToken),
+        },
+        body: JSON.stringify({
+          content: 'Valid quote at schedule time',
+          quotedPostId: revocablePostId,
+          scheduledAt: futureIso,
+        }),
+      }),
+      env,
+    );
+    assert.equal(okSchedRes.status, 201);
+    const okSchedData = (await okSchedRes.json()) as {
+      scheduledPost: { id: string };
+    };
+    const revocableSchedId = okSchedData.scheduledPost.id;
+    createdScheduledIds.push(revocableSchedId);
+
+    // 5. Updating scheduled post via PATCH to point to nobodyPostId -> 403
+    const patchForbiddenRes = await app.fetch(
+      new Request(`http://localhost/api/scheduled-posts/${revocableSchedId}`, {
+        method: 'PATCH',
+        headers: {
+          'content-type': 'application/json',
+          cookie: authCookie(sessionBToken),
+        },
+        body: JSON.stringify({
+          quotedPostId: nobodyPostId,
+        }),
+      }),
+      env,
+    );
+    assert.equal(patchForbiddenRes.status, 403);
+
+    // 6. Author A changes revocablePostId.quote_policy to 'nobody' before due time
+    const dueIso = new Date(Date.now() - 60 * 1000).toISOString();
+    await db.batch([
+      db
+        .prepare("UPDATE posts SET quote_policy = 'nobody' WHERE id = ?")
+        .bind(revocablePostId),
+      db
+        .prepare('UPDATE scheduled_posts SET scheduled_at = ? WHERE id = ?')
+        .bind(dueIso, revocableSchedId),
+    ]);
+
+    const batchRes = await runScheduledPostsBatch(env, { now: new Date() });
+    assert.ok(batchRes.failed >= 1);
+
+    const failedRow = await db
+      .prepare(
+        'SELECT status, error_message, published_post_id FROM scheduled_posts WHERE id = ?',
+      )
+      .bind(revocableSchedId)
+      .first<{
+        status: string;
+        error_message: string;
+        published_post_id: string | null;
+      }>();
+    assert.equal(failedRow?.status, 'failed');
+    assert.equal(failedRow?.published_post_id, null);
+    assert.match(failedRow?.error_message || '', /禁止.*引用/);
+
+    // Confirm no post was written to posts table for this quoting attempt
+    const leakedPost = await db
+      .prepare(
+        'SELECT id FROM posts WHERE author_id = ? AND quoted_post_id = ? LIMIT 1',
+      )
+      .bind(userBId, revocablePostId)
+      .first<{ id: string }>();
+    assert.equal(leakedPost, null);
+  });
 });

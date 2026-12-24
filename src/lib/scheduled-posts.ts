@@ -34,6 +34,12 @@ import {
   serializeQuotedPost,
 } from './posts-query';
 import {
+  checkQuotePermission,
+  isValidQuotePolicy,
+  normalizeQuotePolicy,
+  type QuotePolicy,
+} from './quote-policy';
+import {
   isValidReplyPolicy,
   normalizeReplyPolicy,
   type ReplyPolicy,
@@ -67,6 +73,7 @@ export interface ScheduledPostRow {
   is_sensitive: number;
   quoted_post_id: string | null;
   reply_policy: string;
+  quote_policy?: string | null;
   visibility: string;
   poll_json: string | null;
   scheduled_at: string;
@@ -91,6 +98,7 @@ export interface SerializedScheduledPost {
   quotedPostId: string | null;
   quotedPost: QuotedPostSummary | null;
   replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   poll: SanitizedPollInput | null;
   scheduledAt: string;
@@ -151,6 +159,7 @@ export interface ScheduledPostPayloadInput {
   isSensitive?: unknown;
   quotedPostId?: unknown;
   replyPolicy?: unknown;
+  quotePolicy?: unknown;
   visibility?: unknown;
   poll?: unknown;
 }
@@ -165,6 +174,7 @@ export interface ValidatedScheduledPostPayload {
   quotedPostId: string | null;
   quotedPostSummary: QuotedPostSummary | null;
   replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   poll: SanitizedPollInput | null;
 }
@@ -179,7 +189,7 @@ async function loadQuotedPostRow(
 ): Promise<QuotedPostRow | null> {
   return db
     .prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -210,6 +220,18 @@ export async function validateScheduledPostPayload(
       return { ok: false, status: 400, error: '评论权限参数无效' };
     }
     replyPolicy = body.replyPolicy;
+  }
+
+  let quotePolicy: QuotePolicy = 'everyone';
+  if (
+    body.quotePolicy !== undefined &&
+    body.quotePolicy !== null &&
+    body.quotePolicy !== ''
+  ) {
+    if (!isValidQuotePolicy(body.quotePolicy)) {
+      return { ok: false, status: 400, error: '引用权限参数无效' };
+    }
+    quotePolicy = body.quotePolicy;
   }
 
   let visibility: PostVisibility = 'public';
@@ -303,13 +325,25 @@ export async function validateScheduledPostPayload(
           error: '被引用的原动态不存在或已删除',
         };
       }
-      if (visibility !== 'followers') {
-        return {
-          ok: false,
-          status: 403,
-          error: POST_QUOTE_VISIBILITY_ERROR,
-        };
-      }
+    }
+    const quotePermission = await checkQuotePermission(db, {
+      postAuthorId: quotedPostRow.author_id,
+      quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+      viewerId: userId,
+    });
+    if (!quotePermission.canQuote) {
+      return {
+        ok: false,
+        status: 403,
+        error: quotePermission.reason ?? '暂时无法引用该动态',
+      };
+    }
+    if (quotedVisibility === 'followers' && visibility !== 'followers') {
+      return {
+        ok: false,
+        status: 403,
+        error: POST_QUOTE_VISIBILITY_ERROR,
+      };
     }
     quotedPostSummary = serializeQuotedPost(quotedPostRow);
   }
@@ -328,6 +362,7 @@ export async function validateScheduledPostPayload(
       quotedPostId,
       quotedPostSummary,
       replyPolicy,
+      quotePolicy,
       visibility,
       poll,
     },
@@ -373,6 +408,7 @@ export function serializeScheduledPost(
     quotedPostId: row.quoted_post_id ?? null,
     quotedPost,
     replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    quotePolicy: normalizeQuotePolicy(row.quote_policy),
     visibility: normalizePostVisibility(row.visibility),
     poll: parseStoredPoll(row.poll_json),
     scheduledAt: row.scheduled_at,
@@ -469,6 +505,7 @@ export async function publishScheduledPostRecord(
 
     const visibility = normalizePostVisibility(row.visibility);
     const replyPolicy = normalizeReplyPolicy(row.reply_policy);
+    const quotePolicy = normalizeQuotePolicy(row.quote_policy);
     const images = parsePostImages(row.images_json, row.image_url);
     const imageUrl = images[0]?.url || row.image_url || '';
     const storedTags = parseStoredTags(row.tags_json);
@@ -501,15 +538,26 @@ export async function publishScheduledPostRecord(
           await markScheduledPostFailed(db, row.id, errMsg, nowIso);
           return { status: 'failed', error: errMsg };
         }
-        if (visibility !== 'followers') {
-          await markScheduledPostFailed(
-            db,
-            row.id,
-            POST_QUOTE_VISIBILITY_ERROR,
-            nowIso,
-          );
-          return { status: 'failed', error: POST_QUOTE_VISIBILITY_ERROR };
-        }
+      }
+      const quotePermission = await checkQuotePermission(db, {
+        postAuthorId: quotedPostRow.author_id,
+        quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+        viewerId: author.id,
+      });
+      if (!quotePermission.canQuote) {
+        const errMsg =
+          quotePermission.reason ?? '原引用动态已禁止引用，无法自动发布';
+        await markScheduledPostFailed(db, row.id, errMsg, nowIso);
+        return { status: 'failed', error: errMsg };
+      }
+      if (quotedVisibility === 'followers' && visibility !== 'followers') {
+        await markScheduledPostFailed(
+          db,
+          row.id,
+          POST_QUOTE_VISIBILITY_ERROR,
+          nowIso,
+        );
+        return { status: 'failed', error: POST_QUOTE_VISIBILITY_ERROR };
       }
     }
 
@@ -530,8 +578,8 @@ export async function publishScheduledPostRecord(
     const statements: D1PreparedStatement[] = [
       db
         .prepare(
-          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, visibility, likes_count, comments_count, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, likes_count, comments_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
         )
         .bind(
           postId,
@@ -544,6 +592,7 @@ export async function publishScheduledPostRecord(
           isSensitive ? 1 : 0,
           quotedPostId,
           replyPolicy,
+          quotePolicy,
           visibility,
           nowIso,
           nowIso,
