@@ -1,4 +1,4 @@
-import { Hash, PenSquare, Rss } from 'lucide-react';
+import { Check, Hash, Loader2, PenSquare, Plus, Rss } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { buildTopicRssHref } from '@/lib/routes';
 
@@ -8,6 +8,9 @@ export interface TopicContextBannerProps {
   loading: boolean;
   error: string | null;
   isAuthenticated: boolean;
+  isFollowing?: boolean;
+  followPending?: boolean;
+  onToggleFollow?: () => void;
   onComposeInTopic: () => void;
   onClearTopic: () => void;
 }
@@ -18,6 +21,9 @@ export function TopicContextBanner({
   loading,
   error,
   isAuthenticated,
+  isFollowing = false,
+  followPending = false,
+  onToggleFollow,
   onComposeInTopic,
   onClearTopic,
 }: TopicContextBannerProps) {
@@ -50,6 +56,27 @@ export function TopicContextBanner({
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
+        {onToggleFollow && (
+          <Button
+            type="button"
+            variant={isFollowing ? 'default' : 'gradient'}
+            size="sm"
+            data-testid="topic-follow-btn"
+            aria-pressed={isFollowing}
+            disabled={followPending}
+            onClick={onToggleFollow}
+            className="h-8 shrink-0 px-3 text-xs font-semibold"
+          >
+            {followPending ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : isFollowing ? (
+              <Check className="h-3.5 w-3.5" />
+            ) : (
+              <Plus className="h-3.5 w-3.5" />
+            )}
+            <span>{isFollowing ? '已关注' : '关注话题'}</span>
+          </Button>
+        )}
         <a
           href={rssHref}
           target="_blank"

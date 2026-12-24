@@ -27,6 +27,7 @@ import { useFollowToggle } from '@/hooks/useFollowToggle';
 import {
   ApiError,
   api,
+  type FollowedTopicItem,
   type RecommendedUserItem,
   type TrendingTopicItem,
   type UserProfile,
@@ -50,6 +51,20 @@ export interface DiscoverCardsProps {
   topicsLoading?: boolean;
   topicsError?: string | null;
   onReloadTopics?: () => void;
+  followedTopics?: FollowedTopicItem[];
+  followedTopicsLoading?: boolean;
+  followedTopicsError?: string | null;
+  onReloadFollowedTopics?: () => void;
+  isTopicFollowed?: (tag: string) => boolean;
+  isTopicFollowPending?: (tag: string) => boolean;
+  onToggleTopicFollow?: (
+    tag: string,
+    options?: {
+      postsCount?: number;
+      heatScore?: number;
+      forceFollowing?: boolean;
+    },
+  ) => void;
   users?: RecommendedUserItem[];
   usersLoading?: boolean;
   usersError?: string | null;
@@ -73,6 +88,13 @@ export function DiscoverCards({
   topicsLoading: sharedTopicsLoading,
   topicsError: sharedTopicsError,
   onReloadTopics,
+  followedTopics = [],
+  followedTopicsLoading = false,
+  followedTopicsError = null,
+  onReloadFollowedTopics,
+  isTopicFollowed,
+  isTopicFollowPending,
+  onToggleTopicFollow,
   users: sharedUsers,
   usersLoading: sharedUsersLoading,
   usersError: sharedUsersError,
@@ -323,6 +345,115 @@ export function DiscoverCards({
 
   return (
     <div className="space-y-4">
+      {/* Followed Topics Management Card (Authenticated Users) */}
+      {currentUser && onToggleTopicFollow && (
+        <section
+          data-testid="followed-topics-card"
+          className="rounded-2xl border border-line-subtle bg-surface p-4 shadow-card"
+        >
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-2 text-sm font-extrabold text-ink-primary">
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-accent-soft text-accent-text">
+                <Hash className="h-3.5 w-3.5" />
+              </span>
+              <span>已关注话题</span>
+            </h2>
+            <span
+              data-testid="followed-topics-count"
+              className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold text-ink-secondary tabular-nums"
+            >
+              {followedTopics.length}
+            </span>
+          </div>
+
+          {followedTopicsLoading && followedTopics.length === 0 ? (
+            <div className="space-y-2">
+              {[1, 2].map((i) => (
+                <div
+                  key={i}
+                  className="h-10 animate-pulse rounded-xl bg-surface-muted"
+                />
+              ))}
+            </div>
+          ) : followedTopicsError ? (
+            <div className="py-3 text-center">
+              <p className="text-xs text-danger-fg">{followedTopicsError}</p>
+              {onReloadFollowedTopics && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onReloadFollowedTopics}
+                  className="mt-2 h-7 text-xs"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  重试
+                </Button>
+              )}
+            </div>
+          ) : followedTopics.length === 0 ? (
+            <p className="py-2 text-xs leading-relaxed text-ink-muted">
+              暂未关注话题，点击下方热门话题的「关注」即可将话题动态加入「我的关注」时间线。
+            </p>
+          ) : (
+            <div className="divide-y divide-line-subtle/70">
+              {followedTopics.map((item) => {
+                const isSelected = activeTag === item.tag;
+                const topicHref = isSelected
+                  ? buildFeedHref({ sort: effectiveSort })
+                  : buildTopicHref(item.tag, { sort: effectiveSort });
+                const pending = isTopicFollowPending?.(item.tag) ?? false;
+                return (
+                  <div
+                    key={item.tag}
+                    data-testid="followed-topic-item"
+                    className="flex items-center justify-between gap-2 py-2.5 first:pt-0 last:pb-0"
+                  >
+                    <a
+                      href={topicHref}
+                      aria-current={isSelected ? 'page' : undefined}
+                      onClick={(e) =>
+                        handleClientNavigation(e, () =>
+                          onSelectTag(isSelected ? '' : item.tag),
+                        )
+                      }
+                      className="min-w-0 flex-1 text-left transition-opacity hover:opacity-80"
+                    >
+                      <p className="truncate text-xs font-bold text-accent-text hover:underline">
+                        #{item.tag}
+                      </p>
+                      <p className="text-[11px] text-ink-muted tabular-nums">
+                        {item.postsCount > 0
+                          ? `${item.postsCount} 条动态`
+                          : '暂无动态'}
+                      </p>
+                    </a>
+                    <button
+                      type="button"
+                      data-testid="followed-topic-unfollow-btn"
+                      disabled={pending}
+                      onClick={() =>
+                        onToggleTopicFollow(item.tag, {
+                          postsCount: item.postsCount,
+                          heatScore: item.heatScore,
+                          forceFollowing: false,
+                        })
+                      }
+                      className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-danger-fg disabled:opacity-50"
+                    >
+                      {pending ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        '取消关注'
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Trending Topics Card */}
       <section className="rounded-2xl border border-line-subtle bg-surface p-4 shadow-card">
         <div className="mb-3 flex items-center justify-between">
@@ -376,24 +507,30 @@ export function DiscoverCards({
               const topicHref = isSelected
                 ? buildFeedHref({ sort: effectiveSort })
                 : buildTopicHref(topic.tag, { sort: effectiveSort });
+              const topicFollowed = isTopicFollowed
+                ? isTopicFollowed(topic.tag)
+                : Boolean(topic.isFollowing);
+              const topicPending = isTopicFollowPending?.(topic.tag) ?? false;
               return (
-                <a
+                <div
                   key={topic.tag}
-                  href={topicHref}
-                  aria-current={isSelected ? 'page' : undefined}
-                  onClick={(e) =>
-                    handleClientNavigation(e, () =>
-                      onSelectTag(isSelected ? '' : topic.tag),
-                    )
-                  }
                   className={cn(
-                    'flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left transition',
+                    'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 transition',
                     isSelected
                       ? 'bg-accent-soft text-accent-text ring-1 ring-info-border'
                       : 'text-ink-primary hover:bg-surface-subtle',
                   )}
                 >
-                  <div className="min-w-0 flex items-center gap-2.5">
+                  <a
+                    href={topicHref}
+                    aria-current={isSelected ? 'page' : undefined}
+                    onClick={(e) =>
+                      handleClientNavigation(e, () =>
+                        onSelectTag(isSelected ? '' : topic.tag),
+                      )
+                    }
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
                     <span
                       className={cn(
                         'flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[11px] font-bold',
@@ -404,17 +541,53 @@ export function DiscoverCards({
                     >
                       {idx + 1}
                     </span>
-                    <span className="inline-flex min-w-0 items-center gap-0.5 truncate text-xs font-bold">
-                      <Hash className="h-3 w-3 shrink-0 opacity-70" />
-                      <span className="truncate">{topic.tag}</span>
+                    <div className="min-w-0 flex-1">
+                      <span className="inline-flex max-w-full items-center gap-0.5 truncate text-xs font-bold">
+                        <Hash className="h-3 w-3 shrink-0 opacity-70" />
+                        <span className="truncate">{topic.tag}</span>
+                      </span>
+                      <p className="text-[11px] text-ink-muted tabular-nums">
+                        {topic.postsCount > 0
+                          ? `${topic.postsCount} 条动态`
+                          : '推荐'}
+                      </p>
+                    </div>
+                  </a>
+                  {onToggleTopicFollow ? (
+                    <button
+                      type="button"
+                      data-testid="trending-topic-follow-btn"
+                      aria-pressed={topicFollowed}
+                      disabled={topicPending}
+                      onClick={() =>
+                        onToggleTopicFollow(topic.tag, {
+                          postsCount: topic.postsCount,
+                          heatScore: topic.heatScore,
+                        })
+                      }
+                      className={cn(
+                        'h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold transition-colors disabled:opacity-50',
+                        topicFollowed
+                          ? 'bg-accent-soft text-accent-text hover:bg-accent-soft/80'
+                          : 'border border-line-subtle bg-surface text-ink-primary hover:border-accent/50 hover:text-accent-text',
+                      )}
+                    >
+                      {topicPending ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : topicFollowed ? (
+                        '已关注'
+                      ) : (
+                        '关注'
+                      )}
+                    </button>
+                  ) : (
+                    <span className="shrink-0 text-[11px] text-ink-muted tabular-nums">
+                      {topic.postsCount > 0
+                        ? `${topic.postsCount} 篇动态`
+                        : '推荐'}
                     </span>
-                  </div>
-                  <span className="shrink-0 text-[11px] text-ink-muted tabular-nums">
-                    {topic.postsCount > 0
-                      ? `${topic.postsCount} 篇动态`
-                      : '推荐'}
-                  </span>
-                </a>
+                  )}
+                </div>
               );
             })}
           </div>

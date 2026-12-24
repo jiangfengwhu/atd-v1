@@ -24,6 +24,7 @@ import {
   withNoIndexHeader,
 } from './routes/seo';
 import { captureServerErrorToAutoDev, signalsRoutes } from './routes/signals';
+import { topicRoutes } from './routes/topics';
 import { uploadRoutes } from './routes/uploads';
 import { userRoutes } from './routes/users';
 import type { AppEnv, Bindings } from './types';
@@ -98,6 +99,7 @@ app.route('/api/messages', messageRoutes);
 app.route('/api/notifications', notificationRoutes);
 app.route('/api/reports', reportRoutes);
 app.route('/api/discover', discoverRoutes);
+app.route('/api/topics', topicRoutes);
 app.route('/api/link-preview', linkPreviewRoutes);
 app.route('/api', signalsRoutes);
 
