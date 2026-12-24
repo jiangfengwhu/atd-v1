@@ -497,6 +497,28 @@ export interface BookmarkActivityFilters {
   collectionId?: string;
 }
 
+export interface SavedSearchItem {
+  id: string;
+  query: string;
+  author: string;
+  since: string;
+  until: string;
+  lang: string;
+  label: string;
+  normalizedKey: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaveSearchPayload {
+  query?: string;
+  author?: string;
+  since?: string;
+  until?: string;
+  lang?: string;
+  label?: string;
+}
+
 export interface UserListMemberItem {
   id: string;
   nickname: string;
@@ -2325,6 +2347,34 @@ export const api = {
   removePostFromBookmarkCollection: (collectionId: string, postId: string) =>
     requestJson<{ ok: true; removed: boolean; itemsCount: number }>(
       `/api/bookmark-collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(postId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  // Cloud Saved Searches
+  listSavedSearches: () =>
+    requestJson<{
+      savedSearches: SavedSearchItem[];
+      total: number;
+      maxLimit: number;
+    }>('/api/saved-searches'),
+
+  saveSearch: (payload: SaveSearchPayload) =>
+    requestJson<{
+      ok: true;
+      alreadySaved: boolean;
+      savedSearch: SavedSearchItem;
+      total: number;
+      maxLimit: number;
+    }>('/api/saved-searches', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSavedSearch: (id: string) =>
+    requestJson<{ ok: true; id: string }>(
+      `/api/saved-searches/${encodeURIComponent(id)}`,
       {
         method: 'DELETE',
       },

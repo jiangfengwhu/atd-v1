@@ -23,6 +23,7 @@ import { notificationRoutes } from './routes/notifications';
 import { postRoutes } from './routes/posts';
 import { reportRoutes } from './routes/reports';
 import { safetyRoutes } from './routes/safety';
+import { savedSearchRoutes } from './routes/saved-searches';
 import { scheduledPostRoutes } from './routes/scheduled-posts';
 import {
   isNoIndexPath,
@@ -111,6 +112,7 @@ app.route('/api/notifications', notificationRoutes);
 app.route('/api/reports', reportRoutes);
 app.route('/api/safety', safetyRoutes);
 app.route('/api/discover', discoverRoutes);
+app.route('/api/saved-searches', savedSearchRoutes);
 app.route('/api/topics', topicRoutes);
 app.route('/api/link-preview', linkPreviewRoutes);
 app.route('/api', signalsRoutes);
