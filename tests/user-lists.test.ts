@@ -11,7 +11,11 @@ import { getPlatformProxy } from 'wrangler';
 import { invalidateSiteNameCache } from '../src/lib/admin-config';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
-import { listRoutes, MAX_LISTS_PER_USER } from '../src/routes/lists';
+import {
+  listRoutes,
+  MAX_LISTS_PER_USER,
+  MAX_PINNED_LISTS_PER_USER,
+} from '../src/routes/lists';
 import { postRoutes } from '../src/routes/posts';
 import type { AppEnv } from '../src/types';
 
@@ -831,5 +835,283 @@ describe('private user lists & list timeline integration', () => {
       { method: 'DELETE', headers: { Cookie: ownerCookie } },
       { DB: db },
     );
+  });
+
+  it('supports pinning, unpinning, atomic batch reorder, max 8 pinned limit, permission checks, and pinned index query plan', async () => {
+    const createdIds: string[] = [];
+    for (let i = 1; i <= MAX_PINNED_LISTS_PER_USER + 1; i++) {
+      const res = await app.request(
+        '/api/lists',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ name: `固定测试_${i}` }),
+        },
+        { DB: db },
+      );
+      assert.equal(res.status, 201);
+      const data = (await res.json()) as {
+        list: { id: string; isPinned: boolean; pinOrder: number };
+      };
+      assert.equal(data.list.isPinned, false);
+      assert.equal(data.list.pinOrder, 0);
+      createdIds.push(data.list.id);
+    }
+
+    try {
+      // Pin first 3 lists and check auto-incrementing pinOrder
+      for (let i = 0; i < 3; i++) {
+        const pinRes = await app.request(
+          `/api/lists/${createdIds[i]}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: ownerCookie,
+            },
+            body: JSON.stringify({ isPinned: true }),
+          },
+          { DB: db },
+        );
+        assert.equal(pinRes.status, 200);
+        const pinData = (await pinRes.json()) as {
+          list: { id: string; isPinned: boolean; pinOrder: number };
+        };
+        assert.equal(pinData.list.isPinned, true);
+        assert.equal(pinData.list.pinOrder, i + 1);
+      }
+
+      // Verify GET /api/lists returns pinned lists first sorted by pinOrder ASC
+      const listRes = await app.request(
+        '/api/lists',
+        { headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      assert.equal(listRes.status, 200);
+      const listData = (await listRes.json()) as {
+        lists: Array<{ id: string; isPinned: boolean; pinOrder: number }>;
+      };
+      assert.deepEqual(
+        listData.lists.slice(0, 3).map((l) => l.id),
+        [createdIds[0], createdIds[1], createdIds[2]],
+      );
+      assert.deepEqual(
+        listData.lists.slice(0, 3).map((l) => l.pinOrder),
+        [1, 2, 3],
+      );
+
+      // Verify GET /api/lists/memberships/:userId and GET /api/lists/:id/members include isPinned & pinOrder
+      const memRes = await app.request(
+        `/api/lists/memberships/${memberAId}`,
+        { headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      assert.equal(memRes.status, 200);
+      const memData = (await memRes.json()) as {
+        lists: Array<{ id: string; isPinned: boolean; pinOrder: number }>;
+      };
+      assert.equal(memData.lists[0]?.id, createdIds[0]);
+      assert.equal(memData.lists[0]?.isPinned, true);
+      assert.equal(memData.lists[0]?.pinOrder, 1);
+
+      const membersRes = await app.request(
+        `/api/lists/${createdIds[1]}/members`,
+        { headers: { Cookie: ownerCookie } },
+        { DB: db },
+      );
+      assert.equal(membersRes.status, 200);
+      const membersData = (await membersRes.json()) as {
+        list: { isPinned: boolean; pinOrder: number };
+      };
+      assert.equal(membersData.list.isPinned, true);
+      assert.equal(membersData.list.pinOrder, 2);
+
+      // Atomic batch reorder via PUT /api/lists/pinned-order
+      const reorderTrace: ListQueryTrace = {
+        roundTrips: 0,
+        batchCalls: 0,
+        queries: [],
+      };
+      const reorderRes = await app.request(
+        '/api/lists/pinned-order',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({
+            listIds: [createdIds[2], createdIds[0], createdIds[1]],
+          }),
+        },
+        { DB: createTracingD1(db, reorderTrace) },
+      );
+      assert.equal(reorderRes.status, 200);
+      assert.equal(reorderTrace.batchCalls, 1);
+      const reorderData = (await reorderRes.json()) as {
+        ok: boolean;
+        lists: Array<{ id: string; isPinned: boolean; pinOrder: number }>;
+      };
+      assert.deepEqual(
+        reorderData.lists.slice(0, 3).map((l) => l.id),
+        [createdIds[2], createdIds[0], createdIds[1]],
+      );
+      assert.deepEqual(
+        reorderData.lists.slice(0, 3).map((l) => l.pinOrder),
+        [1, 2, 3],
+      );
+
+      // Unpin createdIds[0] -> resets pinOrder to 0 and drops out of pinned prefix
+      const unpinRes = await app.request(
+        `/api/lists/${createdIds[0]}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ isPinned: false }),
+        },
+        { DB: db },
+      );
+      assert.equal(unpinRes.status, 200);
+      const unpinData = (await unpinRes.json()) as {
+        list: { isPinned: boolean; pinOrder: number };
+      };
+      assert.equal(unpinData.list.isPinned, false);
+      assert.equal(unpinData.list.pinOrder, 0);
+
+      // Permission & validation checks on PUT /api/lists/pinned-order
+      const unauthReorder = await app.request(
+        '/api/lists/pinned-order',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ listIds: [createdIds[2]] }),
+        },
+        { DB: db },
+      );
+      assert.equal(unauthReorder.status, 401);
+
+      const otherUserReorder = await app.request(
+        '/api/lists/pinned-order',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: otherCookie,
+          },
+          body: JSON.stringify({ listIds: [createdIds[2], createdIds[1]] }),
+        },
+        { DB: db },
+      );
+      assert.equal(otherUserReorder.status, 403);
+
+      const nonexistentReorder = await app.request(
+        '/api/lists/pinned-order',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ listIds: [createdIds[2], 'nonexistent-id'] }),
+        },
+        { DB: db },
+      );
+      assert.equal(nonexistentReorder.status, 404);
+
+      const unpinnedReorder = await app.request(
+        '/api/lists/pinned-order',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ listIds: [createdIds[0]] }),
+        },
+        { DB: db },
+      );
+      assert.equal(unpinnedReorder.status, 400);
+
+      const dupReorder = await app.request(
+        '/api/lists/pinned-order',
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ listIds: [createdIds[2], createdIds[2]] }),
+        },
+        { DB: db },
+      );
+      assert.equal(dupReorder.status, 400);
+
+      // Pin up to MAX_PINNED_LISTS_PER_USER (8) and verify 9th fails with 400
+      // Currently 2 are pinned (createdIds[1], createdIds[2]); pin createdIds[0], [3..7]
+      for (const id of [
+        createdIds[0],
+        createdIds[3],
+        createdIds[4],
+        createdIds[5],
+        createdIds[6],
+        createdIds[7],
+      ]) {
+        const res = await app.request(
+          `/api/lists/${id}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: ownerCookie,
+            },
+            body: JSON.stringify({ isPinned: true }),
+          },
+          { DB: db },
+        );
+        assert.equal(res.status, 200);
+      }
+
+      const overflowPinRes = await app.request(
+        `/api/lists/${createdIds[8]}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Cookie: ownerCookie,
+          },
+          body: JSON.stringify({ isPinned: true }),
+        },
+        { DB: db },
+      );
+      assert.equal(overflowPinRes.status, 400);
+      const overflowBody = (await overflowPinRes.json()) as { error: string };
+      assert.match(overflowBody.error, /8/);
+
+      // Verify EXPLAIN QUERY PLAN uses idx_user_lists_owner_pinned
+      const planPinned = await db
+        .prepare(
+          'EXPLAIN QUERY PLAN SELECT * FROM user_lists WHERE owner_id = ? ORDER BY is_pinned DESC, pin_order ASC, updated_at DESC',
+        )
+        .bind(ownerId)
+        .all<{ detail: string }>();
+      const planPinnedText = (planPinned.results ?? [])
+        .map((r) => r.detail)
+        .join('\n');
+      assert.match(planPinnedText, /idx_user_lists_owner_pinned/);
+    } finally {
+      for (const id of createdIds) {
+        await app.request(
+          `/api/lists/${id}`,
+          { method: 'DELETE', headers: { Cookie: ownerCookie } },
+          { DB: db },
+        );
+      }
+    }
   });
 });
