@@ -26,6 +26,10 @@ run_worker_first = [
   "/notifications",
   "/messages",
   "/profile",
+  "/settings",
+  "/settings/*",
+  "/moderation-lists",
+  "/moderation-lists/*",
 ]
 
 [[d1_databases]]
