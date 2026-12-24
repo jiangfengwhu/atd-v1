@@ -37,6 +37,7 @@
     "tests/realtime-client.test.ts",
     "tests/safety-sync.test.ts",
     "tests/shared-parsing.test.ts",
+    "tests/user-hover-card-client.test.ts",
     "tests/e2e/**/*.ts",
     "playwright.config.ts",
     "vite.config.ts"

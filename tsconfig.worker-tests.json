@@ -32,6 +32,7 @@
     "tests/profile-media.test.ts",
     "tests/realtime-client.test.ts",
     "tests/safety-sync.test.ts",
-    "tests/shared-parsing.test.ts"
+    "tests/shared-parsing.test.ts",
+    "tests/user-hover-card-client.test.ts"
   ]
 }
