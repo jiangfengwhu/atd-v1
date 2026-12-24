@@ -51,6 +51,7 @@ import {
 import { realtimeClient } from '@/lib/realtime';
 import {
   emitSafetySync,
+  isModerationListSafetyAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
@@ -421,7 +422,8 @@ export function NotificationsView({
   useSafetySync((event) => {
     if (
       isMutedWordSafetyAction(event.action) ||
-      isThreadMuteSafetyAction(event.action)
+      isThreadMuteSafetyAction(event.action) ||
+      isModerationListSafetyAction(event.action)
     ) {
       if (
         event.action === 'thread_unmute' &&

@@ -34,6 +34,7 @@ const TARGET_LABELS: Record<ReportTargetType, string> = {
   comment: '评论',
   user: '用户',
   message: '私信',
+  moderation_list: '治理名单',
 };
 
 export interface ReportTarget {

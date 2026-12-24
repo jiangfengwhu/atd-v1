@@ -50,6 +50,7 @@ import {
   maskApiKey,
 } from '../lib/validation';
 import type { AppEnv } from '../types';
+import { deleteModerationListCascade } from './moderation-lists';
 
 const ADMIN_SESSION_TTL_SECONDS = 24 * 60 * 60;
 const MAX_FAILED_LOGIN_ATTEMPTS = 8;
@@ -126,7 +127,7 @@ const requireConfiguredAdminSession: MiddlewareHandler<AppEnv> = async (
     c.env.DB,
     c.env.ADMIN_INITIAL_PASSWORD,
   );
-  if (!config.password_hash || Boolean(config.is_default_password)) {
+  if (!config.password_hash || config.is_default_password) {
     return c.json(
       {
         error:
@@ -943,6 +944,7 @@ interface AdminReportRow {
   updated_at: string;
   post_exists: number;
   comment_exists: number;
+  moderation_list_exists: number;
 }
 
 function parseSnapshot(raw: string): Record<string, unknown> | null {
@@ -1017,13 +1019,15 @@ protectedAdmin.get('/reports', async (c) => {
               COALESCE(ta.nickname, '已注销用户') AS target_author_nickname,
               COALESCE(ta.email, '') AS target_author_email,
               CASE WHEN cr.target_type = 'post' AND p.id IS NOT NULL THEN 1 ELSE 0 END AS post_exists,
-              CASE WHEN cr.target_type = 'comment' AND (cm.id IS NOT NULL OR rp.id IS NOT NULL) THEN 1 ELSE 0 END AS comment_exists
+              CASE WHEN cr.target_type = 'comment' AND (cm.id IS NOT NULL OR rp.id IS NOT NULL) THEN 1 ELSE 0 END AS comment_exists,
+              CASE WHEN cr.target_type = 'moderation_list' AND ml.id IS NOT NULL THEN 1 ELSE 0 END AS moderation_list_exists
        FROM content_reports cr
        LEFT JOIN users rep ON rep.id = cr.reporter_id
        LEFT JOIN users ta ON ta.id = cr.target_author_id
        LEFT JOIN posts p ON cr.target_type = 'post' AND p.id = cr.target_id
        LEFT JOIN comments cm ON cr.target_type = 'comment' AND cm.id = cr.target_id
        LEFT JOIN comment_replies rp ON cr.target_type = 'comment' AND rp.id = cr.target_id
+       LEFT JOIN moderation_lists ml ON cr.target_type = 'moderation_list' AND ml.id = cr.target_id
        ${whereSql}
        ${orderBySql}
        LIMIT ? OFFSET ?`,
@@ -1068,7 +1072,9 @@ protectedAdmin.get('/reports', async (c) => {
         ? Boolean(r.post_exists)
         : r.target_type === 'comment'
           ? Boolean(r.comment_exists)
-          : true,
+          : r.target_type === 'moderation_list'
+            ? Boolean(r.moderation_list_exists)
+            : true,
     reporter: {
       id: r.reporter_id,
       nickname: r.reporter_nickname,
@@ -1152,6 +1158,11 @@ protectedAdmin.patch('/reports/:id', async (c) => {
     } else if (existing.target_type === 'comment') {
       deletedTarget = await deleteCommentOrReplyCascade(
         c.env,
+        existing.target_id,
+      );
+    } else if (existing.target_type === 'moderation_list') {
+      deletedTarget = await deleteModerationListCascade(
+        c.env.DB,
         existing.target_id,
       );
     }

@@ -267,6 +267,42 @@ reportRoutes.post('/', async (c) => {
       content: makeContentPreview(dm.content, 500),
       createdAt: dm.created_at,
     });
+  } else if (targetType === 'moderation_list') {
+    const modList = await c.env.DB.prepare(
+      `SELECT ml.id, ml.owner_id, ml.name, ml.description, ml.recommended_mode, ml.created_at,
+              COALESCE(u.nickname, '社区用户') AS owner_nickname
+       FROM moderation_lists ml
+       LEFT JOIN users u ON u.id = ml.owner_id
+       WHERE ml.id = ?
+       LIMIT 1`,
+    )
+      .bind(targetId)
+      .first<{
+        id: string;
+        owner_id: string;
+        name: string;
+        description: string;
+        recommended_mode: string;
+        created_at: string;
+        owner_nickname: string;
+      }>();
+
+    if (!modList) {
+      return c.json({ error: '举报的治理名单不存在或已被删除' }, 404);
+    }
+    if (modList.owner_id === user.id) {
+      return c.json({ error: '不能举报自己创建的治理名单' }, 400);
+    }
+    targetAuthorId = modList.owner_id;
+    contentSnapshot = JSON.stringify({
+      type: 'moderation_list',
+      listId: modList.id,
+      ownerNickname: modList.owner_nickname,
+      name: modList.name,
+      description: makeContentPreview(modList.description, 300),
+      recommendedMode: modList.recommended_mode,
+      createdAt: modList.created_at,
+    });
   }
 
   const reportId = crypto.randomUUID();

@@ -3,8 +3,10 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
+import { OFFICIAL_FEEDBACK_USER_ID, OFFICIAL_TRENDS_USER_ID } from './official';
 
-export type ReportTargetType = 'post' | 'comment' | 'user' | 'message';
+export type ReportTargetType =
+  'post' | 'comment' | 'user' | 'message' | 'moderation_list';
 export type ReportStatus = 'pending' | 'resolved' | 'dismissed';
 export type ReportReasonCategory =
   | 'spam'
@@ -20,6 +22,7 @@ export const REPORT_TARGET_TYPES = new Set<ReportTargetType>([
   'comment',
   'user',
   'message',
+  'moderation_list',
 ]);
 
 export const REPORT_STATUSES = new Set<ReportStatus>([
@@ -455,8 +458,54 @@ export function buildNotificationMutedWordsFilter(
 }
 
 /**
- * Returns true if either userA has blocked userB or userB has blocked userA.
- * Uses composite PK (blocker_id, blocked_id) via two point lookups.
+ * SQL predicate ensuring a user column is NOT an official system account.
+ * Used to guarantee block-mode moderation lists never block official accounts.
+ */
+function buildNotOfficialUserSql(userIdExpr: string): string {
+  return `(${userIdExpr} NOT IN ('${OFFICIAL_FEEDBACK_USER_ID}', '${OFFICIAL_TRENDS_USER_ID}') AND NOT EXISTS (SELECT 1 FROM official_accounts oa WHERE oa.user_id = ${userIdExpr}))`;
+}
+
+/**
+ * Builds a single D1PreparedStatement checking whether either userA has blocked userB
+ * or userB has blocked userA via personal user_blocks or an active 'block'-mode
+ * moderation list subscription (exempting official accounts).
+ */
+export function buildHasBlockBetweenStatement(
+  db: D1Database,
+  userA: string,
+  userB: string,
+): D1PreparedStatement {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+  return db
+    .prepare(
+      `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+       UNION ALL
+       SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+       UNION ALL
+       SELECT 1 AS ok
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mls.action_mode = 'block'
+         AND mlm.member_user_id = ?
+         AND ${notOfficialMember}
+       UNION ALL
+       SELECT 1 AS ok
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mls.action_mode = 'block'
+         AND mlm.member_user_id = ?
+         AND ${notOfficialMember}
+       LIMIT 1`,
+    )
+    .bind(userA, userB, userB, userA, userA, userB, userB, userA);
+}
+
+/**
+ * Returns true if either userA has blocked userB or userB has blocked userA,
+ * either via personal user_blocks or via an active 'block'-mode moderation list subscription.
+ * Always exempts self and never applies moderation-list blocks to official accounts.
  */
 export async function hasBlockBetween(
   db: D1Database,
@@ -464,20 +513,16 @@ export async function hasBlockBetween(
   userB: string,
 ): Promise<boolean> {
   if (!userA || !userB || userA === userB) return false;
-  const row = await db
-    .prepare(
-      `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-       UNION ALL
-       SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
-       LIMIT 1`,
-    )
-    .bind(userA, userB, userB, userA)
-    .first<{ ok: number }>();
+  const row = await buildHasBlockBetweenStatement(db, userA, userB).first<{
+    ok: number;
+  }>();
   return Boolean(row?.ok);
 }
 
 /**
- * Returns directional block flags between viewerId and targetId.
+ * Returns directional block flags between viewerId and targetId,
+ * incorporating both personal user_blocks and active 'block'-mode moderation list subscriptions.
+ * Always exempts self and never applies moderation-list blocks to official accounts.
  */
 export async function getBlockStateBetween(
   db: D1Database,
@@ -487,17 +532,36 @@ export async function getBlockStateBetween(
   if (!viewerId || !targetId || viewerId === targetId) {
     return { isBlockedByMe: false, hasBlockedMe: false };
   }
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
   const [byMeRes, blockedMeRes] = await db.batch([
     db
       .prepare(
-        'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+        `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+         UNION ALL
+         SELECT 1 AS ok
+         FROM moderation_list_subscriptions mls
+         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+         WHERE mls.subscriber_id = ?
+           AND mls.action_mode = 'block'
+           AND mlm.member_user_id = ?
+           AND ${notOfficialMember}
+         LIMIT 1`,
       )
-      .bind(viewerId, targetId),
+      .bind(viewerId, targetId, viewerId, targetId),
     db
       .prepare(
-        'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
+        `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
+         UNION ALL
+         SELECT 1 AS ok
+         FROM moderation_list_subscriptions mls
+         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+         WHERE mls.subscriber_id = ?
+           AND mls.action_mode = 'block'
+           AND mlm.member_user_id = ?
+           AND ${notOfficialMember}
+         LIMIT 1`,
       )
-      .bind(targetId, viewerId),
+      .bind(targetId, viewerId, targetId, viewerId),
   ]);
   const byMe = byMeRes.results?.[0] as { ok: number } | undefined;
   const blockedMe = blockedMeRes.results?.[0] as { ok: number } | undefined;
@@ -509,7 +573,9 @@ export async function getBlockStateBetween(
 
 /**
  * Builds a statement checking whether a notification from actorId to recipientId
- * must be suppressed due to bidirectional block or active mute with mute_notifications = 1.
+ * must be suppressed due to bidirectional block, active mute with mute_notifications = 1,
+ * or active moderation list subscription (mute or block mode).
+ * Always exempts self; block-mode moderation lists never apply to official accounts.
  */
 export function buildNotificationSuppressionStatement(
   db: D1Database,
@@ -517,6 +583,7 @@ export function buildNotificationSuppressionStatement(
   actorId: string,
   nowIso: string = new Date().toISOString(),
 ): D1PreparedStatement {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
   return db
     .prepare(
       `SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?
@@ -526,6 +593,26 @@ export function buildNotificationSuppressionStatement(
        SELECT 1 AS ok FROM user_mutes
        WHERE muter_id = ? AND muted_id = ? AND mute_notifications = 1
          AND (expires_at IS NULL OR expires_at > ?)
+       UNION ALL
+       SELECT 1 AS ok
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mlm.member_user_id = ?
+         AND mlm.member_user_id != ?
+         AND (
+           mls.action_mode = 'mute'
+           OR (mls.action_mode = 'block' AND ${notOfficialMember})
+         )
+       UNION ALL
+       SELECT 1 AS ok
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mls.action_mode = 'block'
+         AND mlm.member_user_id = ?
+         AND mlm.member_user_id != ?
+         AND ${notOfficialMember}
        LIMIT 1`,
     )
     .bind(
@@ -536,12 +623,19 @@ export function buildNotificationSuppressionStatement(
       recipientId,
       actorId,
       nowIso,
+      recipientId,
+      actorId,
+      recipientId,
+      actorId,
+      recipientId,
+      actorId,
     );
 }
 
 /**
  * Returns true if a notification from actorId to recipientId must be suppressed
- * due to bidirectional block or active mute with mute_notifications enabled.
+ * due to bidirectional block, active mute with mute_notifications enabled,
+ * or active moderation list subscription.
  */
 export async function shouldSuppressNotification(
   db: D1Database,
@@ -561,39 +655,66 @@ export async function shouldSuppressNotification(
 
 /**
  * Builds index-backed NOT EXISTS clauses to hide content authored by
- * bidirectionally blocked users or actively muted users.
+ * bidirectionally blocked users, actively muted users, or active moderation list members.
+ * Always exempts viewerId themselves; block-mode moderation lists never apply to official accounts.
  */
 export function buildAuthorVisibilityFilter(
   authorColumn: string,
   viewerId: string,
   nowIso: string = new Date().toISOString(),
 ): { clauses: string[]; params: string[] } {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
   return {
     clauses: [
       `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${authorColumn})`,
       `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${authorColumn} AND ub.blocked_id = ?)`,
       `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${authorColumn} AND (um.expires_at IS NULL OR um.expires_at > ?))`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${authorColumn} AND ${authorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${authorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${authorColumn} != ? AND ${notOfficialMember})`,
     ],
-    params: [viewerId, viewerId, viewerId, nowIso],
+    params: [
+      viewerId,
+      viewerId,
+      viewerId,
+      nowIso,
+      viewerId,
+      viewerId,
+      viewerId,
+      viewerId,
+    ],
   };
 }
 
 /**
  * Builds index-backed NOT EXISTS clauses to exclude notifications from
- * bidirectionally blocked actors or actors muted with mute_notifications = 1.
+ * bidirectionally blocked actors, actors muted with mute_notifications = 1,
+ * or actors in active moderation list subscriptions.
+ * Always exempts recipientId themselves; block-mode moderation lists never apply to official accounts.
  */
 export function buildNotificationVisibilityFilter(
   actorColumn: string,
   recipientId: string,
   nowIso: string = new Date().toISOString(),
 ): { clauses: string[]; params: string[] } {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
   return {
     clauses: [
       `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${actorColumn})`,
       `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${actorColumn} AND ub.blocked_id = ?)`,
       `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${actorColumn} AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${actorColumn} AND ${actorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
+      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${actorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${actorColumn} != ? AND ${notOfficialMember})`,
     ],
-    params: [recipientId, recipientId, recipientId, nowIso],
+    params: [
+      recipientId,
+      recipientId,
+      recipientId,
+      nowIso,
+      recipientId,
+      recipientId,
+      recipientId,
+      recipientId,
+    ],
   };
 }
 
