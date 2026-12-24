@@ -143,6 +143,7 @@ export interface TrendTopicSummary {
 export interface RunTrendsSyncOptions {
   triggerSource: 'cron' | 'manual';
   force?: boolean;
+  publishPosts?: boolean;
   geo?: TrendGeo;
   maxPostsPerRun?: number;
   filterMode?: TrendFilterMode;
@@ -1254,7 +1255,9 @@ export function buildTrendPostDraft(
   );
 
   const prelimContent = lines.join('\n').trim();
-  const mergedTags = mergePostTags(prelimContent, rawTags);
+  const controlledTags = mergePostTags('', rawTags);
+  const contentTags = mergePostTags(prelimContent, []);
+  const mergedTags = mergePostTags('', [...controlledTags, ...contentTags]);
   const hashtagLine = mergedTags.map((t) => `#${t}`).join(' ');
   const hashtagSuffix = hashtagLine ? `\n${hashtagLine}` : '';
   const maxBodyLength = Math.max(
@@ -1268,7 +1271,10 @@ export function buildTrendPostDraft(
   const finalContent = `${trimmedBody}${hashtagSuffix}`
     .slice(0, MAX_TREND_POST_CONTENT_LENGTH)
     .trim();
-  const finalTags = mergePostTags(finalContent, mergedTags);
+  const finalTags = mergePostTags('', [
+    ...controlledTags,
+    ...mergePostTags(finalContent, mergedTags),
+  ]);
 
   return {
     content: finalContent,
@@ -1365,6 +1371,8 @@ export async function runTrendsSync(
   const runId = `trun_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
 
   const config = await ensureTrendConfig(db);
+  const shouldPublishPosts =
+    options.publishPosts ?? options.triggerSource !== 'cron';
   const geo = options.geo ?? config.geo;
   const maxPostsPerRun = Math.max(
     1,
@@ -1469,7 +1477,9 @@ export async function runTrendsSync(
   };
 
   try {
-    await ensureOfficialTrendsAccount(db);
+    if (shouldPublishPosts) {
+      await ensureOfficialTrendsAccount(db);
+    }
 
     const xml =
       options.rssXmlOverride !== undefined
@@ -1565,20 +1575,22 @@ export async function runTrendsSync(
       }
 
       const existingPostImageMap = new Map<string, string | null>();
-      for (const postIdChunk of chunkArray(
-        postIdsToLookup,
-        D1_IN_QUERY_CHUNK_SIZE,
-      )) {
-        const placeholders = postIdChunk.map(() => '?').join(', ');
-        const postRows = await db
-          .prepare(
-            `SELECT id, image_url FROM posts WHERE id IN (${placeholders})`,
-          )
-          .bind(...postIdChunk)
-          .all<{ id: string; image_url: string | null }>();
+      if (shouldPublishPosts) {
+        for (const postIdChunk of chunkArray(
+          postIdsToLookup,
+          D1_IN_QUERY_CHUNK_SIZE,
+        )) {
+          const placeholders = postIdChunk.map(() => '?').join(', ');
+          const postRows = await db
+            .prepare(
+              `SELECT id, image_url FROM posts WHERE id IN (${placeholders})`,
+            )
+            .bind(...postIdChunk)
+            .all<{ id: string; image_url: string | null }>();
 
-        for (const row of postRows.results ?? []) {
-          existingPostImageMap.set(row.id, row.image_url);
+          for (const row of postRows.results ?? []) {
+            existingPostImageMap.set(row.id, row.image_url);
+          }
         }
       }
 
@@ -1617,7 +1629,11 @@ export async function runTrendsSync(
           let isCurrentLowRes = false;
           let needsCoverFetch = false;
 
-          if (matched.post_id && existingPostImageMap.has(matched.post_id)) {
+          if (
+            shouldPublishPosts &&
+            matched.post_id &&
+            existingPostImageMap.has(matched.post_id)
+          ) {
             const currentImage = (
               existingPostImageMap.get(matched.post_id) ?? ''
             ).trim();
@@ -1640,7 +1656,7 @@ export async function runTrendsSync(
           continue;
         }
 
-        if (plannedPublishCount < maxPostsPerRun) {
+        if (shouldPublishPosts && plannedPublishCount < maxPostsPerRun) {
           plannedPublishCount += 1;
           plannedCandidates.push({
             kind: 'publish',
