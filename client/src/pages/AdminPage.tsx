@@ -78,6 +78,18 @@ const MAX_REPORT_SNAPSHOT_IMAGES = 4;
 const REPORT_SNAPSHOT_COLLAPSE_CHARS = 160;
 const REPORT_SNAPSHOT_COLLAPSE_LINES = 4;
 
+const TREND_TOPIC_STATUS_LABELS: Record<string, string> = {
+  observed: '仅观测',
+  published: '已发布',
+  filtered: '已过滤',
+  skipped: '已跳过',
+  removed: '已清理',
+};
+
+function formatTrendTopicStatus(status: string): string {
+  return TREND_TOPIC_STATUS_LABELS[status] ?? status;
+}
+
 function extractSnapshotImages(
   snapshot: Record<string, unknown> | null,
 ): PostImageItem[] {
@@ -298,6 +310,8 @@ export function AdminPage() {
     React.useState<TrendFilterMode>('tech_only');
   const [savingTrendsConfig, setSavingTrendsConfig] = React.useState(false);
   const [syncingTrends, setSyncingTrends] = React.useState(false);
+  const [confirmTemplatePublishOpen, setConfirmTemplatePublishOpen] =
+    React.useState(false);
   const [trendsErr, setTrendsErr] = React.useState<string | null>(null);
 
   const loadPosts = React.useCallback(
@@ -919,7 +933,7 @@ export function AdminPage() {
     }
   };
 
-  const handleManualTrendsSync = async () => {
+  const handleManualTrendsSync = async (publishTemplates = false) => {
     setTrendsErr(null);
     setSyncingTrends(true);
     try {
@@ -927,11 +941,20 @@ export function AdminPage() {
         geo: trendGeo,
         maxPostsPerRun: trendMaxPosts,
         filterMode: trendFilterMode,
+        publishTemplates,
       });
-      showToast(
-        `同步完成：抓取 ${res.run.fetchedCount} 条，命中 ${res.run.matchedCount} 条，新发帖 ${res.run.publishedCount} 篇，更新 ${res.run.updatedCount} 条`,
-        'success',
-      );
+      if (publishTemplates) {
+        showToast(
+          `手动模板发帖完成：抓取 ${res.run.fetchedCount} 条，命中 ${res.run.matchedCount} 条，新发帖 ${res.run.publishedCount} 篇，更新观测 ${res.run.updatedCount} 条`,
+          'success',
+        );
+      } else {
+        showToast(
+          `仅观测同步完成：抓取 ${res.run.fetchedCount} 条，命中 ${res.run.matchedCount} 条，更新观测 ${res.run.updatedCount} 条（未发布模板贴）`,
+          'success',
+        );
+      }
+      setConfirmTemplatePublishOpen(false);
       await loadDashboard();
     } catch (err) {
       setTrendsErr(err instanceof ApiError ? err.message : '手动同步失败');
@@ -1644,38 +1667,53 @@ export function AdminPage() {
                 </div>
               )}
 
-              {/* Google Trends Auto-Post Control Panel */}
+              {/* Google Trends Observe-Only & Curated Pipeline Panel */}
               {activeTab === 'trends' && (
                 <section
                   data-testid="admin-trends-section"
                   className="rounded-2xl border border-line-subtle bg-surface p-6"
                 >
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <TrendingUp className="h-4 w-4 text-success" />
                       <h2 className="text-base font-bold text-ink-primary">
-                        Google Trends 热点自动采集与发帖（@热点观察）
+                        Google Trends 热点观测采集与策展监控（@热点观察）
                       </h2>
                       <Badge variant={trendEnabled ? 'success' : 'neutral'}>
-                        {trendEnabled ? '定时采集已开启' : '定时采集已暂停'}
+                        {trendEnabled ? '定时观测已开启' : '定时观测已暂停'}
                       </Badge>
                     </div>
 
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={syncingTrends}
-                      data-testid="trends-manual-sync-btn"
-                      onClick={handleManualTrendsSync}
-                      className="rounded-xl"
-                    >
-                      {syncingTrends ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      立即同步一次
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={syncingTrends}
+                        data-testid="trends-manual-publish-templates-btn"
+                        onClick={() => setConfirmTemplatePublishOpen(true)}
+                        className="rounded-xl text-xs"
+                      >
+                        手动模板发帖
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={syncingTrends}
+                        data-testid="trends-manual-sync-btn"
+                        onClick={() => {
+                          void handleManualTrendsSync(false);
+                        }}
+                        className="rounded-xl"
+                      >
+                        {syncingTrends ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        立即同步一次（仅观测）
+                      </Button>
+                    </div>
                   </div>
 
                   <form
@@ -1684,7 +1722,7 @@ export function AdminPage() {
                   >
                     <div className="space-y-1.5">
                       <span className="text-xs font-semibold text-ink-secondary">
-                        Cron 自动发帖
+                        Cron 定时观测采集
                       </span>
                       <button
                         type="button"
@@ -1698,7 +1736,9 @@ export function AdminPage() {
                             : 'border-line-strong bg-surface text-ink-secondary hover:bg-surface-muted',
                         )}
                       >
-                        {trendEnabled ? '已开启（每 4 小时）' : '已暂停'}
+                        {trendEnabled
+                          ? '已开启（每 4 小时，仅观测）'
+                          : '已暂停'}
                       </button>
                     </div>
 
@@ -1730,9 +1770,9 @@ export function AdminPage() {
                     <div className="space-y-1.5">
                       <label
                         htmlFor="trends-max-posts"
-                        className="text-xs font-semibold text-ink-secondary"
+                        className="text-xs font-semibold text-ink-muted"
                       >
-                        单次发帖上限 (1-10)
+                        单次模板发帖上限 (1-10)
                       </label>
                       <Input
                         id="trends-max-posts"
@@ -1751,6 +1791,9 @@ export function AdminPage() {
                         }}
                         className="h-9"
                       />
+                      <p className="text-[11px] text-ink-muted">
+                        仅显式手动模板发帖时生效，不影响 Cron 观测
+                      </p>
                     </div>
 
                     <div className="space-y-1.5">
@@ -1832,126 +1875,260 @@ export function AdminPage() {
                   )}
 
                   {trendsStatus && (
-                    <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
-                      <div>
-                        <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
-                          <span>
-                            最近同步批次日志 ({trendsStatus.stats.totalRuns})
-                          </span>
-                          <span>
-                            累计发帖 {trendsStatus.stats.totalPublished} 篇
-                          </span>
-                        </div>
-                        {trendsStatus.recentRuns.length === 0 ? (
-                          <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
-                            暂无同步记录，可点击右上角「立即同步一次」或等待
-                            Cron 触发
-                          </p>
-                        ) : (
-                          <div
-                            data-testid="trends-runs-list"
-                            className="space-y-2 max-h-64 overflow-y-auto pr-1"
-                          >
-                            {trendsStatus.recentRuns.map((run) => (
-                              <div
-                                key={run.id}
-                                className="rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
+                    <div className="mt-5 space-y-4">
+                      {trendsStatus.pipelineHealth && (
+                        <div
+                          data-testid="trends-pipeline-health"
+                          className="space-y-3"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-ink-secondary">
+                              策展迁移管线健康度（@热点观察）
+                            </span>
+                            <Badge
+                              variant={
+                                trendsStatus.pipelineHealth.isStaleOver6h
+                                  ? 'warning'
+                                  : 'success'
+                              }
+                            >
+                              {trendsStatus.pipelineHealth.isStaleOver6h
+                                ? '超过 6 小时未更新'
+                                : '更新正常（6 小时内）'}
+                            </Badge>
+                          </div>
+
+                          {trendsStatus.pipelineHealth.isStaleOver6h && (
+                            <Banner
+                              variant="warning"
+                              data-testid="trends-pipeline-stale-banner"
+                            >
+                              策展迁移管线断更告警：@热点观察 已超过 6
+                              小时未发布新策展帖
+                              {trendsStatus.pipelineHealth.latestPublishedAt
+                                ? `（最近发布：${formatRelativeTime(trendsStatus.pipelineHealth.latestPublishedAt)}）`
+                                : '（当前尚无已发布策展帖）'}
+                              ，请检查每 6 小时 PR 迁移主链路是否按期合并。
+                            </Banner>
+                          )}
+
+                          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                            <div className="rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5">
+                              <p className="text-[11px] text-ink-muted">
+                                策展累计发帖
+                              </p>
+                              <p
+                                data-testid="trends-pipeline-total-posts"
+                                className="mt-1 text-base font-bold text-ink-primary"
                               >
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex items-center gap-1.5">
-                                    <Badge
-                                      variant={
-                                        run.status === 'success'
-                                          ? 'success'
+                                {
+                                  trendsStatus.pipelineHealth
+                                    .totalPublishedPosts
+                                }{' '}
+                                <span className="text-xs font-normal text-ink-muted">
+                                  篇
+                                </span>
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5">
+                              <p className="text-[11px] text-ink-muted">
+                                最近发布时间
+                              </p>
+                              <p
+                                data-testid="trends-pipeline-latest-published"
+                                title={
+                                  trendsStatus.pipelineHealth.latestPublishedAt
+                                    ? formatFullTimestamp(
+                                        trendsStatus.pipelineHealth
+                                          .latestPublishedAt,
+                                      )
+                                    : undefined
+                                }
+                                className={cn(
+                                  'mt-1 text-sm font-bold',
+                                  trendsStatus.pipelineHealth.isStaleOver6h
+                                    ? 'text-warning-fg'
+                                    : 'text-ink-primary',
+                                )}
+                              >
+                                {trendsStatus.pipelineHealth.latestPublishedAt
+                                  ? formatRelativeTime(
+                                      trendsStatus.pipelineHealth
+                                        .latestPublishedAt,
+                                    )
+                                  : '暂无发布'}
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5">
+                              <p className="text-[11px] text-ink-muted">
+                                无封面贴数
+                              </p>
+                              <p
+                                data-testid="trends-pipeline-missing-cover"
+                                className={cn(
+                                  'mt-1 text-base font-bold',
+                                  trendsStatus.pipelineHealth
+                                    .missingCoverCount > 0
+                                    ? 'text-warning-fg'
+                                    : 'text-ink-primary',
+                                )}
+                              >
+                                {trendsStatus.pipelineHealth.missingCoverCount}{' '}
+                                <span className="text-xs font-normal text-ink-muted">
+                                  篇
+                                </span>
+                              </p>
+                            </div>
+                            <div className="rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5">
+                              <p className="text-[11px] text-ink-muted">
+                                未标注语言贴数
+                              </p>
+                              <p
+                                data-testid="trends-pipeline-missing-language"
+                                className={cn(
+                                  'mt-1 text-base font-bold',
+                                  trendsStatus.pipelineHealth
+                                    .missingLanguageCount > 0
+                                    ? 'text-warning-fg'
+                                    : 'text-ink-primary',
+                                )}
+                              >
+                                {
+                                  trendsStatus.pipelineHealth
+                                    .missingLanguageCount
+                                }{' '}
+                                <span className="text-xs font-normal text-ink-muted">
+                                  篇
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                        <div>
+                          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
+                            <span>
+                              最近同步批次日志 ({trendsStatus.stats.totalRuns})
+                            </span>
+                            <span>
+                              同步模板发帖 {trendsStatus.stats.totalPublished}{' '}
+                              篇
+                            </span>
+                          </div>
+                          {trendsStatus.recentRuns.length === 0 ? (
+                            <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
+                              暂无同步记录，可点击右上角「立即同步一次」或等待
+                              Cron 触发
+                            </p>
+                          ) : (
+                            <div
+                              data-testid="trends-runs-list"
+                              className="space-y-2 max-h-64 overflow-y-auto pr-1"
+                            >
+                              {trendsStatus.recentRuns.map((run) => (
+                                <div
+                                  key={run.id}
+                                  className="rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-1.5">
+                                      <Badge
+                                        variant={
+                                          run.status === 'success'
+                                            ? 'success'
+                                            : run.status === 'failed'
+                                              ? 'danger'
+                                              : run.status === 'running'
+                                                ? 'info'
+                                                : 'neutral'
+                                        }
+                                        className="px-2 text-[10px]"
+                                      >
+                                        {run.status === 'success'
+                                          ? '成功'
                                           : run.status === 'failed'
-                                            ? 'danger'
-                                            : run.status === 'running'
-                                              ? 'info'
-                                              : 'neutral'
-                                      }
-                                      className="px-2 text-[10px]"
-                                    >
-                                      {run.status === 'success'
-                                        ? '成功'
-                                        : run.status === 'failed'
-                                          ? '失败'
-                                          : run.status === 'skipped'
-                                            ? '已跳过'
-                                            : '执行中'}
-                                    </Badge>
-                                    <span className="font-semibold text-ink-primary">
-                                      {run.triggerSource === 'cron'
-                                        ? '定时'
-                                        : '手动'}{' '}
-                                      · {run.geo}
+                                            ? '失败'
+                                            : run.status === 'skipped'
+                                              ? '已跳过'
+                                              : '执行中'}
+                                      </Badge>
+                                      <span className="font-semibold text-ink-primary">
+                                        {run.triggerSource === 'cron'
+                                          ? '定时'
+                                          : '手动'}{' '}
+                                        · {run.geo}
+                                      </span>
+                                    </div>
+                                    <span className="text-[11px] text-ink-muted">
+                                      {formatRelativeTime(run.startedAt)}
                                     </span>
                                   </div>
-                                  <span className="text-[11px] text-ink-muted">
-                                    {formatRelativeTime(run.startedAt)}
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-[11px] text-ink-muted">
-                                  抓取 {run.fetchedCount} · 命中{' '}
-                                  {run.matchedCount} · 发帖 {run.publishedCount}{' '}
-                                  · 更新 {run.updatedCount}
-                                </p>
-                                {run.errorMessage && (
-                                  <p className="mt-1 break-all text-[11px] text-danger-fg">
-                                    {run.errorMessage}
+                                  <p className="mt-1 text-[11px] text-ink-muted">
+                                    抓取 {run.fetchedCount} · 命中{' '}
+                                    {run.matchedCount} · 发帖{' '}
+                                    {run.publishedCount} · 更新{' '}
+                                    {run.updatedCount}
                                   </p>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <div>
-                        <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
-                          <span>最近追踪趋势词</span>
-                          <span>
-                            去重窗口 {trendsStatus.config.dedupWindowHours}h
-                          </span>
+                                  {run.errorMessage && (
+                                    <p className="mt-1 break-all text-[11px] text-danger-fg">
+                                      {run.errorMessage}
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        {trendsStatus.recentTopics.length === 0 ? (
-                          <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
-                            暂无趋势词快照
-                          </p>
-                        ) : (
-                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                            {trendsStatus.recentTopics.map((topic) => (
-                              <div
-                                key={topic.id}
-                                className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <p className="truncate font-semibold text-ink-primary">
-                                    {topic.rawTitle}{' '}
-                                    <span className="font-normal text-ink-muted">
-                                      #{topic.normalizedTag}
-                                    </span>
-                                  </p>
-                                  <p className="text-[11px] text-ink-muted">
-                                    {topic.geo} · 热度{' '}
-                                    {topic.approxTraffic || 'N/A'} · 状态{' '}
-                                    {topic.status}
-                                  </p>
-                                </div>
-                                {topic.postId && (
-                                  <a
-                                    href={`/posts/${encodeURIComponent(topic.postId)}`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline"
-                                  >
-                                    查看帖子
-                                    <ExternalLink className="h-3 w-3" />
-                                  </a>
-                                )}
-                              </div>
-                            ))}
+
+                        <div>
+                          <div className="mb-2 flex items-center justify-between text-xs font-semibold text-ink-secondary">
+                            <span>最近追踪趋势词</span>
+                            <span>
+                              去重窗口 {trendsStatus.config.dedupWindowHours}h
+                            </span>
                           </div>
-                        )}
+                          {trendsStatus.recentTopics.length === 0 ? (
+                            <p className="rounded-xl border border-dashed border-line-strong py-6 text-center text-xs text-ink-muted">
+                              暂无趋势词快照
+                            </p>
+                          ) : (
+                            <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                              {trendsStatus.recentTopics.map((topic) => (
+                                <div
+                                  key={topic.id}
+                                  className="flex items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2 text-xs"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate font-semibold text-ink-primary">
+                                      {topic.rawTitle}{' '}
+                                      <span className="font-normal text-ink-muted">
+                                        #{topic.normalizedTag}
+                                      </span>
+                                    </p>
+                                    <p className="text-[11px] text-ink-muted">
+                                      {topic.geo} · 热度{' '}
+                                      {topic.approxTraffic || 'N/A'} · 状态{' '}
+                                      {formatTrendTopicStatus(topic.status)}
+                                    </p>
+                                  </div>
+                                  {topic.postId && (
+                                    <a
+                                      href={`/posts/${encodeURIComponent(topic.postId)}`}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-accent-text hover:underline"
+                                    >
+                                      查看帖子
+                                      <ExternalLink className="h-3 w-3" />
+                                    </a>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -3024,6 +3201,24 @@ export function AdminPage() {
           </div>
         )}
       </ConfirmDialog>
+      <ConfirmDialog
+        open={confirmTemplatePublishOpen}
+        onOpenChange={(open) => {
+          if (!syncingTrends) {
+            setConfirmTemplatePublishOpen(open);
+          }
+        }}
+        title="确认启用手动模板发帖？"
+        description={`默认同步仅执行趋势观测采集。确认后将按当前筛选策略最多发布 ${trendMaxPosts} 篇旧版模板贴（自动标注中文 language='zh'），可能影响社区策展内容一致性。确认继续吗？`}
+        confirmLabel="确认发布模板贴"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={syncingTrends}
+        onConfirm={() => {
+          void handleManualTrendsSync(true);
+        }}
+        testId="admin-trends-publish-templates-confirm-dialog"
+      />
       <ConfirmDialog
         open={Boolean(deleteReportTarget)}
         onOpenChange={(open) => {

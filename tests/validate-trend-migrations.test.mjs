@@ -919,6 +919,175 @@ UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = use
       `Expected valid language fixture to pass, got: ${JSON.stringify(okResult.errors)}`,
     );
   });
+
+  test('enforces tags-parity, topic-linkage, and editorial-structure for new batches above strictTrendContentAfterPrefix while exempting legacy batches', () => {
+    const schemaWithLanguage = `${BASE_SCHEMA_SQL}\nALTER TABLE posts ADD COLUMN language TEXT DEFAULT NULL;\n`;
+
+    const buildStrictSeed = ({
+      postId,
+      topicId,
+      refUrl,
+      imageUrl,
+      contentSql,
+      tagsJson = '["AI工程","开源"]',
+      postTags = ['AI工程', '开源'],
+      includeTopic = true,
+    }) => {
+      const postTagsSql = postTags
+        .map(
+          (tag) =>
+            `INSERT OR IGNORE INTO post_tags (post_id, tag, created_at) VALUES ('${postId}', '${tag}', '2026-12-25T00:00:00.000Z');`,
+        )
+        .join('\n');
+      const topicSql = includeTopic
+        ? `INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json) VALUES ('${topicId}', '${postId}', '[{"title":"News","url":"${refUrl}","source":"Example"}]');`
+        : '';
+
+      return `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, language, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  '${postId}',
+  'official_trends',
+  ${contentSql},
+  '${imageUrl}',
+  '[{"url":"${imageUrl}","alt":"严格校验测试封面图"}]',
+  '${tagsJson}',
+  'zh',
+  0,
+  0,
+  '2026-12-25T00:00:00.000Z',
+  '2026-12-25T00:00:00.000Z'
+);
+${postTagsSql}
+${topicSql}
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+    };
+
+    const validContentSql = (refUrl) =>
+      `'严格校验测试标题' || char(10) || char(10) || '深度观察：这是一段深度观察分析。' || char(10) || char(10) || '讨论引导：你怎么看？' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: ${refUrl}'`;
+
+    // 1. Valid new batch (> 0064) passes all strict gates, while legacy batch (<= 0064) without editorial markers is exempted
+    const okDir = createFixtureDir({
+      '0001_init.sql': schemaWithLanguage,
+      '0064_seed_trends_legacy_ok.sql': buildStrictSeed({
+        postId: 'trend_legacy_64',
+        topicId: 'tt_legacy_64',
+        refUrl: 'https://news.example.com/legacy-64',
+        imageUrl: 'https://cdn.example.com/legacy-64-1600.jpg',
+        contentSql: `'旧批次无结构标记' || char(10) || '参考出处：https://news.example.com/legacy-64'`,
+        tagsJson: '["LegacyOnly"]',
+        postTags: [],
+        includeTopic: false,
+      }),
+      '0066_seed_trends_strict_ok.sql': buildStrictSeed({
+        postId: 'trend_strict_ok',
+        topicId: 'tt_strict_ok',
+        refUrl: 'https://news.example.com/strict-ok',
+        imageUrl: 'https://cdn.example.com/strict-ok-1600.jpg',
+        contentSql: validContentSql('https://news.example.com/strict-ok'),
+      }),
+    });
+
+    const okResult = validateTrendMigrations({
+      migrationsDir: okDir,
+      legacyBaselinePrefix: 37,
+      strictTrendContentAfterPrefix: 64,
+      legacyBaselineFiles: new Set(['0001_init.sql']),
+      legacyConflictPrefixes: new Set(),
+      legacyDuplicateRefAllowlist: new Map(),
+      legacyDuplicateImageAllowlist: new Map(),
+      legacyNarrowCoverAllowlist: new Map(),
+    });
+    assert.equal(
+      okResult.ok,
+      true,
+      `Expected valid strict batch + exempted legacy batch to pass, got: ${JSON.stringify(okResult.errors)}`,
+    );
+
+    // 2. Rejects tags-parity mismatch, missing topic-linkage, and missing editorial-structure sections / https ref
+    const badDir = createFixtureDir({
+      '0001_init.sql': schemaWithLanguage,
+      '0066_seed_trends_strict_bad.sql': [
+        buildStrictSeed({
+          postId: 'trend_bad_tags',
+          topicId: 'tt_bad_tags',
+          refUrl: 'https://news.example.com/bad-tags',
+          imageUrl: 'https://cdn.example.com/bad-tags-1600.jpg',
+          contentSql: validContentSql('https://news.example.com/bad-tags'),
+          tagsJson: '["AI工程","安全"]',
+          postTags: ['AI工程'],
+        }),
+        buildStrictSeed({
+          postId: 'trend_no_topic',
+          topicId: 'tt_no_topic',
+          refUrl: 'https://news.example.com/no-topic',
+          imageUrl: 'https://cdn.example.com/no-topic-1600.jpg',
+          contentSql: validContentSql('https://news.example.com/no-topic'),
+          includeTopic: false,
+        }),
+        buildStrictSeed({
+          postId: 'trend_missing_sections',
+          topicId: 'tt_missing_sections',
+          refUrl: 'https://news.example.com/missing-sections',
+          imageUrl: 'https://cdn.example.com/missing-sections-1600.jpg',
+          contentSql: `'缺少深度观察与讨论引导' || char(10) || '参考出处：' || char(10) || '- Example: https://news.example.com/missing-sections'`,
+        }),
+        buildStrictSeed({
+          postId: 'trend_no_https_ref',
+          topicId: 'tt_no_https_ref',
+          refUrl: 'https://news.example.com/no-https-ref',
+          imageUrl: 'https://cdn.example.com/no-https-ref-1600.jpg',
+          contentSql: `'缺少有效HTTPS出处' || char(10) || '深度观察：分析内容。' || char(10) || '讨论引导：欢迎讨论。' || char(10) || '参考出处：' || char(10) || '- Insecure: http://insecure.example.com/post'`,
+        }),
+      ].join('\n'),
+    });
+
+    const badResult = validateTrendMigrations({
+      migrationsDir: badDir,
+      legacyBaselinePrefix: 37,
+      strictTrendContentAfterPrefix: 64,
+      legacyBaselineFiles: new Set(['0001_init.sql']),
+      legacyConflictPrefixes: new Set(),
+      legacyDuplicateRefAllowlist: new Map(),
+      legacyDuplicateImageAllowlist: new Map(),
+      legacyNarrowCoverAllowlist: new Map(),
+    });
+
+    assert.equal(badResult.ok, false);
+    assert.ok(
+      badResult.errors.some(
+        (e) => e.rule === 'tags-parity' && e.postId === 'trend_bad_tags',
+      ),
+      `Expected tags-parity error, got: ${JSON.stringify(badResult.errors)}`,
+    );
+    assert.ok(
+      badResult.errors.some(
+        (e) => e.rule === 'topic-linkage' && e.postId === 'trend_no_topic',
+      ),
+      `Expected topic-linkage error, got: ${JSON.stringify(badResult.errors)}`,
+    );
+    assert.ok(
+      badResult.errors.some(
+        (e) =>
+          e.rule === 'editorial-structure' &&
+          e.postId === 'trend_missing_sections' &&
+          e.message.includes('深度观察：') &&
+          e.message.includes('讨论引导：'),
+      ),
+      `Expected editorial-structure missing markers error, got: ${JSON.stringify(badResult.errors)}`,
+    );
+    assert.ok(
+      badResult.errors.some(
+        (e) =>
+          e.rule === 'editorial-structure' &&
+          e.postId === 'trend_no_https_ref' &&
+          e.message.includes('https://'),
+      ),
+      `Expected editorial-structure https:// ref error, got: ${JSON.stringify(badResult.errors)}`,
+    );
+  });
 });
 
 describe('validateLiveTrendCovers', () => {
