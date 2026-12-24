@@ -56,6 +56,10 @@ interface BookmarksViewProps {
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string) => void;
   onQuotePost?: (post: PostItem) => void;
+  onDetachQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (
     postId: string,
@@ -86,6 +90,7 @@ export const BookmarksView = React.memo(function BookmarksView({
   onOpenAuthor,
   onSelectTag,
   onQuotePost,
+  onDetachQuote,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -717,6 +722,7 @@ export const BookmarksView = React.memo(function BookmarksView({
                 onToggleRepost={handleToggleRepost}
                 onToggleMuteThread={handleToggleMuteThread}
                 onQuotePost={onQuotePost}
+                onDetachQuote={onDetachQuote}
                 onShareViaDm={onShareViaDm}
                 onPostShared={handlePostShared}
                 onPollUpdated={handlePollUpdated}

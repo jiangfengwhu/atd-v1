@@ -2,6 +2,7 @@ import { Quote, Repeat2 } from 'lucide-react';
 import * as React from 'react';
 import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import type { PostItem } from '@/lib/api';
+import { getQuotePolicyOption } from '@/lib/quotePolicy';
 import { cn } from '@/lib/utils';
 
 interface RepostMenuProps {
@@ -32,6 +33,12 @@ export function RepostMenu({
 
   const reposted = Boolean(post.repostedByMe);
   const isFollowersOnly = post.visibility === 'followers';
+  const isQuoteDisabled = post.canQuote === false;
+  const quoteDisabledReason = isQuoteDisabled
+    ? post.quoteDisabledReason ||
+      getQuotePolicyOption(post.quotePolicy).disabledReason ||
+      '暂时无法引用该动态'
+    : null;
   const totalCount = (post.repostsCount ?? 0) + (post.quotesCount ?? 0);
 
   const closeMenu = React.useCallback(() => {
@@ -57,6 +64,9 @@ export function RepostMenu({
 
   const handleQuoteOption = (e: React.MouseEvent) => {
     e.stopPropagation();
+    if (isQuoteDisabled) {
+      return;
+    }
     setOpen(false);
     onQuotePost?.(post);
   };
@@ -76,7 +86,9 @@ export function RepostMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         title={
-          isFollowersOnly ? '仅关注者动态不支持转发，且不可公开引用' : undefined
+          isFollowersOnly
+            ? '仅关注者动态不支持转发，且不可公开引用'
+            : (quoteDisabledReason ?? undefined)
         }
         data-testid={`repost-trigger-${post.id}`}
         onClick={(e) => {
@@ -113,7 +125,7 @@ export function RepostMenu({
           onKeyDown={handleMenuKeyDown}
           className={cn(
             'absolute z-40 max-w-[calc(100vw-2.5rem)] rounded-2xl border border-line-strong bg-surface p-1.5 shadow-xl',
-            isFollowersOnly ? 'w-56' : 'w-44',
+            isFollowersOnly || isQuoteDisabled ? 'w-56' : 'w-44',
             placement === 'up' ? 'bottom-full mb-2' : 'top-full mt-1.5',
             align === 'left' ? 'left-0' : 'right-0',
           )}
@@ -154,17 +166,39 @@ export function RepostMenu({
           <button
             type="button"
             role="menuitem"
+            disabled={isQuoteDisabled}
+            aria-disabled={isQuoteDisabled}
+            title={quoteDisabledReason ?? undefined}
             data-testid={`quote-action-${post.id}`}
             onClick={handleQuoteOption}
-            className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary"
+            className={cn(
+              'flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition',
+              isQuoteDisabled
+                ? 'cursor-not-allowed text-ink-muted opacity-60'
+                : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+            )}
           >
-            <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" />
+            <Quote
+              className={cn(
+                'mt-0.5 h-3.5 w-3.5 shrink-0',
+                isQuoteDisabled ? 'text-ink-muted' : 'text-accent-text',
+              )}
+            />
             <span className="min-w-0 flex-1">
               <span className="block">引用转发</span>
-              {isFollowersOnly && (
-                <span className="mt-0.5 block text-[11px] font-normal text-ink-muted">
-                  仅限“仅关注者”范围引用（不可公开引用）
+              {isQuoteDisabled ? (
+                <span
+                  data-testid={`quote-disabled-reason-${post.id}`}
+                  className="mt-0.5 block text-[11px] font-normal text-ink-muted"
+                >
+                  {quoteDisabledReason}
                 </span>
+              ) : (
+                isFollowersOnly && (
+                  <span className="mt-0.5 block text-[11px] font-normal text-ink-muted">
+                    仅限“仅关注者”范围引用（不可公开引用）
+                  </span>
+                )
               )}
             </span>
           </button>

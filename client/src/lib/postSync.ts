@@ -24,6 +24,11 @@ export type PostSyncPatch = Partial<
     | 'repostsCount'
     | 'quotesCount'
     | 'repostedByMe'
+    | 'quotedPost'
+    | 'replyPolicy'
+    | 'quotePolicy'
+    | 'canQuote'
+    | 'quoteDisabledReason'
     | 'feedbackTicket'
   >
 >;

@@ -178,6 +178,7 @@ describe('posts-query helper', () => {
       isPinned: false,
       quotedPost: null,
       replyPolicy: 'everyone',
+      quotePolicy: 'everyone',
       visibility: 'public',
       threadRootId: null,
       parentPostId: null,

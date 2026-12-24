@@ -27,16 +27,26 @@ import {
   type PostVisibility,
   resolveVisibleFollowerPostIds,
 } from './post-visibility';
+import {
+  buildBatchQuotePermissionStatements,
+  buildDetachedQuotesStatementsForQuotingPostIds,
+  type DetachedQuoteRow,
+  evaluateQuotePermission,
+  makeDetachedQuoteKey,
+  normalizeQuotePolicy,
+  type QuotePolicy,
+} from './quote-policy';
 import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
-export type { PollSummary, PostImageItem, PostVisibility };
+export type { PollSummary, PostImageItem, PostVisibility, QuotePolicy };
 
 const QUERY_CHUNK_SIZE = 50;
 
 export interface QuotedPostSummary {
   id: string;
   unavailable: boolean;
+  detached?: boolean;
   content: string;
   imageUrl: string;
   images: PostImageItem[];
@@ -73,6 +83,7 @@ export interface QuotedPostRow {
   tags_json: string;
   content_warning?: string | null;
   is_sensitive?: number | null;
+  quote_policy?: string | null;
   visibility?: string | null;
   created_at: string;
   edited_at?: string | null;
@@ -94,6 +105,7 @@ export interface PostRow {
   is_sensitive?: number | null;
   quoted_post_id?: string | null;
   reply_policy?: string | null;
+  quote_policy?: string | null;
   visibility?: string | null;
   thread_root_id?: string | null;
   parent_post_id?: string | null;
@@ -157,9 +169,12 @@ export interface SerializedPost {
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
   replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
   visibility: PostVisibility;
   canReply?: boolean;
   replyDisabledReason?: string | null;
+  canQuote?: boolean;
+  quoteDisabledReason?: string | null;
   threadRootId: string | null;
   parentPostId: string | null;
   threadPosition: number;
@@ -267,10 +282,14 @@ export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
   };
 }
 
-export function buildUnavailableQuotedPost(postId: string): QuotedPostSummary {
+export function buildUnavailableQuotedPost(
+  postId: string,
+  options?: { detached?: boolean },
+): QuotedPostSummary {
   return {
     id: postId,
     unavailable: true,
+    ...(options?.detached ? { detached: true } : {}),
     content: '',
     imageUrl: '',
     images: [],
@@ -292,6 +311,7 @@ export function serializePost(
   repostedByMeOverride?: boolean,
   poll: PollSummary | null = null,
   replyPermission?: { canReply: boolean; replyDisabledReason: string | null },
+  quotePermission?: { canQuote: boolean; quoteDisabledReason: string | null },
 ): SerializedPost {
   const isOfficial = Boolean(row.author_is_official);
   const repostedBy: RepostedByMeta | undefined =
@@ -340,11 +360,18 @@ export function serializePost(
       ? { matchedTopicTag: row.matched_topic_tag }
       : {}),
     replyPolicy: normalizeReplyPolicy(row.reply_policy),
+    quotePolicy: normalizeQuotePolicy(row.quote_policy),
     visibility: normalizePostVisibility(row.visibility),
     ...(replyPermission
       ? {
           canReply: replyPermission.canReply,
           replyDisabledReason: replyPermission.replyDisabledReason,
+        }
+      : {}),
+    ...(quotePermission
+      ? {
+          canQuote: quotePermission.canQuote,
+          quoteDisabledReason: quotePermission.quoteDisabledReason,
         }
       : {}),
     threadRootId: row.thread_root_id ?? null,
@@ -418,7 +445,7 @@ export function buildPostSelectQuery(
     : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${isThreadMutedExpr},\n       ${enrichmentFlagsExpr}`;
 
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.visibility, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
     `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
@@ -489,7 +516,7 @@ export function buildQuotedPostsStatementsForIds(
     statements.push(
       db
         .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
+          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
                   u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                   COALESCE(up.avatar_url, '') AS author_avatar_url,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -511,6 +538,12 @@ export async function fetchPostEnrichments(
   postIds: string[],
   options?: {
     quotedPostIds?: string[];
+    quotingPostIds?: string[];
+    quotePermissionPosts?: Array<{
+      id: string;
+      author_id: string;
+      quote_policy?: string | null;
+    }>;
     mentionPostIds?: string[];
     ticketPostIds?: string[];
     pollPostIds?: string[];
@@ -520,13 +553,45 @@ export async function fetchPostEnrichments(
   mentionsMap: Map<string, ResolvedMention[]>;
   ticketsMap: Map<string, FeedbackTicketSummary>;
   quotedPostsMap: Map<string, QuotedPostSummary>;
+  detachedQuoteKeys: Set<string>;
+  quotePermissionsMap: Map<
+    string,
+    { canQuote: boolean; quoteDisabledReason: string | null }
+  >;
   pollsMap: Map<string, PollSummary>;
 }> {
+  const quotePermissionPosts = options?.quotePermissionPosts ?? [];
+  const buildQuotePermissionsMap = (
+    blockedAuthorIds: Set<string>,
+    followedAuthorIds: Set<string>,
+  ) => {
+    const map = new Map<
+      string,
+      { canQuote: boolean; quoteDisabledReason: string | null }
+    >();
+    const viewerId = options?.viewerId ?? null;
+    for (const post of quotePermissionPosts) {
+      const perm = evaluateQuotePermission({
+        quotePolicy: normalizeQuotePolicy(post.quote_policy),
+        isAuthor: Boolean(viewerId && post.author_id === viewerId),
+        isBlocked: blockedAuthorIds.has(post.author_id),
+        viewerFollowsAuthor: followedAuthorIds.has(post.author_id),
+      });
+      map.set(post.id, {
+        canQuote: perm.canQuote,
+        quoteDisabledReason: perm.reason,
+      });
+    }
+    return map;
+  };
+
   if (postIds.length === 0) {
     return {
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
+      detachedQuoteKeys: new Set(),
+      quotePermissionsMap: new Map(),
       pollsMap: new Map(),
     };
   }
@@ -544,6 +609,16 @@ export async function fetchPostEnrichments(
     db,
     options?.quotedPostIds ?? [],
   );
+  const detachedQuoteStmts = buildDetachedQuotesStatementsForQuotingPostIds(
+    db,
+    options?.quotingPostIds ?? [],
+  );
+  const { blockByViewerStmts, blockOfViewerStmts, followStmts } =
+    buildBatchQuotePermissionStatements(
+      db,
+      quotePermissionPosts,
+      options?.viewerId,
+    );
   const { pollStmts, optionStmts, voteStmts } = buildPollsStatementsForPostIds(
     db,
     pollTargetIds,
@@ -554,6 +629,10 @@ export async function fetchPostEnrichments(
     ...mentionStmts,
     ...ticketStmts,
     ...quotedPostStmts,
+    ...detachedQuoteStmts,
+    ...blockByViewerStmts,
+    ...blockOfViewerStmts,
+    ...followStmts,
     ...pollStmts,
     ...optionStmts,
     ...voteStmts,
@@ -564,6 +643,8 @@ export async function fetchPostEnrichments(
       mentionsMap: new Map(),
       ticketsMap: new Map(),
       quotedPostsMap: new Map(),
+      detachedQuoteKeys: new Set(),
+      quotePermissionsMap: buildQuotePermissionsMap(new Set(), new Set()),
       pollsMap: new Map(),
     };
   }
@@ -590,6 +671,48 @@ export async function fetchPostEnrichments(
     const rows = batchResults[cursor]?.results as QuotedPostRow[] | undefined;
     if (rows) {
       rawQuotedRows.push(...rows);
+    }
+  }
+
+  const detachedQuoteKeys = new Set<string>();
+  for (let i = 0; i < detachedQuoteStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as
+      | DetachedQuoteRow[]
+      | undefined;
+    if (rows) {
+      for (const row of rows) {
+        detachedQuoteKeys.add(
+          makeDetachedQuoteKey(row.quoted_post_id, row.quoting_post_id),
+        );
+      }
+    }
+  }
+
+  const blockedAuthorIds = new Set<string>();
+  for (let i = 0; i < blockByViewerStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as
+      | Array<{ author_id: string }>
+      | undefined;
+    if (rows) {
+      for (const row of rows) blockedAuthorIds.add(row.author_id);
+    }
+  }
+  for (let i = 0; i < blockOfViewerStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as
+      | Array<{ author_id: string }>
+      | undefined;
+    if (rows) {
+      for (const row of rows) blockedAuthorIds.add(row.author_id);
+    }
+  }
+
+  const followedAuthorIds = new Set<string>();
+  for (let i = 0; i < followStmts.length; i += 1, cursor += 1) {
+    const rows = batchResults[cursor]?.results as
+      | Array<{ author_id: string }>
+      | undefined;
+    if (rows) {
+      for (const row of rows) followedAuthorIds.add(row.author_id);
     }
   }
 
@@ -640,6 +763,11 @@ export async function fetchPostEnrichments(
     mentionsMap: mapMentionRows(mentionRows),
     ticketsMap: mapFeedbackTicketRows(ticketRows),
     quotedPostsMap,
+    detachedQuoteKeys,
+    quotePermissionsMap: buildQuotePermissionsMap(
+      blockedAuthorIds,
+      followedAuthorIds,
+    ),
     pollsMap: mapPollRows(pollRows, pollOptionRows, pollVoteRows),
   };
 }
@@ -657,6 +785,12 @@ export async function hydratePosts(
   const quotedPostIds = rows
     .map((row) => row.quoted_post_id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
+  const quotingPostIds = rows
+    .filter(
+      (row) =>
+        typeof row.quoted_post_id === 'string' && row.quoted_post_id.length > 0,
+    )
+    .map((row) => row.id);
   const mentionPostIds = rows
     .filter(
       (row) => row.has_mentions === undefined || Boolean(row.has_mentions),
@@ -673,15 +807,28 @@ export async function hydratePosts(
     .filter((row) => row.has_poll === undefined || Boolean(row.has_poll))
     .map((row) => row.id);
 
+  const hasNonSelfPostsForViewer = Boolean(
+    viewerId && rows.some((row) => row.author_id !== viewerId),
+  );
   const needsEnrichment =
     quotedPostIds.length > 0 ||
     mentionPostIds.length > 0 ||
     ticketPostIds.length > 0 ||
-    pollPostIds.length > 0;
+    pollPostIds.length > 0 ||
+    hasNonSelfPostsForViewer;
 
-  const { mentionsMap, ticketsMap, quotedPostsMap, pollsMap } = needsEnrichment
+  const {
+    mentionsMap,
+    ticketsMap,
+    quotedPostsMap,
+    detachedQuoteKeys,
+    quotePermissionsMap,
+    pollsMap,
+  } = needsEnrichment
     ? await fetchPostEnrichments(db, postIds, {
         quotedPostIds,
+        quotingPostIds,
+        quotePermissionPosts: rows,
         mentionPostIds,
         ticketPostIds,
         pollPostIds,
@@ -691,13 +838,30 @@ export async function hydratePosts(
         mentionsMap: new Map<string, ResolvedMention[]>(),
         ticketsMap: new Map<string, FeedbackTicketSummary>(),
         quotedPostsMap: new Map<string, QuotedPostSummary>(),
+        detachedQuoteKeys: new Set<string>(),
+        quotePermissionsMap: new Map(
+          rows.map((row) => {
+            const perm = evaluateQuotePermission({
+              quotePolicy: normalizeQuotePolicy(row.quote_policy),
+              isAuthor: Boolean(viewerId && row.author_id === viewerId),
+              isBlocked: false,
+              viewerFollowsAuthor: false,
+            });
+            return [
+              row.id,
+              { canQuote: perm.canQuote, quoteDisabledReason: perm.reason },
+            ] as const;
+          }),
+        ),
         pollsMap: new Map<string, PollSummary>(),
       };
 
   return rows.map((row) => {
     const quotedPost = row.quoted_post_id
-      ? (quotedPostsMap.get(row.quoted_post_id) ??
-        buildUnavailableQuotedPost(row.quoted_post_id))
+      ? detachedQuoteKeys.has(makeDetachedQuoteKey(row.quoted_post_id, row.id))
+        ? buildUnavailableQuotedPost(row.quoted_post_id, { detached: true })
+        : (quotedPostsMap.get(row.quoted_post_id) ??
+          buildUnavailableQuotedPost(row.quoted_post_id))
       : null;
     const repostedByMe = Boolean(row.reposted_by_me);
     return serializePost(
@@ -707,6 +871,8 @@ export async function hydratePosts(
       quotedPost,
       repostedByMe,
       pollsMap.get(row.id) ?? null,
+      undefined,
+      quotePermissionsMap.get(row.id),
     );
   });
 }

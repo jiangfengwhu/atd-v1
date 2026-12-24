@@ -97,6 +97,14 @@ import {
   invalidatePublicApiCache,
   withPublicApiCache,
 } from '../lib/public-api-cache';
+import {
+  buildQuotePermissionStatements,
+  checkQuotePermission,
+  isValidQuotePolicy,
+  normalizeQuotePolicy,
+  type QuotePolicy,
+  resolveQuotePermissionResults,
+} from '../lib/quote-policy';
 import { pushUserEvent, type SharedPostSummary } from '../lib/realtime';
 import {
   buildReplyPermissionStatements,
@@ -1748,6 +1756,7 @@ postRoutes.post('/', async (c) => {
       isSensitive?: unknown;
       quotedPostId?: unknown;
       replyPolicy?: unknown;
+      quotePolicy?: unknown;
       visibility?: unknown;
       poll?: unknown;
     }>()
@@ -1766,6 +1775,18 @@ postRoutes.post('/', async (c) => {
       return c.json({ error: '评论权限参数无效' }, 400);
     }
     replyPolicy = body.replyPolicy;
+  }
+
+  let quotePolicy: QuotePolicy = 'everyone';
+  if (
+    body.quotePolicy !== undefined &&
+    body.quotePolicy !== null &&
+    body.quotePolicy !== ''
+  ) {
+    if (!isValidQuotePolicy(body.quotePolicy)) {
+      return c.json({ error: '引用权限参数无效' }, 400);
+    }
+    quotePolicy = body.quotePolicy;
   }
 
   let visibility: PostVisibility = 'public';
@@ -1831,7 +1852,7 @@ postRoutes.post('/', async (c) => {
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (quotedPostId) {
     quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -1859,9 +1880,20 @@ postRoutes.post('/', async (c) => {
       if (!canViewQuoted) {
         return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
       }
-      if (visibility !== 'followers') {
-        return c.json({ error: POST_QUOTE_VISIBILITY_ERROR }, 403);
-      }
+    }
+    const quotePermission = await checkQuotePermission(c.env.DB, {
+      postAuthorId: quotedPostRow.author_id,
+      quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+      viewerId: user.id,
+    });
+    if (!quotePermission.canQuote) {
+      return c.json(
+        { error: quotePermission.reason ?? '暂时无法引用该动态' },
+        403,
+      );
+    }
+    if (quotedVisibility === 'followers' && visibility !== 'followers') {
+      return c.json({ error: POST_QUOTE_VISIBILITY_ERROR }, 403);
     }
     quotedPostSummary = serializeQuotedPost(quotedPostRow);
   }
@@ -1887,8 +1919,8 @@ postRoutes.post('/', async (c) => {
 
   const statements = [
     c.env.DB.prepare(
-      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, visibility, likes_count, comments_count, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+      `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, likes_count, comments_count, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
     ).bind(
       postId,
       user.id,
@@ -1900,6 +1932,7 @@ postRoutes.post('/', async (c) => {
       isSensitive ? 1 : 0,
       quotedPostId,
       replyPolicy,
+      quotePolicy,
       visibility,
       nowIso,
       nowIso,
@@ -2105,9 +2138,12 @@ postRoutes.post('/', async (c) => {
         isThreadMuted: false,
         quotedPost: quotedPostSummary,
         replyPolicy,
+        quotePolicy,
         visibility,
         canReply: true,
         replyDisabledReason: null,
+        canQuote: true,
+        quoteDisabledReason: null,
         threadRootId: null,
         parentPostId: null,
         threadPosition: 0,
@@ -2141,6 +2177,7 @@ postRoutes.post('/threads', async (c) => {
     .json<{
       posts?: unknown;
       replyPolicy?: unknown;
+      quotePolicy?: unknown;
       visibility?: unknown;
     }>()
     .catch(() => null);
@@ -2158,6 +2195,18 @@ postRoutes.post('/threads', async (c) => {
       return c.json({ error: '评论权限参数无效' }, 400);
     }
     replyPolicy = body.replyPolicy;
+  }
+
+  let quotePolicy: QuotePolicy = 'everyone';
+  if (
+    body.quotePolicy !== undefined &&
+    body.quotePolicy !== null &&
+    body.quotePolicy !== ''
+  ) {
+    if (!isValidQuotePolicy(body.quotePolicy)) {
+      return c.json({ error: '引用权限参数无效' }, 400);
+    }
+    quotePolicy = body.quotePolicy;
   }
 
   let visibility: PostVisibility = 'public';
@@ -2301,7 +2350,7 @@ postRoutes.post('/threads', async (c) => {
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (rootQuotedPostId) {
     quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at, p.edited_at,
+      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
               u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
               COALESCE(up.avatar_url, '') AS author_avatar_url,
               CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -2329,12 +2378,23 @@ postRoutes.post('/threads', async (c) => {
       if (!canViewQuoted) {
         return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
       }
-      if (visibility !== 'followers') {
-        return c.json(
-          { error: '引用仅关注者动态时，只能以“仅关注者”范围发布' },
-          403,
-        );
-      }
+    }
+    const quotePermission = await checkQuotePermission(c.env.DB, {
+      postAuthorId: quotedPostRow.author_id,
+      quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+      viewerId: user.id,
+    });
+    if (!quotePermission.canQuote) {
+      return c.json(
+        { error: quotePermission.reason ?? '暂时无法引用该动态' },
+        403,
+      );
+    }
+    if (quotedVisibility === 'followers' && visibility !== 'followers') {
+      return c.json(
+        { error: '引用仅关注者动态时，只能以“仅关注者”范围发布' },
+        403,
+      );
     }
     quotedPostSummary = serializeQuotedPost(quotedPostRow);
   }
@@ -2390,8 +2450,8 @@ postRoutes.post('/threads', async (c) => {
 
     statements.push(
       c.env.DB.prepare(
-        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, visibility, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
+        `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy, visibility, thread_root_id, parent_post_id, thread_position, likes_count, comments_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)`,
       ).bind(
         postId,
         user.id,
@@ -2403,6 +2463,7 @@ postRoutes.post('/threads', async (c) => {
         item.isSensitive ? 1 : 0,
         item.quotedPostId,
         replyPolicy,
+        quotePolicy,
         visibility,
         rootId,
         parentPostId,
@@ -2567,9 +2628,12 @@ postRoutes.post('/threads', async (c) => {
       isPinned: false,
       quotedPost: i === 0 ? quotedPostSummary : null,
       replyPolicy,
+      quotePolicy,
       visibility,
       canReply: true,
       replyDisabledReason: null,
+      canQuote: true,
+      quoteDisabledReason: null,
       threadRootId: rootId,
       parentPostId,
       threadPosition: i,
@@ -2908,6 +2972,16 @@ postRoutes.get('/:id', async (c) => {
     followUpStmts.push(quotedStmt);
   }
 
+  let detachedQuoteIdx = -1;
+  if (row.quoted_post_id) {
+    detachedQuoteIdx = followUpStmts.length;
+    followUpStmts.push(
+      c.env.DB.prepare(
+        'SELECT 1 AS ok FROM detached_quotes WHERE quoted_post_id = ? AND quoting_post_id = ? LIMIT 1',
+      ).bind(row.quoted_post_id, postId),
+    );
+  }
+
   const commentHydrationPlan = buildCommentHydrationStatements(
     c.env.DB,
     postId,
@@ -2934,6 +3008,15 @@ postRoutes.get('/:id', async (c) => {
   });
   const replyPermissionStart = followUpStmts.length;
   followUpStmts.push(...replyPermissionPlan.statements);
+
+  const quotePolicy = normalizeQuotePolicy(row.quote_policy);
+  const quotePermissionPlan = buildQuotePermissionStatements(c.env.DB, {
+    postAuthorId: row.author_id,
+    quotePolicy,
+    viewerId: user?.id ?? null,
+  });
+  const quotePermissionStart = followUpStmts.length;
+  followUpStmts.push(...quotePermissionPlan.statements);
 
   const threadRootId = row.thread_root_id ?? null;
   let threadPostsStart = -1;
@@ -2963,25 +3046,37 @@ postRoutes.get('/:id', async (c) => {
 
   let quotedPost: QuotedPostSummary | null = null;
   if (row.quoted_post_id) {
-    const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
-    const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
-    if (quotedRow) {
-      const quotedVisibility = normalizePostVisibility(quotedRow.visibility);
-      if (quotedVisibility === 'followers') {
-        const canViewQuoted = await checkPostViewAccess(c.env.DB, {
-          postId: quotedRow.id,
-          postAuthorId: quotedRow.author_id,
-          visibility: quotedVisibility,
-          viewerId: user?.id ?? null,
-        });
-        quotedPost = canViewQuoted
-          ? serializeQuotedPost(quotedRow)
-          : buildUnavailableQuotedPost(row.quoted_post_id);
-      } else {
-        quotedPost = serializeQuotedPost(quotedRow);
-      }
+    const detachedRow =
+      detachedQuoteIdx >= 0
+        ? (followUpResults[detachedQuoteIdx]?.results?.[0] as
+            | { ok?: number }
+            | undefined)
+        : undefined;
+    if (detachedRow?.ok) {
+      quotedPost = buildUnavailableQuotedPost(row.quoted_post_id, {
+        detached: true,
+      });
     } else {
-      quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
+      const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
+      const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
+      if (quotedRow) {
+        const quotedVisibility = normalizePostVisibility(quotedRow.visibility);
+        if (quotedVisibility === 'followers') {
+          const canViewQuoted = await checkPostViewAccess(c.env.DB, {
+            postId: quotedRow.id,
+            postAuthorId: quotedRow.author_id,
+            visibility: quotedVisibility,
+            viewerId: user?.id ?? null,
+          });
+          quotedPost = canViewQuoted
+            ? serializeQuotedPost(quotedRow)
+            : buildUnavailableQuotedPost(row.quoted_post_id);
+        } else {
+          quotedPost = serializeQuotedPost(quotedRow);
+        }
+      } else {
+        quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
+      }
     }
   }
 
@@ -3002,6 +3097,14 @@ postRoutes.get('/:id', async (c) => {
     ),
   );
 
+  const quotePermission = resolveQuotePermissionResults(
+    quotePermissionPlan,
+    followUpResults.slice(
+      quotePermissionStart,
+      quotePermissionStart + quotePermissionPlan.statements.length,
+    ),
+  );
+
   const serializedMainPost = serializePost(
     row,
     postMentions,
@@ -3012,6 +3115,10 @@ postRoutes.get('/:id', async (c) => {
     {
       canReply: replyPermission.canReply,
       replyDisabledReason: replyPermission.reason,
+    },
+    {
+      canQuote: quotePermission.canQuote,
+      quoteDisabledReason: quotePermission.reason,
     },
   );
 
@@ -3159,7 +3266,7 @@ postRoutes.patch('/:id', async (c) => {
 
   const postId = c.req.param('id');
   const existing = await c.env.DB.prepare(
-    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, created_at, updated_at, edited_at
+    `SELECT id, author_id, content, image_url, images_json, tags_json, content_warning, is_sensitive, reply_policy, quote_policy, created_at, updated_at, edited_at
      FROM posts
      WHERE id = ?
      LIMIT 1`,
@@ -3175,6 +3282,7 @@ postRoutes.patch('/:id', async (c) => {
       content_warning?: string | null;
       is_sensitive?: number | null;
       reply_policy?: string | null;
+      quote_policy?: string | null;
       created_at: string;
       updated_at: string;
       edited_at: string | null;
@@ -3196,13 +3304,22 @@ postRoutes.patch('/:id', async (c) => {
       contentWarning?: unknown;
       isSensitive?: unknown;
       replyPolicy?: unknown;
+      quotePolicy?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
-  const content = typeof body.content === 'string' ? body.content.trim() : '';
+  const isPolicyOnlyPayload =
+    body.content === undefined &&
+    (body.replyPolicy !== undefined || body.quotePolicy !== undefined);
+  const content =
+    typeof body.content === 'string'
+      ? body.content.trim()
+      : isPolicyOnlyPayload
+        ? existing.content
+        : '';
   if (content.length < 1 || content.length > 5000) {
     return c.json({ error: '正文长度需在 1 到 5000 个字符之间' }, 400);
   }
@@ -3289,6 +3406,19 @@ postRoutes.patch('/:id', async (c) => {
     replyPolicy = body.replyPolicy;
   }
 
+  const existingQuotePolicy = normalizeQuotePolicy(existing.quote_policy);
+  let quotePolicy: QuotePolicy = existingQuotePolicy;
+  if (
+    body.quotePolicy !== undefined &&
+    body.quotePolicy !== null &&
+    body.quotePolicy !== ''
+  ) {
+    if (!isValidQuotePolicy(body.quotePolicy)) {
+      return c.json({ error: '引用权限参数无效' }, 400);
+    }
+    quotePolicy = body.quotePolicy;
+  }
+
   const nextTags = mergePostTags(content, extraTags);
   let previousTags: string[] = [];
   try {
@@ -3311,6 +3441,7 @@ postRoutes.patch('/:id', async (c) => {
     isSensitive !== Boolean(existing.is_sensitive) ||
     JSON.stringify(nextTags) !== JSON.stringify(previousTags);
   const hasReplyPolicyChanged = replyPolicy !== existingReplyPolicy;
+  const hasQuotePolicyChanged = quotePolicy !== existingQuotePolicy;
 
   if (hasContentChanged) {
     const mentionTokens = extractMentionTokens(content);
@@ -3358,7 +3489,7 @@ postRoutes.patch('/:id', async (c) => {
       ),
       c.env.DB.prepare(
         `UPDATE posts
-         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, reply_policy = ?, updated_at = ?, edited_at = ?
+         SET content = ?, image_url = ?, images_json = ?, tags_json = ?, content_warning = ?, is_sensitive = ?, reply_policy = ?, quote_policy = ?, updated_at = ?, edited_at = ?
          WHERE id = ?`,
       ).bind(
         content,
@@ -3368,6 +3499,7 @@ postRoutes.patch('/:id', async (c) => {
         contentWarning,
         isSensitive ? 1 : 0,
         replyPolicy,
+        quotePolicy,
         updatedAtIso,
         updatedAtIso,
         postId,
@@ -3423,7 +3555,7 @@ postRoutes.patch('/:id', async (c) => {
         'post-edit-mention-notifications',
       );
     }
-  } else if (hasReplyPolicyChanged) {
+  } else if (hasReplyPolicyChanged || hasQuotePolicyChanged) {
     const createdAtMs = Date.parse(existing.created_at);
     const nowMs = Date.now();
     const updatedAtIso = Number.isFinite(createdAtMs)
@@ -3432,10 +3564,10 @@ postRoutes.patch('/:id', async (c) => {
 
     await c.env.DB.prepare(
       `UPDATE posts
-       SET reply_policy = ?, updated_at = ?
+       SET reply_policy = ?, quote_policy = ?, updated_at = ?
        WHERE id = ?`,
     )
-      .bind(replyPolicy, updatedAtIso, postId)
+      .bind(replyPolicy, quotePolicy, updatedAtIso, postId)
       .run();
   }
 
@@ -3458,6 +3590,97 @@ postRoutes.patch('/:id', async (c) => {
   return c.json({
     ok: true,
     post: hydratedPost,
+  });
+});
+
+postRoutes.post('/:id/quotes/:quotingPostId/detach', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再操作' }, 401);
+  }
+
+  const quotedPostId = c.req.param('id');
+  const quotingPostId = c.req.param('quotingPostId');
+
+  const [originalPostRes, quotingPostRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+    ).bind(quotedPostId),
+    c.env.DB.prepare(
+      'SELECT id, author_id, quoted_post_id FROM posts WHERE id = ? LIMIT 1',
+    ).bind(quotingPostId),
+  ]);
+
+  const originalPost = originalPostRes?.results?.[0] as
+    | { id: string; author_id: string }
+    | undefined;
+  const quotingPost = quotingPostRes?.results?.[0] as
+    | { id: string; author_id: string; quoted_post_id: string | null }
+    | undefined;
+
+  if (!originalPost) {
+    return c.json({ error: '原动态不存在或已删除' }, 404);
+  }
+  if (originalPost.author_id !== user.id) {
+    return c.json({ error: '仅原动态作者可以解除引用' }, 403);
+  }
+  if (!quotingPost || quotingPost.quoted_post_id !== quotedPostId) {
+    return c.json({ error: '目标引用动态不存在或未引用该原动态' }, 404);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT OR IGNORE INTO detached_quotes (quoted_post_id, quoting_post_id, detached_by, created_at)
+     VALUES (?, ?, ?, ?)`,
+  )
+    .bind(quotedPostId, quotingPostId, user.id, nowIso)
+    .run();
+
+  invalidatePublicApiCache('posts:');
+
+  return c.json({
+    ok: true,
+    detached: true,
+    quotedPostId,
+    quotingPostId,
+  });
+});
+
+postRoutes.delete('/:id/quotes/:quotingPostId/detach', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再操作' }, 401);
+  }
+
+  const quotedPostId = c.req.param('id');
+  const quotingPostId = c.req.param('quotingPostId');
+
+  const originalPost = await c.env.DB.prepare(
+    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+  )
+    .bind(quotedPostId)
+    .first<{ id: string; author_id: string }>();
+
+  if (!originalPost) {
+    return c.json({ error: '原动态不存在或已删除' }, 404);
+  }
+  if (originalPost.author_id !== user.id) {
+    return c.json({ error: '仅原动态作者可以恢复引用' }, 403);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM detached_quotes WHERE quoted_post_id = ? AND quoting_post_id = ?',
+  )
+    .bind(quotedPostId, quotingPostId)
+    .run();
+
+  invalidatePublicApiCache('posts:');
+
+  return c.json({
+    ok: true,
+    detached: false,
+    quotedPostId,
+    quotingPostId,
   });
 });
 

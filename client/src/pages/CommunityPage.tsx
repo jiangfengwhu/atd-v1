@@ -75,6 +75,7 @@ import {
   api,
   type PollSummary,
   type PostItem,
+  type QuotedPostSummary,
   type RecommendedUserItem,
   resetUnauthorizedThrottle,
   subscribeUnauthorized,
@@ -1946,6 +1947,10 @@ export function CommunityPage() {
         isSensitive: updated.isSensitive,
         poll: updated.poll,
         isPinned: updated.isPinned,
+        replyPolicy: updated.replyPolicy,
+        quotePolicy: updated.quotePolicy,
+        canQuote: updated.canQuote,
+        quoteDisabledReason: updated.quoteDisabledReason,
         updatedAt: updated.updatedAt,
         editedAt: updated.editedAt,
       };
@@ -1971,6 +1976,41 @@ export function CommunityPage() {
       }
     },
     [setPosts, emitPostSync, showToast],
+  );
+
+  const handleDetachQuote = React.useCallback(
+    async (quotedPostId: string, quotingPostId: string) => {
+      if (!user) {
+        handleRequireAuth();
+        return;
+      }
+      try {
+        await api.detachQuote(quotedPostId, quotingPostId);
+        const detachedSummary: QuotedPostSummary = {
+          id: quotedPostId,
+          unavailable: true,
+          detached: true,
+          content: '',
+          imageUrl: '',
+          images: [],
+          tags: [],
+          author: null,
+          createdAt: null,
+          editedAt: null,
+        };
+        setPosts((prev) =>
+          patchPostInList(prev, quotingPostId, { quotedPost: detachedSummary }),
+        );
+        emitPostSync(quotingPostId, { quotedPost: detachedSummary });
+        showToast('已解除引用');
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : '解除引用失败，请稍后重试',
+          'error',
+        );
+      }
+    },
+    [user, handleRequireAuth, setPosts, emitPostSync, showToast],
   );
 
   const applyAccountTransition = (
@@ -3571,6 +3611,7 @@ export function CommunityPage() {
                         onToggleBookmark={handleToggleBookmark}
                         onToggleRepost={handleToggleRepost}
                         onQuotePost={handleRequestQuotePost}
+                        onDetachQuote={handleDetachQuote}
                         onShareViaDm={handleRequestShareViaDm}
                         onPostShared={handlePostSharedCount}
                         onRequireAuth={handleRequireAuth}
@@ -3623,6 +3664,7 @@ export function CommunityPage() {
                         setDiscoverRefreshKey((k) => k + 1);
                       }}
                       onQuotePost={handleRequestQuotePost}
+                      onDetachQuote={handleDetachQuote}
                       onShareViaDm={handleRequestShareViaDm}
                       onPostShared={handlePostSharedCount}
                       onToast={showToast}
@@ -3663,6 +3705,7 @@ export function CommunityPage() {
                           onOpenAuthor={goUserProfile}
                           onSelectTag={handleSelectTagFromAnyView}
                           onQuotePost={handleRequestQuotePost}
+                          onDetachQuote={handleDetachQuote}
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
@@ -3769,6 +3812,7 @@ export function CommunityPage() {
                           onOpenUserProfile={goUserProfile}
                           onStartMessage={(peerId) => goMessages(peerId)}
                           onQuotePost={handleRequestQuotePost}
+                          onDetachQuote={handleDetachQuote}
                           onShareViaDm={handleRequestShareViaDm}
                           onPostShared={handlePostSharedCount}
                           onToast={showToast}
