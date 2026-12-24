@@ -8,6 +8,7 @@ import {
   buildFeedBrowserUrl,
   buildFeedHref,
   buildTopicHref,
+  buildTopicsIndexHref,
   parseRouteLocation,
   resolveCanonicalPath,
 } from '../client/src/lib/routes';
@@ -276,6 +277,40 @@ describe('frontend route search & filter encoding/decoding', () => {
     );
   });
 
+  it('parses /topics and /topics/ as topics directory view with pagination and canonical path', () => {
+    const page1 = parseRouteLocation('/topics', '');
+    assert.equal(page1.view, 'topics');
+    assert.equal(page1.page, 1);
+    assert.equal(page1.activeTag, '');
+
+    const trailingSlash = parseRouteLocation('/topics/', '?page=3');
+    assert.equal(trailingSlash.view, 'topics');
+    assert.equal(trailingSlash.page, 3);
+    assert.equal(trailingSlash.activeTag, '');
+
+    assert.equal(buildTopicsIndexHref(1), '/topics');
+    assert.equal(buildTopicsIndexHref(2), '/topics?page=2');
+
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'topics',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 1,
+      }),
+      '/topics',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'topics',
+        detailPostId: null,
+        viewingUserId: null,
+        page: 2,
+      }),
+      '/topics?page=2',
+    );
+  });
+
   it('omits sort=following in buildFeedHref while preserving it in buildFeedBrowserUrl', () => {
     assert.equal(buildFeedHref({ sort: 'following' }), '/');
     assert.equal(
@@ -381,7 +416,7 @@ describe('frontend route search & filter encoding/decoding', () => {
         '?sort=hot&page=5&listId=list-1&q=abc&author=Alice&since=2026-01-01&until=2026-01-31',
       ),
       {
-        view: 'feed',
+        view: 'topics',
         profileUserId: null,
         detailPostId: null,
         detailCommentId: null,
@@ -392,7 +427,7 @@ describe('frontend route search & filter encoding/decoding', () => {
         since: '',
         until: '',
         sort: 'latest',
-        page: 1,
+        page: 5,
       },
     );
   });

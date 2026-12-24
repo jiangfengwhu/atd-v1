@@ -21,6 +21,7 @@ const NOINDEX_FOLLOW_ROBOTS = 'noindex, follow';
 export const DEFAULT_INDEX_ROBOTS = 'index, follow, max-image-preview:large';
 export const HOME_SEO_PAGE_SIZE = FEED_PAGE_SIZE;
 export const USER_SEO_PAGE_SIZE = 12;
+export const TOPICS_INDEX_SEO_PAGE_SIZE = 24;
 export const MIN_INDEXABLE_TOPIC_POSTS = 2;
 
 export function resolveMinIndexableTopicPosts(
@@ -61,6 +62,7 @@ export interface HomeSeoQuery {
 
 export type SeoRouteMatch =
   | { kind: 'home' }
+  | { kind: 'topics_index' }
   | { kind: 'post'; id: string }
   | { kind: 'user'; id: string }
   | { kind: 'topic'; tag: string }
@@ -152,6 +154,30 @@ interface SeoPostCommentRow {
   created_at: string;
   author_id: string;
   author_nickname: string;
+}
+
+interface SeoPostTagStatRow {
+  tag: string;
+  posts_count: number;
+  heat_score: number;
+}
+
+interface SeoRelatedPostRow {
+  id: string;
+  content: string;
+  created_at: string;
+  likes_count: number;
+  comments_count: number;
+  author_id: string;
+  author_nickname: string;
+  shared_tags_count?: number;
+}
+
+interface SeoTopicsIndexRow {
+  tag: string;
+  posts_count: number;
+  heat_score: number;
+  updated_at?: string | null;
 }
 
 interface SeoUserProfileRow {
@@ -356,6 +382,10 @@ export function classifySeoRoute(pathname: string): SeoRouteMatch {
     return { kind: 'user', id: id ?? '' };
   }
 
+  if (normalized === '/topics') {
+    return { kind: 'topics_index' };
+  }
+
   if (normalized.startsWith('/topics/')) {
     const rest = normalized.slice('/topics/'.length);
     if (!rest || rest.includes('/')) {
@@ -538,6 +568,54 @@ export function buildTopicSeoUrl(
     sort,
     page,
   );
+}
+
+const NON_INDEXABLE_TOPICS_INDEX_PARAMS = [
+  'q',
+  'sort',
+  'tag',
+  'author',
+  'since',
+  'until',
+  'listId',
+] as const;
+
+export function parseTopicsIndexSeoPage(
+  searchParams?: URLSearchParams,
+): number {
+  const rawPage = searchParams?.get('page');
+  if (rawPage && /^\d+$/.test(rawPage)) {
+    const parsed = Number.parseInt(rawPage, 10);
+    if (
+      Number.isSafeInteger(parsed) &&
+      parsed >= 1 &&
+      Number.isSafeInteger((parsed - 1) * TOPICS_INDEX_SEO_PAGE_SIZE)
+    ) {
+      return parsed;
+    }
+  }
+  return 1;
+}
+
+export function hasNonIndexableTopicsIndexQuery(
+  searchParams: URLSearchParams,
+): boolean {
+  for (const key of NON_INDEXABLE_TOPICS_INDEX_PARAMS) {
+    if (searchParams.getAll(key).some((value) => value.trim().length > 0)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildTopicsIndexSeoPath(page: number): string {
+  return Number.isSafeInteger(page) && page > 1
+    ? `/topics?page=${page}`
+    : '/topics';
+}
+
+export function buildTopicsIndexSeoUrl(origin: string, page = 1): string {
+  return `${normalizeOrigin(origin)}${buildTopicsIndexSeoPath(page)}`;
 }
 
 export function buildSiteRssUrl(origin: string): string {
@@ -791,7 +869,7 @@ export async function buildHomeSeoDocument(
     const sectionAriaLabel = sort === 'hot' ? '最热公开帖子' : '最新公开帖子';
     fallbackHtml = [
       '<main data-edge-seo="home" class="mx-auto max-w-3xl px-4 py-8">',
-      `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400"><a href="/rss.xml" type="application/rss+xml">RSS 订阅</a></p></header>`,
+      `<header class="mb-6"><h1 class="text-2xl font-bold">${escapeHtml(siteName)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400"><a href="/topics">热门话题目录</a> · <a href="/rss.xml" type="application/rss+xml">RSS 订阅</a></p></header>`,
       renderFeedSortNavHtml('/', sort, '动态流排序'),
       renderFeedSectionHtml(posts, sort, isOutOfRange, sectionAriaLabel),
       renderFeedPaginationNavHtml(
@@ -876,6 +954,9 @@ export async function buildPostSeoDocument(
 ): Promise<SeoDocument> {
   const visitorMode = options?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    options?.minIndexableTopicPosts,
+  );
 
   if (!postId) {
     const siteRow = await db
@@ -889,7 +970,7 @@ export async function buildPostSeoDocument(
     );
   }
 
-  const [siteResult, postResult, commentsResult] = await db.batch([
+  const batchStatements = [
     db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
     db
       .prepare(
@@ -926,7 +1007,45 @@ export async function buildPostSeoDocument(
          LIMIT 15`,
       )
       .bind(postId),
-  ]);
+    db
+      .prepare(
+        `SELECT ts.tag, ts.posts_count, ts.heat_score
+         FROM post_tags pt
+         JOIN topic_stats ts ON ts.tag = pt.tag
+         WHERE pt.post_id = ?
+         ORDER BY ts.heat_score DESC, ts.posts_count DESC, ts.tag ASC`,
+      )
+      .bind(postId),
+  ];
+
+  if (includeFallbackHtml) {
+    batchStatements.push(
+      db
+        .prepare(
+          `SELECT p.id, p.content, p.created_at, p.likes_count, p.comments_count,
+                  u.id AS author_id, u.nickname AS author_nickname,
+                  COUNT(DISTINCT pt2.tag) AS shared_tags_count
+           FROM post_tags pt1
+           JOIN post_tags pt2 ON pt2.tag = pt1.tag AND pt2.post_id != pt1.post_id
+           JOIN posts p ON p.id = pt2.post_id
+           JOIN users u ON u.id = p.author_id
+           WHERE pt1.post_id = ?
+             AND p.visibility = 'public'
+           GROUP BY p.id
+           ORDER BY shared_tags_count DESC, p.likes_count DESC, p.created_at DESC
+           LIMIT 5`,
+        )
+        .bind(postId),
+    );
+  }
+
+  const [
+    siteResult,
+    postResult,
+    commentsResult,
+    topicStatsResult,
+    relatedPostsResult,
+  ] = await db.batch(batchStatements);
 
   const siteName = normalizeSiteName(
     siteResult?.results?.[0] as SiteNameRow | undefined,
@@ -944,7 +1063,41 @@ export async function buildPostSeoDocument(
 
   const comments = (commentsResult?.results ?? []) as SeoPostCommentRow[];
   const tags = parseTagsJson(post.tags_json);
-  const primaryTag = tags.map((tag) => tag.trim()).find(Boolean) ?? null;
+  const normalizedTags = tags.map((tag) => tag.trim()).filter(Boolean);
+  const tagOrderMap = new Map<string, number>();
+  normalizedTags.forEach((tag, index) => {
+    if (!tagOrderMap.has(tag)) {
+      tagOrderMap.set(tag, index);
+    }
+  });
+  const topicStatsRows = (topicStatsResult?.results ??
+    []) as SeoPostTagStatRow[];
+  const indexableTagCandidates = topicStatsRows
+    .map((row) => ({
+      tag: (row.tag ?? '').trim(),
+      postsCount: Number(row.posts_count ?? 0),
+      heatScore: Number(row.heat_score ?? 0),
+    }))
+    .filter(
+      (row) =>
+        row.tag.length > 0 &&
+        row.postsCount >= minIndexableTopicPosts &&
+        (tagOrderMap.size === 0 || tagOrderMap.has(row.tag)),
+    )
+    .sort((a, b) => {
+      if (b.heatScore !== a.heatScore) return b.heatScore - a.heatScore;
+      if (b.postsCount !== a.postsCount) return b.postsCount - a.postsCount;
+      const orderA = tagOrderMap.get(a.tag) ?? Number.MAX_SAFE_INTEGER;
+      const orderB = tagOrderMap.get(b.tag) ?? Number.MAX_SAFE_INTEGER;
+      if (orderA !== orderB) return orderA - orderB;
+      return a.tag.localeCompare(b.tag);
+    });
+  const primaryTag = indexableTagCandidates[0]?.tag ?? null;
+  const relatedPosts = includeFallbackHtml
+    ? ((relatedPostsResult?.results ?? []) as SeoRelatedPostRow[]).filter(
+        (item) => item.id && item.id !== post.id,
+      )
+    : [];
   const headline = extractPostHeadline(post.content, 50);
   const title = `${headline} - ${post.author_nickname} | ${siteName}`;
   const description = makeContentPreview(post.content, 160);
@@ -1150,6 +1303,22 @@ export async function buildPostSeoDocument(
         ? ` <span>[${escapeHtml(post.author_official_badge || '官方')}]</span>`
         : '';
 
+    const relatedPostsHtml =
+      relatedPosts.length > 0
+        ? [
+            '<section aria-label="相关推荐">',
+            '<h2>相关推荐</h2>',
+            '<ul>',
+            ...relatedPosts.map((related) => {
+              const relatedPath = `/posts/${encodeURIComponent(related.id)}`;
+              const relatedHeadline = extractPostHeadline(related.content, 60);
+              return `<li><a href="${escapeHtml(relatedPath)}">${escapeHtml(relatedHeadline)}</a> · <span>${escapeHtml(related.author_nickname)}</span> · <time datetime="${escapeHtml(related.created_at)}">${escapeHtml(related.created_at)}</time></li>`;
+            }),
+            '</ul>',
+            '</section>',
+          ].join('')
+        : '';
+
     fallbackHtml = [
       '<main data-edge-seo="post">',
       breadcrumbHtml,
@@ -1162,6 +1331,7 @@ export async function buildPostSeoDocument(
       `<p>${post.likes_count} 赞 · ${post.comments_count} 评论</p>`,
       '</article>',
       commentsHtml,
+      relatedPostsHtml,
       '<p><a href="/">返回社区首页</a></p>',
       '</main>',
     ].join('');
@@ -1690,6 +1860,12 @@ export async function buildTopicSeoDocument(
       {
         '@type': 'ListItem',
         position: 2,
+        name: '话题目录',
+        item: `${normalizedOrigin}/topics`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 3,
         name: `#${normalizedTag}`,
         item: topicBaseUrl,
       },
@@ -1699,9 +1875,17 @@ export async function buildTopicSeoDocument(
   let fallbackHtml = '';
   if (includeFallbackHtml) {
     const topicRssPath = `${topicBasePath}/rss.xml`;
+    const topicBreadcrumbHtml = [
+      '<nav aria-label="面包屑" class="mb-4 text-xs text-slate-500 dark:text-slate-400"><ol class="flex items-center gap-1.5">',
+      '<li><a href="/">首页</a></li>',
+      '<li><a href="/topics">话题目录</a></li>',
+      `<li aria-current="page">#${escapeHtml(normalizedTag)}</li>`,
+      '</ol></nav>',
+    ].join('');
     fallbackHtml = [
       '<main data-edge-seo="topic" class="mx-auto max-w-3xl px-4 py-8">',
-      `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPosts} 条公开动态 · <a href="${escapeHtml(topicRssPath)}" type="application/rss+xml">订阅 #${escapeHtml(normalizedTag)} RSS</a></p></header>`,
+      topicBreadcrumbHtml,
+      `<header class="mb-6"><h1 class="text-2xl font-bold">#${escapeHtml(normalizedTag)}</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalPosts} 条公开动态 · <a href="/topics">热门话题目录</a> · <a href="${escapeHtml(topicRssPath)}" type="application/rss+xml">订阅 #${escapeHtml(normalizedTag)} RSS</a></p></header>`,
       renderFeedSortNavHtml(topicBasePath, sort, '话题排序'),
       renderFeedSectionHtml(posts, sort, isOutOfRange, '话题动态列表'),
       renderFeedPaginationNavHtml(
@@ -1709,7 +1893,7 @@ export async function buildTopicSeoDocument(
         Boolean(prevUrl || nextUrl),
         '返回话题首页',
       ),
-      '<p class="mt-6"><a href="/">返回社区首页</a></p>',
+      '<p class="mt-6 flex items-center gap-4 text-sm"><a href="/topics">返回热门话题目录</a><a href="/">返回社区首页</a></p>',
       '</main>',
     ].join('');
   }
@@ -1738,6 +1922,191 @@ export async function buildTopicSeoDocument(
     ogSiteName: siteName,
     ogImage,
     twitterCard: ogImage ? 'summary_large_image' : 'summary',
+    jsonLd,
+    extraJsonLd: [breadcrumbJsonLd],
+    fallbackHtml,
+    cacheControl: PUBLIC_CACHE_CONTROL,
+  };
+}
+
+export async function buildTopicsIndexSeoDocument(
+  db: D1Database,
+  origin: string,
+  searchParams?: URLSearchParams,
+  options?: BuildSeoDocumentOptions,
+): Promise<SeoDocument> {
+  const visitorMode = options?.visitorMode ?? 'crawler';
+  const includeFallbackHtml = visitorMode === 'crawler';
+  const minIndexableTopicPosts = resolveMinIndexableTopicPosts(
+    options?.minIndexableTopicPosts,
+  );
+  const effectiveParams = searchParams ?? new URLSearchParams();
+  const page = parseTopicsIndexSeoPage(effectiveParams);
+  const hasFilterQuery = hasNonIndexableTopicsIndexQuery(effectiveParams);
+  const offset = (page - 1) * TOPICS_INDEX_SEO_PAGE_SIZE;
+
+  const [siteResult, countResult, topicsResult] = await db.batch([
+    db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM topic_stats
+         WHERE posts_count >= ? AND TRIM(tag) != ''`,
+      )
+      .bind(minIndexableTopicPosts),
+    db
+      .prepare(
+        `SELECT tag, posts_count, heat_score, updated_at
+         FROM topic_stats
+         WHERE posts_count >= ? AND TRIM(tag) != ''
+         ORDER BY heat_score DESC, posts_count DESC, tag ASC
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(minIndexableTopicPosts, TOPICS_INDEX_SEO_PAGE_SIZE, offset),
+  ]);
+
+  const siteName = normalizeSiteName(
+    siteResult?.results?.[0] as SiteNameRow | undefined,
+  );
+  const totalTopics = Number(
+    (countResult?.results?.[0] as CountRow | undefined)?.cnt ?? 0,
+  );
+  const totalPages = Math.max(
+    1,
+    Math.ceil(totalTopics / TOPICS_INDEX_SEO_PAGE_SIZE),
+  );
+  const isOutOfRange = page > 1 && page > totalPages;
+  const topics = isOutOfRange
+    ? []
+    : ((topicsResult?.results ?? []) as SeoTopicsIndexRow[]);
+
+  const normalizedOrigin = normalizeOrigin(origin);
+  const topicsBaseUrl = buildTopicsIndexSeoUrl(normalizedOrigin, 1);
+  const canonicalUrl =
+    isOutOfRange || hasFilterQuery
+      ? topicsBaseUrl
+      : buildTopicsIndexSeoUrl(normalizedOrigin, page);
+  const prevUrl =
+    !isOutOfRange && !hasFilterQuery && page > 1
+      ? buildTopicsIndexSeoUrl(normalizedOrigin, page - 1)
+      : undefined;
+  const nextUrl =
+    !isOutOfRange && !hasFilterQuery && page < totalPages
+      ? buildTopicsIndexSeoUrl(normalizedOrigin, page + 1)
+      : undefined;
+
+  const title =
+    page > 1
+      ? `热门话题目录 - 第 ${page} 页 - ${siteName}`
+      : `热门话题目录 - ${siteName}`;
+  const description = `浏览 ${siteName} 的 ${totalTopics} 个热门技术话题目录，按话题热度与公开动态数排序。`;
+
+  const jsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'CollectionPage',
+    name: page > 1 ? `热门话题目录 - 第 ${page} 页` : '热门话题目录',
+    url: canonicalUrl,
+    description,
+    mainEntity: {
+      '@type': 'ItemList',
+      numberOfItems: totalTopics,
+      itemListElement: topics.map((topic, index) => ({
+        '@type': 'ListItem',
+        position: offset + index + 1,
+        url: `${normalizedOrigin}/topics/${encodeURIComponent(topic.tag)}`,
+        name: `#${topic.tag}`,
+      })),
+    },
+  };
+
+  const breadcrumbJsonLd: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: `${normalizedOrigin}/`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: '话题目录',
+        item: topicsBaseUrl,
+      },
+    ],
+  };
+
+  let fallbackHtml = '';
+  if (includeFallbackHtml) {
+    const topicItemsHtml = topics
+      .map((topic) => {
+        const topicPath = `/topics/${encodeURIComponent(topic.tag)}`;
+        const count = Number(topic.posts_count ?? 0);
+        return `<li><a href="${escapeHtml(topicPath)}">#${escapeHtml(topic.tag)}</a> · <span>${count} 条公开动态</span></li>`;
+      })
+      .join('');
+
+    let paginationNavHtml = '';
+    if (isOutOfRange) {
+      const links: string[] = [];
+      const lastValidPath = buildTopicsIndexSeoPath(totalPages);
+      if (lastValidPath !== '/topics') {
+        links.push(
+          `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
+        );
+      }
+      links.push('<a href="/topics">返回话题目录首页</a>');
+      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
+    } else if (prevUrl || nextUrl) {
+      const parts: string[] = [];
+      if (page > 1) {
+        parts.push(
+          `<a href="${escapeHtml(buildTopicsIndexSeoPath(page - 1))}" rel="prev">上一页</a>`,
+        );
+      }
+      parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
+      if (page < totalPages) {
+        parts.push(
+          `<a href="${escapeHtml(buildTopicsIndexSeoPath(page + 1))}" rel="next">下一页</a>`,
+        );
+      }
+      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
+    }
+
+    const emptyText = isOutOfRange
+      ? '当前页码超出范围，暂无话题'
+      : '暂无可索引热门话题';
+
+    fallbackHtml = [
+      '<main data-edge-seo="topics-index" class="mx-auto max-w-3xl px-4 py-8">',
+      '<nav aria-label="面包屑" class="mb-4 text-xs text-slate-500 dark:text-slate-400"><ol class="flex items-center gap-1.5"><li><a href="/">首页</a></li><li aria-current="page">话题目录</li></ol></nav>',
+      `<header class="mb-6"><h1 class="text-2xl font-bold">热门话题目录</h1><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">${escapeHtml(description)}</p><p class="mt-1 text-xs text-slate-500 dark:text-slate-400">共 ${totalTopics} 个可索引话题 · <a href="/rss.xml" type="application/rss+xml">全站 RSS 订阅</a></p></header>`,
+      '<section aria-label="热门话题列表">',
+      '<h2>热门话题</h2>',
+      topicItemsHtml
+        ? `<ul class="space-y-3">${topicItemsHtml}</ul>`
+        : `<p>${emptyText}</p>`,
+      '</section>',
+      paginationNavHtml,
+      '<p class="mt-6"><a href="/">返回社区首页</a></p>',
+      '</main>',
+    ].join('');
+  }
+
+  return {
+    status: 200,
+    title,
+    description,
+    canonicalUrl,
+    prevUrl,
+    nextUrl,
+    rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    robots: isOutOfRange || hasFilterQuery ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    ogType: 'website',
+    ogSiteName: siteName,
+    twitterCard: 'summary',
     jsonLd,
     extraJsonLd: [breadcrumbJsonLd],
     fallbackHtml,
@@ -2049,6 +2418,15 @@ export function buildEdgeSeoCacheKey(
     if (hasNonIndexableFeedQuery(reqUrl.searchParams)) {
       params.set('__filtered', '1');
     }
+  } else if (routeMatch.kind === 'topics_index') {
+    pathname = '/topics';
+    const page = parseTopicsIndexSeoPage(reqUrl.searchParams);
+    if (page > 1) {
+      params.set('page', String(page));
+    }
+    if (hasNonIndexableTopicsIndexQuery(reqUrl.searchParams)) {
+      params.set('__filtered', '1');
+    }
   } else if (routeMatch.kind === 'post') {
     pathname = `/posts/${encodeURIComponent(routeMatch.id)}`;
   } else {
@@ -2077,7 +2455,7 @@ function isCacheableSeoDocument(doc: SeoDocument): boolean {
 
 type PublicSeoRouteMatch = Extract<
   SeoRouteMatch,
-  { kind: 'home' | 'post' | 'user' | 'topic' }
+  { kind: 'home' | 'topics_index' | 'post' | 'user' | 'topic' }
 >;
 
 async function buildPublicSeoDocument(
@@ -2094,6 +2472,9 @@ async function buildPublicSeoDocument(
   };
   if (routeMatch.kind === 'home') {
     return await buildHomeSeoDocument(db, origin, searchParams, options);
+  }
+  if (routeMatch.kind === 'topics_index') {
+    return await buildTopicsIndexSeoDocument(db, origin, searchParams, options);
   }
   if (routeMatch.kind === 'post') {
     return await buildPostSeoDocument(db, origin, routeMatch.id, options);

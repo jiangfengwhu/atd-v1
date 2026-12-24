@@ -18,6 +18,8 @@ import {
   buildPostSeoDocument,
   buildTopicSeoDocument,
   buildTopicSeoUrl,
+  buildTopicsIndexSeoDocument,
+  buildTopicsIndexSeoUrl,
   buildUserSeoDocument,
   buildUserSeoUrl,
   classifySeoRoute,
@@ -27,10 +29,12 @@ import {
   HOME_SEO_PAGE_SIZE,
   handleEdgeSeoRequest,
   hasNonIndexableFeedQuery,
+  hasNonIndexableTopicsIndexQuery,
   isCrawlerUserAgent,
   isStaticAssetPath,
   MIN_INDEXABLE_TOPIC_POSTS,
   parseHomeSeoQuery,
+  parseTopicsIndexSeoPage,
   parseUserSeoPage,
   renderParagraphsHtml,
   renderTagsHtml,
@@ -40,6 +44,7 @@ import {
   resolvePublicPostImages,
   type SeoDocument,
   serializeJsonLd,
+  TOPICS_INDEX_SEO_PAGE_SIZE,
   USER_SEO_PAGE_SIZE,
 } from '../src/lib/edge-seo';
 import type { AppEnv } from '../src/types';
@@ -1876,6 +1881,21 @@ function createPostMockD1(options: {
     author_id: string;
     author_nickname: string;
   }>;
+  topicStats?: Array<{
+    tag: string;
+    posts_count: number;
+    heat_score: number;
+  }>;
+  relatedPosts?: Array<{
+    id: string;
+    content: string;
+    created_at: string;
+    likes_count: number;
+    comments_count: number;
+    author_id: string;
+    author_nickname: string;
+    shared_tags_count?: number;
+  }>;
 }): { db: D1Database; batchCalls: () => number; queries: string[] } {
   let batchCount = 0;
   const queries: string[] = [];
@@ -1912,6 +1932,10 @@ function createPostMockD1(options: {
           results = options.post ? [options.post] : [];
         } else if (sql.includes('FROM comments c')) {
           results = options.comments ?? [];
+        } else if (sql.includes('JOIN topic_stats ts')) {
+          results = options.topicStats ?? [];
+        } else if (sql.includes('FROM post_tags pt1')) {
+          results = options.relatedPosts ?? [];
         }
         return {
           results: results as T[],
@@ -2248,6 +2272,10 @@ describe('buildPostSeoDocument', () => {
         image_url: '/api/uploads/img12345',
         tags_json: JSON.stringify(['架构 & SEO', 'Cloudflare']),
       }),
+      topicStats: [
+        { tag: '架构 & SEO', posts_count: 8, heat_score: 120 },
+        { tag: 'Cloudflare', posts_count: 5, heat_score: 80 },
+      ],
     });
 
     const taggedDoc = await buildPostSeoDocument(
@@ -3824,8 +3852,6 @@ describe('SEO soft-404, canonical, JSON-LD, and external link hardening', () => 
       '/posts/',
       '/users',
       '/users/',
-      '/topics',
-      '/topics/',
       '/posts/p1/extra',
       '/posts/p1/extra/',
       '/users/u1/extra',
@@ -4079,6 +4105,12 @@ describe('SEO soft-404, canonical, JSON-LD, and external link hardening', () => 
         {
           '@type': 'ListItem',
           position: 2,
+          name: '话题目录',
+          item: 'https://dev.example.com/topics',
+        },
+        {
+          '@type': 'ListItem',
+          position: 3,
           name: '#Rust',
           item: 'https://dev.example.com/topics/Rust',
         },
@@ -4266,7 +4298,6 @@ describe('SEO soft-404, canonical, JSON-LD, and external link hardening', () => 
       for (const badPath of [
         '/posts',
         '/users',
-        '/topics',
         '/posts/p1/extra',
         '/users/u1/extra',
         '/topics/rust/extra',
@@ -5028,5 +5059,448 @@ describe('Indexable public page max-image-preview:large and crawler fallback ima
       'https://dev.example.com/users/official_trends?page=2&__seo_visitor=crawler',
     );
     assert.notEqual(userPage2Key?.url, userPage1Key?.url);
+  });
+});
+
+describe('Edge SSR internal linking fixes and /topics directory hub', () => {
+  it('selects an indexable secondary tag for post breadcrumbs when the first tag has posts_count < 2', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-indexable-tag',
+        content: '边缘缓存优化实战指南。详细介绍 D1 与 Cache API。',
+        tags_json: JSON.stringify(['单帖孤岛标签', 'Cloudflare', 'AI工程']),
+      }),
+      topicStats: [
+        { tag: '单帖孤岛标签', posts_count: 1, heat_score: 10 },
+        { tag: 'Cloudflare', posts_count: 5, heat_score: 90 },
+        { tag: 'AI工程', posts_count: 12, heat_score: 210 },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-indexable-tag',
+    );
+
+    assert.equal(doc.status, 200);
+    assert.equal(mock.batchCalls(), 1);
+    const breadcrumb = doc.extraJsonLd?.[0] as {
+      '@type': string;
+      itemListElement: Array<{ position: number; name: string; item: string }>;
+    };
+    assert.equal(breadcrumb['@type'], 'BreadcrumbList');
+    assert.deepEqual(breadcrumb.itemListElement, [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: 'https://dev.example.com/',
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: '#AI工程',
+        item: `https://dev.example.com/topics/${encodeURIComponent('AI工程')}`,
+      },
+      {
+        '@type': 'ListItem',
+        position: 3,
+        name: '边缘缓存优化实战指南',
+        item: 'https://dev.example.com/posts/post-indexable-tag',
+      },
+    ]);
+    assert.ok(
+      doc.fallbackHtml.includes(
+        `<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li><a href="/topics/${encodeURIComponent('AI工程')}">#AI工程</a></li><li aria-current="page">边缘缓存优化实战指南</li></ol></nav>`,
+      ),
+    );
+    assert.ok(
+      !doc.fallbackHtml.includes(
+        `<nav aria-label="面包屑"><ol><li><a href="/">首页</a></li><li><a href="/topics/${encodeURIComponent('单帖孤岛标签')}">`,
+      ),
+    );
+  });
+
+  it('degrades post breadcrumbs to 2 levels when all post tags are below minIndexableTopicPosts', async () => {
+    const mock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-thin-tags',
+        content: '全新冷门话题探索笔记。正文内容。',
+        tags_json: JSON.stringify(['孤岛话题A', '孤岛话题B']),
+      }),
+      topicStats: [
+        { tag: '孤岛话题A', posts_count: 1, heat_score: 20 },
+        { tag: '孤岛话题B', posts_count: 1, heat_score: 15 },
+      ],
+    });
+
+    const doc = await buildPostSeoDocument(
+      mock.db,
+      'https://dev.example.com',
+      'post-thin-tags',
+    );
+
+    assert.equal(doc.status, 200);
+    const breadcrumb = doc.extraJsonLd?.[0] as {
+      '@type': string;
+      itemListElement: Array<{ position: number; name: string; item: string }>;
+    };
+    assert.deepEqual(breadcrumb.itemListElement, [
+      {
+        '@type': 'ListItem',
+        position: 1,
+        name: '首页',
+        item: 'https://dev.example.com/',
+      },
+      {
+        '@type': 'ListItem',
+        position: 2,
+        name: '全新冷门话题探索笔记',
+        item: 'https://dev.example.com/posts/post-thin-tags',
+      },
+    ]);
+    const navMatch = doc.fallbackHtml.match(
+      /<nav aria-label="面包屑">[\s\S]*?<\/nav>/,
+    );
+    assert.ok(navMatch);
+    assert.equal(navMatch[0].includes('/topics/'), false);
+    // Article tag list remains intact
+    assert.ok(doc.fallbackHtml.includes('<ul aria-label="话题标签">'));
+  });
+
+  it('renders 3-5 public related posts in crawler SSR and skips related query in browser mode', async () => {
+    const relatedFixtures = [
+      {
+        id: 'post-rel-1',
+        content: '相关帖子一：Cloudflare Workers 边缘缓存技巧',
+        created_at: '2026-05-01T10:00:00.000Z',
+        likes_count: 15,
+        comments_count: 3,
+        author_id: 'u-2',
+        author_nickname: 'Bob',
+        shared_tags_count: 2,
+      },
+      {
+        id: 'post-rel-2',
+        content: '相关帖子二：D1 复合索引优化总结',
+        created_at: '2026-05-02T10:00:00.000Z',
+        likes_count: 12,
+        comments_count: 2,
+        author_id: 'u-3',
+        author_nickname: 'Carol',
+        shared_tags_count: 2,
+      },
+      {
+        id: 'post-rel-3',
+        content: '相关帖子三：Hono 路由与中间件实践',
+        created_at: '2026-05-03T10:00:00.000Z',
+        likes_count: 9,
+        comments_count: 1,
+        author_id: 'u-4',
+        author_nickname: 'Dave',
+        shared_tags_count: 1,
+      },
+      {
+        id: 'post-self',
+        content: '当前帖子自身（应被过滤）',
+        created_at: '2026-05-04T10:00:00.000Z',
+        likes_count: 99,
+        comments_count: 10,
+        author_id: 'u-1',
+        author_nickname: 'Alice',
+        shared_tags_count: 3,
+      },
+    ];
+
+    const crawlerMock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-self',
+        content: '当前主贴内容：Cloudflare 与 D1 实践',
+        tags_json: JSON.stringify(['Cloudflare', 'D1']),
+      }),
+      topicStats: [{ tag: 'Cloudflare', posts_count: 6, heat_score: 120 }],
+      relatedPosts: relatedFixtures,
+    });
+
+    const crawlerDoc = await buildPostSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'post-self',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(crawlerMock.batchCalls(), 1);
+    const relatedSql = crawlerMock.queries.find((q) =>
+      q.includes('FROM post_tags pt1'),
+    );
+    assert.ok(relatedSql, 'expected related posts query for crawler mode');
+    assert.ok(
+      relatedSql.includes("p.visibility = 'public'"),
+      'related posts query must strictly enforce public visibility',
+    );
+    assert.ok(
+      relatedSql.includes('pt2.post_id != pt1.post_id'),
+      'related posts query must exclude current post',
+    );
+    assert.ok(
+      crawlerDoc.fallbackHtml.includes('<section aria-label="相关推荐">'),
+    );
+    assert.ok(crawlerDoc.fallbackHtml.includes('href="/posts/post-rel-1"'));
+    assert.ok(crawlerDoc.fallbackHtml.includes('href="/posts/post-rel-2"'));
+    assert.ok(crawlerDoc.fallbackHtml.includes('href="/posts/post-rel-3"'));
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes('href="/posts/post-self"'),
+      false,
+    );
+
+    // Browser mode skips related posts query completely
+    const browserMock = createPostMockD1({
+      post: makeBasePostRow({
+        id: 'post-self',
+        content: '当前主贴内容：Cloudflare 与 D1 实践',
+        tags_json: JSON.stringify(['Cloudflare', 'D1']),
+      }),
+      topicStats: [{ tag: 'Cloudflare', posts_count: 6, heat_score: 120 }],
+      relatedPosts: relatedFixtures,
+    });
+    const browserDoc = await buildPostSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'post-self',
+      { visitorMode: 'browser' },
+    );
+    assert.equal(browserMock.batchCalls(), 1);
+    assert.equal(browserDoc.fallbackHtml, '');
+    assert.equal(
+      browserMock.queries.some((q) => q.includes('FROM post_tags pt1')),
+      false,
+    );
+  });
+
+  it('classifies /topics and /topics/ as topics_index and renders paginated /topics SSR with cache key isolation', async () => {
+    assert.deepEqual(classifySeoRoute('/topics'), { kind: 'topics_index' });
+    assert.deepEqual(classifySeoRoute('/topics/'), { kind: 'topics_index' });
+    assert.equal(parseTopicsIndexSeoPage(new URLSearchParams('page=3')), 3);
+    assert.equal(parseTopicsIndexSeoPage(new URLSearchParams('page=0')), 1);
+    assert.equal(
+      hasNonIndexableTopicsIndexQuery(new URLSearchParams('q=rust')),
+      true,
+    );
+    assert.equal(
+      hasNonIndexableTopicsIndexQuery(new URLSearchParams('page=2')),
+      false,
+    );
+    assert.equal(
+      buildTopicsIndexSeoUrl('https://dev.example.com', 1),
+      'https://dev.example.com/topics',
+    );
+    assert.equal(
+      buildTopicsIndexSeoUrl('https://dev.example.com', 2),
+      'https://dev.example.com/topics?page=2',
+    );
+
+    const createTopicsIndexMockDb = (totalTopics: number) => {
+      const queries: Array<{ sql: string; params: unknown[] }> = [];
+      let batchCalls = 0;
+      const db = {
+        prepare(sql: string) {
+          const stmt = {
+            sql,
+            params: [] as unknown[],
+            bind(...values: unknown[]) {
+              return { ...stmt, params: values };
+            },
+          };
+          return stmt as unknown as D1PreparedStatement;
+        },
+        async batch<T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> {
+          batchCalls += 1;
+          return statements.map((s) => {
+            const raw = s as unknown as { sql: string; params: unknown[] };
+            queries.push({ sql: raw.sql, params: raw.params });
+            if (raw.sql.includes('FROM admin_config')) {
+              return {
+                results: [{ site_name: '极客社区' }] as T[],
+                success: true,
+                meta: {} as D1Result['meta'],
+              };
+            }
+            if (raw.sql.includes('COUNT(*) AS cnt')) {
+              return {
+                results: [{ cnt: totalTopics }] as T[],
+                success: true,
+                meta: {} as D1Result['meta'],
+              };
+            }
+            return {
+              results: [
+                { tag: 'AI工程', posts_count: 18, heat_score: 420 },
+                { tag: 'Cloudflare', posts_count: 12, heat_score: 260 },
+              ] as T[],
+              success: true,
+              meta: {} as D1Result['meta'],
+            };
+          });
+        },
+      } as unknown as D1Database;
+      return { db, queries, batchCalls: () => batchCalls };
+    };
+
+    const page1Mock = createTopicsIndexMockDb(TOPICS_INDEX_SEO_PAGE_SIZE + 5);
+    const page1Doc = await buildTopicsIndexSeoDocument(
+      page1Mock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+
+    assert.equal(page1Doc.status, 200);
+    assert.equal(page1Mock.batchCalls(), 1);
+    assert.equal(page1Doc.robots, undefined);
+    assert.equal(page1Doc.canonicalUrl, 'https://dev.example.com/topics');
+    assert.equal(page1Doc.prevUrl, undefined);
+    assert.equal(page1Doc.nextUrl, 'https://dev.example.com/topics?page=2');
+    assert.equal(page1Doc.jsonLd?.['@type'], 'CollectionPage');
+    const mainEntity = page1Doc.jsonLd?.mainEntity as {
+      '@type': string;
+      numberOfItems: number;
+      itemListElement: Array<{ position: number; url: string; name: string }>;
+    };
+    assert.equal(mainEntity['@type'], 'ItemList');
+    assert.equal(mainEntity.numberOfItems, TOPICS_INDEX_SEO_PAGE_SIZE + 5);
+    assert.equal(
+      mainEntity.itemListElement[0].url,
+      `https://dev.example.com/topics/${encodeURIComponent('AI工程')}`,
+    );
+    assert.equal(page1Doc.extraJsonLd?.[0]?.['@type'], 'BreadcrumbList');
+    assert.ok(page1Doc.fallbackHtml.includes('data-edge-seo="topics-index"'));
+    assert.ok(
+      page1Doc.fallbackHtml.includes(
+        `href="/topics/${encodeURIComponent('AI工程')}"`,
+      ),
+    );
+    assert.ok(page1Doc.fallbackHtml.includes('rel="next"'));
+
+    // Out-of-range page returns 200 with noindex, follow and canonical to /topics
+    const outOfRangeMock = createTopicsIndexMockDb(
+      TOPICS_INDEX_SEO_PAGE_SIZE + 5,
+    );
+    const outOfRangeDoc = await buildTopicsIndexSeoDocument(
+      outOfRangeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('page=9'),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(outOfRangeDoc.status, 200);
+    assert.equal(outOfRangeDoc.robots, 'noindex, follow');
+    assert.equal(outOfRangeDoc.canonicalUrl, 'https://dev.example.com/topics');
+    assert.equal(outOfRangeDoc.prevUrl, undefined);
+    assert.equal(outOfRangeDoc.nextUrl, undefined);
+
+    // Filter query parameter returns noindex, follow
+    const filteredMock = createTopicsIndexMockDb(10);
+    const filteredDoc = await buildTopicsIndexSeoDocument(
+      filteredMock.db,
+      'https://dev.example.com',
+      new URLSearchParams('q=ai'),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(filteredDoc.status, 200);
+    assert.equal(filteredDoc.robots, 'noindex, follow');
+    assert.equal(filteredDoc.canonicalUrl, 'https://dev.example.com/topics');
+
+    // Cache key includes page, __filtered, and __seo_visitor
+    const k1 = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/topics'),
+      { kind: 'topics_index' },
+      'crawler',
+    );
+    const k2 = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/topics?page=2'),
+      { kind: 'topics_index' },
+      'crawler',
+    );
+    const k3 = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/topics?q=rust'),
+      { kind: 'topics_index' },
+      'browser',
+    );
+    assert.equal(
+      k1?.url,
+      'https://dev.example.com/topics?__seo_visitor=crawler',
+    );
+    assert.equal(
+      k2?.url,
+      'https://dev.example.com/topics?page=2&__seo_visitor=crawler',
+    );
+    assert.equal(
+      k3?.url,
+      'https://dev.example.com/topics?__filtered=1&__seo_visitor=browser',
+    );
+  });
+
+  it('links to /topics from home SSR and topic SSR with 3-level topic breadcrumb', async () => {
+    const homeMock = createMockHomeDb({
+      siteName: '极客社区',
+      totalPosts: 1,
+      posts: [
+        {
+          id: 'p-home-1',
+          author_id: 'u-1',
+          content: '首页测试动态内容',
+          tags_json: JSON.stringify(['AI工程']),
+          likes_count: 3,
+          comments_count: 1,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: 'Alice',
+        },
+      ],
+    });
+    const homeDoc = await buildHomeSeoDocument(
+      homeMock.db,
+      'https://dev.example.com',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+    assert.ok(homeDoc.fallbackHtml.includes('href="/topics"'));
+
+    const topicMock = createTopicMockD1({
+      siteName: '极客社区',
+      totalPosts: 3,
+      posts: [
+        {
+          id: 'p-topic-1',
+          author_id: 'u-1',
+          content: 'Cloudflare 边缘渲染实践',
+          tags_json: JSON.stringify(['Cloudflare']),
+          likes_count: 5,
+          comments_count: 2,
+          created_at: '2026-05-01T00:00:00.000Z',
+          author_nickname: 'Alice',
+        },
+      ],
+    });
+    const topicDoc = await buildTopicSeoDocument(
+      topicMock.db,
+      'https://dev.example.com',
+      'Cloudflare',
+      new URLSearchParams(),
+      { visitorMode: 'crawler' },
+    );
+    assert.ok(topicDoc.fallbackHtml.includes('href="/topics"'));
+    assert.ok(topicDoc.fallbackHtml.includes('<nav aria-label="面包屑"'));
+    const topicBreadcrumb = topicDoc.extraJsonLd?.[0] as {
+      '@type': string;
+      itemListElement: Array<{ position: number; name: string; item: string }>;
+    };
+    assert.equal(topicBreadcrumb.itemListElement.length, 3);
+    assert.equal(topicBreadcrumb.itemListElement[1].name, '话题目录');
+    assert.equal(
+      topicBreadcrumb.itemListElement[1].item,
+      'https://dev.example.com/topics',
+    );
   });
 });

@@ -1,6 +1,10 @@
 import { type Context, Hono } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
+import {
+  resolveMinIndexableTopicPosts,
+  TOPICS_INDEX_SEO_PAGE_SIZE,
+} from '../lib/edge-seo';
 import { withPublicApiCache } from '../lib/public-api-cache';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
@@ -372,6 +376,153 @@ discoverRoutes.get('/topics', async (c) => {
         ? followedLowerSet.has(t.tag.toLowerCase())
         : false,
     })),
+  });
+});
+
+interface TopicsDirectoryPayload {
+  topics: BaseDiscoverTopic[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasPrev: boolean;
+    hasNext: boolean;
+  };
+}
+
+function getCachedTopicsDirectoryResponse(
+  c: Context<AppEnv>,
+  page: number,
+  limit: number,
+  minPosts: number,
+): Promise<Response> {
+  return withPublicApiCache(
+    c,
+    {
+      prefix: 'discover:topics-directory',
+      routePath: '/api/discover/topics/directory',
+      queryParams: { page, limit, minPosts },
+      ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
+      swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
+      cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
+    },
+    async () => {
+      const offset = (page - 1) * limit;
+      const [countRes, rowsRes] = await c.env.DB.batch([
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM topic_stats
+           WHERE posts_count >= ? AND TRIM(tag) != ''`,
+        ).bind(minPosts),
+        c.env.DB.prepare(
+          `SELECT tag, posts_count, heat_score
+           FROM topic_stats
+           WHERE posts_count >= ? AND TRIM(tag) != ''
+           ORDER BY heat_score DESC, posts_count DESC, tag ASC
+           LIMIT ? OFFSET ?`,
+        ).bind(minPosts, limit, offset),
+      ]);
+
+      const total = Number(
+        (countRes?.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+      );
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const isOutOfRange = page > 1 && page > totalPages;
+      const rows = isOutOfRange
+        ? []
+        : ((rowsRes?.results ?? []) as TopicAggregateRow[]);
+      const topics: BaseDiscoverTopic[] = rows.map((r) => ({
+        tag: r.tag,
+        postsCount: Number(r.posts_count ?? 0),
+        heatScore: Number(r.heat_score ?? 0),
+      }));
+
+      const payload: TopicsDirectoryPayload = {
+        topics,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages,
+          hasPrev: !isOutOfRange && page > 1,
+          hasNext: !isOutOfRange && page < totalPages,
+        },
+      };
+
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=UTF-8',
+          'Cache-Control': DISCOVER_TOPICS_CACHE_CONTROL,
+        },
+      });
+    },
+  );
+}
+
+discoverRoutes.get('/topics/directory', async (c) => {
+  const pageRaw = c.req.query('page');
+  const limitRaw = c.req.query('limit');
+  const page = pageRaw !== undefined ? Number(pageRaw) : 1;
+  const limit =
+    limitRaw !== undefined ? Number(limitRaw) : TOPICS_INDEX_SEO_PAGE_SIZE;
+
+  if (pageRaw === '' || !Number.isSafeInteger(page) || page < 1) {
+    return c.json({ error: 'page 参数需为大于等于 1 的整数' }, 400);
+  }
+  if (
+    limitRaw === '' ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 50
+  ) {
+    return c.json({ error: 'limit 参数需为 1 到 50 的整数' }, 400);
+  }
+
+  const minPosts = resolveMinIndexableTopicPosts(
+    c.env.MIN_INDEXABLE_TOPIC_POSTS,
+  );
+  const hasCookie = hasSessionCookies(c);
+  if (!hasCookie) {
+    return getCachedTopicsDirectoryResponse(c, page, limit, minPosts);
+  }
+
+  const [baseRes, sessionUser] = await Promise.all([
+    getCachedTopicsDirectoryResponse(c, page, limit, minPosts),
+    getSessionUser(c),
+  ]);
+  const baseData = (await baseRes.json()) as TopicsDirectoryPayload;
+  const topics = Array.isArray(baseData.topics) ? baseData.topics : [];
+  let followedLowerSet: Set<string> | null = null;
+
+  if (sessionUser) {
+    try {
+      const followedRes = await c.env.DB.prepare(
+        'SELECT tag FROM user_followed_tags WHERE user_id = ?',
+      )
+        .bind(sessionUser.id)
+        .all<{ tag: string }>();
+      followedLowerSet = new Set(
+        (followedRes.results ?? []).map((r) => r.tag.toLowerCase()),
+      );
+    } catch (err) {
+      console.warn(
+        'Failed to query user_followed_tags for topics directory:',
+        err,
+      );
+    }
+  }
+
+  applySessionAwareCacheHeaders(c, false);
+  return c.json({
+    topics: topics.map((t) => ({
+      ...t,
+      isFollowing: followedLowerSet
+        ? followedLowerSet.has(t.tag.toLowerCase())
+        : false,
+    })),
+    pagination: baseData.pagination,
   });
 });
 

@@ -105,6 +105,7 @@ import {
   buildFeedHref,
   buildPostHref,
   buildTopicRssHref,
+  buildTopicsIndexHref,
   buildUserHref,
   type FeedBrowserUrlOptions,
   type FeedSort,
@@ -152,6 +153,11 @@ const MobileTopicsBar = React.lazy(() =>
 const TopicContextBanner = React.lazy(() =>
   import('@/components/TopicContextBanner').then((m) => ({
     default: m.TopicContextBanner,
+  })),
+);
+const TopicsHubView = React.lazy(() =>
+  import('@/components/TopicsHubView').then((m) => ({
+    default: m.TopicsHubView,
   })),
 );
 const BookmarksView = React.lazy(() =>
@@ -372,6 +378,9 @@ export function CommunityPage() {
   const [activeListId, setActiveListId] = React.useState(initialRoute.listId);
   const [sort, setSort] = React.useState<FeedSort>(initialRoute.sort);
   const [page, setPage] = React.useState(initialRoute.page);
+  const [topicsPage, setTopicsPage] = React.useState(
+    initialRoute.view === 'topics' ? initialRoute.page : 1,
+  );
 
   const [userLists, setUserLists] = React.useState<UserListItem[]>([]);
   const [userListsLoading, setUserListsLoading] = React.useState(false);
@@ -693,6 +702,8 @@ export function CommunityPage() {
         setActiveListId(parsed.listId);
         setSort(parsed.sort);
         setPage(parsed.page);
+      } else if (parsed.view === 'topics') {
+        setTopicsPage(parsed.page);
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -1080,6 +1091,11 @@ export function CommunityPage() {
       ) {
         nextTitle = `${user.nickname}的主页 - ${siteName}`;
       }
+    } else if (activeNav === 'topics') {
+      nextTitle =
+        topicsPage > 1
+          ? `热门话题目录 - 第 ${topicsPage} 页 - ${siteName}`
+          : `热门话题目录 - ${siteName}`;
     } else if (activeNav === 'bookmarks') {
       nextTitle = `我的收藏 - ${siteName}`;
     } else if (activeNav === 'notifications') {
@@ -1127,7 +1143,7 @@ export function CommunityPage() {
       since: sinceFilter,
       until: untilFilter,
       sort,
-      page,
+      page: activeNav === 'topics' ? topicsPage : page,
     });
     let canonicalLink = document.querySelector<HTMLLinkElement>(
       'link[rel="canonical"]',
@@ -1192,6 +1208,7 @@ export function CommunityPage() {
     untilFilter,
     sort,
     page,
+    topicsPage,
     detailPostId,
     detailPostMeta,
     viewingProfileMeta,
@@ -1579,6 +1596,22 @@ export function CommunityPage() {
         sort,
       }),
     );
+  };
+
+  const goTopicsIndex = (targetPage = 1) => {
+    const safePage =
+      Number.isInteger(targetPage) && targetPage >= 1 ? targetPage : 1;
+    setDetailPostId(null);
+    setActiveNav('topics');
+    setViewingUserId(null);
+    setTopicsPage(safePage);
+    setAccountMenuOpen(false);
+    setDiscoverDrawerOpen(false);
+    syncUrl(buildTopicsIndexHref(safePage));
+    if (mainRef.current) {
+      mainRef.current.scrollTo({ top: 0 });
+    }
+    window.scrollTo({ top: 0 });
   };
 
   const goBookmarks = () => {
@@ -2445,6 +2478,7 @@ export function CommunityPage() {
     onReloadUsers: loadDiscoverUsers,
     onUsersChange: setDiscoverUsers,
     onSelectTag: selectTopicTag,
+    onOpenTopicsIndex: () => goTopicsIndex(1),
     onOpenUserProfile: goUserProfile,
     onOpenStarterPacks: openStarterPacksEntry,
     onRequireAuth: handleRequireAuth,
@@ -3905,6 +3939,19 @@ export function CommunityPage() {
                     ) : (
                       <ViewFallback />
                     )}
+                  </div>
+                )}
+
+                {activeNav === 'topics' && (
+                  <div className="pt-5">
+                    <React.Suspense fallback={<ViewFallback />}>
+                      <TopicsHubView
+                        page={topicsPage}
+                        onChangePage={goTopicsIndex}
+                        onSelectTag={handleSelectTagFromAnyView}
+                        onGoFeed={handleGoFeed}
+                      />
+                    </React.Suspense>
                   </div>
                 )}
 
