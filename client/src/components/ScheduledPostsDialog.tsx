@@ -11,9 +11,11 @@ import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
-  DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
+  SettingsDialogBody,
+  SettingsDialogContent,
 } from '@/components/ui/dialog';
 import { ApiError, api, type ScheduledPostItem } from '@/lib/api';
 import { getPostVisibilityOption } from '@/lib/postVisibility';
@@ -173,21 +175,24 @@ export function ScheduledPostsDialog({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
-      <DialogContent
+      <SettingsDialogContent
         data-testid="scheduled-posts-dialog"
-        className="max-w-[640px] p-0 overflow-hidden rounded-2xl"
+        className="sm:max-w-[640px]"
       >
-        <DialogHeader className="px-6 pt-5 pb-3">
+        <DialogHeader className="shrink-0 pr-8">
           <DialogTitle className="text-xl font-semibold text-ink-primary">
             定时发布队列
           </DialogTitle>
+          <DialogDescription>
+            查看和管理待发布与发布失败的定时动态，支持编辑内容、调整排期或立即发布。
+          </DialogDescription>
         </DialogHeader>
 
         {/* Compact Tabs */}
         <div
           role="tablist"
           aria-label="定时队列分类"
-          className="flex items-center gap-6 px-6 border-b border-line-subtle"
+          className="mt-3 flex shrink-0 items-center gap-6 border-b border-line-subtle"
         >
           <button
             type="button"
@@ -222,7 +227,7 @@ export function ScheduledPostsDialog({
         </div>
 
         {/* Queue Cards List */}
-        <div className="p-5 flex flex-col gap-3.5 bg-surface-subtle/50 max-h-[520px] overflow-y-auto">
+        <SettingsDialogBody className="mt-3 flex flex-col gap-3.5 rounded-2xl bg-surface-subtle/50 p-3.5 sm:p-4">
           {error && (
             <div
               role="alert"
@@ -495,10 +500,10 @@ export function ScheduledPostsDialog({
               );
             })
           )}
-        </div>
+        </SettingsDialogBody>
 
         {/* Footer */}
-        <div className="flex items-center justify-between px-6 py-3.5 border-t border-line-subtle bg-surface">
+        <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-3">
           <span className="text-xs text-ink-muted tabular-nums">
             系统每 5 分钟自动检查并发布到期动态
           </span>
@@ -512,7 +517,7 @@ export function ScheduledPostsDialog({
             关闭
           </Button>
         </div>
-      </DialogContent>
+      </SettingsDialogContent>
     </Dialog>
   );
 }
