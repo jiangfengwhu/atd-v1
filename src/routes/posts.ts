@@ -61,6 +61,13 @@ import {
   serializePoll,
 } from '../lib/polls';
 import {
+  appendPostSearchConditions,
+  buildAuthorLookupBatchPlan,
+  buildAuthorLookupByIdSql,
+  buildAuthorLookupByNicknameLowerSql,
+  resolveAuthorIntersectionFromBatch,
+} from '../lib/post-search-filter';
+import {
   buildInsertPostTagsStatements,
   buildSyncPostTagsStatements,
   buildTopicHeatDeltaStatement,
@@ -122,7 +129,6 @@ import {
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
 import {
-  escapeSqlLike,
   isValidImageUrl,
   mergePostTags,
   sanitizeContentWarning,
@@ -480,19 +486,7 @@ async function hydrateCommentPage(
   return assembleHydratedComments(commentList, plan, batchResults);
 }
 
-const AUTHOR_LOOKUP_CHUNK_SIZE = 50;
-
-export function buildAuthorLookupByIdSql(count: number): string {
-  return count === 1
-    ? 'SELECT id FROM users WHERE id = ?'
-    : `SELECT id FROM users WHERE id IN (${Array.from({ length: count }, () => '?').join(', ')})`;
-}
-
-export function buildAuthorLookupByNicknameLowerSql(count: number): string {
-  return count === 1
-    ? 'SELECT id, nickname_lower FROM users WHERE nickname_lower = ?'
-    : `SELECT id, nickname_lower FROM users WHERE nickname_lower IN (${Array.from({ length: count }, () => '?').join(', ')})`;
-}
+export { buildAuthorLookupByIdSql, buildAuthorLookupByNicknameLowerSql };
 
 interface TopLevelCommentQueryOptions {
   db: D1Database;
@@ -1125,38 +1119,10 @@ postRoutes.get('/', async (c) => {
     let resolvedAuthorIds: string[] | null = null;
 
     if (parsedSearch.authors.length > 0) {
-      const uniqueRawAuthors = Array.from(new Set(parsedSearch.authors));
-      const uniqueLowerAuthors = Array.from(
-        new Set(parsedSearch.authors.map((a) => a.toLowerCase())),
+      const authorPlan = buildAuthorLookupBatchPlan(
+        c.env.DB,
+        parsedSearch.authors,
       );
-
-      const idStatements: D1PreparedStatement[] = [];
-      for (
-        let i = 0;
-        i < uniqueRawAuthors.length;
-        i += AUTHOR_LOOKUP_CHUNK_SIZE
-      ) {
-        const chunk = uniqueRawAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
-        idStatements.push(
-          c.env.DB.prepare(buildAuthorLookupByIdSql(chunk.length)).bind(
-            ...chunk,
-          ),
-        );
-      }
-
-      const nickStatements: D1PreparedStatement[] = [];
-      for (
-        let i = 0;
-        i < uniqueLowerAuthors.length;
-        i += AUTHOR_LOOKUP_CHUNK_SIZE
-      ) {
-        const chunk = uniqueLowerAuthors.slice(i, i + AUTHOR_LOOKUP_CHUNK_SIZE);
-        nickStatements.push(
-          c.env.DB.prepare(
-            buildAuthorLookupByNicknameLowerSql(chunk.length),
-          ).bind(...chunk),
-        );
-      }
 
       const authorBatchStmts: D1PreparedStatement[] = [];
       let authorAdminConfigIdx = -1;
@@ -1168,10 +1134,8 @@ postRoutes.get('/', async (c) => {
           ),
         );
       }
-      const idStartIdx = authorBatchStmts.length;
-      authorBatchStmts.push(...idStatements);
-      const nickStartIdx = authorBatchStmts.length;
-      authorBatchStmts.push(...nickStatements);
+      const authorStartIdx = authorBatchStmts.length;
+      authorBatchStmts.push(...authorPlan.statements);
 
       const authorBatch = await c.env.DB.batch(authorBatchStmts);
 
@@ -1186,63 +1150,18 @@ postRoutes.get('/', async (c) => {
         }
       }
 
-      const matchedById = new Set<string>();
-      for (let i = idStartIdx; i < nickStartIdx; i += 1) {
-        const rows = (authorBatch[i]?.results ?? []) as Array<{ id: string }>;
-        for (const row of rows) {
-          matchedById.add(row.id);
-        }
-      }
+      resolvedAuthorIds = resolveAuthorIntersectionFromBatch(
+        parsedSearch.authors,
+        authorBatch,
+        authorPlan,
+        {
+          requireCurrentUser: parsedSearch.requireCurrentUser,
+          currentUserId: user?.id ?? null,
+          startIndex: authorStartIdx,
+        },
+      );
 
-      const matchedByNicknameLower = new Map<string, Set<string>>();
-      for (let i = nickStartIdx; i < authorBatch.length; i += 1) {
-        const rows = (authorBatch[i]?.results ?? []) as Array<{
-          id: string;
-          nickname_lower: string;
-        }>;
-        for (const row of rows) {
-          const set =
-            matchedByNicknameLower.get(row.nickname_lower) ?? new Set();
-          set.add(row.id);
-          matchedByNicknameLower.set(row.nickname_lower, set);
-        }
-      }
-
-      let intersected: Set<string> | null =
-        parsedSearch.requireCurrentUser && user ? new Set([user.id]) : null;
-
-      for (const authorVal of parsedSearch.authors) {
-        const matchesForVal = new Set<string>();
-        if (matchedById.has(authorVal)) {
-          matchesForVal.add(authorVal);
-        }
-        const nickSet = matchedByNicknameLower.get(authorVal.toLowerCase());
-        if (nickSet) {
-          for (const id of nickSet) {
-            matchesForVal.add(id);
-          }
-        }
-
-        if (matchesForVal.size === 0) {
-          intersected = new Set();
-          break;
-        }
-
-        if (intersected === null) {
-          intersected = matchesForVal;
-        } else {
-          for (const existingId of Array.from(intersected)) {
-            if (!matchesForVal.has(existingId)) {
-              intersected.delete(existingId);
-            }
-          }
-          if (intersected.size === 0) {
-            break;
-          }
-        }
-      }
-
-      if (!intersected || intersected.size === 0) {
+      if (resolvedAuthorIds.length === 0) {
         const siteName =
           prefetchedSiteName ??
           (await ensureAdminConfig(c.env.DB, c.env.ADMIN_INITIAL_PASSWORD))
@@ -1256,61 +1175,18 @@ postRoutes.get('/', async (c) => {
           siteName,
         });
       }
-
-      resolvedAuthorIds = Array.from(intersected);
     }
 
     const tag = parsedSearch.explicitTag;
     const conditions: string[] = ['p.parent_post_id IS NULL'];
     const filterParams: (string | number)[] = [];
 
-    if (resolvedAuthorIds !== null) {
-      if (resolvedAuthorIds.length === 1) {
-        conditions.push('p.author_id = ?');
-        filterParams.push(resolvedAuthorIds[0]);
-      } else if (resolvedAuthorIds.length <= AUTHOR_LOOKUP_CHUNK_SIZE) {
-        conditions.push(
-          `p.author_id IN (${resolvedAuthorIds.map(() => '?').join(', ')})`,
-        );
-        filterParams.push(...resolvedAuthorIds);
-      } else {
-        conditions.push('p.author_id IN (SELECT value FROM json_each(?))');
-        filterParams.push(JSON.stringify(resolvedAuthorIds));
-      }
-    } else if (parsedSearch.requireCurrentUser && user) {
-      conditions.push('p.author_id = ?');
-      filterParams.push(user.id);
-    }
-
-    if (parsedSearch.sinceIso) {
-      conditions.push('p.created_at >= ?');
-      filterParams.push(parsedSearch.sinceIso);
-    }
-
-    if (parsedSearch.untilIso) {
-      conditions.push('p.created_at <= ?');
-      filterParams.push(parsedSearch.untilIso);
-    }
-
-    for (const keyword of parsedSearch.keywords) {
-      const pattern = `%${escapeSqlLike(keyword)}%`;
-      conditions.push(
-        "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
-      );
-      filterParams.push(pattern, pattern);
-    }
-
-    if (tag) {
-      conditions.push('pt.tag = ?');
-      filterParams.push(tag);
-    }
-
-    for (const inlineTag of parsedSearch.inlineTags) {
-      conditions.push(
-        'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
-      );
-      filterParams.push(inlineTag);
-    }
+    appendPostSearchConditions(conditions, filterParams, {
+      parsedSearch,
+      resolvedAuthorIds,
+      currentUserId: user?.id ?? null,
+      explicitTagMode: 'join-alias',
+    });
 
     if (parsedSearch.inBookmarks && user) {
       conditions.push(

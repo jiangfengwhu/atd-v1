@@ -17,6 +17,10 @@ import {
   type UnreadByTypeRow,
 } from '../lib/notifications';
 import { isOfficialUserId } from '../lib/official';
+import {
+  appendPostSearchConditions,
+  resolvePostSearchAuthors,
+} from '../lib/post-search-filter';
 import { normalizePostVisibility } from '../lib/post-visibility';
 import {
   type BuildPostSelectQueryOptions,
@@ -3040,82 +3044,18 @@ userRoutes.get('/:id/activity', async (c) => {
       }
     }
 
-    let resolvedAuthorIds: string[] | null = null;
-    if (parsedSearch.authors.length > 0) {
-      const uniqueRawAuthors = Array.from(new Set(parsedSearch.authors));
-      const uniqueLowerAuthors = Array.from(
-        new Set(parsedSearch.authors.map((a) => a.toLowerCase())),
-      );
-      const idPlaceholders = uniqueRawAuthors.map(() => '?').join(', ');
-      const nickPlaceholders = uniqueLowerAuthors.map(() => '?').join(', ');
-
-      const [idRes, nickRes] = await c.env.DB.batch([
-        c.env.DB.prepare(
-          `SELECT id FROM users WHERE id IN (${idPlaceholders})`,
-        ).bind(...uniqueRawAuthors),
-        c.env.DB.prepare(
-          `SELECT id, nickname_lower FROM users WHERE nickname_lower IN (${nickPlaceholders})`,
-        ).bind(...uniqueLowerAuthors),
-      ]);
-
-      const matchedById = new Set(
-        ((idRes.results ?? []) as Array<{ id: string }>).map((r) => r.id),
-      );
-      const matchedByNicknameLower = new Map<string, Set<string>>();
-      for (const row of (nickRes.results ?? []) as Array<{
-        id: string;
-        nickname_lower: string;
-      }>) {
-        const set = matchedByNicknameLower.get(row.nickname_lower) ?? new Set();
-        set.add(row.id);
-        matchedByNicknameLower.set(row.nickname_lower, set);
-      }
-
-      let intersected: Set<string> | null = parsedSearch.requireCurrentUser
-        ? new Set([viewerId])
-        : null;
-
-      for (const authorVal of parsedSearch.authors) {
-        const matchesForVal = new Set<string>();
-        if (matchedById.has(authorVal)) {
-          matchesForVal.add(authorVal);
-        }
-        const nickSet = matchedByNicknameLower.get(authorVal.toLowerCase());
-        if (nickSet) {
-          for (const id of nickSet) {
-            matchesForVal.add(id);
-          }
-        }
-
-        if (matchesForVal.size === 0) {
-          intersected = new Set();
-          break;
-        }
-
-        if (intersected === null) {
-          intersected = matchesForVal;
-        } else {
-          for (const existingId of Array.from(intersected)) {
-            if (!matchesForVal.has(existingId)) {
-              intersected.delete(existingId);
-            }
-          }
-          if (intersected.size === 0) {
-            break;
-          }
-        }
-      }
-
-      if (!intersected || intersected.size === 0) {
-        return c.json({
-          tab,
-          items: [],
-          total: 0,
-          collectionIdsByPost: {},
-        });
-      }
-
-      resolvedAuthorIds = Array.from(intersected);
+    const resolvedAuthorIds = await resolvePostSearchAuthors(
+      c.env.DB,
+      parsedSearch,
+      viewerId,
+    );
+    if (resolvedAuthorIds !== null && resolvedAuthorIds.length === 0) {
+      return c.json({
+        tab,
+        items: [],
+        total: 0,
+        collectionIdsByPost: {},
+      });
     }
 
     const conditions: string[] = ['pb.user_id = ?'];
@@ -3138,54 +3078,12 @@ userRoutes.get('/:id/activity', async (c) => {
       filterParams.push(collectionId);
     }
 
-    if (resolvedAuthorIds !== null) {
-      if (resolvedAuthorIds.length === 1) {
-        conditions.push('p.author_id = ?');
-        filterParams.push(resolvedAuthorIds[0]);
-      } else {
-        conditions.push(
-          `p.author_id IN (${resolvedAuthorIds.map(() => '?').join(', ')})`,
-        );
-        filterParams.push(...resolvedAuthorIds);
-      }
-    } else if (parsedSearch.requireCurrentUser) {
-      conditions.push('p.author_id = ?');
-      filterParams.push(viewerId);
-    }
-
-    if (parsedSearch.sinceIso) {
-      conditions.push('p.created_at >= ?');
-      filterParams.push(parsedSearch.sinceIso);
-    }
-
-    if (parsedSearch.untilIso) {
-      conditions.push('p.created_at <= ?');
-      filterParams.push(parsedSearch.untilIso);
-    }
-
-    for (const keyword of parsedSearch.keywords) {
-      const pattern = `%${escapeSqlLike(keyword)}%`;
-      conditions.push(
-        "(p.content LIKE ? ESCAPE '\\' OR p.tags_json LIKE ? ESCAPE '\\')",
-      );
-      filterParams.push(pattern, pattern);
-    }
-
-    const allTags: string[] = [];
-    if (parsedSearch.explicitTag) {
-      allTags.push(parsedSearch.explicitTag);
-    }
-    for (const inlineTag of parsedSearch.inlineTags) {
-      if (!allTags.includes(inlineTag)) {
-        allTags.push(inlineTag);
-      }
-    }
-    for (const tagFilter of allTags) {
-      conditions.push(
-        'EXISTS (SELECT 1 FROM post_tags pt_f WHERE pt_f.post_id = p.id AND pt_f.tag = ?)',
-      );
-      filterParams.push(tagFilter);
-    }
+    appendPostSearchConditions(conditions, filterParams, {
+      parsedSearch,
+      resolvedAuthorIds,
+      currentUserId: viewerId,
+      explicitTagMode: 'exists',
+    });
 
     conditions.push(visFilter.clause);
     filterParams.push(...visFilter.params);
