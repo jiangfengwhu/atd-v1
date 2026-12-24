@@ -1,9 +1,13 @@
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Edit3,
   List,
   Loader2,
   Lock,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Trash2,
@@ -36,8 +40,22 @@ import {
 import { cn } from '@/lib/utils';
 
 const MAX_LISTS_PER_USER = 20;
+const MAX_PINNED_LISTS_PER_USER = 8;
 const MAX_LIST_NAME_LENGTH = 30;
 const MAX_LIST_DESCRIPTION_LENGTH = 120;
+
+function sortUserLists(items: UserListItem[]): UserListItem[] {
+  return [...items].sort((a, b) => {
+    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+    if (a.isPinned && b.isPinned && a.pinOrder !== b.pinOrder) {
+      return a.pinOrder - b.pinOrder;
+    }
+    if (a.updatedAt !== b.updatedAt) {
+      return a.updatedAt > b.updatedAt ? -1 : 1;
+    }
+    return a.createdAt > b.createdAt ? -1 : 1;
+  });
+}
 
 export interface UserListsManagerPanelProps {
   active: boolean;
@@ -112,10 +130,20 @@ export function UserListsManagerPanel({
   const searchSeqRef = React.useRef(0);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
   const [deletingList, setDeletingList] = React.useState(false);
+  const [togglingPinId, setTogglingPinId] = React.useState<string | null>(null);
+  const [reorderingPins, setReorderingPins] = React.useState(false);
 
   const selectedList = React.useMemo(
     () => lists.find((item) => item.id === selectedListId) ?? null,
     [lists, selectedListId],
+  );
+
+  const pinnedLists = React.useMemo(
+    () =>
+      lists
+        .filter((item) => item.isPinned)
+        .sort((a, b) => a.pinOrder - b.pinOrder),
+    [lists],
   );
 
   const memberIdSet = React.useMemo(
@@ -260,7 +288,7 @@ export function UserListsManagerPanel({
         name: trimmedName,
         description: createDescription.trim(),
       });
-      const nextLists = [res.list, ...lists];
+      const nextLists = sortUserLists([res.list, ...lists]);
       setLists(nextLists);
       onListsChangedRef.current?.(nextLists);
       setSelectedListId(res.list.id);
@@ -300,8 +328,8 @@ export function UserListsManagerPanel({
         name: trimmedName,
         description: editDescription.trim(),
       });
-      const nextLists = lists.map((item) =>
-        item.id === selectedList.id ? res.list : item,
+      const nextLists = sortUserLists(
+        lists.map((item) => (item.id === selectedList.id ? res.list : item)),
       );
       setLists(nextLists);
       onListsChangedRef.current?.(nextLists);
@@ -369,6 +397,56 @@ export function UserListsManagerPanel({
       setError(err instanceof ApiError ? err.message : '移除成员失败');
     } finally {
       setRemovingMemberId(null);
+    }
+  };
+
+  const handleTogglePin = async (target: UserListItem) => {
+    if (togglingPinId || reorderingPins) return;
+    setTogglingPinId(target.id);
+    setError(null);
+    try {
+      const res = await api.updateUserList(target.id, {
+        isPinned: !target.isPinned,
+      });
+      const nextLists = sortUserLists(
+        lists.map((item) => (item.id === target.id ? res.list : item)),
+      );
+      setLists(nextLists);
+      onListsChangedRef.current?.(nextLists);
+      onToast?.(
+        res.list.isPinned
+          ? `已将「${res.list.name}」固定到首页顶栏`
+          : `已取消固定「${res.list.name}」`,
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '更新列表固定状态失败');
+    } finally {
+      setTogglingPinId(null);
+    }
+  };
+
+  const handleMovePinned = async (listId: string, direction: 'up' | 'down') => {
+    if (reorderingPins || togglingPinId) return;
+    const currentIndex = pinnedLists.findIndex((item) => item.id === listId);
+    if (currentIndex < 0) return;
+    const swapIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1;
+    if (swapIndex < 0 || swapIndex >= pinnedLists.length) return;
+
+    const reorderedIds = pinnedLists.map((item) => item.id);
+    const [moved] = reorderedIds.splice(currentIndex, 1);
+    reorderedIds.splice(swapIndex, 0, moved);
+
+    setReorderingPins(true);
+    setError(null);
+    try {
+      const res = await api.reorderPinnedUserLists(reorderedIds);
+      setLists(res.lists);
+      onListsChangedRef.current?.(res.lists);
+      onToast?.('已更新固定列表顺序');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '调整固定列表顺序失败');
+    } finally {
+      setReorderingPins(false);
     }
   };
 
@@ -517,29 +595,71 @@ export function UserListsManagerPanel({
             <div className="max-h-80 space-y-1.5 overflow-y-auto pr-1">
               {lists.map((item) => {
                 const isSelected = item.id === selectedListId;
+                const pinnedIndex = item.isPinned
+                  ? pinnedLists.findIndex((entry) => entry.id === item.id)
+                  : -1;
                 return (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    data-testid={`lists-manager-item-${item.id}`}
-                    onClick={() => handleSelectList(item)}
                     className={cn(
-                      'flex w-full flex-col rounded-xl border px-3 py-2.5 text-left transition',
+                      'flex items-center gap-1 rounded-xl border transition',
                       isSelected
                         ? 'border-accent/60 bg-accent-soft/50 text-ink-primary'
                         : 'border-line-subtle bg-surface hover:bg-surface-subtle text-ink-secondary',
                     )}
                   >
-                    <div className="flex items-center gap-1.5">
-                      <Lock className="h-3 w-3 shrink-0 text-ink-muted" />
-                      <span className="truncate text-xs font-semibold text-ink-primary">
-                        {item.name}
+                    <button
+                      type="button"
+                      data-testid={`lists-manager-item-${item.id}`}
+                      onClick={() => handleSelectList(item)}
+                      className="flex min-w-0 flex-1 flex-col px-3 py-2.5 text-left"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        {item.isPinned ? (
+                          <Pin className="h-3 w-3 shrink-0 text-accent-text" />
+                        ) : (
+                          <Lock className="h-3 w-3 shrink-0 text-ink-muted" />
+                        )}
+                        <span className="truncate text-xs font-semibold text-ink-primary">
+                          {item.name}
+                        </span>
+                      </div>
+                      <span className="mt-0.5 text-[11px] text-ink-muted">
+                        {item.membersCount} 位成员
+                        {item.isPinned ? ' · 已固定' : ''}
                       </span>
-                    </div>
-                    <span className="mt-0.5 text-[11px] text-ink-muted">
-                      {item.membersCount} 位成员
-                    </span>
-                  </button>
+                    </button>
+                    {item.isPinned && pinnedLists.length > 1 && (
+                      <div className="flex shrink-0 flex-col pr-1.5">
+                        <button
+                          type="button"
+                          data-testid={`lists-manager-move-up-${item.id}`}
+                          aria-label={`上移固定列表 ${item.name}`}
+                          title="上移"
+                          disabled={pinnedIndex <= 0 || reorderingPins}
+                          onClick={() => void handleMovePinned(item.id, 'up')}
+                          className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary disabled:opacity-30"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`lists-manager-move-down-${item.id}`}
+                          aria-label={`下移固定列表 ${item.name}`}
+                          title="下移"
+                          disabled={
+                            pinnedIndex < 0 ||
+                            pinnedIndex >= pinnedLists.length - 1 ||
+                            reorderingPins
+                          }
+                          onClick={() => void handleMovePinned(item.id, 'down')}
+                          className="inline-flex h-5 w-5 items-center justify-center rounded text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary disabled:opacity-30"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -614,6 +734,33 @@ export function UserListsManagerPanel({
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="lists-manager-pin-btn"
+                        disabled={
+                          togglingPinId === selectedList.id ||
+                          reorderingPins ||
+                          (!selectedList.isPinned &&
+                            pinnedLists.length >= MAX_PINNED_LISTS_PER_USER)
+                        }
+                        onClick={() => void handleTogglePin(selectedList)}
+                        className={cn(
+                          'h-8 px-2.5 text-xs',
+                          selectedList.isPinned &&
+                            'border-accent/50 bg-accent-soft/50 text-accent-text hover:bg-accent-soft',
+                        )}
+                      >
+                        {togglingPinId === selectedList.id ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : selectedList.isPinned ? (
+                          <PinOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Pin className="h-3.5 w-3.5" />
+                        )}
+                        {selectedList.isPinned ? '取消固定' : '固定到首页'}
+                      </Button>
                       <Button
                         type="button"
                         variant="outline"

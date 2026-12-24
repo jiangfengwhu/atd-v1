@@ -5,6 +5,7 @@ import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
 export const MAX_LISTS_PER_USER = 20;
+export const MAX_PINNED_LISTS_PER_USER = 8;
 export const MAX_MEMBERS_PER_LIST = 200;
 export const MIN_LIST_NAME_LENGTH = 1;
 export const MAX_LIST_NAME_LENGTH = 30;
@@ -15,6 +16,8 @@ interface UserListRow {
   owner_id: string;
   name: string;
   description: string;
+  is_pinned: number;
+  pin_order: number;
   created_at: string;
   updated_at: string;
   members_count?: number;
@@ -78,6 +81,8 @@ function serializeList(row: UserListRow) {
     ownerId: row.owner_id,
     name: row.name,
     description: row.description ?? '',
+    isPinned: Boolean(row.is_pinned),
+    pinOrder: Number(row.pin_order ?? 0),
     membersCount: Number(row.members_count ?? 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -101,7 +106,8 @@ async function getOwnedList(
 > {
   const row = await db
     .prepare(
-      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
+              ul.created_at, ul.updated_at,
               (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
        FROM user_lists ul
        WHERE ul.id = ?
@@ -132,7 +138,8 @@ listRoutes.get('/', async (c) => {
 
   if (memberUserId) {
     const res = await c.env.DB.prepare(
-      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+      `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
+              ul.created_at, ul.updated_at,
               (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
               CASE WHEN EXISTS (
                 SELECT 1 FROM user_list_members ulm2
@@ -140,7 +147,7 @@ listRoutes.get('/', async (c) => {
               ) THEN 1 ELSE 0 END AS is_member
        FROM user_lists ul
        WHERE ul.owner_id = ?
-       ORDER BY ul.updated_at DESC, ul.created_at DESC`,
+       ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
     )
       .bind(memberUserId, user.id)
       .all<UserListRow>();
@@ -151,11 +158,12 @@ listRoutes.get('/', async (c) => {
   }
 
   const res = await c.env.DB.prepare(
-    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
+            ul.created_at, ul.updated_at,
             (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
      FROM user_lists ul
      WHERE ul.owner_id = ?
-     ORDER BY ul.updated_at DESC, ul.created_at DESC`,
+     ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
   )
     .bind(user.id)
     .all<UserListRow>();
@@ -178,7 +186,8 @@ listRoutes.get('/memberships/:userId', async (c) => {
   }
 
   const res = await c.env.DB.prepare(
-    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.created_at, ul.updated_at,
+    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
+            ul.created_at, ul.updated_at,
             (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
             CASE WHEN EXISTS (
               SELECT 1 FROM user_list_members ulm2
@@ -186,7 +195,7 @@ listRoutes.get('/memberships/:userId', async (c) => {
             ) THEN 1 ELSE 0 END AS is_member
      FROM user_lists ul
      WHERE ul.owner_id = ?
-     ORDER BY ul.updated_at DESC, ul.created_at DESC`,
+     ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
   )
     .bind(targetUserId, user.id)
     .all<UserListRow>();
@@ -259,6 +268,8 @@ listRoutes.post('/', async (c) => {
         ownerId: user.id,
         name: nameResult.value,
         description: descResult.value,
+        isPinned: false,
+        pinOrder: 0,
         membersCount: 0,
         createdAt: now,
         updatedAt: now,
@@ -268,7 +279,95 @@ listRoutes.post('/', async (c) => {
   );
 });
 
-// PATCH /api/lists/:id - update list name and/or description
+// PUT /api/lists/pinned-order - atomically reorder pinned lists for current user
+listRoutes.put('/pinned-order', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录后再调整固定列表顺序' }, 401);
+  }
+
+  const body = await c.req.json<{ listIds?: unknown }>().catch(() => null);
+  if (!body || typeof body !== 'object' || !Array.isArray(body.listIds)) {
+    return c.json({ error: '请求格式错误，请提供有序列表 ID 数组' }, 400);
+  }
+
+  const listIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of body.listIds) {
+    if (typeof rawId !== 'string' || !rawId.trim()) {
+      return c.json({ error: '列表 ID 格式无效' }, 400);
+    }
+    const id = rawId.trim();
+    if (seen.has(id)) {
+      return c.json({ error: '列表 ID 不能重复' }, 400);
+    }
+    seen.add(id);
+    listIds.push(id);
+  }
+
+  if (listIds.length === 0) {
+    return c.json({ error: '请至少提供一个需要排序的固定列表' }, 400);
+  }
+
+  if (listIds.length > MAX_PINNED_LISTS_PER_USER) {
+    return c.json(
+      { error: `最多同时固定 ${MAX_PINNED_LISTS_PER_USER} 个列表到首页顶栏` },
+      400,
+    );
+  }
+
+  const placeholders = listIds.map(() => '?').join(', ');
+  const existingRes = await c.env.DB.prepare(
+    `SELECT id, owner_id, is_pinned
+     FROM user_lists
+     WHERE id IN (${placeholders})`,
+  )
+    .bind(...listIds)
+    .all<{ id: string; owner_id: string; is_pinned: number }>();
+
+  const rows = existingRes.results ?? [];
+  for (const row of rows) {
+    if (row.owner_id !== user.id) {
+      return c.json({ error: '无权访问或修改他人的私密列表' }, 403);
+    }
+  }
+  if (rows.length !== listIds.length) {
+    return c.json({ error: '部分列表不存在' }, 404);
+  }
+  for (const row of rows) {
+    if (!row.is_pinned) {
+      return c.json({ error: '仅支持对已固定到首页的列表进行排序' }, 400);
+    }
+  }
+
+  await c.env.DB.batch(
+    listIds.map((id, idx) =>
+      c.env.DB.prepare(
+        `UPDATE user_lists
+         SET pin_order = ?
+         WHERE id = ? AND owner_id = ? AND is_pinned = 1`,
+      ).bind(idx + 1, id, user.id),
+    ),
+  );
+
+  const updatedRes = await c.env.DB.prepare(
+    `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
+            ul.created_at, ul.updated_at,
+            (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
+     FROM user_lists ul
+     WHERE ul.owner_id = ?
+     ORDER BY ul.is_pinned DESC, ul.pin_order ASC, ul.updated_at DESC, ul.created_at DESC`,
+  )
+    .bind(user.id)
+    .all<UserListRow>();
+
+  return c.json({
+    ok: true,
+    lists: (updatedRes.results ?? []).map(serializeList),
+  });
+});
+
+// PATCH /api/lists/:id - update list name, description, isPinned, and/or pinOrder
 listRoutes.patch('/:id', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -282,7 +381,12 @@ listRoutes.patch('/:id', async (c) => {
   }
 
   const body = await c.req
-    .json<{ name?: unknown; description?: unknown }>()
+    .json<{
+      name?: unknown;
+      description?: unknown;
+      isPinned?: unknown;
+      pinOrder?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
@@ -307,13 +411,67 @@ listRoutes.patch('/:id', async (c) => {
     nextDescription = descResult.value;
   }
 
+  if (body.isPinned !== undefined && typeof body.isPinned !== 'boolean') {
+    return c.json({ error: '固定状态参数无效' }, 400);
+  }
+
+  let explicitPinOrder: number | undefined;
+  if (body.pinOrder !== undefined) {
+    if (
+      typeof body.pinOrder !== 'number' ||
+      !Number.isInteger(body.pinOrder) ||
+      body.pinOrder < 0
+    ) {
+      return c.json({ error: '固定排序值必须为非负整数' }, 400);
+    }
+    explicitPinOrder = body.pinOrder;
+  }
+
+  const wasPinned = Boolean(owned.list.is_pinned);
+  const nextPinned = body.isPinned !== undefined ? body.isPinned : wasPinned;
+  let nextPinOrder = Number(owned.list.pin_order ?? 0);
+
+  if (!wasPinned && nextPinned) {
+    const pinStats = await c.env.DB.prepare(
+      `SELECT COUNT(*) AS pinned_count, COALESCE(MAX(pin_order), 0) AS max_pin_order
+       FROM user_lists
+       WHERE owner_id = ? AND is_pinned = 1`,
+    )
+      .bind(user.id)
+      .first<{ pinned_count: number; max_pin_order: number }>();
+
+    if (Number(pinStats?.pinned_count ?? 0) >= MAX_PINNED_LISTS_PER_USER) {
+      return c.json(
+        { error: `最多同时固定 ${MAX_PINNED_LISTS_PER_USER} 个列表到首页顶栏` },
+        400,
+      );
+    }
+
+    nextPinOrder =
+      explicitPinOrder !== undefined
+        ? explicitPinOrder
+        : Number(pinStats?.max_pin_order ?? 0) + 1;
+  } else if (!nextPinned) {
+    nextPinOrder = 0;
+  } else if (explicitPinOrder !== undefined) {
+    nextPinOrder = explicitPinOrder;
+  }
+
   const now = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE user_lists
-     SET name = ?, description = ?, updated_at = ?
+     SET name = ?, description = ?, is_pinned = ?, pin_order = ?, updated_at = ?
      WHERE id = ? AND owner_id = ?`,
   )
-    .bind(nextName, nextDescription, now, listId, user.id)
+    .bind(
+      nextName,
+      nextDescription,
+      nextPinned ? 1 : 0,
+      nextPinOrder,
+      now,
+      listId,
+      user.id,
+    )
     .run();
 
   return c.json({
@@ -323,6 +481,8 @@ listRoutes.patch('/:id', async (c) => {
       ownerId: owned.list.owner_id,
       name: nextName,
       description: nextDescription,
+      isPinned: nextPinned,
+      pinOrder: nextPinOrder,
       membersCount: Number(owned.list.members_count ?? 0),
       createdAt: owned.list.created_at,
       updatedAt: now,

@@ -17,6 +17,8 @@ import {
   LogIn,
   LogOut,
   MessageSquare,
+  Pin,
+  PinOff,
   Plus,
   RefreshCw,
   Search,
@@ -871,6 +873,69 @@ export function CommunityPage() {
   const activeList = React.useMemo(
     () => userLists.find((item) => item.id === activeListId) ?? null,
     [userLists, activeListId],
+  );
+
+  const pinnedLists = React.useMemo(
+    () =>
+      userLists
+        .filter((item) => item.isPinned)
+        .sort((a, b) => a.pinOrder - b.pinOrder),
+    [userLists],
+  );
+
+  const [pinningListId, setPinningListId] = React.useState<string | null>(null);
+  const pinnedTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>(
+    {},
+  );
+
+  React.useEffect(() => {
+    if (!activeListId) return;
+    if (!pinnedLists.some((item) => item.id === activeListId)) return;
+    const activeTabEl = pinnedTabRefs.current[activeListId];
+    activeTabEl?.scrollIntoView({
+      behavior: 'smooth',
+      inline: 'nearest',
+      block: 'nearest',
+    });
+  }, [activeListId, pinnedLists]);
+
+  const handleTogglePinList = React.useCallback(
+    async (item: UserListItem) => {
+      if (pinningListId) return;
+      setPinningListId(item.id);
+      try {
+        const res = await api.updateUserList(item.id, {
+          isPinned: !item.isPinned,
+        });
+        setUserLists((prev) =>
+          prev
+            .map((entry) => (entry.id === item.id ? res.list : entry))
+            .sort((a, b) => {
+              if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+              if (a.isPinned && b.isPinned && a.pinOrder !== b.pinOrder) {
+                return a.pinOrder - b.pinOrder;
+              }
+              if (a.updatedAt !== b.updatedAt) {
+                return a.updatedAt > b.updatedAt ? -1 : 1;
+              }
+              return a.createdAt > b.createdAt ? -1 : 1;
+            }),
+        );
+        showToast(
+          res.list.isPinned
+            ? `已将「${res.list.name}」固定到首页顶栏`
+            : `已取消固定「${res.list.name}」`,
+        );
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : '更新列表固定状态失败',
+          'error',
+        );
+      } finally {
+        setPinningListId(null);
+      }
+    },
+    [pinningListId, showToast],
   );
 
   const unreadSummarySeqRef = React.useRef(0);
@@ -3078,7 +3143,13 @@ export function CommunityPage() {
                       <div className="flex items-center gap-2">
                         <nav
                           aria-label="动态流排序"
-                          className="grid min-w-0 flex-1 grid-cols-3 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card"
+                          data-testid="feed-nav-tabs"
+                          className={cn(
+                            'min-w-0 flex-1 rounded-2xl border border-line-subtle bg-surface p-1 shadow-card',
+                            pinnedLists.length > 0
+                              ? 'scrollbar-none flex items-center gap-1 overflow-x-auto scroll-smooth'
+                              : 'grid grid-cols-3',
+                          )}
                         >
                           {FEED_SORT_LINKS.map(
                             ({ sort: sortKey, label, icon: Icon }) => {
@@ -3102,13 +3173,15 @@ export function CommunityPage() {
                                     )
                                   }
                                   className={cn(
-                                    'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                                    'relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                                    pinnedLists.length > 0 &&
+                                      'shrink-0 px-3 sm:px-3.5',
                                     isActive
                                       ? 'bg-accent text-accent-foreground shadow-sm'
                                       : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
                                   )}
                                 >
-                                  <Icon className="h-3.5 w-3.5" />
+                                  <Icon className="h-3.5 w-3.5 shrink-0" />
                                   <span>{label}</span>
                                 </a>
                               );
@@ -3119,15 +3192,41 @@ export function CommunityPage() {
                             aria-pressed={!activeListId && sort === 'following'}
                             onClick={() => changeFeedSort('following')}
                             className={cn(
-                              'relative inline-flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                              'relative inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl py-2 text-xs sm:text-sm font-semibold transition',
+                              pinnedLists.length > 0 &&
+                                'shrink-0 px-3 sm:px-3.5',
                               !activeListId && sort === 'following'
                                 ? 'bg-accent text-accent-foreground shadow-sm'
                                 : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
                             )}
                           >
-                            <Users className="h-3.5 w-3.5" />
+                            <Users className="h-3.5 w-3.5 shrink-0" />
                             <span>我的关注</span>
                           </button>
+                          {pinnedLists.map((item) => {
+                            const isActive = activeListId === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                ref={(el) => {
+                                  pinnedTabRefs.current[item.id] = el;
+                                }}
+                                type="button"
+                                data-testid={`feed-pinned-list-tab-${item.id}`}
+                                aria-pressed={isActive}
+                                onClick={() => selectUserList(item.id)}
+                                className={cn(
+                                  'relative inline-flex max-w-[148px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold transition',
+                                  isActive
+                                    ? 'bg-accent text-accent-foreground shadow-sm'
+                                    : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary',
+                                )}
+                              >
+                                <Pin className="h-3 w-3 shrink-0 opacity-80" />
+                                <span className="truncate">{item.name}</span>
+                              </button>
+                            );
+                          })}
                         </nav>
 
                         <div ref={listMenuRef} className="relative shrink-0">
@@ -3208,31 +3307,73 @@ export function CommunityPage() {
                                   userLists.map((item) => {
                                     const isSelected = item.id === activeListId;
                                     return (
-                                      <button
+                                      <div
                                         key={item.id}
-                                        type="button"
-                                        role="menuitem"
-                                        data-testid={`feed-list-option-${item.id}`}
-                                        onClick={() => selectUserList(item.id)}
                                         className={cn(
-                                          'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition',
+                                          'flex items-center gap-1 rounded-xl transition',
                                           isSelected
-                                            ? 'bg-accent-soft/60 font-semibold text-ink-primary'
+                                            ? 'bg-accent-soft/60 text-ink-primary'
                                             : 'text-ink-primary hover:bg-surface-subtle',
                                         )}
                                       >
-                                        <div className="min-w-0 flex-1">
-                                          <div className="truncate font-semibold">
-                                            {item.name}
+                                        <button
+                                          type="button"
+                                          role="menuitem"
+                                          data-testid={`feed-list-option-${item.id}`}
+                                          onClick={() =>
+                                            selectUserList(item.id)
+                                          }
+                                          className="flex min-w-0 flex-1 items-center justify-between gap-2 px-2.5 py-2 text-left text-xs"
+                                        >
+                                          <div className="min-w-0 flex-1">
+                                            <div className="flex items-center gap-1">
+                                              {item.isPinned && (
+                                                <Pin className="h-3 w-3 shrink-0 text-accent-text" />
+                                              )}
+                                              <span className="truncate font-semibold">
+                                                {item.name}
+                                              </span>
+                                            </div>
+                                            <div className="text-[11px] text-ink-muted">
+                                              {item.membersCount} 位成员
+                                            </div>
                                           </div>
-                                          <div className="text-[11px] text-ink-muted">
-                                            {item.membersCount} 位成员
-                                          </div>
-                                        </div>
-                                        {isSelected && (
-                                          <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
-                                        )}
-                                      </button>
+                                          {isSelected && (
+                                            <Check className="h-3.5 w-3.5 shrink-0 text-accent-text" />
+                                          )}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          data-testid={`feed-list-pin-toggle-${item.id}`}
+                                          aria-label={
+                                            item.isPinned
+                                              ? `取消固定 ${item.name}`
+                                              : `固定 ${item.name} 到首页`
+                                          }
+                                          title={
+                                            item.isPinned
+                                              ? '取消固定'
+                                              : '固定到首页'
+                                          }
+                                          disabled={pinningListId === item.id}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            void handleTogglePinList(item);
+                                          }}
+                                          className={cn(
+                                            'mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
+                                            item.isPinned
+                                              ? 'text-accent-text hover:bg-accent-soft'
+                                              : 'text-ink-muted hover:bg-surface-muted hover:text-ink-primary',
+                                          )}
+                                        >
+                                          {item.isPinned ? (
+                                            <PinOff className="h-3.5 w-3.5" />
+                                          ) : (
+                                            <Pin className="h-3.5 w-3.5" />
+                                          )}
+                                        </button>
+                                      </div>
                                     );
                                   })
                                 )}

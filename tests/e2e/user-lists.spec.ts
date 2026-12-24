@@ -536,4 +536,195 @@ test.describe('Private personal user lists & list timeline', () => {
       await creatorCtx.dispose();
     }
   });
+
+  test('E2E: pin/unpin lists from dropdown and manager dialog, reorder pinned tabs, persist across reload, and mobile 375px horizontal scroll', async ({
+    page,
+    playwright,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:8787';
+    const creator1Ctx = await playwright.request.newContext({
+      baseURL: origin,
+    });
+    const creator2Ctx = await playwright.request.newContext({
+      baseURL: origin,
+    });
+
+    try {
+      const token = `pinlst-${Date.now().toString(36)}`;
+      const creator1 = await loginApiUser(
+        creator1Ctx,
+        makeEmail('pin-c1'),
+        `AI研究员_${token.slice(-4)}`,
+      );
+      const creator2 = await loginApiUser(
+        creator2Ctx,
+        makeEmail('pin-c2'),
+        `设计总监_${token.slice(-4)}`,
+      );
+
+      const post1 = `AI 圈专属动态 ${token}`;
+      const post2 = `设计灵感专属动态 ${token}`;
+      expect(
+        (
+          await creator1Ctx.post('/api/posts', { data: { content: post1 } })
+        ).status(),
+      ).toBe(201);
+      expect(
+        (
+          await creator2Ctx.post('/api/posts', { data: { content: post2 } })
+        ).status(),
+      ).toBe(201);
+
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await loginPageUser(
+        page,
+        makeEmail('pin-viewer'),
+        `固定标签体验者_${token.slice(-4)}`,
+      );
+
+      // Seed 3 private lists for the viewer
+      const createList = async (name: string) => {
+        const res = await page.request.post('/api/lists', { data: { name } });
+        expect(res.status()).toBe(201);
+        return ((await res.json()) as { list: { id: string; name: string } })
+          .list;
+      };
+
+      const aiList = await createList('AI 圈');
+      const designList = await createList('设计灵感');
+      const backendList = await createList('后端架构');
+
+      expect(
+        (
+          await page.request.post(`/api/lists/${aiList.id}/members`, {
+            data: { userId: creator1.id },
+          })
+        ).status(),
+      ).toBe(200);
+      expect(
+        (
+          await page.request.post(`/api/lists/${designList.id}/members`, {
+            data: { userId: creator2.id },
+          })
+        ).status(),
+      ).toBe(200);
+
+      await page.goto('/', { waitUntil: 'networkidle' });
+
+      // 1. Quick-pin "AI 圈" from the home dropdown switcher
+      await page.getByTestId('feed-list-switcher-btn').click();
+      await expect(page.getByTestId('feed-list-switcher-menu')).toBeVisible();
+      await page.getByTestId(`feed-list-pin-toggle-${aiList.id}`).click();
+
+      const aiTab = page.getByTestId(`feed-pinned-list-tab-${aiList.id}`);
+      await expect(aiTab).toBeVisible();
+      await expect(aiTab).toContainText('AI 圈');
+
+      // 2. Open manager dialog, pin "设计灵感", and move it above "AI 圈"
+      await page.getByTestId('feed-list-manage-btn').click();
+      const managerDialog = page.getByTestId('user-lists-manager-dialog');
+      await expect(managerDialog).toBeVisible();
+
+      await page.getByTestId(`lists-manager-item-${designList.id}`).click();
+      const pinBtn = page.getByTestId('lists-manager-pin-btn');
+      await expect(pinBtn).toContainText('固定到首页');
+      await pinBtn.click();
+      await expect(pinBtn).toContainText('取消固定');
+
+      // Reorder: move "设计灵感" up so it precedes "AI 圈"
+      const moveUpBtn = page.getByTestId(
+        `lists-manager-move-up-${designList.id}`,
+      );
+      await expect(moveUpBtn).toBeEnabled();
+      await moveUpBtn.click();
+
+      // Wait for reorder to reflect in top bar tabs
+      const pinnedTabs = page
+        .getByTestId('feed-nav-tabs')
+        .locator('button[data-testid^="feed-pinned-list-tab-"]');
+      await expect(pinnedTabs).toHaveCount(2);
+      await expect(pinnedTabs.nth(0)).toContainText('设计灵感');
+      await expect(pinnedTabs.nth(1)).toContainText('AI 圈');
+
+      await page.screenshot({
+        path: '/tmp/pinned-lists-manager-dialog.png',
+      });
+
+      await page.keyboard.press('Escape');
+      await expect(managerDialog).toHaveCount(0);
+
+      // 3. Click pinned tab "设计灵感" directly on top bar
+      const designTab = page.getByTestId(
+        `feed-pinned-list-tab-${designList.id}`,
+      );
+      await designTab.click();
+      await expect(page).toHaveURL(new RegExp(`listId=${designList.id}`));
+      await expect(designTab).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByText(post2)).toBeVisible();
+      await expect(page.getByText(post1)).toHaveCount(0);
+
+      await page.screenshot({
+        path: '/tmp/pinned-lists-home-desktop.png',
+      });
+
+      // 4. Reload and verify pinned tabs order & active selection persist
+      await page.reload({ waitUntil: 'networkidle' });
+      await expect(pinnedTabs).toHaveCount(2);
+      await expect(pinnedTabs.nth(0)).toContainText('设计灵感');
+      await expect(pinnedTabs.nth(1)).toContainText('AI 圈');
+      await expect(
+        page.getByTestId(`feed-pinned-list-tab-${designList.id}`),
+      ).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByText(post2)).toBeVisible();
+
+      // 5. Unpin active list from dropdown: tab disappears, current timeline remains intact
+      await page.getByTestId('feed-list-switcher-btn').click();
+      await page.getByTestId(`feed-list-pin-toggle-${designList.id}`).click();
+      await expect(
+        page.getByTestId(`feed-pinned-list-tab-${designList.id}`),
+      ).toHaveCount(0);
+      await expect(page.getByTestId('active-list-banner')).toContainText(
+        '设计灵感',
+      );
+      await expect(page.getByText(post2)).toBeVisible();
+      await page.keyboard.press('Escape');
+
+      // 6. Verify 375px narrow mobile layout: horizontal scroll works & switcher button is not squished
+      for (const id of [designList.id, backendList.id]) {
+        const res = await page.request.patch(`/api/lists/${id}`, {
+          data: { isPinned: true },
+        });
+        expect(res.status()).toBe(200);
+      }
+
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.goto('/', { waitUntil: 'networkidle' });
+
+      const navTabs = page.getByTestId('feed-nav-tabs');
+      await expect(navTabs).toBeVisible();
+      const scrollMetrics = await navTabs.evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      }));
+      expect(scrollMetrics.scrollWidth).toBeGreaterThan(
+        scrollMetrics.clientWidth,
+      );
+
+      const switcherBtn = page.getByTestId('feed-list-switcher-btn');
+      const switcherBox = await switcherBtn.boundingBox();
+      expect(switcherBox).not.toBeNull();
+      if (switcherBox) {
+        expect(switcherBox.width).toBeGreaterThanOrEqual(56);
+        expect(switcherBox.x + switcherBox.width).toBeLessThanOrEqual(375);
+      }
+
+      await page.screenshot({
+        path: '/tmp/pinned-lists-home-mobile-375.png',
+      });
+    } finally {
+      await creator1Ctx.dispose();
+      await creator2Ctx.dispose();
+    }
+  });
 });

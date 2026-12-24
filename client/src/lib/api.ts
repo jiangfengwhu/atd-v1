@@ -463,6 +463,8 @@ export interface UserListItem {
   ownerId: string;
   name: string;
   description: string;
+  isPinned: boolean;
+  pinOrder: number;
   membersCount: number;
   createdAt: string;
   updatedAt: string;
@@ -2182,13 +2184,27 @@ export const api = {
 
   updateUserList: (
     listId: string,
-    payload: { name?: string; description?: string },
+    payload: {
+      name?: string;
+      description?: string;
+      isPinned?: boolean;
+      pinOrder?: number;
+    },
   ) =>
     requestJson<{ ok: true; list: UserListItem }>(
       `/api/lists/${encodeURIComponent(listId)}`,
       {
         method: 'PATCH',
         body: JSON.stringify(payload),
+      },
+    ),
+
+  reorderPinnedUserLists: (listIds: string[]) =>
+    requestJson<{ ok: true; lists: UserListItem[] }>(
+      '/api/lists/pinned-order',
+      {
+        method: 'PUT',
+        body: JSON.stringify({ listIds }),
       },
     ),
 
