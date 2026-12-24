@@ -231,6 +231,101 @@ export const DISCOVER_TOPICS_QUERIES = {
 
 export const discoverRoutes = new Hono<AppEnv>();
 
+interface BaseDiscoverTopic {
+  tag: string;
+  postsCount: number;
+  heatScore: number;
+}
+
+async function loadBaseDiscoverTopics(
+  db: AppEnv['Bindings']['DB'],
+  limit: number,
+): Promise<BaseDiscoverTopic[]> {
+  const topicStatsRes = await db
+    .prepare(DISCOVER_TOPICS_QUERIES.topicStats)
+    .bind(limit)
+    .all<TopicAggregateRow>();
+  const topicStatRows = topicStatsRes.results ?? [];
+
+  let trendFallbackRows: TrendTopicTagRow[] = [];
+  if (topicStatRows.length < limit) {
+    try {
+      const trendFallbackRes = await db
+        .prepare(DISCOVER_TOPICS_QUERIES.trendFallback)
+        .bind(limit * 2)
+        .all<TrendTopicTagRow>();
+      trendFallbackRows = trendFallbackRes.results ?? [];
+    } catch (err) {
+      // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
+      console.warn('Failed to query trend_topics for discover fallback:', err);
+    }
+  }
+
+  const topics: BaseDiscoverTopic[] = topicStatRows.map((r) => ({
+    tag: r.tag,
+    postsCount: Number(r.posts_count ?? 0),
+    heatScore: Number(r.heat_score ?? 0),
+  }));
+
+  if (topics.length < limit) {
+    const existingTags = new Set(topics.map((t) => t.tag));
+
+    // Prefer recent active trend_topics tags before developer static fallbacks
+    for (const row of trendFallbackRows) {
+      if (topics.length >= limit) break;
+      const trendTag = (row.normalized_tag || '').trim();
+      if (!trendTag || existingTags.has(trendTag)) continue;
+      existingTags.add(trendTag);
+      topics.push({
+        tag: trendTag,
+        postsCount: 0,
+        heatScore: 0,
+      });
+    }
+
+    for (const fallbackTag of FALLBACK_TOPICS) {
+      if (topics.length >= limit) break;
+      if (!existingTags.has(fallbackTag)) {
+        existingTags.add(fallbackTag);
+        topics.push({
+          tag: fallbackTag,
+          postsCount: 0,
+          heatScore: 0,
+        });
+      }
+    }
+  }
+
+  return topics;
+}
+
+function getCachedBaseTopicsResponse(
+  c: Context<AppEnv>,
+  limit: number,
+): Promise<Response> {
+  return withPublicApiCache(
+    c,
+    {
+      prefix: 'discover:topics',
+      routePath: '/api/discover/topics',
+      queryParams: { limit },
+      ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
+      swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
+      cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
+    },
+    async () => {
+      const topics = await loadBaseDiscoverTopics(c.env.DB, limit);
+      return new Response(JSON.stringify({ topics }), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=UTF-8',
+          'Cache-Control': DISCOVER_TOPICS_CACHE_CONTROL,
+        },
+      });
+    },
+  );
+}
+
 discoverRoutes.get('/topics', async (c) => {
   const limitRaw = c.req.query('limit');
   const limit = limitRaw !== undefined ? Number(limitRaw) : 6;
@@ -239,94 +334,19 @@ discoverRoutes.get('/topics', async (c) => {
     return c.json({ error: 'limit 参数需为 1 到 12 的整数' }, 400);
   }
 
-  const loadBaseTopics = async (): Promise<
-    Array<{ tag: string; postsCount: number; heatScore: number }>
-  > => {
-    const topicStatsRes = await c.env.DB.prepare(
-      DISCOVER_TOPICS_QUERIES.topicStats,
-    )
-      .bind(limit)
-      .all<TopicAggregateRow>();
-    const topicStatRows = topicStatsRes.results ?? [];
-
-    let trendFallbackRows: TrendTopicTagRow[] = [];
-    if (topicStatRows.length < limit) {
-      try {
-        const trendFallbackRes = await c.env.DB.prepare(
-          DISCOVER_TOPICS_QUERIES.trendFallback,
-        )
-          .bind(limit * 2)
-          .all<TrendTopicTagRow>();
-        trendFallbackRows = trendFallbackRes.results ?? [];
-      } catch (err) {
-        // Smoothly fall back if trend_topics table is not yet migrated in an isolated test
-        console.warn(
-          'Failed to query trend_topics for discover fallback:',
-          err,
-        );
-      }
-    }
-
-    const topics = topicStatRows.map((r) => ({
-      tag: r.tag,
-      postsCount: Number(r.posts_count ?? 0),
-      heatScore: Number(r.heat_score ?? 0),
-    }));
-
-    if (topics.length < limit) {
-      const existingTags = new Set(topics.map((t) => t.tag));
-
-      // Prefer recent active trend_topics tags before developer static fallbacks
-      for (const row of trendFallbackRows) {
-        if (topics.length >= limit) break;
-        const trendTag = (row.normalized_tag || '').trim();
-        if (!trendTag || existingTags.has(trendTag)) continue;
-        existingTags.add(trendTag);
-        topics.push({
-          tag: trendTag,
-          postsCount: 0,
-          heatScore: 0,
-        });
-      }
-
-      for (const fallbackTag of FALLBACK_TOPICS) {
-        if (topics.length >= limit) break;
-        if (!existingTags.has(fallbackTag)) {
-          existingTags.add(fallbackTag);
-          topics.push({
-            tag: fallbackTag,
-            postsCount: 0,
-            heatScore: 0,
-          });
-        }
-      }
-    }
-
-    return topics;
-  };
-
   const hasCookie = hasSessionCookies(c);
   if (!hasCookie) {
-    return withPublicApiCache(
-      c,
-      {
-        prefix: 'discover:topics',
-        routePath: '/api/discover/topics',
-        queryParams: { limit },
-        ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
-        swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
-        cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
-      },
-      async () => {
-        const topics = await loadBaseTopics();
-        c.header('Cache-Control', DISCOVER_TOPICS_CACHE_CONTROL);
-        return c.json({ topics });
-      },
-    );
+    return getCachedBaseTopicsResponse(c, limit);
   }
 
-  const sessionUser = await getSessionUser(c);
-  const topics = await loadBaseTopics();
+  const [baseTopicsRes, sessionUser] = await Promise.all([
+    getCachedBaseTopicsResponse(c, limit),
+    getSessionUser(c),
+  ]);
+  const baseData = (await baseTopicsRes.json()) as {
+    topics?: BaseDiscoverTopic[];
+  };
+  const topics = Array.isArray(baseData.topics) ? baseData.topics : [];
   let followedLowerSet: Set<string> | null = null;
 
   if (sessionUser) {

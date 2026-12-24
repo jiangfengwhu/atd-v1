@@ -10,6 +10,14 @@ interface FollowedTopicRow {
   heat_score: number | null;
 }
 
+export const TOPIC_QUERIES = {
+  canonicalLookup: `SELECT tag, posts_count, heat_score
+       FROM topic_stats
+       WHERE LOWER(tag) = LOWER(?)
+       ORDER BY CASE WHEN tag = ? THEN 0 ELSE 1 END, posts_count DESC
+       LIMIT 1`,
+} as const;
+
 export const topicRoutes = new Hono<AppEnv>();
 
 topicRoutes.get('/following', async (c) => {
@@ -106,13 +114,10 @@ topicRoutes.post('/:tag/follow', async (c) => {
     c.env.DB.prepare(
       'SELECT COUNT(*) AS total FROM user_followed_tags WHERE user_id = ?',
     ).bind(user.id),
-    c.env.DB.prepare(
-      `SELECT tag, posts_count, heat_score
-       FROM topic_stats
-       WHERE tag = ? OR LOWER(tag) = LOWER(?)
-       ORDER BY CASE WHEN tag = ? THEN 0 ELSE 1 END, posts_count DESC
-       LIMIT 1`,
-    ).bind(normalizedTag, normalizedTag, normalizedTag),
+    c.env.DB.prepare(TOPIC_QUERIES.canonicalLookup).bind(
+      normalizedTag,
+      normalizedTag,
+    ),
   ]);
 
   const existing = (existingRes.results?.[0] ??
@@ -151,18 +156,19 @@ topicRoutes.post('/:tag/follow', async (c) => {
   const canonicalTag = canonicalRow?.tag || normalizedTag;
   const nowIso = new Date().toISOString();
 
-  await c.env.DB.prepare(
-    `INSERT OR IGNORE INTO user_followed_tags (user_id, tag, created_at)
-     VALUES (?, ?, ?)`,
-  )
-    .bind(user.id, canonicalTag, nowIso)
-    .run();
+  const [, updatedCountRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT OR IGNORE INTO user_followed_tags (user_id, tag, created_at)
+       VALUES (?, ?, ?)`,
+    ).bind(user.id, canonicalTag, nowIso),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS total FROM user_followed_tags WHERE user_id = ?',
+    ).bind(user.id),
+  ]);
 
-  const updatedCountRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS total FROM user_followed_tags WHERE user_id = ?',
-  )
-    .bind(user.id)
-    .first<{ total: number }>();
+  const updatedCountRow = (updatedCountRes.results?.[0] ?? null) as {
+    total: number;
+  } | null;
 
   return c.json({
     ok: true,
@@ -195,18 +201,19 @@ topicRoutes.delete('/:tag/follow', async (c) => {
     return c.json({ error: '话题标签格式无效' }, 400);
   }
 
-  await c.env.DB.prepare(
-    `DELETE FROM user_followed_tags
-     WHERE user_id = ? AND (tag = ? OR LOWER(tag) = LOWER(?))`,
-  )
-    .bind(user.id, normalizedTag, normalizedTag)
-    .run();
+  const [, countRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `DELETE FROM user_followed_tags
+       WHERE user_id = ? AND (tag = ? OR LOWER(tag) = LOWER(?))`,
+    ).bind(user.id, normalizedTag, normalizedTag),
+    c.env.DB.prepare(
+      'SELECT COUNT(*) AS total FROM user_followed_tags WHERE user_id = ?',
+    ).bind(user.id),
+  ]);
 
-  const countRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS total FROM user_followed_tags WHERE user_id = ?',
-  )
-    .bind(user.id)
-    .first<{ total: number }>();
+  const countRow = (countRes.results?.[0] ?? null) as {
+    total: number;
+  } | null;
 
   return c.json({
     ok: true,

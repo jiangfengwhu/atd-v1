@@ -259,6 +259,9 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     for (const userId of createdUserIds) {
       await db.batch([
         db
+          .prepare('DELETE FROM user_followed_tags WHERE user_id = ?')
+          .bind(userId),
+        db
           .prepare(
             'DELETE FROM user_follows WHERE follower_id = ? OR following_id = ?',
           )
@@ -980,6 +983,142 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     assert.ok(
       optimizedRowsRead < legacyRowsRead * 0.5,
       `Expected bounded CTE rows_read (${optimizedRowsRead}) to be < 50% of unbounded (${legacyRowsRead})`,
+    );
+  });
+
+  it('reuses shared public base topics cache for authenticated GET /api/discover/topics without leaking isFollowing', async () => {
+    const email = `${RUN_PREFIX}_topic_cache@example.com`;
+    createdEmails.push(email);
+    const viewer = await registerUser(env, email, `${RUN_PREFIX}_TopicCache`);
+    createdUserIds.push(viewer.id);
+
+    const followedTag = `缓存话题_${RUN_PREFIX}`;
+    const unfollowedTag = `公开话题_${RUN_PREFIX}`;
+    createdTags.push(followedTag, unfollowedTag);
+    const now = new Date().toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 12, 9999998, ?), (?, 8, 9999997, ?)`,
+        )
+        .bind(followedTag, now, unfollowedTag, now),
+      db
+        .prepare(
+          `INSERT INTO user_followed_tags (user_id, tag, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(viewer.id, followedTag, now),
+    ]);
+
+    // 1. Warm shared base topics cache with a guest request
+    invalidatePublicApiCache('discover:topics:');
+    const guestWarmStats = createStats();
+    const guestRes = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      {},
+      createEnv(createInstrumentedD1(db, guestWarmStats)),
+    );
+    assert.equal(guestRes.status, 200);
+    assert.equal(guestRes.headers.get('x-cache-status'), 'MISS');
+    assert.ok(
+      guestWarmStats.sqls.some((sql) => sql.includes('topic_stats')),
+      'Cold guest request should query topic_stats',
+    );
+
+    // 2. Authenticated request reuses cached base topics: 0 topic_stats / trend_topics queries
+    const authWarmStats = createStats();
+    const authRes = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      { headers: { cookie: viewer.cookie } },
+      createEnv(createInstrumentedD1(db, authWarmStats)),
+    );
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(authRes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      authWarmStats.sqls.some(
+        (sql) => sql.includes('topic_stats') || sql.includes('trend_topics'),
+      ),
+      false,
+      `Authenticated request must reuse warmed base topics cache without querying topic_stats/trend_topics, saw: ${authWarmStats.sqls.join(' | ')}`,
+    );
+    assert.equal(
+      authWarmStats.sqls.some((sql) => sql.includes('user_followed_tags')),
+      true,
+      'Authenticated request should still query user_followed_tags for viewer follow state',
+    );
+
+    const authBody = (await authRes.json()) as {
+      topics: Array<{ tag: string; isFollowing?: boolean }>;
+    };
+    const foundFollowed = authBody.topics.find((t) => t.tag === followedTag);
+    const foundUnfollowed = authBody.topics.find(
+      (t) => t.tag === unfollowedTag,
+    );
+    assert.ok(foundFollowed, 'Expected followedTag in authenticated topics');
+    assert.ok(
+      foundUnfollowed,
+      'Expected unfollowedTag in authenticated topics',
+    );
+    assert.equal(foundFollowed.isFollowing, true);
+    assert.equal(foundUnfollowed.isFollowing, false);
+
+    // 3. Stale/invalid session cookie also reuses base topics cache while returning private, no-store
+    const staleCookieStats = createStats();
+    const staleCookieRes = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      { headers: { cookie: 'session_token=invalid_or_expired_token' } },
+      createEnv(createInstrumentedD1(db, staleCookieStats)),
+    );
+    assert.equal(staleCookieRes.status, 200);
+    assert.equal(
+      staleCookieRes.headers.get('cache-control'),
+      'private, no-store',
+    );
+    assert.equal(staleCookieRes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      staleCookieStats.sqls.some(
+        (sql) => sql.includes('topic_stats') || sql.includes('trend_topics'),
+      ),
+      false,
+      'Stale cookie request should also reuse warmed base topics cache',
+    );
+    const staleBody = (await staleCookieRes.json()) as {
+      topics: Array<{ tag: string; isFollowing?: boolean }>;
+    };
+    assert.ok(staleBody.topics.every((t) => t.isFollowing === false));
+
+    // 4. Cold authenticated request populates public base cache WITHOUT leaking isFollowing to subsequent guest HIT-MEM
+    invalidatePublicApiCache('discover:topics:');
+    const authColdRes = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      { headers: { cookie: viewer.cookie } },
+      env,
+    );
+    assert.equal(authColdRes.status, 200);
+    assert.equal(authColdRes.headers.get('cache-control'), 'private, no-store');
+
+    const guestAfterAuthStats = createStats();
+    const guestAfterAuthRes = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      {},
+      createEnv(createInstrumentedD1(db, guestAfterAuthStats)),
+    );
+    assert.equal(guestAfterAuthRes.status, 200);
+    assert.equal(guestAfterAuthRes.headers.get('x-cache-status'), 'HIT-MEM');
+    assert.equal(
+      guestAfterAuthRes.headers.get('cache-control'),
+      'public, s-maxage=60, stale-while-revalidate=120',
+    );
+    assert.equal(guestAfterAuthStats.roundTrips, 0);
+    const guestAfterAuthBody = (await guestAfterAuthRes.json()) as {
+      topics: Array<Record<string, unknown>>;
+    };
+    assert.ok(
+      guestAfterAuthBody.topics.every((t) => !('isFollowing' in t)),
+      'Public cached base topics must never contain private isFollowing field',
     );
   });
 });

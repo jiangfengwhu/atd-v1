@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
@@ -20,7 +24,7 @@ import {
 } from '../src/lib/topics';
 import { discoverRoutes } from '../src/routes/discover';
 import { postRoutes } from '../src/routes/posts';
-import { topicRoutes } from '../src/routes/topics';
+import { TOPIC_QUERIES, topicRoutes } from '../src/routes/topics';
 import type { AppEnv } from '../src/types';
 
 const app = new Hono<AppEnv>();
@@ -682,5 +686,217 @@ describe('Topic follow API & hybrid following feed integration tests', () => {
     assert.equal(okBody.following, true);
     assert.equal(okBody.alreadyFollowing, true);
     assert.equal(okBody.followedCount, MAX_FOLLOWED_TOPICS);
+  });
+
+  it('uses idx_topic_stats_tag_lower_posts expression index and batches write + COUNT(*) in POST and DELETE /api/topics/:tag/follow', async () => {
+    // 1. Verify idx_topic_stats_tag_lower_posts exists in sqlite_master
+    const indexRow = await db
+      .prepare(
+        `SELECT name, sql
+         FROM sqlite_master
+         WHERE type = 'index'
+           AND tbl_name = 'topic_stats'
+           AND name = 'idx_topic_stats_tag_lower_posts'`,
+      )
+      .first<{ name: string; sql: string }>();
+    assert.ok(
+      indexRow,
+      'Expected idx_topic_stats_tag_lower_posts index on topic_stats',
+    );
+    assert.match(
+      indexRow.sql,
+      /ON\s+topic_stats\s*\(\s*LOWER\s*\(\s*tag\s*\)\s*,\s*posts_count\s+DESC\s*,\s*tag\s+ASC\s*\)/i,
+    );
+
+    // 2. Verify EXPLAIN QUERY PLAN hits idx_topic_stats_tag_lower_posts without SCAN topic_stats
+    const planRes = await db
+      .prepare(`EXPLAIN QUERY PLAN ${TOPIC_QUERIES.canonicalLookup}`)
+      .bind('typescript', 'typescript')
+      .all<{ detail: string }>();
+    const planText = (planRes.results ?? [])
+      .map((r) => String(r.detail))
+      .join('\n');
+    assert.match(
+      planText,
+      /SEARCH topic_stats USING INDEX idx_topic_stats_tag_lower_posts/,
+      `Expected SEARCH topic_stats USING INDEX idx_topic_stats_tag_lower_posts, got:\n${planText}`,
+    );
+    assert.doesNotMatch(
+      planText,
+      /SCAN topic_stats/i,
+      `Unexpected full scan on topic_stats:\n${planText}`,
+    );
+
+    // 3. Seed case-variant tags in topic_stats and verify instrumented D1 batching on POST & DELETE
+    const batchTagLower = `batchtag_${suffix}`;
+    const batchTagCanonical = `BatchTag_${suffix}`;
+    createdTags.push(batchTagLower, batchTagCanonical);
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+         VALUES (?, 2, 20, ?), (?, 15, 150, ?)`,
+      )
+      .bind(batchTagLower, nowIso, batchTagCanonical, nowIso)
+      .run();
+
+    interface TraceRecord {
+      batches: string[][];
+      singles: string[];
+    }
+
+    function createTracingD1(
+      rawDb: D1Database,
+      trace: TraceRecord,
+    ): D1Database {
+      function wrapStmt(
+        stmt: D1PreparedStatement,
+        sql: string,
+      ): D1PreparedStatement {
+        return new Proxy(stmt, {
+          get(target, prop, receiver) {
+            if (prop === 'bind') {
+              return (...values: unknown[]) =>
+                wrapStmt(target.bind(...values), sql);
+            }
+            if (
+              prop === 'first' ||
+              prop === 'all' ||
+              prop === 'run' ||
+              prop === 'raw'
+            ) {
+              return (...args: unknown[]) => {
+                trace.singles.push(sql);
+                return (target[prop] as (...a: unknown[]) => unknown)(...args);
+              };
+            }
+            if (prop === '__rawStmt') return target;
+            if (prop === '__sql') return sql;
+            const val = Reflect.get(target, prop, receiver);
+            return typeof val === 'function' ? val.bind(target) : val;
+          },
+        });
+      }
+
+      return new Proxy(rawDb, {
+        get(target, prop, receiver) {
+          if (prop === 'prepare') {
+            return (sql: string) => wrapStmt(target.prepare(sql), sql);
+          }
+          if (prop === 'batch') {
+            return <T = unknown>(
+              statements: D1PreparedStatement[],
+            ): Promise<D1Result<T>[]> => {
+              const sqls: string[] = [];
+              const rawStmts = statements.map((s) => {
+                const wrapped = s as unknown as {
+                  __rawStmt?: D1PreparedStatement;
+                  __sql?: string;
+                };
+                sqls.push(wrapped.__sql ?? '');
+                return wrapped.__rawStmt ?? s;
+              });
+              trace.batches.push(sqls);
+              return target.batch<T>(rawStmts);
+            };
+          }
+          const val = Reflect.get(target, prop, receiver);
+          return typeof val === 'function' ? val.bind(target) : val;
+        },
+      });
+    }
+
+    // POST /api/topics/:tag/follow with uppercase variant resolves highest-posts canonical tag
+    // and batches INSERT OR IGNORE + SELECT COUNT(*) in a single DB.batch call
+    const postTrace: TraceRecord = { batches: [], singles: [] };
+    const postEnv = {
+      ...env,
+      DB: createTracingD1(db, postTrace),
+    } as AppEnv['Bindings'];
+    const followRes = await app.request(
+      `http://localhost/api/topics/${encodeURIComponent(batchTagCanonical.toUpperCase())}/follow`,
+      { method: 'POST', headers: authHeaders(viewerToken) },
+      postEnv,
+    );
+    assert.equal(followRes.status, 200);
+    const followJson = (await followRes.json()) as {
+      ok: boolean;
+      tag: string;
+      following: boolean;
+      alreadyFollowing: boolean;
+      postsCount: number;
+      followedCount: number;
+    };
+    assert.equal(followJson.ok, true);
+    assert.equal(followJson.tag, batchTagCanonical);
+    assert.equal(followJson.following, true);
+    assert.equal(followJson.alreadyFollowing, false);
+    assert.equal(followJson.postsCount, 15);
+    assert.ok(followJson.followedCount >= 1);
+
+    const writeCountBatch = postTrace.batches.find(
+      (sqls) =>
+        sqls.some((s) =>
+          s.includes('INSERT OR IGNORE INTO user_followed_tags'),
+        ) &&
+        sqls.some((s) =>
+          s.includes('SELECT COUNT(*) AS total FROM user_followed_tags'),
+        ),
+    );
+    assert.ok(
+      writeCountBatch,
+      `Expected INSERT OR IGNORE and SELECT COUNT(*) in a single DB.batch, got batches=${JSON.stringify(postTrace.batches)}`,
+    );
+    assert.equal(
+      postTrace.singles.some(
+        (s) =>
+          s.includes('INSERT OR IGNORE INTO user_followed_tags') ||
+          s.includes('SELECT COUNT(*) AS total FROM user_followed_tags'),
+      ),
+      false,
+      'POST follow must not issue standalone serial INSERT or COUNT(*) calls',
+    );
+
+    // DELETE /api/topics/:tag/follow batches DELETE + SELECT COUNT(*) in a single DB.batch call
+    const deleteTrace: TraceRecord = { batches: [], singles: [] };
+    const deleteEnv = {
+      ...env,
+      DB: createTracingD1(db, deleteTrace),
+    } as AppEnv['Bindings'];
+    const unfollowRes = await app.request(
+      `http://localhost/api/topics/${encodeURIComponent(batchTagCanonical.toLowerCase())}/follow`,
+      { method: 'DELETE', headers: authHeaders(viewerToken) },
+      deleteEnv,
+    );
+    assert.equal(unfollowRes.status, 200);
+    const unfollowJson = (await unfollowRes.json()) as {
+      ok: boolean;
+      following: boolean;
+      followedCount: number;
+    };
+    assert.equal(unfollowJson.ok, true);
+    assert.equal(unfollowJson.following, false);
+    assert.equal(unfollowJson.followedCount, followJson.followedCount - 1);
+
+    const deleteCountBatch = deleteTrace.batches.find(
+      (sqls) =>
+        sqls.some((s) => s.includes('DELETE FROM user_followed_tags')) &&
+        sqls.some((s) =>
+          s.includes('SELECT COUNT(*) AS total FROM user_followed_tags'),
+        ),
+    );
+    assert.ok(
+      deleteCountBatch,
+      `Expected DELETE and SELECT COUNT(*) in a single DB.batch, got batches=${JSON.stringify(deleteTrace.batches)}`,
+    );
+    assert.equal(
+      deleteTrace.singles.some(
+        (s) =>
+          s.includes('DELETE FROM user_followed_tags') ||
+          s.includes('SELECT COUNT(*) AS total FROM user_followed_tags'),
+      ),
+      false,
+      'DELETE follow must not issue standalone serial DELETE or COUNT(*) calls',
+    );
   });
 });
