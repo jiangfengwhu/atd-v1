@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 const TINY_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -251,6 +252,7 @@ test.describe('Edit reply policy & poll/image mutual exclusion guards', () => {
       await skipOnboarding.click();
     }
 
+    await openInlineComposer(page);
     const composerForm = page.getByTestId('post-composer-form').first();
     await expect(composerForm).toBeVisible();
 

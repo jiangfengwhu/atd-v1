@@ -654,26 +654,24 @@ describe('Messages query refactor and D1 batching', () => {
     }
   });
 
-  it('GET /api/messages/with/:peerId collapses to 2 synchronous D1 round-trips (auth + 1 batch), marks unread as read before SELECT, preserves 404/block/privacy, and schedules dm:read', async () => {
-    // 1) Open thread with unread messages (peerPrefix1 has 2 unread)
+  it('GET /api/messages/with/:peerId is strictly read-only (2 sync D1 round-trips, no UPDATE/dm:read even on cross-site GET), while POST /with/:peerId/read marks unread as read and schedules dm:read + dm:peer_read', async () => {
+    // 1) Cross-site GET on thread with unread messages (peerPrefix1 has 2 unread) MUST NOT mutate read state
     const stats = createStats();
     const rt = createMockRealtimeAndExec();
-    const wrappedExecCtx = {
-      waitUntil(p: Promise<unknown>) {
-        stats.frozen = true;
-        rt.execCtx.waitUntil(p);
-      },
-      passThroughOnException() {},
-    };
     const res = await app.fetch(
       new Request(`http://127.0.0.1/api/messages/with/${peerPrefix1}`, {
-        headers: { Cookie: meCookie },
+        headers: {
+          Cookie: meCookie,
+          'Sec-Fetch-Site': 'cross-site',
+          'Sec-Fetch-Mode': 'navigate',
+          Referer: 'https://example.invalid/',
+        },
       }),
       {
         DB: createInstrumentedD1(rawDb, stats),
         USER_REALTIME: rt.namespace,
       } as never,
-      wrappedExecCtx as never,
+      rt.execCtx as never,
     );
     stats.frozen = true;
 
@@ -684,6 +682,11 @@ describe('Messages query refactor and D1 batching', () => {
       `Expected exactly 2 sync D1 round-trips (auth + 1 batch), got ${stats.roundTrips}`,
     );
     assert.equal(stats.batchCalls, 1);
+    assert.equal(
+      stats.sqls.some((s) => /\bUPDATE\b/i.test(s)),
+      false,
+      'GET /api/messages/with/:peerId must not execute any UPDATE statements',
+    );
 
     const body = (await res.json()) as {
       peer: { id: string };
@@ -704,14 +707,45 @@ describe('Messages query refactor and D1 batching', () => {
     assert.equal(body.total, 2);
     assert.equal(body.hasMore, false);
     assert.ok(
-      body.messages.every((m) => m.isRead === true),
-      'UPDATE must execute before SELECT in D1 batch so returned messages have isRead: true',
+      body.messages.every((m) => m.isRead === false),
+      'GET /api/messages/with/:peerId must keep unread incoming messages as isRead: false',
     );
-    assert.equal(rt.pending.length, 1);
+    assert.equal(rt.pending.length, 0);
+    assert.equal(rt.pushes.length, 0);
 
-    await rt.flush();
-    assert.equal(rt.pushes.length, 2);
-    const readPush = rt.pushes.find((p) => p.event.type === 'dm:read');
+    // Verify conversations totalUnread is completely unchanged after cross-site GET
+    const convAfterGetRes = await app.fetch(
+      new Request('http://127.0.0.1/api/messages/conversations', {
+        headers: { Cookie: meCookie },
+      }),
+      { DB: rawDb } as never,
+    );
+    assert.equal(convAfterGetRes.status, 200);
+    const convAfterGetJson = (await convAfterGetRes.json()) as {
+      totalUnread: number;
+    };
+    assert.equal(convAfterGetJson.totalUnread, 6);
+
+    // 1b) Explicit POST /api/messages/with/:peerId/read marks unread as read and schedules dm:read + dm:peer_read
+    const postRt = createMockRealtimeAndExec();
+    const postReadRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerPrefix1}/read`, {
+        method: 'POST',
+        headers: { Cookie: meCookie },
+      }),
+      {
+        DB: rawDb,
+        USER_REALTIME: postRt.namespace,
+      } as never,
+      postRt.execCtx as never,
+    );
+    assert.equal(postReadRes.status, 200);
+    assert.deepEqual(await postReadRes.json(), { ok: true, totalUnread: 4 });
+    assert.equal(postRt.pending.length, 1);
+
+    await postRt.flush();
+    assert.equal(postRt.pushes.length, 2);
+    const readPush = postRt.pushes.find((p) => p.event.type === 'dm:read');
     assert.ok(readPush);
     assert.equal(readPush.userId, meId);
     assert.deepEqual(readPush.event, {
@@ -719,12 +753,25 @@ describe('Messages query refactor and D1 batching', () => {
       peerId: peerPrefix1,
       totalUnread: 4, // 6 - 2 marked read = 4
     });
-    const peerReadPush = rt.pushes.find((p) => p.event.type === 'dm:peer_read');
+    const peerReadPush = postRt.pushes.find(
+      (p) => p.event.type === 'dm:peer_read',
+    );
     assert.ok(peerReadPush);
     assert.equal(peerReadPush.userId, peerPrefix1);
     assert.equal(peerReadPush.event.type, 'dm:peer_read');
     assert.equal(peerReadPush.event.peerId, meId);
     assert.ok(peerReadPush.event.readAt);
+
+    // Subsequent GET now reflects isRead: true
+    const afterPostGetRes = await app.fetch(
+      new Request(`http://127.0.0.1/api/messages/with/${peerPrefix1}`, {
+        headers: { Cookie: meCookie },
+      }),
+      { DB: rawDb } as never,
+    );
+    assert.equal(afterPostGetRes.status, 200);
+    const afterPostBody = (await afterPostGetRes.json()) as typeof body;
+    assert.ok(afterPostBody.messages.every((m) => m.isRead === true));
 
     // 2) Missing peer -> 404, 2 round-trips, 0 background tasks
     const missingStats = createStats();

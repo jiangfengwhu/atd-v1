@@ -150,13 +150,24 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const rawAdminToken = `trends_admin_${Date.now()}_${Math.random().toString(36).slice(2)}`;
     const tokenHash = await sha256Hex(rawAdminToken);
     const nowIso = new Date().toISOString();
-    await db
-      .prepare(
-        `INSERT INTO admin_sessions (id, token_hash, expires_at, created_at)
-         VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
-      )
-      .bind(crypto.randomUUID(), tokenHash, nowIso)
-      .run();
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO admin_config (id, password_hash, is_default_password, updated_at)
+           VALUES (1, 'trends_test_configured_hash', 0, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             password_hash = CASE WHEN trim(password_hash) = '' THEN 'trends_test_configured_hash' ELSE password_hash END,
+             is_default_password = 0,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(nowIso),
+      db
+        .prepare(
+          `INSERT INTO admin_sessions (id, token_hash, expires_at, created_at)
+           VALUES (?, ?, '2030-01-01T00:00:00.000Z', ?)`,
+        )
+        .bind(crypto.randomUUID(), tokenHash, nowIso),
+    ]);
     adminCookie = `admin_session=${rawAdminToken}`;
   });
 
@@ -272,10 +283,94 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     }
   });
 
-  it('3. Idempotent sync: second run on same RSS creates zero duplicate posts and preserves topic_stats accuracy', async () => {
+  it('3. Cron sync runs in observe-only mode (0 posts created) while manual sync remains idempotent and preserves topic_stats accuracy', async () => {
     const fixedNow = new Date('2026-12-22T09:00:00.000Z');
-    const first = await runTrendsSync(db, {
+    const postsCountBeforeCron =
+      (
+        await db
+          .prepare('SELECT COUNT(*) AS cnt FROM posts')
+          .first<{ cnt: number }>()
+      )?.cnt ?? 0;
+
+    let cronFetchCalls = 0;
+    const cronFirst = await runTrendsSync(db, {
       triggerSource: 'cron',
+      geo: 'US',
+      maxPostsPerRun: 2,
+      filterMode: 'tech_only',
+      now: fixedNow,
+      rssXmlOverride: makeSampleRssXml(false),
+      fetchImpl: async () => {
+        cronFetchCalls += 1;
+        return new Response('should not fetch covers in cron observe-only', {
+          status: 500,
+        });
+      },
+    });
+
+    assert.equal(cronFirst.run.status, 'success');
+    assert.equal(cronFirst.run.triggerSource, 'cron');
+    assert.equal(cronFirst.run.fetchedCount, 5);
+    assert.equal(cronFirst.run.matchedCount, 3);
+    assert.equal(cronFirst.run.publishedCount, 0);
+    assert.equal(cronFirst.run.updatedCount, 0);
+    assert.equal(cronFirst.publishedPostIds.length, 0);
+    assert.equal(cronFetchCalls, 0);
+
+    const postsCountAfterCron =
+      (
+        await db
+          .prepare('SELECT COUNT(*) AS cnt FROM posts')
+          .first<{ cnt: number }>()
+      )?.cnt ?? 0;
+    assert.equal(
+      postsCountAfterCron,
+      postsCountBeforeCron,
+      'Cron observe-only run must not insert any posts',
+    );
+
+    const observedTopics = await db
+      .prepare(
+        `SELECT normalized_slug, status, post_id FROM trend_topics ORDER BY normalized_slug ASC`,
+      )
+      .all<{
+        normalized_slug: string;
+        status: string;
+        post_id: string | null;
+      }>();
+    assert.equal(observedTopics.results?.length, 3);
+    for (const row of observedTopics.results ?? []) {
+      assert.equal(row.status, 'observed');
+      assert.equal(row.post_id, null);
+    }
+
+    // Second cron run on same RSS with boosted traffic updates observed topics without publishing posts
+    const cronSecond = await runTrendsSync(db, {
+      triggerSource: 'cron',
+      geo: 'US',
+      maxPostsPerRun: 2,
+      filterMode: 'tech_only',
+      now: new Date('2026-12-22T10:00:00.000Z'),
+      rssXmlOverride: makeSampleRssXml(true),
+      fetchImpl: async () => {
+        cronFetchCalls += 1;
+        return new Response('should not fetch covers in cron observe-only', {
+          status: 500,
+        });
+      },
+    });
+    assert.equal(cronSecond.run.status, 'success');
+    assert.equal(cronSecond.run.publishedCount, 0);
+    assert.equal(cronSecond.run.updatedCount, 3);
+    assert.equal(cronSecond.publishedPostIds.length, 0);
+    assert.equal(cronFetchCalls, 0);
+
+    // Clear observed topics and verify manual sync still publishes idempotently
+    await db.prepare('DELETE FROM trend_topics').run();
+
+    const first = await runTrendsSync(db, {
+      triggerSource: 'manual',
+      force: true,
       geo: 'US',
       maxPostsPerRun: 2,
       filterMode: 'tech_only',
@@ -308,9 +403,10 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.ok(tagStatBefore);
     assert.ok(tagStatBefore.posts_count >= 2);
 
-    // Second run with boosted traffic on same trends -> 0 new posts, 3 updated topics
+    // Second manual run with boosted traffic on same trends -> 0 new posts, 3 updated topics
     const second = await runTrendsSync(db, {
-      triggerSource: 'cron',
+      triggerSource: 'manual',
+      force: true,
       geo: 'US',
       maxPostsPerRun: 2,
       filterMode: 'tech_only',
@@ -383,8 +479,14 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       'utf8',
     );
     assert.match(indexTs, /scheduled\s*\(/);
-    assert.match(indexTs, /ctx\.waitUntil\(/);
-    assert.match(indexTs, /runTrendsSync\(/);
+    assert.match(indexTs, /dispatchScheduledCron\(/);
+
+    const scheduledCronTs = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/lib/scheduled-cron.ts'),
+      'utf8',
+    );
+    assert.match(scheduledCronTs, /ctx\.waitUntil\(/);
+    assert.match(scheduledCronTs, /runTrendsSync/);
 
     // Admin trends config update & status endpoints
     const putRes = await app.fetch(
@@ -412,6 +514,43 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     assert.equal(putJson.config.geo, 'JP');
     assert.equal(putJson.config.maxPostsPerRun, 4);
     assert.equal(putJson.config.filterMode, 'balanced');
+
+    // Admin manual sync endpoint (POST /api/admin/trends/sync) remains operational
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(makeSampleRssXml(false), {
+        status: 200,
+        headers: { 'content-type': 'application/rss+xml; charset=utf-8' },
+      })) as typeof fetch;
+    try {
+      const syncRes = await app.fetch(
+        new Request('http://127.0.0.1/api/admin/trends/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            cookie: adminCookie,
+          },
+          body: JSON.stringify({
+            geo: 'US',
+            maxPostsPerRun: 1,
+            filterMode: 'tech_only',
+          }),
+        }),
+        { DB: db } as never,
+      );
+      assert.equal(syncRes.status, 200);
+      const syncJson = (await syncRes.json()) as {
+        ok: boolean;
+        run: { status: string; triggerSource: string };
+        publishedPostIds: string[];
+      };
+      assert.equal(syncJson.ok, true);
+      assert.equal(syncJson.run.status, 'success');
+      assert.equal(syncJson.run.triggerSource, 'manual');
+      createdPostIds.push(...syncJson.publishedPostIds);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
 
     const statusRes = await app.fetch(
       new Request('http://127.0.0.1/api/admin/trends/status', {
@@ -1939,6 +2078,283 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         ),
         `Expected RSS thumbnail fallback after budget abort, got ${row.image_url}`,
       );
+    }
+  });
+
+  it('18. buildTrendPostDraft excludes [#106]/#2026 noise and prioritizes controlled rawTags ahead of news-title hashtags', () => {
+    const draft = buildTrendPostDraft(
+      {
+        title: 'Toyotarou AI Drawing',
+        approxTraffic: '50,000+',
+        approxTrafficNum: 50_000,
+        pubDate: 'Thu, 24 Dec 2026 08:00:00 GMT',
+        link: 'https://trends.google.com/trending/rss?geo=US',
+        description: '',
+        picture: '',
+        newsItems: [
+          {
+            title: '[#106] Toyotarou Tried To Draw #2026 #ExternalNewsTag',
+            url: 'https://example.com/toyotarou-106',
+            source: 'ComicNews',
+            snippet: '',
+            picture: '',
+          },
+        ],
+        normalizedSlug: 'toyotarou-ai-drawing',
+        normalizedTag: 'ToyotarouAI',
+        relevanceScore: 45,
+        matchedKeywords: ['ai'],
+        categoryTag: 'AI工程',
+      },
+      'US',
+    );
+
+    assert.ok(!draft.tags.includes('106'), 'Must exclude [#106] noise tag');
+    assert.ok(!draft.tags.includes('2026'), 'Must exclude #2026 numeric tag');
+    assert.deepEqual(draft.tags.slice(0, 3), [
+      '热点观察',
+      'ToyotarouAI',
+      'AI工程',
+    ]);
+    assert.ok(draft.tags.includes('ExternalNewsTag'));
+  });
+
+  it('19. Migration 0053 idempotently cleans historical Cron template posts and dirty numeric tags while preserving trend_* curated posts', async () => {
+    interface NodeSqliteStatement {
+      get: (...params: unknown[]) => unknown;
+      run: (...params: unknown[]) => unknown;
+    }
+    interface NodeSqliteDatabase {
+      exec: (sql: string) => void;
+      prepare: (sql: string) => NodeSqliteStatement;
+      close: () => void;
+    }
+    const sqliteModName = 'node:sqlite';
+    const { DatabaseSync } = (await import(sqliteModName)) as {
+      DatabaseSync: new (location: string) => NodeSqliteDatabase;
+    };
+
+    const migrationsDir = path.resolve(process.cwd(), 'migrations');
+    const migrationFiles = fs
+      .readdirSync(migrationsDir)
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+
+    const memDb = new DatabaseSync(':memory:');
+    try {
+      // Apply all migrations prior to 0053
+      for (const file of migrationFiles) {
+        if (file === '0053_cleanup_cron_template_posts_and_dirty_tags.sql') {
+          break;
+        }
+        memDb.exec(fs.readFileSync(path.join(migrationsDir, file), 'utf8'));
+      }
+
+      const curatedBefore = Number(
+        (
+          memDb
+            .prepare(
+              `SELECT COUNT(*) AS cnt FROM posts WHERE author_id = 'official_trends' AND id LIKE 'trend_%'`,
+            )
+            .get() as { cnt: number }
+        ).cnt,
+      );
+      assert.ok(curatedBefore > 0, 'Expected curated trend_* posts to exist');
+
+      // Seed 2 legacy Cron template posts + linked trend_topics + post_tags (including #106) + post_metrics
+      const cronPostId1 = '95170d77-c9dd-43be-8bb2-8532b929ba3c';
+      const cronPostId2 = '11111111-2222-3333-4444-555555555555';
+      const nowIso = '2026-12-24T08:00:59.185Z';
+      memDb.exec(`
+        INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, likes_count, comments_count, created_at, updated_at)
+        VALUES
+          ('${cronPostId1}', 'official_trends', '【热点观察】toyotarou\n\n- [#106] Toyotarou Tried To Draw\n\n数据来源：Google Trends 实时趋势（US） · 官方热点观察自动同步\n#106 #热点观察', '', '[]', '["106","热点观察"]', 0, 0, '${nowIso}', '${nowIso}'),
+          ('${cronPostId2}', 'official_trends', '【热点观察】rockets vs 76ers\n\n数据来源：Google Trends 实时趋势（US） · 官方热点观察自动同步\n#rocketsvs76ers #热点观察', '', '[]', '["rocketsvs76ers","热点观察"]', 0, 0, '${nowIso}', '${nowIso}');
+        INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, updated_at)
+        VALUES
+          ('${cronPostId1}', 12, 0, 0, '${nowIso}'),
+          ('${cronPostId2}', 8, 0, 0, '${nowIso}');
+        INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at)
+        VALUES
+          ('${cronPostId1}', '106', '${nowIso}'),
+          ('${cronPostId1}', '热点观察', '${nowIso}'),
+          ('${cronPostId2}', 'rocketsvs76ers', '${nowIso}'),
+          ('${cronPostId2}', '热点观察', '${nowIso}');
+        INSERT INTO trend_topics (id, trend_key, geo, normalized_slug, raw_title, normalized_tag, approx_traffic, approx_traffic_num, relevance_score, news_items_json, source_attribution, status, post_id, first_seen_at, last_seen_at, updated_at)
+        VALUES
+          ('tt_cron_1', 'US:toyotarou:999', 'US', 'toyotarou', 'toyotarou', 'toyotarou', '50,000+', 50000, 10, '[]', 'Google Trends RSS', 'published', '${cronPostId1}', '${nowIso}', '${nowIso}', '${nowIso}');
+        UPDATE users SET posts_count = posts_count + 2 WHERE id = 'official_trends';
+      `);
+
+      // Also inject a stray numeric tag '2026' on an existing curated post to verify residual cleanup
+      const anyCurated = memDb
+        .prepare(
+          `SELECT id FROM posts WHERE author_id = 'official_trends' AND id LIKE 'trend_%' LIMIT 1`,
+        )
+        .get() as { id: string };
+      memDb
+        .prepare(
+          `INSERT OR IGNORE INTO post_tags (post_id, tag, post_created_at) VALUES (?, '2026', ?)`,
+        )
+        .run(anyCurated.id, nowIso);
+
+      const migration0053Sql = fs.readFileSync(
+        path.join(
+          migrationsDir,
+          '0053_cleanup_cron_template_posts_and_dirty_tags.sql',
+        ),
+        'utf8',
+      );
+
+      // Run migration 0053 twice to verify strict idempotency
+      memDb.exec(migration0053Sql);
+      const snapshotAfterPass1 = {
+        posts: Number(
+          (
+            memDb.prepare('SELECT COUNT(*) AS c FROM posts').get() as {
+              c: number;
+            }
+          ).c,
+        ),
+        curated: Number(
+          (
+            memDb
+              .prepare(
+                `SELECT COUNT(*) AS c FROM posts WHERE author_id = 'official_trends' AND id LIKE 'trend_%'`,
+              )
+              .get() as { c: number }
+          ).c,
+        ),
+        officialPostsCount: Number(
+          (
+            memDb
+              .prepare(
+                `SELECT posts_count AS c FROM users WHERE id = 'official_trends'`,
+              )
+              .get() as { c: number }
+          ).c,
+        ),
+        postTags: Number(
+          (
+            memDb.prepare('SELECT COUNT(*) AS c FROM post_tags').get() as {
+              c: number;
+            }
+          ).c,
+        ),
+        topicStats: Number(
+          (
+            memDb.prepare('SELECT COUNT(*) AS c FROM topic_stats').get() as {
+              c: number;
+            }
+          ).c,
+        ),
+      };
+
+      memDb.exec(migration0053Sql);
+      const snapshotAfterPass2 = {
+        posts: Number(
+          (
+            memDb.prepare('SELECT COUNT(*) AS c FROM posts').get() as {
+              c: number;
+            }
+          ).c,
+        ),
+        curated: Number(
+          (
+            memDb
+              .prepare(
+                `SELECT COUNT(*) AS c FROM posts WHERE author_id = 'official_trends' AND id LIKE 'trend_%'`,
+              )
+              .get() as { c: number }
+          ).c,
+        ),
+        officialPostsCount: Number(
+          (
+            memDb
+              .prepare(
+                `SELECT posts_count AS c FROM users WHERE id = 'official_trends'`,
+              )
+              .get() as { c: number }
+          ).c,
+        ),
+        postTags: Number(
+          (
+            memDb.prepare('SELECT COUNT(*) AS c FROM post_tags').get() as {
+              c: number;
+            }
+          ).c,
+        ),
+        topicStats: Number(
+          (
+            memDb.prepare('SELECT COUNT(*) AS c FROM topic_stats').get() as {
+              c: number;
+            }
+          ).c,
+        ),
+      };
+
+      assert.deepEqual(snapshotAfterPass2, snapshotAfterPass1);
+      assert.equal(
+        snapshotAfterPass1.curated,
+        curatedBefore,
+        'All curated trend_* posts must be preserved',
+      );
+
+      // Verify both Cron template posts are deleted
+      const remainingCron = Number(
+        (
+          memDb
+            .prepare(`SELECT COUNT(*) AS c FROM posts WHERE id IN (?, ?)`)
+            .get(cronPostId1, cronPostId2) as { c: number }
+        ).c,
+      );
+      assert.equal(remainingCron, 0);
+
+      // Verify official_trends.posts_count matches actual posts count
+      const actualOfficialPosts = Number(
+        (
+          memDb
+            .prepare(
+              `SELECT COUNT(*) AS c FROM posts WHERE author_id = 'official_trends'`,
+            )
+            .get() as { c: number }
+        ).c,
+      );
+      assert.equal(snapshotAfterPass1.officialPostsCount, actualOfficialPosts);
+
+      // Verify linked trend_topics was marked removed and unlinked
+      const cleanedTopic = memDb
+        .prepare(
+          `SELECT status, post_id FROM trend_topics WHERE id = 'tt_cron_1'`,
+        )
+        .get() as { status: string; post_id: string | null };
+      assert.equal(cleanedTopic.status, 'removed');
+      assert.equal(cleanedTopic.post_id, null);
+
+      // Verify #106, #2026, and #rocketsvs76ers are completely gone from post_tags and topic_stats
+      const dirtyPostTags = Number(
+        (
+          memDb
+            .prepare(
+              `SELECT COUNT(*) AS c FROM post_tags WHERE tag IN ('106', '2026', 'rocketsvs76ers')`,
+            )
+            .get() as { c: number }
+        ).c,
+      );
+      assert.equal(dirtyPostTags, 0);
+
+      const dirtyTopicStats = Number(
+        (
+          memDb
+            .prepare(
+              `SELECT COUNT(*) AS c FROM topic_stats WHERE tag IN ('106', '2026', 'rocketsvs76ers')`,
+            )
+            .get() as { c: number }
+        ).c,
+      );
+      assert.equal(dirtyTopicStats, 0);
+    } finally {
+      memDb.close();
     }
   });
 });

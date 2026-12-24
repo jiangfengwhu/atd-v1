@@ -354,6 +354,31 @@ export interface KnownFollowerPreview {
   officialBadge?: string;
 }
 
+export interface UserHoverCardProfile {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  handle?: string;
+  isPrivate?: boolean;
+  postsCount: number;
+  followingCount: number;
+  followersCount: number;
+  isFollowing: boolean;
+  hasRequestedFollow?: boolean;
+  followRequestStatus?: 'none' | 'pending';
+  followsYou?: boolean;
+  isMutualFollow?: boolean;
+  knownFollowersCount?: number;
+  knownFollowers?: KnownFollowerPreview[];
+  isBlockedByMe?: boolean;
+  hasBlockedMe?: boolean;
+  isSelf: boolean;
+}
+
 export interface PublicUserProfile {
   id: string;
   nickname: string;
@@ -1218,6 +1243,11 @@ export const api = {
   getUserProfile: (userId: string) =>
     requestJson<{ user: PublicUserProfile }>(
       `/api/users/${encodeURIComponent(userId)}`,
+    ),
+
+  getUserHoverCard: (userId: string) =>
+    requestJson<{ user: UserHoverCardProfile }>(
+      `/api/users/${encodeURIComponent(userId)}/card`,
     ),
 
   toggleFollow: (userId: string) =>

@@ -1,4 +1,5 @@
 import { type APIRequestContext, expect, test } from '@playwright/test';
+import { openInlineComposer } from './helpers/composer';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -109,6 +110,7 @@ test.describe
       // Desktop 1280x800
       await page.setViewportSize({ width: 1280, height: 800 });
       await page.goto('/');
+      await openInlineComposer(page);
 
       const inlineForm = page
         .locator('main form[data-testid="post-composer-form"]')
@@ -140,6 +142,7 @@ test.describe
       // Mobile 390x844
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto('/');
+      await openInlineComposer(page);
       await expect(
         inlineForm.getByTestId('composer-image-picker-button'),
       ).toBeVisible({ timeout: 10000 });
@@ -258,6 +261,7 @@ test.describe
 
       await loginUser(page.request, makeEmail('edge-cases'), '边界测试员');
       await page.goto('/');
+      await openInlineComposer(page);
 
       const inlineForm = page
         .locator('main form[data-testid="post-composer-form"]')

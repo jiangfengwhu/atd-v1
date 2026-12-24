@@ -26,6 +26,7 @@ import {
 } from '../lib/posts-query';
 import { pushUserEvent } from '../lib/realtime';
 import {
+  buildAuthorVisibilityFilter,
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
   getActiveMutedWords,
@@ -455,6 +456,31 @@ interface FollowUserRow {
   followed_at: string;
 }
 
+interface UserHoverCardRow {
+  id: string;
+  nickname: string;
+  avatar_seed: string;
+  avatar_url: string;
+  bio: string;
+  is_private: number;
+  is_official: number;
+  official_badge: string;
+  official_handle: string;
+  following_count: number;
+  followers_count: number;
+}
+
+interface ViewerRelationRow {
+  is_following: number;
+  has_requested_follow: number;
+  follows_you: number;
+  is_blocked_by_me: number;
+  has_blocked_me: number;
+  is_muted_by_me?: number;
+  mute_notifications?: number | null;
+  mute_expires_at?: string | null;
+}
+
 interface KnownFollowerPreviewRow {
   id: string;
   nickname: string;
@@ -462,6 +488,203 @@ interface KnownFollowerPreviewRow {
   avatar_url: string;
   is_official: number;
   official_badge: string;
+  total_count: number;
+}
+
+export const KNOWN_FOLLOWERS_PREVIEW_QUERY = `SELECT u.id, u.nickname, u.avatar_seed,
+       COALESCE(up.avatar_url, '') AS avatar_url,
+       CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+       COALESCE(oa.badge_label, '') AS official_badge,
+       COUNT(*) OVER() AS total_count
+FROM user_follows uf_me
+JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
+CROSS JOIN users u ON u.id = uf_me.following_id
+LEFT JOIN user_profiles up ON up.user_id = u.id
+LEFT JOIN official_accounts oa ON oa.user_id = u.id
+WHERE uf_me.follower_id = ?
+  AND uf_target.following_id = ?
+  AND u.status = 'active'
+  AND NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE ub.blocker_id = u.id AND ub.blocked_id = ?
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM user_blocks ub
+    WHERE ub.blocker_id = u.id AND ub.blocked_id = ?
+  )
+ORDER BY uf_target.created_at DESC, u.id ASC
+LIMIT 3`;
+
+function buildUserPostsCountStatement(
+  db: D1Database,
+  targetId: string,
+  viewerId: string | null,
+  isSelf: boolean,
+): D1PreparedStatement {
+  if (isSelf) {
+    return db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM (
+           SELECT id AS post_id FROM posts WHERE author_id = ?
+           UNION
+           SELECT pr.post_id AS post_id
+           FROM post_reposts pr
+           JOIN posts p ON p.id = pr.post_id
+           WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
+         )`,
+      )
+      .bind(targetId, targetId);
+  }
+  if (viewerId) {
+    return db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM (
+           SELECT id AS post_id FROM posts p
+           WHERE p.author_id = ?
+             AND (
+               p.visibility IN ('public', 'unlisted')
+               OR EXISTS (
+                 SELECT 1 FROM user_follows uf_vis
+                 WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
+               )
+             )
+           UNION
+           SELECT pr.post_id AS post_id
+           FROM post_reposts pr
+           JOIN posts p ON p.id = pr.post_id
+           WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
+         )`,
+      )
+      .bind(targetId, viewerId, targetId);
+  }
+  return db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM (
+         SELECT id AS post_id FROM posts WHERE author_id = ? AND visibility IN ('public', 'unlisted')
+         UNION
+         SELECT pr.post_id AS post_id
+         FROM post_reposts pr
+         JOIN posts p ON p.id = pr.post_id
+         WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
+       )`,
+    )
+    .bind(targetId, targetId);
+}
+
+function buildViewerRelationStatement(
+  db: D1Database,
+  viewerId: string,
+  targetId: string,
+  options: { includeMute: boolean; nowIso?: string },
+): D1PreparedStatement {
+  if (options.includeMute) {
+    const nowIso = options.nowIso ?? new Date().toISOString();
+    return db
+      .prepare(
+        `SELECT
+           EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS is_following,
+           EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
+           EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
+           EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
+           EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me,
+           CASE WHEN um.muted_id IS NOT NULL THEN 1 ELSE 0 END AS is_muted_by_me,
+           um.mute_notifications AS mute_notifications,
+           um.expires_at AS mute_expires_at
+         FROM (SELECT 1) AS _rel
+         LEFT JOIN user_mutes um
+           ON um.muter_id = ?
+          AND um.muted_id = ?
+          AND (um.expires_at IS NULL OR um.expires_at > ?)
+         LIMIT 1`,
+      )
+      .bind(
+        viewerId,
+        targetId,
+        viewerId,
+        targetId,
+        targetId,
+        viewerId,
+        viewerId,
+        targetId,
+        targetId,
+        viewerId,
+        viewerId,
+        targetId,
+        nowIso,
+      );
+  }
+
+  return db
+    .prepare(
+      `SELECT
+         EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS is_following,
+         EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
+         EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
+         EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
+         EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me`,
+    )
+    .bind(
+      viewerId,
+      targetId,
+      viewerId,
+      targetId,
+      targetId,
+      viewerId,
+      viewerId,
+      targetId,
+      targetId,
+      viewerId,
+    );
+}
+
+function buildKnownFollowersPreviewStatement(
+  db: D1Database,
+  viewerId: string,
+  targetId: string,
+): D1PreparedStatement {
+  return db
+    .prepare(KNOWN_FOLLOWERS_PREVIEW_QUERY)
+    .bind(viewerId, targetId, viewerId, viewerId, targetId, targetId);
+}
+
+function mapKnownFollowersSummary(
+  rows: KnownFollowerPreviewRow[],
+  enabled: boolean,
+) {
+  if (!enabled) {
+    return {
+      knownFollowersCount: 0,
+      knownFollowers: [] as Array<{
+        id: string;
+        nickname: string;
+        avatarSeed: string;
+        avatarUrl: string;
+        isOfficial: boolean;
+        officialBadge?: string;
+      }>,
+    };
+  }
+  const knownFollowersCount = Number(rows[0]?.total_count ?? 0);
+  const knownFollowers = rows.map((kf) => {
+    const kfOfficial = Boolean(kf.is_official);
+    return {
+      id: kf.id,
+      nickname: kf.nickname,
+      avatarSeed: kf.avatar_seed,
+      avatarUrl: kf.avatar_url ?? '',
+      isOfficial: kfOfficial,
+      ...(kfOfficial ? { officialBadge: kf.official_badge || '官方' } : {}),
+    };
+  });
+  return { knownFollowersCount, knownFollowers };
 }
 
 interface CommentActivityRow {
@@ -1555,13 +1778,137 @@ userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
   });
 });
 
+userRoutes.get('/:id/card', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  const rawId = c.req.param('id');
+  if (rawId === 'me' && !sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  const targetId = rawId === 'me' && sessionUser ? sessionUser.id : rawId;
+
+  const isSelf = Boolean(sessionUser && sessionUser.id === targetId);
+  const checkFollowRel = Boolean(sessionUser && !isSelf);
+
+  const statements: D1PreparedStatement[] = [
+    c.env.DB.prepare(
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              COALESCE(u.is_private, 0) AS is_private,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              COALESCE(oa.handle, '') AS official_handle,
+              (SELECT COUNT(*) FROM user_follows WHERE follower_id = u.id) AS following_count,
+              (SELECT COUNT(*) FROM user_follows WHERE following_id = u.id) AS followers_count
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE u.id = ? AND u.status = 'active'
+       LIMIT 1`,
+    ).bind(targetId),
+    buildUserPostsCountStatement(
+      c.env.DB,
+      targetId,
+      sessionUser?.id ?? null,
+      isSelf,
+    ),
+  ];
+
+  let relationIdx = -1;
+  let knownFollowersIdx = -1;
+  if (checkFollowRel && sessionUser) {
+    relationIdx = statements.length;
+    statements.push(
+      buildViewerRelationStatement(c.env.DB, sessionUser.id, targetId, {
+        includeMute: false,
+      }),
+    );
+    knownFollowersIdx = statements.length;
+    statements.push(
+      buildKnownFollowersPreviewStatement(c.env.DB, sessionUser.id, targetId),
+    );
+  }
+
+  const batchResults = await c.env.DB.batch(statements);
+  const row =
+    (batchResults[0]?.results?.[0] as UserHoverCardRow | undefined) ?? null;
+
+  if (!row) {
+    return c.json({ error: '用户不存在' }, 404);
+  }
+
+  const postsRow = batchResults[1]?.results?.[0] as { cnt: number } | undefined;
+  const relationRow =
+    relationIdx >= 0
+      ? (batchResults[relationIdx]?.results?.[0] as
+          | ViewerRelationRow
+          | undefined)
+      : undefined;
+  const knownFollowersRows =
+    knownFollowersIdx >= 0
+      ? ((batchResults[knownFollowersIdx]?.results ??
+          []) as KnownFollowerPreviewRow[])
+      : [];
+
+  const isOfficial = Boolean(row.is_official);
+  const isBlockedByMe = Boolean(relationRow?.is_blocked_by_me);
+  const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
+  const hasBlock = isBlockedByMe || hasBlockedMe;
+  const isFollowing = Boolean(relationRow?.is_following);
+  const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
+  const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
+  const hasRequestedFollow =
+    !isSelf && !hasBlock && Boolean(relationRow?.has_requested_follow);
+  const { knownFollowersCount, knownFollowers } = mapKnownFollowersSummary(
+    knownFollowersRows,
+    checkFollowRel && !hasBlock,
+  );
+
+  const userPayload: Record<string, unknown> = {
+    id: row.id,
+    nickname: row.nickname,
+    avatarSeed: row.avatar_seed,
+    avatarUrl: row.avatar_url ?? '',
+    bio: row.bio ?? '',
+    isOfficial,
+    ...(isOfficial
+      ? {
+          officialBadge: row.official_badge || '官方',
+          ...(row.official_handle ? { handle: row.official_handle } : {}),
+        }
+      : {}),
+    isPrivate: Boolean(row.is_private),
+    postsCount: Number(postsRow?.cnt ?? 0),
+    followingCount: Number(row.following_count ?? 0),
+    followersCount: Number(row.followers_count ?? 0),
+    isFollowing,
+    ...(!isSelf
+      ? {
+          hasRequestedFollow,
+          followRequestStatus: hasRequestedFollow ? 'pending' : 'none',
+        }
+      : {}),
+    followsYou,
+    isMutualFollow,
+    knownFollowersCount,
+    knownFollowers,
+    isBlockedByMe,
+    hasBlockedMe,
+    isSelf,
+  };
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ user: userPayload });
+});
+
 userRoutes.get('/:id', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
   if (rawId === 'me' && !sessionUser) {
     return c.json({ error: '请先登录' }, 401);
   }
-  const targetId = rawId === 'me' ? sessionUser!.id : rawId;
+  const targetId = rawId === 'me' && sessionUser ? sessionUser.id : rawId;
 
   const isSelf = Boolean(sessionUser && sessionUser.id === targetId);
   const checkFollowRel = Boolean(sessionUser && !isSelf);
@@ -1590,46 +1937,12 @@ userRoutes.get('/:id', async (c) => {
        WHERE u.id = ? AND u.status = 'active'
        LIMIT 1`,
     ).bind(targetId),
-    isSelf
-      ? c.env.DB.prepare(
-          `SELECT COUNT(*) AS cnt FROM (
-             SELECT id AS post_id FROM posts WHERE author_id = ?
-             UNION
-             SELECT pr.post_id AS post_id
-             FROM post_reposts pr
-             JOIN posts p ON p.id = pr.post_id
-             WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
-           )`,
-        ).bind(targetId, targetId)
-      : sessionUser
-        ? c.env.DB.prepare(
-            `SELECT COUNT(*) AS cnt FROM (
-               SELECT id AS post_id FROM posts p
-               WHERE p.author_id = ?
-                 AND (
-                   p.visibility IN ('public', 'unlisted')
-                   OR EXISTS (
-                     SELECT 1 FROM user_follows uf_vis
-                     WHERE uf_vis.follower_id = ? AND uf_vis.following_id = p.author_id
-                   )
-                 )
-               UNION
-               SELECT pr.post_id AS post_id
-               FROM post_reposts pr
-               JOIN posts p ON p.id = pr.post_id
-               WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
-             )`,
-          ).bind(targetId, sessionUser.id, targetId)
-        : c.env.DB.prepare(
-            `SELECT COUNT(*) AS cnt FROM (
-               SELECT id AS post_id FROM posts WHERE author_id = ? AND visibility IN ('public', 'unlisted')
-               UNION
-               SELECT pr.post_id AS post_id
-               FROM post_reposts pr
-               JOIN posts p ON p.id = pr.post_id
-               WHERE pr.user_id = ? AND p.visibility IN ('public', 'unlisted')
-             )`,
-          ).bind(targetId, targetId),
+    buildUserPostsCountStatement(
+      c.env.DB,
+      targetId,
+      sessionUser?.id ?? null,
+      isSelf,
+    ),
     c.env.DB.prepare(
       'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
     ).bind(targetId),
@@ -1676,101 +1989,20 @@ userRoutes.get('/:id', async (c) => {
     );
   }
 
-  let followRelIdx = -1;
-  let followReqRelIdx = -1;
-  let targetFollowsMeIdx = -1;
-  let blockedByMeIdx = -1;
-  let hasBlockedMeIdx = -1;
-  let mutedByMeIdx = -1;
-  let knownFollowersCountIdx = -1;
-  let knownFollowersPreviewIdx = -1;
+  let relationIdx = -1;
+  let knownFollowersIdx = -1;
   if (checkFollowRel && sessionUser) {
     const nowIso = new Date().toISOString();
-    const viewerId = sessionUser.id;
-    followRelIdx = statements.length;
+    relationIdx = statements.length;
     statements.push(
-      c.env.DB.prepare(
-        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-      ).bind(viewerId, targetId),
+      buildViewerRelationStatement(c.env.DB, sessionUser.id, targetId, {
+        includeMute: true,
+        nowIso,
+      }),
     );
-    followReqRelIdx = statements.length;
+    knownFollowersIdx = statements.length;
     statements.push(
-      c.env.DB.prepare(
-        'SELECT 1 AS ok FROM follow_requests WHERE requester_id = ? AND target_id = ? LIMIT 1',
-      ).bind(sessionUser!.id, targetId),
-    );
-    targetFollowsMeIdx = statements.length;
-    statements.push(
-      c.env.DB.prepare(
-        'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-      ).bind(targetId, viewerId),
-    );
-    blockedByMeIdx = statements.length;
-    statements.push(
-      c.env.DB.prepare(
-        'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
-      ).bind(viewerId, targetId),
-    );
-    hasBlockedMeIdx = statements.length;
-    statements.push(
-      c.env.DB.prepare(
-        'SELECT 1 AS ok FROM user_blocks WHERE blocker_id = ? AND blocked_id = ? LIMIT 1',
-      ).bind(targetId, viewerId),
-    );
-    mutedByMeIdx = statements.length;
-    statements.push(
-      c.env.DB.prepare(
-        `SELECT mute_notifications, expires_at
-         FROM user_mutes
-         WHERE muter_id = ? AND muted_id = ?
-           AND (expires_at IS NULL OR expires_at > ?)
-         LIMIT 1`,
-      ).bind(viewerId, targetId, nowIso),
-    );
-    knownFollowersCountIdx = statements.length;
-    statements.push(
-      c.env.DB.prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM user_follows uf_me
-         JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
-         JOIN users u ON u.id = uf_me.following_id
-         WHERE uf_me.follower_id = ?
-           AND uf_target.following_id = ?
-           AND u.status = 'active'
-           AND NOT EXISTS (
-             SELECT 1 FROM user_blocks ub
-             WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-                OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
-                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-           )`,
-      ).bind(viewerId, targetId, viewerId, viewerId, targetId, targetId),
-    );
-    knownFollowersPreviewIdx = statements.length;
-    statements.push(
-      c.env.DB.prepare(
-        `SELECT u.id, u.nickname, u.avatar_seed,
-                COALESCE(up.avatar_url, '') AS avatar_url,
-                CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
-                COALESCE(oa.badge_label, '') AS official_badge
-         FROM user_follows uf_me
-         JOIN user_follows uf_target ON uf_target.follower_id = uf_me.following_id
-         JOIN users u ON u.id = uf_me.following_id
-         LEFT JOIN user_profiles up ON up.user_id = u.id
-         LEFT JOIN official_accounts oa ON oa.user_id = u.id
-         WHERE uf_me.follower_id = ?
-           AND uf_target.following_id = ?
-           AND u.status = 'active'
-           AND NOT EXISTS (
-             SELECT 1 FROM user_blocks ub
-             WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-                OR (ub.blocker_id = ? AND ub.blocked_id = u.id)
-                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-           )
-         ORDER BY uf_target.created_at DESC, u.id ASC
-         LIMIT 3`,
-      ).bind(viewerId, targetId, viewerId, viewerId, targetId, targetId),
+      buildKnownFollowersPreviewStatement(c.env.DB, sessionUser.id, targetId),
     );
   }
 
@@ -1811,82 +2043,36 @@ userRoutes.get('/:id', async (c) => {
           | { cnt: number }
           | undefined)
       : undefined;
-  const followRel =
-    followRelIdx >= 0
-      ? (batchResults[followRelIdx]?.results?.[0] as { ok: number } | undefined)
-      : undefined;
-  const followReqRel =
-    followReqRelIdx >= 0
-      ? (batchResults[followReqRelIdx]?.results?.[0] as
-          | { ok: number }
+  const relationRow =
+    relationIdx >= 0
+      ? (batchResults[relationIdx]?.results?.[0] as
+          | ViewerRelationRow
           | undefined)
       : undefined;
-  const targetFollowsMeRel =
-    targetFollowsMeIdx >= 0
-      ? (batchResults[targetFollowsMeIdx]?.results?.[0] as
-          | { ok: number }
-          | undefined)
-      : undefined;
-  const blockedByMeRel =
-    blockedByMeIdx >= 0
-      ? (batchResults[blockedByMeIdx]?.results?.[0] as
-          | { ok: number }
-          | undefined)
-      : undefined;
-  const hasBlockedMeRel =
-    hasBlockedMeIdx >= 0
-      ? (batchResults[hasBlockedMeIdx]?.results?.[0] as
-          | { ok: number }
-          | undefined)
-      : undefined;
-  const mutedByMeRel =
-    mutedByMeIdx >= 0
-      ? (batchResults[mutedByMeIdx]?.results?.[0] as
-          | { mute_notifications: number; expires_at: string | null }
-          | undefined)
-      : undefined;
-  const knownFollowersCountRow =
-    knownFollowersCountIdx >= 0
-      ? (batchResults[knownFollowersCountIdx]?.results?.[0] as
-          | { cnt: number }
-          | undefined)
-      : undefined;
-  const knownFollowersPreviewRows =
-    knownFollowersPreviewIdx >= 0
-      ? ((batchResults[knownFollowersPreviewIdx]?.results ??
+  const knownFollowersRows =
+    knownFollowersIdx >= 0
+      ? ((batchResults[knownFollowersIdx]?.results ??
           []) as KnownFollowerPreviewRow[])
       : [];
 
   const isOfficial = Boolean(row.is_official);
   const dmPolicy = normalizeDmPolicy(row.dm_policy);
-  const isBlockedByMe = Boolean(blockedByMeRel?.ok);
-  const hasBlockedMe = Boolean(hasBlockedMeRel?.ok);
+  const isBlockedByMe = Boolean(relationRow?.is_blocked_by_me);
+  const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
   const hasBlock = isBlockedByMe || hasBlockedMe;
-  const isFollowing = Boolean(followRel?.ok);
-  const followsYou = !isSelf && !hasBlock && Boolean(targetFollowsMeRel?.ok);
+  const isFollowing = Boolean(relationRow?.is_following);
+  const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
   const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
-  const knownFollowersCount =
-    checkFollowRel && !hasBlock ? Number(knownFollowersCountRow?.cnt ?? 0) : 0;
-  const knownFollowers =
-    checkFollowRel && !hasBlock
-      ? knownFollowersPreviewRows.map((kf) => {
-          const kfOfficial = Boolean(kf.is_official);
-          return {
-            id: kf.id,
-            nickname: kf.nickname,
-            avatarSeed: kf.avatar_seed,
-            avatarUrl: kf.avatar_url ?? '',
-            isOfficial: kfOfficial,
-            ...(kfOfficial
-              ? { officialBadge: kf.official_badge || '官方' }
-              : {}),
-          };
-        })
-      : [];
+  const hasRequestedFollow = Boolean(relationRow?.has_requested_follow);
+  const isMutedByMe = Boolean(relationRow?.is_muted_by_me);
+  const { knownFollowersCount, knownFollowers } = mapKnownFollowersSummary(
+    knownFollowersRows,
+    checkFollowRel && !hasBlock,
+  );
   const dmPermission = !isSelf
     ? evaluateDmPermission({
         dmPolicy,
-        recipientFollowsSender: Boolean(targetFollowsMeRel?.ok),
+        recipientFollowsSender: Boolean(relationRow?.follows_you),
         isBlocked: hasBlock,
       })
     : null;
@@ -1927,8 +2113,8 @@ userRoutes.get('/:id', async (c) => {
     isPrivate: Boolean(row.is_private),
     ...(!isSelf
       ? {
-          hasRequestedFollow: Boolean(followReqRel?.ok),
-          followRequestStatus: followReqRel?.ok ? 'pending' : 'none',
+          hasRequestedFollow,
+          followRequestStatus: hasRequestedFollow ? 'pending' : 'none',
         }
       : {}),
     followsYou,
@@ -1937,11 +2123,11 @@ userRoutes.get('/:id', async (c) => {
     knownFollowers,
     isBlockedByMe,
     hasBlockedMe,
-    isMutedByMe: Boolean(mutedByMeRel),
-    ...(mutedByMeRel
+    isMutedByMe,
+    ...(isMutedByMe
       ? {
-          muteNotifications: Boolean(mutedByMeRel.mute_notifications),
-          muteExpiresAt: mutedByMeRel.expires_at ?? null,
+          muteNotifications: Boolean(relationRow?.mute_notifications),
+          muteExpiresAt: relationRow?.mute_expires_at ?? null,
         }
       : {}),
     ...(dmPermission
@@ -2956,6 +3142,14 @@ userRoutes.get('/:id/activity', async (c) => {
 
     conditions.push(visFilter.clause);
     filterParams.push(...visFilter.params);
+
+    const authorSafety = buildAuthorVisibilityFilter(
+      'p.author_id',
+      viewerId,
+      nowIso,
+    );
+    conditions.push(...authorSafety.clauses);
+    filterParams.push(...authorSafety.params);
 
     if (viewerHasActiveMutedWords) {
       const mutedWords = buildPostMutedWordsFilter('p', viewerId, nowIso);

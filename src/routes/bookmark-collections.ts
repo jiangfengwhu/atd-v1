@@ -4,6 +4,11 @@ import {
   buildTopicHeatDeltaStatement,
   TOPIC_HEAT_WEIGHTS,
 } from '../lib/post-tags';
+import {
+  checkPostViewAccess,
+  normalizePostVisibility,
+} from '../lib/post-visibility';
+import { hasBlockBetween } from '../lib/safety';
 import type { AppEnv } from '../types';
 import { getSessionUser } from './auth';
 
@@ -430,9 +435,11 @@ bookmarkCollectionRoutes.post('/:id/items', async (c) => {
   }
 
   const [postRow, existingBookmark, existingItem] = await Promise.all([
-    c.env.DB.prepare('SELECT id FROM posts WHERE id = ? LIMIT 1')
+    c.env.DB.prepare(
+      'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
+    )
       .bind(postId)
-      .first<{ id: string }>(),
+      .first<{ id: string; author_id: string; visibility?: string | null }>(),
     c.env.DB.prepare(
       'SELECT 1 AS ok FROM post_bookmarks WHERE post_id = ? AND user_id = ? LIMIT 1',
     )
@@ -447,6 +454,27 @@ bookmarkCollectionRoutes.post('/:id/items', async (c) => {
 
   if (!postRow) {
     return c.json({ error: '动态不存在' }, 404);
+  }
+
+  if (postRow.author_id !== user.id) {
+    const visibility = normalizePostVisibility(postRow.visibility);
+    const [blocked, canView] = await Promise.all([
+      hasBlockBetween(c.env.DB, user.id, postRow.author_id),
+      visibility === 'followers'
+        ? checkPostViewAccess(c.env.DB, {
+            postId: postRow.id,
+            postAuthorId: postRow.author_id,
+            visibility,
+            viewerId: user.id,
+          })
+        : Promise.resolve(true),
+    ]);
+    if (!canView) {
+      return c.json({ error: '动态不存在' }, 404);
+    }
+    if (blocked) {
+      return c.json({ error: '由于拉黑关系，无法收藏该动态' }, 403);
+    }
   }
 
   const now = new Date().toISOString();

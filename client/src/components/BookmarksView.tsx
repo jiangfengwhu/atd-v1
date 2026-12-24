@@ -299,23 +299,26 @@ export const BookmarksView = React.memo(function BookmarksView({
     }
 
     if (event.action === 'block' || event.action === 'mute') {
-      if (!event.userId) return;
-      hiddenSafetyUserIdsRef.current.add(event.userId);
-      setItems((prev) => {
-        const next = filterPostsExcludingSafetyUser(prev, event.userId);
-        const removedCount = prev.length - next.length;
-        if (removedCount > 0) {
-          setTotal((prevTotal) =>
-            Math.max(next.length, prevTotal - removedCount),
-          );
-        }
-        return next;
-      });
-      if (!hidden) {
-        void loadCollections();
-      } else {
-        lastLoadedCollectionsKeyRef.current = null;
+      if (event.userId) {
+        hiddenSafetyUserIdsRef.current.add(event.userId);
+        setItems((prev) => {
+          const next = filterPostsExcludingSafetyUser(prev, event.userId);
+          const removedCount = prev.length - next.length;
+          if (removedCount > 0) {
+            setTotal((prevTotal) =>
+              Math.max(next.length, prevTotal - removedCount),
+            );
+          }
+          return next;
+        });
       }
+      if (hidden) {
+        lastLoadedBookmarksKeyRef.current = null;
+        lastLoadedCollectionsKeyRef.current = null;
+        return;
+      }
+      void loadCollections();
+      void refreshBookmarksSilent();
       return;
     }
 

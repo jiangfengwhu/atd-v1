@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
@@ -12,10 +16,12 @@ import {
   TRENDS_SYNC_CRON,
 } from '../src/lib/scheduled-cron';
 import {
+  CRON_SCHEDULED_POSTS_BATCH_LIMIT,
   MAX_PENDING_SCHEDULED_POSTS_PER_USER,
   MAX_SCHEDULED_RETRY_COUNT,
   publishScheduledPostRecord,
   runScheduledPostsBatch,
+  SCHEDULED_POSTS_PUBLISH_CONCURRENCY,
   type ScheduledPostRow,
   validateScheduledAt,
 } from '../src/lib/scheduled-posts';
@@ -26,6 +32,128 @@ import type { AppEnv } from '../src/types';
 const app = new Hono<AppEnv>();
 app.route('/api/posts', postRoutes);
 app.route('/api/scheduled-posts', scheduledPostRoutes);
+
+interface CapturedD1Query {
+  sql: string;
+  params: unknown[];
+}
+
+interface D1WaveStats {
+  serialWaves: number;
+  totalCalls: number;
+  maxConcurrent: number;
+  maxPublishConcurrent: number;
+  capturedQueries: CapturedD1Query[];
+}
+
+function createWaveTracingD1(rawDb: D1Database): {
+  db: D1Database;
+  stats: D1WaveStats;
+} {
+  const stats: D1WaveStats = {
+    serialWaves: 0,
+    totalCalls: 0,
+    maxConcurrent: 0,
+    maxPublishConcurrent: 0,
+    capturedQueries: [],
+  };
+  let inFlight = 0;
+  let publishInFlight = 0;
+
+  function track<T>(fn: () => Promise<T>, isPublishWrite = false): Promise<T> {
+    if (inFlight === 0) {
+      stats.serialWaves += 1;
+    }
+    inFlight += 1;
+    stats.totalCalls += 1;
+    if (inFlight > stats.maxConcurrent) {
+      stats.maxConcurrent = inFlight;
+    }
+    if (isPublishWrite) {
+      publishInFlight += 1;
+      if (publishInFlight > stats.maxPublishConcurrent) {
+        stats.maxPublishConcurrent = publishInFlight;
+      }
+    }
+    return fn().finally(() => {
+      inFlight -= 1;
+      if (isPublishWrite) {
+        publishInFlight -= 1;
+      }
+    });
+  }
+
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStmt(target.bind(...values), sql, values);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) =>
+            track(() => {
+              stats.capturedQueries.push({ sql, params });
+              return (target[prop] as (...a: unknown[]) => Promise<unknown>)(
+                ...args,
+              );
+            });
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  const db = new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          const sqls: string[] = [];
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            const sql = wrapped.__sql ?? '';
+            sqls.push(sql);
+            stats.capturedQueries.push({
+              sql,
+              params: wrapped.__params ?? [],
+            });
+            return wrapped.__rawStmt ?? s;
+          });
+          const isPublishWrite = sqls.some((sql) =>
+            sql.includes('INSERT INTO posts'),
+          );
+          return track(() => target.batch<T>(rawStatements), isPublishWrite);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+
+  return { db, stats };
+}
 
 describe('scheduled-posts pure unit tests', () => {
   it('validates scheduledAt boundaries (<5m, >1y, invalid, valid)', () => {
@@ -988,5 +1116,582 @@ describe('scheduled-posts D1 API & Cron integration', () => {
       .bind(userBId, revocablePostId)
       .first<{ id: string }>();
     assert.equal(leakedPost, null);
+  });
+
+  it('uses composite indexes on EXPLAIN QUERY PLAN for stuck recovery and due-task scan without TEMP B-TREE', async () => {
+    const idxRows = await db
+      .prepare(
+        `SELECT name, sql
+         FROM sqlite_master
+         WHERE type = 'index'
+           AND tbl_name = 'scheduled_posts'
+           AND name IN (
+             'idx_scheduled_posts_status_scheduled_at',
+             'idx_scheduled_posts_status_publishing_started',
+             'idx_scheduled_posts_status_scheduled_created'
+           )
+         ORDER BY name ASC`,
+      )
+      .all<{ name: string; sql: string }>();
+    const names = (idxRows.results ?? []).map((r) => r.name);
+    assert.deepEqual(names, [
+      'idx_scheduled_posts_status_publishing_started',
+      'idx_scheduled_posts_status_scheduled_at',
+      'idx_scheduled_posts_status_scheduled_created',
+    ]);
+
+    const nowIso = new Date().toISOString();
+    const cutoffIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+
+    // Capture the exact SQL emitted by runScheduledPostsBatch Step 1 & Step 2
+    const traced = createWaveTracingD1(db);
+    await runScheduledPostsBatch(
+      { ...env, DB: traced.db },
+      { now: new Date(nowIso), limit: CRON_SCHEDULED_POSTS_BATCH_LIMIT },
+    );
+
+    const recoverQuery = traced.stats.capturedQueries.find(
+      (q) =>
+        q.sql.includes('UPDATE scheduled_posts') &&
+        q.sql.includes('publishing_started_at <= ?'),
+    );
+    assert.ok(recoverQuery, 'Expected Step 1 stuck-recovery UPDATE query');
+    assert.doesNotMatch(
+      recoverQuery.sql,
+      /COALESCE\s*\(/i,
+      'Step 1 recovery query must not use non-SARGable COALESCE',
+    );
+
+    const recoverPlanRes = await db
+      .prepare(`EXPLAIN QUERY PLAN ${recoverQuery.sql}`)
+      .bind(...recoverQuery.params)
+      .all<{ detail: string }>();
+    const recoverPlanText = (recoverPlanRes.results ?? [])
+      .map((r) => String(r.detail))
+      .join('\n');
+    assert.match(
+      recoverPlanText,
+      /USING (?:COVERING )?INDEX idx_scheduled_posts_status_publishing_started/i,
+      `Expected Step 1 recovery plan to hit idx_scheduled_posts_status_publishing_started, got:\n${recoverPlanText}`,
+    );
+    assert.match(
+      recoverPlanText,
+      /publishing_started_at\s*</i,
+      `Expected Step 1 recovery plan to perform range scan on publishing_started_at, got:\n${recoverPlanText}`,
+    );
+
+    const scanQuery = traced.stats.capturedQueries.find(
+      (q) =>
+        q.sql.includes('FROM scheduled_posts') &&
+        q.sql.includes('ORDER BY scheduled_at ASC, created_at ASC'),
+    );
+    assert.ok(scanQuery, 'Expected Step 2 due-rows scan SELECT query');
+
+    const scanPlanRes = await db
+      .prepare(`EXPLAIN QUERY PLAN ${scanQuery.sql}`)
+      .bind(...scanQuery.params)
+      .all<{ detail: string }>();
+    const scanPlanText = (scanPlanRes.results ?? [])
+      .map((r) => String(r.detail))
+      .join('\n');
+    assert.match(
+      scanPlanText,
+      /USING INDEX idx_scheduled_posts_status_scheduled_created/i,
+      `Expected Step 2 scan plan to hit idx_scheduled_posts_status_scheduled_created, got:\n${scanPlanText}`,
+    );
+    assert.doesNotMatch(
+      scanPlanText,
+      /USE TEMP B-TREE/i,
+      `Expected Step 2 scan plan to avoid TEMP B-TREE, got:\n${scanPlanText}`,
+    );
+
+    // Silence unused variable lint if cutoffIso only used for sanity
+    assert.ok(cutoffIso.length > 0);
+  });
+
+  it('processes a full 50-post mixed batch within <= 15 D1 RTT waves with independent failure isolation', async () => {
+    const batchSuffix = `b50_${runSuffix}`;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const baseDueMs = now.getTime() - 120 * 1000;
+
+    // Create a 3rd user C for block & non-follower quote tests
+    const userCId = `sched_user_c_${runSuffix}`;
+    const userCNickname = `SchedAuthorC_${runSuffix}`;
+    const userDId = `sched_user_d_${runSuffix}`;
+    const userDNickname = `SchedAuthorD_${runSuffix}`;
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO users (id, email, nickname, nickname_lower, avatar_seed, posts_count, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 0, ?, ?),
+                  (?, ?, ?, ?, ?, 0, ?, ?)`,
+        )
+        .bind(
+          userCId,
+          `${userCId}@example.test`,
+          userCNickname,
+          userCNickname.toLowerCase(),
+          userCId,
+          nowIso,
+          nowIso,
+          userDId,
+          `${userDId}@example.test`,
+          userDNickname,
+          userDNickname.toLowerCase(),
+          userDId,
+          nowIso,
+          nowIso,
+        ),
+      // User A follows User B
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(userAId, userBId, nowIso),
+      // User C blocks User A
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(userCId, userAId, nowIso),
+    ]);
+
+    const publicQuoteId = `q_pub_${batchSuffix}`;
+    const followersByBQuoteId = `q_fol_b_${batchSuffix}`;
+    const followersMentionedByDQuoteId = `q_fol_d_ment_${batchSuffix}`;
+    const followersHiddenByDQuoteId = `q_fol_d_hid_${batchSuffix}`;
+    const nobodyByBQuoteId = `q_nob_b_${batchSuffix}`;
+    const followersPolicyByDQuoteId = `q_pol_d_${batchSuffix}`;
+    const blockedByCQuoteId = `q_blk_c_${batchSuffix}`;
+
+    const seededQuoteIds = [
+      publicQuoteId,
+      followersByBQuoteId,
+      followersMentionedByDQuoteId,
+      followersHiddenByDQuoteId,
+      nobodyByBQuoteId,
+      followersPolicyByDQuoteId,
+      blockedByCQuoteId,
+    ];
+    createdPostIds.push(...seededQuoteIds);
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, images_json, tags_json, quote_policy, visibility, created_at, updated_at)
+           VALUES
+             (?, ?, 'Public quotable post', '', '[]', '[]', 'everyone', 'public', ?, ?),
+             (?, ?, 'Followers-only post by B', '', '[]', '[]', 'followers', 'followers', ?, ?),
+             (?, ?, 'Followers-only post by D mentioning A', '', '[]', '[]', 'everyone', 'followers', ?, ?),
+             (?, ?, 'Followers-only hidden post by D', '', '[]', '[]', 'everyone', 'followers', ?, ?),
+             (?, ?, 'Nobody can quote post by B', '', '[]', '[]', 'nobody', 'public', ?, ?),
+             (?, ?, 'Followers quote_policy post by D', '', '[]', '[]', 'followers', 'public', ?, ?),
+             (?, ?, 'Post by blocked user C', '', '[]', '[]', 'everyone', 'public', ?, ?)`,
+        )
+        .bind(
+          publicQuoteId,
+          userBId,
+          nowIso,
+          nowIso,
+          followersByBQuoteId,
+          userBId,
+          nowIso,
+          nowIso,
+          followersMentionedByDQuoteId,
+          userDId,
+          nowIso,
+          nowIso,
+          followersHiddenByDQuoteId,
+          userDId,
+          nowIso,
+          nowIso,
+          nobodyByBQuoteId,
+          userBId,
+          nowIso,
+          nowIso,
+          followersPolicyByDQuoteId,
+          userDId,
+          nowIso,
+          nowIso,
+          blockedByCQuoteId,
+          userCId,
+          nowIso,
+          nowIso,
+        ),
+      // User A is mentioned in followersMentionedByDQuoteId so A can view & quote it (with visibility='followers')
+      db
+        .prepare(
+          `INSERT INTO post_mentions (post_id, mentioned_user_id, matched_text, created_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(followersMentionedByDQuoteId, userAId, userANickname, nowIso),
+    ]);
+
+    // Ensure no unrelated due pending rows interfere with the 50-item batch limit
+    await db
+      .prepare(
+        "DELETE FROM scheduled_posts WHERE status = 'pending' AND scheduled_at <= ?",
+      )
+      .bind(nowIso)
+      .run();
+
+    const batchSchedIds: string[] = [];
+    const expectedValidIds: string[] = [];
+    const expectedFailedCases: Array<{ id: string; pattern: RegExp }> = [];
+    const insertStmts: D1PreparedStatement[] = [];
+
+    const addScheduled = (spec: {
+      id: string;
+      authorId: string;
+      content: string;
+      tags?: string[];
+      quotedPostId?: string | null;
+      visibility?: 'public' | 'unlisted' | 'followers';
+      poll?: { options: string[]; multiple: boolean; durationSeconds: number };
+      index: number;
+    }) => {
+      batchSchedIds.push(spec.id);
+      createdScheduledIds.push(spec.id);
+      const dueIso = new Date(baseDueMs + spec.index * 1000).toISOString();
+      insertStmts.push(
+        db
+          .prepare(
+            `INSERT INTO scheduled_posts (
+               id, author_id, content, image_url, images_json, tags_json,
+               content_warning, is_sensitive, quoted_post_id, reply_policy, quote_policy,
+               visibility, poll_json, scheduled_at, status, created_at, updated_at
+             ) VALUES (?, ?, ?, '', '[]', ?, '', 0, ?, 'everyone', 'everyone', ?, ?, ?, 'pending', ?, ?)`,
+          )
+          .bind(
+            spec.id,
+            spec.authorId,
+            spec.content,
+            JSON.stringify(spec.tags ?? []),
+            spec.quotedPostId ?? null,
+            spec.visibility ?? 'public',
+            spec.poll ? JSON.stringify(spec.poll) : null,
+            dueIso,
+            dueIso,
+            nowIso,
+          ),
+      );
+    };
+
+    // 43 valid scheduled posts mixing mentions, quotes, followers visibility, polls, and plain posts
+    for (let i = 0; i < 43; i += 1) {
+      const id = `valid_${batchSuffix}_${i}`;
+      expectedValidIds.push(id);
+      if (i % 5 === 0) {
+        // With mention + tag
+        addScheduled({
+          id,
+          authorId: userAId,
+          content: `Batch mention post #${i} hello @${userBNickname} #batchtag${runSuffix}`,
+          tags: [`batchtag${runSuffix}`],
+          index: i,
+        });
+      } else if (i % 5 === 1) {
+        // With poll
+        addScheduled({
+          id,
+          authorId: userBId,
+          content: `Batch poll post #${i}`,
+          poll: {
+            options: ['Option A', 'Option B'],
+            multiple: false,
+            durationSeconds: 3600,
+          },
+          index: i,
+        });
+      } else if (i % 5 === 2) {
+        // Quoting public post
+        addScheduled({
+          id,
+          authorId: userAId,
+          content: `Batch public quote #${i}`,
+          quotedPostId: publicQuoteId,
+          index: i,
+        });
+      } else if (i % 5 === 3) {
+        // Quoting followers-only post by B (A follows B, visibility = followers)
+        addScheduled({
+          id,
+          authorId: userAId,
+          content: `Batch followers quote #${i}`,
+          quotedPostId: followersByBQuoteId,
+          visibility: 'followers',
+          index: i,
+        });
+      } else {
+        // Quoting followers-only post by D (A is mentioned in it, visibility = followers)
+        addScheduled({
+          id,
+          authorId: userAId,
+          content: `Batch mentioned-followers quote #${i}`,
+          quotedPostId: followersMentionedByDQuoteId,
+          visibility: 'followers',
+          index: i,
+        });
+      }
+    }
+
+    // 7 failing scheduled posts covering all failure paths
+    const failDeletedId = `fail_deleted_${batchSuffix}`;
+    addScheduled({
+      id: failDeletedId,
+      authorId: userAId,
+      content: 'Quoting deleted post',
+      quotedPostId: `deleted_post_${batchSuffix}`,
+      index: 43,
+    });
+    expectedFailedCases.push({
+      id: failDeletedId,
+      pattern: /原引用动态已删除/,
+    });
+
+    const failNobodyId = `fail_nobody_${batchSuffix}`;
+    addScheduled({
+      id: failNobodyId,
+      authorId: userAId,
+      content: 'Quoting nobody policy post',
+      quotedPostId: nobodyByBQuoteId,
+      index: 44,
+    });
+    expectedFailedCases.push({ id: failNobodyId, pattern: /禁止.*引用/ });
+
+    const failFollowersPolicyId = `fail_fol_pol_${batchSuffix}`;
+    addScheduled({
+      id: failFollowersPolicyId,
+      authorId: userAId,
+      content: 'Quoting followers-policy post without following',
+      quotedPostId: followersPolicyByDQuoteId,
+      index: 45,
+    });
+    expectedFailedCases.push({
+      id: failFollowersPolicyId,
+      pattern: /仅允许关注者引用/,
+    });
+
+    const failBlockedId = `fail_blocked_${batchSuffix}`;
+    addScheduled({
+      id: failBlockedId,
+      authorId: userAId,
+      content: 'Quoting blocked user post',
+      quotedPostId: blockedByCQuoteId,
+      index: 46,
+    });
+    expectedFailedCases.push({ id: failBlockedId, pattern: /隐私或安全限制/ });
+
+    const failHiddenFollowersId = `fail_hidden_fol_${batchSuffix}`;
+    addScheduled({
+      id: failHiddenFollowersId,
+      authorId: userAId,
+      content: 'Quoting invisible followers-only post',
+      quotedPostId: followersHiddenByDQuoteId,
+      visibility: 'followers',
+      index: 47,
+    });
+    expectedFailedCases.push({
+      id: failHiddenFollowersId,
+      pattern: /不可见/,
+    });
+
+    const failVisibilityDowngradeId = `fail_vis_down_${batchSuffix}`;
+    addScheduled({
+      id: failVisibilityDowngradeId,
+      authorId: userAId,
+      content: 'Quoting followers-only post with public visibility',
+      quotedPostId: followersByBQuoteId,
+      visibility: 'public',
+      index: 48,
+    });
+    expectedFailedCases.push({
+      id: failVisibilityDowngradeId,
+      pattern: /仅关注者/,
+    });
+
+    const failEmptyContentId = `fail_empty_${batchSuffix}`;
+    addScheduled({
+      id: failEmptyContentId,
+      authorId: userAId,
+      content: '   ',
+      index: 49,
+    });
+    expectedFailedCases.push({
+      id: failEmptyContentId,
+      pattern: /正文长度/,
+    });
+
+    assert.equal(batchSchedIds.length, 50);
+    await db.batch(insertStmts);
+
+    const waitUntilTasks: Array<Promise<unknown>> = [];
+    const traced = createWaveTracingD1(db);
+    const batchRes = await runScheduledPostsBatch(
+      { ...env, DB: traced.db },
+      {
+        now,
+        limit: CRON_SCHEDULED_POSTS_BATCH_LIMIT,
+        executionCtx: {
+          waitUntil: (p: Promise<unknown>) => {
+            waitUntilTasks.push(p);
+          },
+        },
+      },
+    );
+
+    // Measure RTT waves strictly during runScheduledPostsBatch (before background waitUntil notifications)
+    const wavesDuringBatch = traced.stats.serialWaves;
+    const maxPublishConcurrent = traced.stats.maxPublishConcurrent;
+
+    // Await background tasks cleanly before asserting DB & cleanup
+    await Promise.all(waitUntilTasks);
+
+    createdPostIds.push(...batchRes.publishedPostIds);
+
+    assert.equal(batchRes.scanned, 50);
+    assert.equal(batchRes.published, 43);
+    assert.equal(batchRes.failed, 7);
+    assert.equal(batchRes.skipped, 0);
+    assert.equal(batchRes.publishedPostIds.length, 43);
+    assert.ok(
+      wavesDuringBatch <= 15,
+      `Expected <= 15 D1 serial RTT waves for 50-post batch, got ${wavesDuringBatch}`,
+    );
+    assert.ok(
+      maxPublishConcurrent <= SCHEDULED_POSTS_PUBLISH_CONCURRENCY,
+      `Expected max publish concurrency <= ${SCHEDULED_POSTS_PUBLISH_CONCURRENCY}, got ${maxPublishConcurrent}`,
+    );
+
+    // Verify all 43 valid rows became 'published' and all 7 invalid rows became 'failed' with expected errors
+    const placeholders = batchSchedIds.map(() => '?').join(', ');
+    const statusRowsRes = await db
+      .prepare(
+        `SELECT id, status, published_post_id, error_message
+         FROM scheduled_posts
+         WHERE id IN (${placeholders})`,
+      )
+      .bind(...batchSchedIds)
+      .all<{
+        id: string;
+        status: string;
+        published_post_id: string | null;
+        error_message: string;
+      }>();
+    const statusById = new Map(
+      (statusRowsRes.results ?? []).map((r) => [r.id, r]),
+    );
+
+    for (const validId of expectedValidIds) {
+      const r = statusById.get(validId);
+      assert.equal(r?.status, 'published', `Expected ${validId} to publish`);
+      assert.ok(r?.published_post_id, `Expected ${validId} published_post_id`);
+    }
+    for (const failCase of expectedFailedCases) {
+      const r = statusById.get(failCase.id);
+      assert.equal(r?.status, 'failed', `Expected ${failCase.id} to fail`);
+      assert.equal(r?.published_post_id, null);
+      assert.match(
+        r?.error_message || '',
+        failCase.pattern,
+        `Unexpected error message for ${failCase.id}: ${r?.error_message}`,
+      );
+    }
+
+    // Verify public quote metrics incremented for every valid public-quote post (i % 5 === 2 -> 9 posts: 2,7,12,17,22,27,32,37,42)
+    const pubQuoteMetrics = await db
+      .prepare('SELECT quotes_count FROM post_metrics WHERE post_id = ?')
+      .bind(publicQuoteId)
+      .first<{ quotes_count: number }>();
+    assert.equal(Number(pubQuoteMetrics?.quotes_count ?? 0), 9);
+
+    // Clean up extra users C and D and their relations
+    await db.batch([
+      db
+        .prepare(
+          'DELETE FROM user_follows WHERE follower_id = ? AND following_id = ?',
+        )
+        .bind(userAId, userBId),
+      db
+        .prepare(
+          'DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?',
+        )
+        .bind(userCId, userAId),
+      db
+        .prepare(
+          'DELETE FROM notifications WHERE actor_id IN (?, ?) OR recipient_id IN (?, ?)',
+        )
+        .bind(userCId, userDId, userCId, userDId),
+      db
+        .prepare('DELETE FROM posts WHERE author_id IN (?, ?)')
+        .bind(userCId, userDId),
+      db.prepare('DELETE FROM users WHERE id IN (?, ?)').bind(userCId, userDId),
+    ]);
+  });
+
+  it('prevents duplicate publishing when two runScheduledPostsBatch calls execute concurrently', async () => {
+    const raceSuffix = `race_${runSuffix}`;
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dueIso = new Date(now.getTime() - 60 * 1000).toISOString();
+    const raceCount = 12;
+    const raceIds: string[] = [];
+
+    const insertStmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < raceCount; i += 1) {
+      const sid = `race_${raceSuffix}_${i}`;
+      raceIds.push(sid);
+      createdScheduledIds.push(sid);
+      insertStmts.push(
+        db
+          .prepare(
+            `INSERT INTO scheduled_posts (
+               id, author_id, content, scheduled_at, status, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, 'pending', ?, ?)`,
+          )
+          .bind(
+            sid,
+            userAId,
+            `Concurrent race test ${raceSuffix} item ${i}`,
+            dueIso,
+            dueIso,
+            nowIso,
+          ),
+      );
+    }
+    await db.batch(insertStmts);
+
+    const waitUntilTasks: Array<Promise<unknown>> = [];
+    const ctx = {
+      waitUntil: (p: Promise<unknown>) => {
+        waitUntilTasks.push(p);
+      },
+    };
+
+    const [res1, res2] = await Promise.all([
+      runScheduledPostsBatch(env, { now, executionCtx: ctx }),
+      runScheduledPostsBatch(env, { now, executionCtx: ctx }),
+    ]);
+    await Promise.all(waitUntilTasks);
+
+    const allPublishedIds = [
+      ...res1.publishedPostIds,
+      ...res2.publishedPostIds,
+    ];
+    createdPostIds.push(...allPublishedIds);
+
+    assert.equal(res1.published + res2.published, raceCount);
+    assert.equal(res1.failed + res2.failed, 0);
+    assert.equal(new Set(allPublishedIds).size, raceCount);
+
+    const countRow = await db
+      .prepare('SELECT COUNT(*) AS cnt FROM posts WHERE content LIKE ?')
+      .bind(`Concurrent race test ${raceSuffix}%`)
+      .first<{ cnt: number }>();
+    assert.equal(Number(countRow?.cnt ?? 0), raceCount);
   });
 });

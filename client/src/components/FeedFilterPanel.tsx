@@ -262,19 +262,27 @@ export function FeedFilterPanel({
       >
         <span className="font-semibold text-ink-secondary">语法提示：</span>
         支持{' '}
-        <code className="rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           from:作者
         </code>
         、
-        <code className="rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          in:bookmarks
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+          #话题
+        </code>
+        、
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           since:2026-05-01
         </code>
         、
-        <code className="rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           until:2026-05-31
         </code>{' '}
         与{' '}
-        <code className="rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
+        <code className="whitespace-nowrap rounded bg-surface px-1 py-0.5 text-[10px] text-ink-primary">
           &quot;精确短语&quot;
         </code>
       </div>

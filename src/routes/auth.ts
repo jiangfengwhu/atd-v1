@@ -4,6 +4,7 @@ import {
   buildDeleteUserAccountStatements,
   hashEmailOtpCode,
   OTP_COOLDOWN_MS,
+  OTP_MAX_ATTEMPTS,
   OTP_TTL_MS,
   type OtpPurpose,
   parseSessionDeviceMeta,
@@ -492,6 +493,39 @@ function getOtpEmailCopy(
   }
 }
 
+async function invalidatePriorUnconsumedOtps(
+  c: Context<AppEnv>,
+  params: {
+    email: string;
+    purpose: OtpPurpose;
+    userId?: string | null;
+    excludeOtpId: string;
+  },
+): Promise<void> {
+  if (params.purpose === 'login') {
+    await c.env.DB.prepare(
+      `UPDATE email_otps
+       SET consumed = 1
+       WHERE email = ? AND purpose = 'login' AND consumed = 0 AND id != ?`,
+    )
+      .bind(params.email, params.excludeOtpId)
+      .run();
+  } else {
+    await c.env.DB.prepare(
+      `UPDATE email_otps
+       SET consumed = 1
+       WHERE email = ? AND purpose = ? AND user_id = ? AND consumed = 0 AND id != ?`,
+    )
+      .bind(
+        params.email,
+        params.purpose,
+        params.userId ?? '',
+        params.excludeOtpId,
+      )
+      .run();
+  }
+}
+
 async function issueAndDeliverOtp(
   c: Context<AppEnv>,
   params: {
@@ -601,6 +635,13 @@ async function issueAndDeliverOtp(
         return c.json({ error: '验证码发送失败，请稍后重试' }, 502);
       }
 
+      await invalidatePriorUnconsumedOtps(c, {
+        email: rawEmail,
+        purpose: params.purpose,
+        userId: params.userId,
+        excludeOtpId: otpId,
+      });
+
       return c.json({
         ok: true,
         expiresInSeconds: 600,
@@ -637,6 +678,13 @@ async function issueAndDeliverOtp(
       503,
     );
   }
+
+  await invalidatePriorUnconsumedOtps(c, {
+    email: rawEmail,
+    purpose: params.purpose,
+    userId: params.userId,
+    excludeOtpId: otpId,
+  });
 
   return c.json({
     ok: true,
@@ -1414,7 +1462,7 @@ authRoutes.post('/email/confirm', async (c) => {
     userId: user.id,
     consume: false,
   });
-  if (!currentCheck.ok) {
+  if (!currentCheck.ok || !currentCheck.otpId) {
     return c.json(
       { error: currentCheck.error ?? '原邮箱验证码无效，请重新获取' },
       currentCheck.status ?? 401,
@@ -1438,12 +1486,14 @@ authRoutes.post('/email/confirm', async (c) => {
 
   // Consume current-email OTP atomically
   const consumeCurrentRes = await c.env.DB.prepare(
-    'UPDATE email_otps SET consumed = 1 WHERE id = ? AND consumed = 0',
+    `UPDATE email_otps
+     SET consumed = 1
+     WHERE id = ? AND consumed = 0 AND attempts < ? AND expires_at > ?`,
   )
-    .bind(currentCheck.otpId!)
+    .bind(currentCheck.otpId, OTP_MAX_ATTEMPTS, new Date().toISOString())
     .run();
   if (!consumeCurrentRes.meta.changes || consumeCurrentRes.meta.changes < 1) {
-    return c.json({ error: '原邮箱验证码已被使用，请重新获取' }, 401);
+    return c.json({ error: '原邮箱验证码已被使用或已失效，请重新获取' }, 401);
   }
 
   const currentToken = getCookie(c, USER_SESSION_COOKIE);

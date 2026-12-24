@@ -22,10 +22,11 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  SettingsDialogBody,
+  SettingsDialogContent,
 } from '@/components/ui/dialog';
 import {
   ApiError,
@@ -437,20 +438,23 @@ export function SafetyListsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="safety-lists-dialog" className="max-w-lg p-6">
-        <div className="space-y-4">
-          <div className="flex items-start gap-3 pr-6">
-            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-              <Shield className="h-5 w-5" />
-            </div>
-            <DialogHeader className="min-w-0 flex-1 space-y-1">
-              <DialogTitle>隐私与安全名单</DialogTitle>
-              <DialogDescription>
-                随时管理已拉黑用户、已屏蔽用户、屏蔽词规则以及已静音的对话通知。
-              </DialogDescription>
-            </DialogHeader>
+      <SettingsDialogContent
+        data-testid="safety-lists-dialog"
+        className="sm:max-w-lg"
+      >
+        <div className="flex shrink-0 items-start gap-3 pr-8">
+          <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+            <Shield className="h-5 w-5" />
           </div>
+          <DialogHeader className="min-w-0 flex-1 space-y-1">
+            <DialogTitle>隐私与安全名单</DialogTitle>
+            <DialogDescription>
+              随时管理已拉黑用户、已屏蔽用户、屏蔽词规则以及已静音的对话通知。
+            </DialogDescription>
+          </DialogHeader>
+        </div>
 
+        <SettingsDialogBody className="mt-4 space-y-4">
           {tab !== 'threads' && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line-subtle bg-surface-subtle px-3 py-2">
               <span className="text-[11px] text-ink-secondary">
@@ -561,10 +565,7 @@ export function SafetyListsDialog({
               </div>
             ) : (
               <>
-                <Tabs.Content
-                  value="blocks"
-                  className="max-h-80 overflow-y-auto"
-                >
+                <Tabs.Content value="blocks">
                   {blocks.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
                       当前没有拉黑任何用户
@@ -619,10 +620,7 @@ export function SafetyListsDialog({
                   )}
                 </Tabs.Content>
 
-                <Tabs.Content
-                  value="mutes"
-                  className="max-h-80 overflow-y-auto"
-                >
+                <Tabs.Content value="mutes">
                   {mutes.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
                       当前没有屏蔽任何用户
@@ -752,7 +750,7 @@ export function SafetyListsDialog({
                       </div>
                     )}
 
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                       <select
                         value={wordTarget}
                         onChange={(e) =>
@@ -760,7 +758,7 @@ export function SafetyListsDialog({
                         }
                         data-testid="muted-word-target-select"
                         aria-label="匹配目标"
-                        className="h-8 rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
                       >
                         <option value="both">正文与话题</option>
                         <option value="content">仅正文</option>
@@ -776,7 +774,7 @@ export function SafetyListsDialog({
                         }
                         data-testid="muted-word-scope-select"
                         aria-label="用户范围"
-                        className="h-8 rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
                       >
                         <option value="all">全部用户</option>
                         <option value="exclude_following">
@@ -799,7 +797,7 @@ export function SafetyListsDialog({
                         }
                         data-testid="muted-word-duration-select"
                         aria-label="有效期"
-                        className="h-8 rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                        className="h-8 w-full rounded-lg border border-line-strong bg-surface px-2 text-xs text-ink-primary focus:border-accent focus:outline-none"
                       >
                         {MUTE_DURATION_OPTIONS.map((opt) => (
                           <option
@@ -845,7 +843,7 @@ export function SafetyListsDialog({
                     )}
                   </form>
 
-                  <div className="max-h-60 overflow-y-auto">
+                  <div>
                     {mutedWords.length === 0 ? (
                       <p className="rounded-xl border border-dashed border-line-strong py-8 text-center text-xs text-ink-muted">
                         当前没有设置屏蔽词或话题规则
@@ -925,10 +923,7 @@ export function SafetyListsDialog({
                   </div>
                 </Tabs.Content>
 
-                <Tabs.Content
-                  value="threads"
-                  className="max-h-80 space-y-2 overflow-y-auto"
-                >
+                <Tabs.Content value="threads" className="space-y-2">
                   {mutedThreads.length === 0 ? (
                     <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
                       当前没有静音任何对话
@@ -1027,8 +1022,8 @@ export function SafetyListsDialog({
               </>
             )}
           </Tabs.Root>
-        </div>
-      </DialogContent>
+        </SettingsDialogBody>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

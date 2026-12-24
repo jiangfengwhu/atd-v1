@@ -17,10 +17,11 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
-  DialogContent,
   DialogDescription,
   DialogHeader,
   DialogTitle,
+  SettingsDialogBody,
+  SettingsDialogContent,
 } from '@/components/ui/dialog';
 import { ApiError } from '@/lib/api';
 import {
@@ -194,23 +195,23 @@ export function DataExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <SettingsDialogContent
         data-testid="data-export-dialog"
-        className="max-h-[88vh] max-w-xl overflow-y-auto p-5 sm:p-6"
+        className="sm:max-w-xl"
       >
-        <div className="space-y-5">
-          <div className="flex items-start gap-3 pr-6">
-            <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
-              <Download className="h-5 w-5" />
-            </div>
-            <DialogHeader className="min-w-0 flex-1 space-y-1">
-              <DialogTitle>数据导出与备份</DialogTitle>
-              <DialogDescription>
-                随时下载您的完整个人数据存档（JSON）或分项社交与安全名单（CSV），方便本地备份与跨平台迁移。
-              </DialogDescription>
-            </DialogHeader>
+        <div className="flex shrink-0 items-start gap-3 pr-8">
+          <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-accent-soft text-accent-text">
+            <Download className="h-5 w-5" />
           </div>
+          <DialogHeader className="min-w-0 flex-1 space-y-1">
+            <DialogTitle>数据导出与备份</DialogTitle>
+            <DialogDescription>
+              随时下载您的完整个人数据存档（JSON）或分项社交与安全名单（CSV），方便本地备份与跨平台迁移。
+            </DialogDescription>
+          </DialogHeader>
+        </div>
 
+        <SettingsDialogBody className="mt-5 space-y-5">
           {error && (
             <Banner variant="danger" data-testid="data-export-error">
               {error}
@@ -273,9 +274,9 @@ export function DataExportDialog({
                 {lastArchiveResult && (
                   <div
                     data-testid="full-json-export-summary"
-                    className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs text-ink-primary"
+                    className="rounded-xl border border-success-border bg-success-bg px-3 py-2.5 text-xs text-ink-primary"
                   >
-                    <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                    <div className="flex items-center gap-1.5 font-semibold text-success-fg">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>已完成导出：{lastArchiveResult.filename}</span>
                     </div>
@@ -296,7 +297,7 @@ export function DataExportDialog({
                       </p>
                     )}
                     {lastArchiveResult.truncated && (
-                      <p className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      <p className="mt-1 text-[11px] font-medium text-warning-fg">
                         提示：部分分类数据量超过单次安全保护上限，已在 JSON
                         元信息中标注 truncated 标志。
                       </p>
@@ -411,8 +412,8 @@ export function DataExportDialog({
               })}
             </div>
           </section>
-        </div>
-      </DialogContent>
+        </SettingsDialogBody>
+      </SettingsDialogContent>
     </Dialog>
   );
 }

@@ -3,7 +3,7 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
-import { api, type PublicUserProfile } from '@/lib/api';
+import { api, type UserHoverCardProfile } from '@/lib/api';
 import { formatKnownFollowersText } from '@/lib/known-followers';
 import { subscribeSafetySync } from '@/lib/safetySync';
 import { cn } from '@/lib/utils';
@@ -28,7 +28,8 @@ interface UserHoverCardProps {
   initialOpenTriggerRef?: React.MutableRefObject<'hover' | 'focus' | null>;
 }
 
-const profileCache = new Map<string, PublicUserProfile>();
+const profileCache = new Map<string, UserHoverCardProfile>();
+const inflightCardRequests = new Map<string, Promise<UserHoverCardProfile>>();
 const cacheInvalidationListeners = new Set<(userId?: string) => void>();
 const activeCardClosers = new Map<symbol, () => void>();
 const HOVER_OPEN_DELAY_MS = 180;
@@ -36,11 +37,48 @@ const FOCUS_OPEN_DELAY_MS = 350;
 const CLOSE_DELAY_MS = 160;
 const MAX_SCROLL_DRIFT_PX = 400;
 
+export function getCachedUserHoverCard(
+  userId: string,
+): UserHoverCardProfile | undefined {
+  return profileCache.get(userId);
+}
+
+export function loadUserHoverCard(
+  userId: string,
+  fetcher: (id: string) => Promise<{ user: UserHoverCardProfile }> = (id) =>
+    api.getUserHoverCard(id),
+): Promise<UserHoverCardProfile> {
+  const cached = profileCache.get(userId);
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+  const existing = inflightCardRequests.get(userId);
+  if (existing) {
+    return existing;
+  }
+  const promise = fetcher(userId)
+    .then((res) => {
+      if (inflightCardRequests.get(userId) === promise) {
+        profileCache.set(userId, res.user);
+      }
+      return res.user;
+    })
+    .finally(() => {
+      if (inflightCardRequests.get(userId) === promise) {
+        inflightCardRequests.delete(userId);
+      }
+    });
+  inflightCardRequests.set(userId, promise);
+  return promise;
+}
+
 export function invalidateUserHoverCardCache(userId?: string): void {
   if (userId) {
     profileCache.delete(userId);
+    inflightCardRequests.delete(userId);
   } else {
     profileCache.clear();
+    inflightCardRequests.clear();
   }
   for (const listener of Array.from(cacheInvalidationListeners)) {
     listener(userId);
@@ -89,11 +127,13 @@ export function UserHoverCard({
     left: 0,
     placement: 'bottom',
   });
-  const [profile, setProfile] = React.useState<PublicUserProfile | null>(
+  const [profile, setProfile] = React.useState<UserHoverCardProfile | null>(
     () => profileCache.get(userId) ?? null,
   );
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState(false);
+  const activeUserIdRef = React.useRef(userId);
+  activeUserIdRef.current = userId;
 
   const clearOpenTimer = React.useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -203,16 +243,18 @@ export function UserHoverCard({
     }
     setLoading(true);
     setError(false);
-    api
-      .getUserProfile(userId)
-      .then((res) => {
-        profileCache.set(userId, res.user);
-        setProfile(res.user);
+    const requestedUserId = userId;
+    loadUserHoverCard(requestedUserId)
+      .then((cardUser) => {
+        if (activeUserIdRef.current !== requestedUserId) return;
+        setProfile(cardUser);
       })
       .catch(() => {
+        if (activeUserIdRef.current !== requestedUserId) return;
         setError(true);
       })
       .finally(() => {
+        if (activeUserIdRef.current !== requestedUserId) return;
         setLoading(false);
       });
   }, [userId]);

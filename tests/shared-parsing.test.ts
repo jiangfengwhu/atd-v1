@@ -6,6 +6,7 @@ import {
   MAX_HASHTAG_LENGTH,
   MAX_HASHTAGS_PER_POST,
   extractHashtagsFromContent as sharedExtractHashtags,
+  isValidHashtag as sharedIsValidHashtag,
 } from '@shared/hashtags';
 import {
   MAX_MENTIONS_PER_POST,
@@ -44,8 +45,11 @@ import { OFFICIAL_FEEDBACK_ALIASES as backendOfficialAliases } from '../src/lib/
 import {
   extractHashtagsFromContent as backendExtractHashtags,
   HASHTAG_PATTERN as backendHashtagPattern,
+  isValidHashtag as backendIsValidHashtag,
   MAX_HASHTAG_LENGTH as backendMaxHashtagLength,
   MAX_HASHTAGS_PER_POST as backendMaxHashtags,
+  mergePostTags,
+  sanitizeTags,
 } from '../src/lib/validation';
 import { isClientNoiseError as backendIsClientNoiseError } from '../src/routes/signals';
 
@@ -124,6 +128,45 @@ test('hashtags: frontend, backend, and shared modules expose identical rules and
   const tagSegment = segments.find((s) => s.type === 'tag');
   assert.ok(tagSegment);
   assert.equal(tagSegment.value, 'a'.repeat(MAX_HASHTAG_LENGTH));
+
+  // Reject pure numeric, symbol-only, and bracket-prefixed noise tags while preserving valid tech tags
+  assert.equal(backendIsValidHashtag, sharedIsValidHashtag);
+  assert.equal(sharedIsValidHashtag('106'), false);
+  assert.equal(sharedIsValidHashtag('#2026'), false);
+  assert.equal(sharedIsValidHashtag('123-456'), false);
+  assert.equal(sharedIsValidHashtag('___'), false);
+  assert.equal(sharedIsValidHashtag('Cloudflare'), true);
+  assert.equal(sharedIsValidHashtag('AI安全'), true);
+  assert.equal(sharedIsValidHashtag('Web3'), true);
+
+  const noisyContent =
+    '[#106] Toyotarou Tried To Draw [#NoiseTag] #2026 #123 #123-456 #___ #Cloudflare #AI安全 #Web3 #3D渲染 [讨论 #TypeScript]';
+  const expectedClean = [
+    'Cloudflare',
+    'AI安全',
+    'Web3',
+    '3D渲染',
+    'TypeScript',
+  ];
+  assert.deepEqual(sharedExtractHashtags(noisyContent), expectedClean);
+  assert.deepEqual(backendExtractHashtags(noisyContent), expectedClean);
+  assert.deepEqual(clientExtractHashtags(noisyContent), expectedClean);
+
+  // mergePostTags and sanitizeTags also strip pure numeric and symbol-only extra tags
+  assert.deepEqual(
+    mergePostTags('[#106] Toyotarou #2026 #123 #Cloudflare', [
+      '#106',
+      '2026',
+      '---',
+      '#AI安全',
+      'Web3',
+    ]),
+    ['Cloudflare', 'AI安全', 'Web3'],
+  );
+  assert.deepEqual(
+    sanitizeTags(['#106', '2026', '___', 'Cloudflare', '#Web3']),
+    ['Cloudflare', 'Web3'],
+  );
 });
 
 test('clientErrorNoise: frontend and backend apply identical substring matching', () => {

@@ -53,6 +53,35 @@ export const DialogContent = React.forwardRef<
 );
 DialogContent.displayName = 'DialogContent';
 
+export const SettingsDialogContent = React.forwardRef<
+  React.ElementRef<typeof DialogContent>,
+  React.ComponentPropsWithoutRef<typeof DialogContent>
+>(({ className, mobileLayout = 'drawer', ...props }, ref) => (
+  <DialogContent
+    ref={ref}
+    mobileLayout={mobileLayout}
+    className={cn('flex flex-col overflow-hidden', className)}
+    {...props}
+  />
+));
+SettingsDialogContent.displayName = 'SettingsDialogContent';
+
+export function SettingsDialogBody({
+  className,
+  ...props
+}: React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      data-settings-dialog-body=""
+      className={cn(
+        'min-h-0 flex-1 overflow-y-auto overscroll-contain',
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export function DialogHeader({
   className,
   ...props

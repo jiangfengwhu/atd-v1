@@ -23,7 +23,7 @@ export const SITEMAP_ARCHIVE_CACHE_CONTROL =
   'public, max-age=600, s-maxage=1800';
 export const SITEMAP_NO_STORE_CACHE_CONTROL = 'no-store';
 
-export const RSS_FEED_LIMIT = 50;
+export const RSS_FEED_LIMIT = 100;
 export const RSS_CONTENT_TYPE = 'application/rss+xml; charset=utf-8';
 export const RSS_CACHE_CONTROL =
   'public, max-age=300, s-maxage=900, stale-while-revalidate=600';
