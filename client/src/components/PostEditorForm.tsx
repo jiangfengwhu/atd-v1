@@ -18,6 +18,7 @@ import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useMediaUploadQueue } from '@/hooks/useMediaUploadQueue';
+import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
 import {
   ApiError,
   api,
@@ -25,6 +26,7 @@ import {
   type PostItem,
   type QuotePolicy,
   type ReplyPolicy,
+  type UserProfile,
 } from '@/lib/api';
 import { extractHashtagsFromContent } from '@/lib/hashtags';
 import {
@@ -61,6 +63,7 @@ function toInitialMediaImages(post: PostItem): InitialMediaImage[] {
 
 export interface PostEditorFormProps {
   post: PostItem;
+  currentUser?: UserProfile | null;
   onSaved: (updated: PostItem) => void;
   onCancel: () => void;
   onBusyChange?: (busy: boolean) => void;
@@ -74,6 +77,7 @@ export interface PostEditorFormProps {
 
 export function PostEditorForm({
   post,
+  currentUser = null,
   onSaved,
   onCancel,
   onBusyChange,
@@ -118,6 +122,18 @@ export function PostEditorForm({
   const [tagInput, setTagInput] = React.useState('');
   const [saving, setSaving] = React.useState(false);
   const [imageNotice, setImageNotice] = React.useState<string | null>(null);
+  const requireAltText = useRequireAltTextPreference(currentUser);
+  const [highlightMissingAlt, setHighlightMissingAlt] = React.useState(false);
+  const [altValidationError, setAltValidationError] = React.useState<
+    string | null
+  >(null);
+
+  React.useEffect(() => {
+    if (!requireAltText) {
+      setHighlightMissingAlt(false);
+      setAltValidationError(null);
+    }
+  }, [requireAltText]);
   const [error, setError] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const isFirstPostSyncRef = React.useRef(true);
@@ -261,6 +277,9 @@ export function PostEditorForm({
 
   const updateImageAlt = (id: string, nextAlt: string) => {
     mediaQueue.updateItemAlt(id, nextAlt);
+    if (nextAlt.trim().length > 0 && altValidationError) {
+      setAltValidationError(null);
+    }
   };
 
   const submitForm = async () => {
@@ -306,7 +325,33 @@ export function PostEditorForm({
         setError('图片链接仅支持站内上传路径或 http/https 地址');
         return;
       }
+      if (requireAltText) {
+        setHighlightMissingAlt(true);
+        setError(
+          '已开启「发布前强制填写图片 Alt 文本」，请先点击「添加链接」将外链图片加入队列并填写 Alt 描述后再保存',
+        );
+        return;
+      }
       finalImages = [...finalImages, { url: pendingUrl, alt: '' }];
+    }
+
+    if (requireAltText && !hasPoll) {
+      const uploadedItems = images.filter(
+        (item) => item.status === 'uploaded' && Boolean(item.uploadedUrl),
+      );
+      const missingIdx = uploadedItems.findIndex(
+        (item) => item.alt.trim().length === 0,
+      );
+      if (missingIdx >= 0) {
+        const targetLabel =
+          uploadedItems.length > 1 ? `第 ${missingIdx + 1} 张图片` : '配图';
+        const msg = `已开启「发布前强制填写图片 Alt 文本」，请先为${targetLabel}填写 Alt 描述后再保存`;
+        setHighlightMissingAlt(true);
+        setAltValidationError(msg);
+        setEditingAltId(uploadedItems[missingIdx].id);
+        setError(msg);
+        return;
+      }
     }
 
     const trimmedCw = contentWarning.trim();
@@ -315,6 +360,8 @@ export function PostEditorForm({
       return;
     }
 
+    setHighlightMissingAlt(false);
+    setAltValidationError(null);
     setSaving(true);
     setError(null);
     try {
@@ -555,6 +602,9 @@ export function PostEditorForm({
             altEditorTestIdPrefix="edit-image-alt"
             disabled={saving}
             removeDisabled={saving}
+            requireAltText={requireAltText}
+            highlightMissingAlt={highlightMissingAlt}
+            altErrorMessage={altValidationError}
             itemClassName="bg-surface-muted"
             singleImageClassName="max-h-56 object-contain"
             getImageAlt={(item, idx) =>

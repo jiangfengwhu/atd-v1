@@ -4430,6 +4430,11 @@ export function CommunityPage() {
                 setProfileRefreshKey((k) => k + 1);
                 void loadUnreadSummary(user);
               }}
+              onAccessibilityUpdated={(nextRequireAltText) => {
+                setUser((prev) =>
+                  prev ? { ...prev, requireAltText: nextRequireAltText } : prev,
+                );
+              }}
               onChanged={(msg, tone = 'info') => {
                 showToast(msg, tone);
                 void loadUnreadSummary(user);
@@ -4491,6 +4496,11 @@ export function CommunityPage() {
               onOpenDataExport={() => {
                 setAccountSecurityOpen(false);
                 setDataExportOpen(true);
+              }}
+              onAccessibilityUpdated={(nextRequireAltText) => {
+                setUser((prev) =>
+                  prev ? { ...prev, requireAltText: nextRequireAltText } : prev,
+                );
               }}
               onNotify={(msg, tone = 'info') => showToast(msg, tone)}
             />
@@ -4645,6 +4655,7 @@ export function CommunityPage() {
             <EditPostDialog
               open={Boolean(editingPost)}
               post={editingPost}
+              currentUser={user}
               onOpenChange={(open) => {
                 if (!open) setEditingPost(null);
               }}

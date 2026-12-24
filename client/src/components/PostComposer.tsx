@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowUpRight,
   AtSign,
@@ -49,6 +50,7 @@ import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { useThreadMediaUploadQueues } from '@/hooks/useMediaUploadQueue';
 import { useMentionAutocomplete } from '@/hooks/useMentionAutocomplete';
+import { useRequireAltTextPreference } from '@/lib/accessibilityPreferences';
 import {
   ApiError,
   api,
@@ -539,6 +541,19 @@ export function PostComposer({
   const cwEnabled = activePost.cwEnabled;
   const contentWarning = activePost.contentWarning;
   const isSensitive = activePost.isSensitive;
+
+  const requireAltText = useRequireAltTextPreference(currentUser);
+  const [highlightMissingAlt, setHighlightMissingAlt] = React.useState(false);
+  const [altValidationError, setAltValidationError] = React.useState<
+    string | null
+  >(null);
+
+  React.useEffect(() => {
+    if (!requireAltText) {
+      setHighlightMissingAlt(false);
+      setAltValidationError(null);
+    }
+  }, [requireAltText]);
 
   let compressingImage = false;
   let uploadingImages = false;
@@ -2340,6 +2355,9 @@ export function PostComposer({
 
   const updateImageAlt = (id: string, nextAlt: string) => {
     threadQueues.updateItemAlt(activePost.id, id, nextAlt);
+    if (nextAlt.trim().length > 0 && altValidationError) {
+      setAltValidationError(null);
+    }
   };
 
   const clearAutoImage = () => {
@@ -2377,7 +2395,7 @@ export function PostComposer({
         pollPayload?: CreatePollPayload;
         autoUrl: string;
       }
-    | { ok: false; error: string } => {
+    | { ok: false; error: string; missingAltTargetId?: string } => {
     const prefix = totalCount > 1 ? `第 ${index + 1} 条动态：` : '';
     const trimmedContent = postItem.content.trim();
     if (!trimmedContent) {
@@ -2464,18 +2482,43 @@ export function PostComposer({
       };
     }
 
+    const autoUrl = getAutoImageUrlForPost(postItem);
+    if (requireAltText && !postItem.pollEnabled) {
+      if (postImages.length > 0) {
+        const missingIdx = postImages.findIndex(
+          (img) => img.alt.trim().length === 0,
+        );
+        if (missingIdx >= 0) {
+          const targetLabel =
+            postImages.length > 1 ? `第 ${missingIdx + 1} 张图片` : '配图';
+          return {
+            ok: false,
+            error: `${prefix}已开启「发布前强制填写图片 Alt 文本」，请先为${targetLabel}填写 Alt 描述后再发布`,
+            missingAltTargetId: postImages[missingIdx].id,
+          };
+        }
+      } else if (autoUrl && postItem.autoImageAlt.trim().length === 0) {
+        return {
+          ok: false,
+          error: `${prefix}已开启「发布前强制填写图片 Alt 文本」，请先为外链图片填写 Alt 描述后再发布`,
+          missingAltTargetId: '__auto__',
+        };
+      }
+    }
+
     return {
       ok: true,
       trimmedContent,
       trimmedCw,
       pollPayload,
-      autoUrl: getAutoImageUrlForPost(postItem),
+      autoUrl,
     };
   };
 
   const submitPost = async () => {
     if (submitting || uploadingImages) return;
     setError(null);
+    setAltValidationError(null);
 
     const snapshotPosts = [...threadPostsRef.current];
     const validatedMeta: Array<{
@@ -2493,6 +2536,16 @@ export function PostComposer({
         snapshotPosts.length,
       );
       if (!check.ok) {
+        if (check.missingAltTargetId) {
+          const targetAltId = check.missingAltTargetId;
+          setHighlightMissingAlt(true);
+          setAltValidationError(check.error);
+          setThreadPosts((prev) =>
+            prev.map((item, idx) =>
+              idx === i ? { ...item, editingAltId: targetAltId } : item,
+            ),
+          );
+        }
         setActivePostIndex(i);
         setError(check.error);
         return;
@@ -2505,6 +2558,7 @@ export function PostComposer({
         autoUrl: check.autoUrl,
       });
     }
+    setHighlightMissingAlt(false);
 
     setSubmitting(true);
     try {
@@ -3338,6 +3392,9 @@ export function PostComposer({
               items={images}
               editingAltId={editingAltId}
               testIdPrefix="composer"
+              requireAltText={requireAltText}
+              highlightMissingAlt={highlightMissingAlt}
+              altErrorMessage={altValidationError}
               renderTopRightExtra={(item, idx) =>
                 item.file && !isMediaUploadItemUploading(item) ? (
                   <button
@@ -3366,7 +3423,22 @@ export function PostComposer({
             {/* Auto-Detected External Image URL Preview (when no uploaded files and no poll) */}
             {images.length === 0 && effectiveAutoImageUrl && (
               <div className="space-y-2">
-                <div className="relative overflow-hidden rounded-2xl border border-line-subtle bg-surface-subtle">
+                <div
+                  data-testid="composer-auto-image-item"
+                  data-alt-missing={
+                    requireAltText && !autoImageAlt.trim() ? 'true' : undefined
+                  }
+                  className={cn(
+                    'relative overflow-hidden rounded-2xl border bg-surface-subtle transition',
+                    highlightMissingAlt &&
+                      requireAltText &&
+                      !autoImageAlt.trim()
+                      ? 'border-warning-border ring-2 ring-warning/40'
+                      : editingAltId === '__auto__'
+                        ? 'border-accent ring-2 ring-accent/25'
+                        : 'border-line-subtle',
+                  )}
+                >
                   <img
                     src={effectiveAutoImageUrl}
                     alt={autoImageAlt.trim() || '配图预览'}
@@ -3395,6 +3467,12 @@ export function PostComposer({
                   <div className="absolute bottom-2.5 left-2.5">
                     <button
                       type="button"
+                      data-testid="composer-auto-image-alt-btn"
+                      data-alt-missing={
+                        requireAltText && !autoImageAlt.trim()
+                          ? 'true'
+                          : undefined
+                      }
                       onClick={() =>
                         setEditingAltId((prev) =>
                           prev === '__auto__' ? null : '__auto__',
@@ -3404,10 +3482,19 @@ export function PostComposer({
                         'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold tracking-wide backdrop-blur transition',
                         autoImageAlt.trim()
                           ? 'bg-accent text-accent-foreground shadow-sm hover:opacity-95'
-                          : 'bg-black/80 text-white hover:bg-black',
+                          : requireAltText
+                            ? 'bg-warning text-white shadow-sm hover:opacity-95'
+                            : 'bg-black/80 text-white hover:bg-black',
                       )}
                     >
-                      <span>ALT</span>
+                      {requireAltText && !autoImageAlt.trim() && (
+                        <AlertCircle className="h-3 w-3 shrink-0" />
+                      )}
+                      <span>
+                        {requireAltText && !autoImageAlt.trim()
+                          ? '缺少 ALT'
+                          : 'ALT'}
+                      </span>
                       {autoImageAlt.trim() && <Check className="h-3 w-3" />}
                     </button>
                   </div>
@@ -3418,8 +3505,19 @@ export function PostComposer({
                     inputId="composer-alt-input-auto"
                     label="配图 Alt 描述"
                     value={autoImageAlt}
-                    onChange={setAutoImageAlt}
+                    onChange={(next) => {
+                      setAutoImageAlt(next);
+                      if (next.trim().length > 0 && altValidationError) {
+                        setAltValidationError(null);
+                      }
+                    }}
                     onDone={() => setEditingAltId(null)}
+                    required={requireAltText}
+                    errorMessage={
+                      requireAltText && !autoImageAlt.trim()
+                        ? altValidationError
+                        : null
+                    }
                     editorTestId="composer-alt-editor"
                     textareaTestId="composer-alt-textarea"
                   />

@@ -1619,6 +1619,32 @@ userRoutes.put('/me/privacy', async (c) => {
   });
 });
 
+userRoutes.put('/me/accessibility', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{ requireAltText?: unknown }>()
+    .catch(() => null);
+  if (!body || typeof body.requireAltText !== 'boolean') {
+    return c.json({ error: 'requireAltText 参数需为布尔值' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    'UPDATE users SET require_alt_text = ?, updated_at = ? WHERE id = ?',
+  )
+    .bind(body.requireAltText ? 1 : 0, nowIso, sessionUser.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    requireAltText: body.requireAltText,
+  });
+});
+
 userRoutes.get('/me/follow-requests', async (c) => {
   const sessionUser = await getSessionUser(c);
   if (!sessionUser) {

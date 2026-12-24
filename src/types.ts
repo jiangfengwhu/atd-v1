@@ -36,6 +36,7 @@ export interface AuthUser {
   links: ProfileLink[];
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
+  requireAltText?: boolean;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt: string;

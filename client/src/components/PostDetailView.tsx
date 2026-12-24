@@ -2017,6 +2017,7 @@ export function PostDetailView({
                         {isEditingPost ? (
                           <PostEditorForm
                             post={post}
+                            currentUser={currentUser}
                             onBusyChange={setEditingBusy}
                             onCancel={() => setIsEditingPost(false)}
                             onSaved={(updated) => {
