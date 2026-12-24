@@ -189,6 +189,7 @@ interface SeoUserProfileRow {
   banner_url?: string;
   links_json?: string;
   created_at: string;
+  is_private?: number;
   is_official: number;
   official_badge: string;
 }
@@ -1430,7 +1431,7 @@ export async function buildUserSeoDocument(
       db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
       db
         .prepare(
-          `SELECT u.id, u.nickname, u.created_at,
+          `SELECT u.id, u.nickname, u.created_at, u.is_private,
                   COALESCE(up.avatar_url, '') AS avatar_url,
                   COALESCE(up.bio, '') AS bio,
                   COALESCE(up.banner_url, '') AS banner_url,
@@ -1475,7 +1476,7 @@ export async function buildUserSeoDocument(
         db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
         db
           .prepare(
-            `SELECT u.id, u.nickname, u.created_at,
+            `SELECT u.id, u.nickname, u.created_at, u.is_private,
                     COALESCE(up.avatar_url, '') AS avatar_url,
                     COALESCE(up.bio, '') AS bio,
                     COALESCE(up.banner_url, '') AS banner_url,
@@ -1511,6 +1512,35 @@ export async function buildUserSeoDocument(
       origin,
       includeFallbackHtml,
     );
+  }
+
+  if (profile.is_private === 1) {
+    const privateTitle = `${profile.nickname}的主页 - ${siteName}`;
+    const privateDescription = `${profile.nickname}在${siteName}的私密账号主页，仅已批准的关注者可查看动态和详细资料。`;
+    const privateFallbackHtml = includeFallbackHtml
+      ? [
+          '<main data-edge-seo="user">',
+          '<header>',
+          `<h1>${escapeHtml(profile.nickname)}</h1>`,
+          '<p>该账号为私密账号，仅已批准的关注者可查看动态和详细资料。</p>',
+          '</header>',
+          '<p><a href="/">返回社区首页</a></p>',
+          '</main>',
+        ].join('')
+      : '';
+
+    return {
+      status: 200,
+      title: privateTitle,
+      description: privateDescription,
+      rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+      robots: NOINDEX_ROBOTS,
+      ogType: 'profile',
+      ogSiteName: siteName,
+      twitterCard: 'summary',
+      fallbackHtml: privateFallbackHtml,
+      cacheControl: PRIVATE_CACHE_CONTROL,
+    };
   }
 
   const postsCount =
@@ -1701,7 +1731,8 @@ export async function buildUserSeoDocument(
     prevUrl,
     nextUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
-    robots: isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
+    robots:
+      postsCount === 0 || isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
     ogType: 'profile',
     ogSiteName: siteName,
     ogImage,

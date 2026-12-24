@@ -9,6 +9,7 @@ import {
   buildFeedHref,
   buildTopicHref,
   buildTopicsIndexHref,
+  buildUserHref,
   parseRouteLocation,
   resolveCanonicalPath,
 } from '../client/src/lib/routes';
@@ -52,12 +53,14 @@ describe('frontend route search & filter encoding/decoding', () => {
       profileUserId: null,
       detailPostId: null,
       detailCommentId: null,
+      moderationListId: null,
       activeTag: '架构',
       listId: '',
       query: 'from:Alice "edge cache"',
       author: 'Alice',
       since: '2026-05-01',
       until: '2026-05-31',
+      lang: '',
       sort: 'hot',
       page: 3,
     });
@@ -373,14 +376,16 @@ describe('frontend route search & filter encoding/decoding', () => {
         profileUserId: 'user 42',
         detailPostId: null,
         detailCommentId: null,
+        moderationListId: null,
         activeTag: '',
         listId: '',
         query: '',
         author: '',
         since: '',
         until: '',
+        lang: '',
         sort: 'latest',
-        page: 1,
+        page: 3,
       },
     );
 
@@ -394,12 +399,14 @@ describe('frontend route search & filter encoding/decoding', () => {
         profileUserId: null,
         detailPostId: 'post-99',
         detailCommentId: 'cmt-7',
+        moderationListId: null,
         activeTag: '',
         listId: '',
         query: '',
         author: '',
         since: '',
         until: '',
+        lang: '',
         sort: 'latest',
         page: 1,
       },
@@ -420,15 +427,75 @@ describe('frontend route search & filter encoding/decoding', () => {
         profileUserId: null,
         detailPostId: null,
         detailCommentId: null,
+        moderationListId: null,
         activeTag: '',
         listId: '',
         query: '',
         author: '',
         since: '',
         until: '',
+        lang: '',
         sort: 'latest',
         page: 5,
       },
+    );
+  });
+
+  it('preserves /users/:id pagination in parseRouteLocation, buildUserHref, and resolveCanonicalPath', () => {
+    const page1 = parseRouteLocation('/users/u1', '');
+    assert.equal(page1.view, 'profile');
+    assert.equal(page1.profileUserId, 'u1');
+    assert.equal(page1.page, 1);
+
+    const page2 = parseRouteLocation('/users/u1', '?page=2');
+    assert.equal(page2.view, 'profile');
+    assert.equal(page2.profileUserId, 'u1');
+    assert.equal(page2.page, 2);
+
+    const invalidPage = parseRouteLocation('/users/u1', '?page=0');
+    assert.equal(invalidPage.page, 1);
+
+    assert.equal(buildUserHref('u1'), '/users/u1');
+    assert.equal(buildUserHref('u1', 1), '/users/u1');
+    assert.equal(buildUserHref('u1', 2), '/users/u1?page=2');
+    assert.equal(buildUserHref('u1', 0), '/users/u1');
+
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'u1',
+        page: 1,
+      }),
+      '/users/u1',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'u1',
+        page: 2,
+      }),
+      '/users/u1?page=2',
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'u1',
+        currentUserId: 'u1',
+        page: 2,
+      }),
+      null,
+    );
+    assert.equal(
+      resolveCanonicalPath({
+        activeNav: 'profile',
+        detailPostId: null,
+        viewingUserId: 'me',
+        page: 2,
+      }),
+      null,
     );
   });
 });

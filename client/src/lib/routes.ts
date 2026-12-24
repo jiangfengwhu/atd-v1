@@ -103,7 +103,11 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
     const rawSegment = pathname.slice('/users/'.length).split('/')[0] ?? '';
     const decoded = safeDecodeURIComponent(rawSegment)?.trim();
     if (decoded) {
-      return createRouteState({ view: 'profile', profileUserId: decoded });
+      return createRouteState({
+        view: 'profile',
+        profileUserId: decoded,
+        page,
+      });
     }
   }
   if (pathname.startsWith('/posts/')) {
@@ -312,8 +316,11 @@ export function buildPostHref(
   return `${basePath}?${params.toString()}`;
 }
 
-export function buildUserHref(userId: string): string {
-  return `/users/${encodeURIComponent(userId)}`;
+export function buildUserHref(userId: string, page = 1): string {
+  const basePath = `/users/${encodeURIComponent(userId)}`;
+  return Number.isInteger(page) && page > 1
+    ? `${basePath}?page=${page}`
+    : basePath;
 }
 
 export function buildModerationListHref(listId: string): string {
@@ -361,7 +368,7 @@ export function resolveCanonicalPath(
     ) {
       return null;
     }
-    return buildUserHref(profileId);
+    return buildUserHref(profileId, options.page);
   }
 
   if (options.activeNav === 'topics') {
