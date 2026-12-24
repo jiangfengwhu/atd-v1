@@ -107,6 +107,9 @@ function buildViewerPostVisibilityCondition(viewerId: string | null): {
   };
 }
 
+const POST_HAS_MEDIA_CONDITION =
+  "(COALESCE(p.image_url, '') != '' OR COALESCE(p.images_json, '') NOT IN ('', '[]'))";
+
 const PROFILE_POSTS_EVENTS_CTE = buildProfilePostsEventsCte(true);
 const PROFILE_POSTS_EVENTS_CTE_PUBLIC_ONLY = buildProfilePostsEventsCte(false);
 
@@ -1056,6 +1059,9 @@ userRoutes.get('/:id', async (c) => {
 
   const isSelf = Boolean(sessionUser && sessionUser.id === targetId);
   const checkFollowRel = Boolean(sessionUser && !isSelf);
+  const profileVisFilter = buildViewerPostVisibilityCondition(
+    sessionUser?.id ?? null,
+  );
 
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
@@ -1133,6 +1139,17 @@ userRoutes.get('/:id', async (c) => {
       targetId,
     ),
   ];
+
+  const mediaIdx = statements.length;
+  statements.push(
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM posts p
+       WHERE p.author_id = ?
+         AND ${POST_HAS_MEDIA_CONDITION}
+         AND ${profileVisFilter.clause}`,
+    ).bind(targetId, ...profileVisFilter.params),
+  );
 
   let bookmarksIdx = -1;
   if (isSelf) {
@@ -1212,6 +1229,9 @@ userRoutes.get('/:id', async (c) => {
   const repliesRow = batchResults[6]?.results?.[0] as
     | { cnt: number }
     | undefined;
+  const mediaRow = batchResults[mediaIdx]?.results?.[0] as
+    | { cnt: number }
+    | undefined;
   const bookmarksRow =
     bookmarksIdx >= 0
       ? (batchResults[bookmarksIdx]?.results?.[0] as
@@ -1285,6 +1305,7 @@ userRoutes.get('/:id', async (c) => {
       : {}),
     createdAt: row.created_at,
     postsCount: Number(postsRow?.cnt ?? 0),
+    mediaCount: Number(mediaRow?.cnt ?? 0),
     followingCount: Number(followingRow?.cnt ?? 0),
     followersCount: Number(followersRow?.cnt ?? 0),
     likesCount: Number(likesRow?.cnt ?? 0),
@@ -1777,6 +1798,7 @@ userRoutes.get('/:id/activity', async (c) => {
 
   if (
     (tab !== 'posts' &&
+      tab !== 'media' &&
       tab !== 'likes' &&
       tab !== 'comments' &&
       tab !== 'replies' &&
@@ -2145,6 +2167,64 @@ ${buildPostSelectQuery({
       c.env.DB,
       targetId,
       countStmt,
+      listStmt,
+      sessionUser?.id,
+    );
+    if (!result) {
+      return c.json({ error: '用户不存在' }, 404);
+    }
+    return c.json({ tab, items: result.items, total: result.total });
+  }
+
+  if (tab === 'media') {
+    const mutedWords =
+      viewerHasActiveMutedWords && sessionUser
+        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
+        : null;
+    const mediaWhereConditions = [
+      'p.author_id = ?',
+      POST_HAS_MEDIA_CONDITION,
+      visFilter.clause,
+    ];
+    const mediaFilterParams: (string | number)[] = [
+      targetId,
+      ...visFilter.params,
+    ];
+    if (mutedWords) {
+      mediaWhereConditions.push(...mutedWords.clauses);
+      mediaFilterParams.push(...mutedWords.params);
+    }
+    const mediaWhereClause = `WHERE ${mediaWhereConditions.join(' AND ')}`;
+
+    const mediaListSql = buildPostSelectQuery({
+      includeViewerState: Boolean(sessionUser),
+      whereClause: mediaWhereClause,
+      orderByClause: 'ORDER BY p.created_at DESC',
+      limitClause: 'LIMIT ? OFFSET ?',
+    });
+    const listStmt = sessionUser
+      ? c.env.DB.prepare(mediaListSql).bind(
+          sessionUser.id,
+          sessionUser.id,
+          sessionUser.id,
+          ...mediaFilterParams,
+          limit,
+          offset,
+        )
+      : c.env.DB.prepare(mediaListSql).bind(
+          ...mediaFilterParams,
+          limit,
+          offset,
+        );
+
+    const result = await runUserActivityPostsBatch(
+      c.env.DB,
+      targetId,
+      c.env.DB.prepare(
+        `SELECT COUNT(*) AS total
+         FROM posts p
+         ${mediaWhereClause}`,
+      ).bind(...mediaFilterParams),
       listStmt,
       sessionUser?.id,
     );
