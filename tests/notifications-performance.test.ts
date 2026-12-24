@@ -56,6 +56,13 @@ function isStandaloneMutedWordQuery(sql: string): boolean {
   );
 }
 
+function isStandaloneMutedThreadQuery(sql: string): boolean {
+  return (
+    /\bFROM\s+user_muted_threads\b/i.test(sql) &&
+    !/\bFROM\s+(?:sessions|notifications)\b/i.test(sql)
+  );
+}
+
 function createTracingD1(rawDb: D1Database, trace: QueryTrace): D1Database {
   function wrapStmt(
     stmt: D1PreparedStatement,
@@ -511,6 +518,9 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
         .prepare(`DELETE FROM user_muted_words WHERE user_id IN (${userPh})`)
         .bind(...allUserIds),
       db
+        .prepare(`DELETE FROM user_muted_threads WHERE user_id IN (${userPh})`)
+        .bind(...allUserIds),
+      db
         .prepare(`DELETE FROM post_tags WHERE post_id IN (${postPh})`)
         .bind(...allPostIds),
       db
@@ -542,17 +552,28 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
   });
 
   it('EXPLAIN QUERY PLAN hits partial covering index idx_notifications_recipient_unread_type_actor without temp B-tree', async () => {
-    // 1. Without muted words -> pure COVERING INDEX scan, no TEMP B-TREE
+    // 1. Without muted words and without muted threads -> pure COVERING INDEX scan, no posts join, no TEMP B-TREE
     const noMuted = buildNotificationsUnreadByTypeQuery(viewerId, {
       nowIso: now,
       hasMutedWordRules: false,
+      hasMutedThreads: false,
     });
+    assert.doesNotMatch(
+      noMuted.sql,
+      /\bLEFT\s+JOIN\s+posts\b/i,
+      `Expected no posts LEFT JOIN on fast path:\n${noMuted.sql}`,
+    );
     const noMutedPlan = await getQueryPlan(db, noMuted.sql, noMuted.params);
     const noMutedPlanText = noMutedPlan.join('\n');
     assert.match(
       noMutedPlanText,
       /USING COVERING INDEX idx_notifications_recipient_unread_type_actor/,
       `Expected covering index idx_notifications_recipient_unread_type_actor:\n${noMutedPlanText}`,
+    );
+    assert.doesNotMatch(
+      noMutedPlanText,
+      /\b(?:SEARCH|SCAN)\s+p\b|sqlite_autoindex_posts_1|user_muted_threads/i,
+      `Unexpected posts or user_muted_threads lookup on fast path:\n${noMutedPlanText}`,
     );
     assert.doesNotMatch(
       noMutedPlanText,
@@ -565,10 +586,44 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
       `Unexpected full table scan on notifications:\n${noMutedPlanText}`,
     );
 
-    // 2. With muted words -> still uses indexed lookup on notifications without TEMP B-TREE or table scan
+    // 2. With muted threads only -> joins posts and hits exact composite PK (user_id=? AND root_post_id=?) point lookups
+    const withMutedThreads = buildNotificationsUnreadByTypeQuery(viewerId, {
+      nowIso: now,
+      hasMutedWordRules: false,
+      hasMutedThreads: true,
+    });
+    const withMutedThreadsPlan = await getQueryPlan(
+      db,
+      withMutedThreads.sql,
+      withMutedThreads.params,
+    );
+    const withMutedThreadsPlanText = withMutedThreadsPlan.join('\n');
+    assert.match(
+      withMutedThreadsPlanText,
+      /USING COVERING INDEX idx_notifications_recipient_unread_type_actor/,
+      `Expected covering index on notifications with muted threads:\n${withMutedThreadsPlanText}`,
+    );
+    assert.match(
+      withMutedThreadsPlanText,
+      /SEARCH umt USING COVERING INDEX sqlite_autoindex_user_muted_threads_1 \(user_id=\? AND root_post_id=\?\)/,
+      `Expected exact composite PK lookup on umt:\n${withMutedThreadsPlanText}`,
+    );
+    assert.match(
+      withMutedThreadsPlanText,
+      /SEARCH umt_q USING COVERING INDEX sqlite_autoindex_user_muted_threads_1 \(user_id=\? AND root_post_id=\?\)/,
+      `Expected exact composite PK lookup on umt_q:\n${withMutedThreadsPlanText}`,
+    );
+    assert.doesNotMatch(
+      withMutedThreadsPlanText,
+      /user_muted_threads_1 \(user_id=\?\)/,
+      `Unexpected user_id-only range scan on user_muted_threads:\n${withMutedThreadsPlanText}`,
+    );
+
+    // 3. With muted words -> still uses indexed lookup on notifications without TEMP B-TREE or table scan
     const withMuted = buildNotificationsUnreadByTypeQuery(viewerId, {
       nowIso: now,
       hasMutedWordRules: true,
+      hasMutedThreads: false,
     });
     const withMutedPlan = await getQueryPlan(
       db,
@@ -580,6 +635,11 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
       withMutedPlanText,
       /SEARCH n USING (?:COVERING )?INDEX idx_notifications_recipient_/,
       `Expected indexed lookup on notifications with muted words:\n${withMutedPlanText}`,
+    );
+    assert.doesNotMatch(
+      withMutedPlanText,
+      /user_muted_threads/i,
+      `Unexpected user_muted_threads lookup when hasMutedThreads=false:\n${withMutedPlanText}`,
     );
     assert.doesNotMatch(
       withMutedPlanText,
@@ -626,6 +686,19 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
     );
     assert.equal(listTrace.batchCalls, 1);
     assert.equal(listTrace.standaloneMutedWordQueries, 0);
+    // Verify fast path skips LEFT JOIN posts on both count & unread queries when no muted words or muted threads exist
+    assert.doesNotMatch(
+      listTrace.batches[0]?.[0]?.sql ?? '',
+      /\bLEFT\s+JOIN\s+posts\b/i,
+    );
+    assert.doesNotMatch(
+      listTrace.batches[0]?.[1]?.sql ?? '',
+      /\bLEFT\s+JOIN\s+posts\b/i,
+    );
+    assert.ok(
+      !listTrace.singles.some((s) => isStandaloneMutedThreadQuery(s.sql)),
+      'Expected no standalone user_muted_threads query for GET /api/notifications',
+    );
 
     const listBody = (await listRes.json()) as {
       notifications: Array<{ id: string }>;
@@ -659,6 +732,14 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
     );
     assert.equal(ucTrace.batchCalls, 1);
     assert.equal(ucTrace.standaloneMutedWordQueries, 0);
+    assert.doesNotMatch(
+      ucTrace.batches[0]?.[0]?.sql ?? '',
+      /\bLEFT\s+JOIN\s+posts\b/i,
+    );
+    assert.ok(
+      !ucTrace.singles.some((s) => isStandaloneMutedThreadQuery(s.sql)),
+      'Expected no standalone user_muted_threads query for GET /api/notifications/unread-count',
+    );
 
     const ucBody = (await ucRes.json()) as {
       notificationsUnread: number;
@@ -860,6 +941,141 @@ describe('Notifications unread partial covering index & 2-hop D1 batching', () =
       repost: 0,
       quote: 0,
     });
+  });
+
+  it('gates posts join via folded hasMutedThreads without extra round-trips and reacts immediately on mute/unmute', async () => {
+    await db.batch([
+      db
+        .prepare('DELETE FROM user_muted_words WHERE user_id = ?')
+        .bind(viewerId),
+      db
+        .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+        .bind(viewerId),
+    ]);
+    await seedViewerNotifications();
+
+    // Mute postNormalId (no muted words active) -> must engage posts LEFT JOIN and filter 3 unread + 1 read on postNormalId
+    await db
+      .prepare(
+        'INSERT INTO user_muted_threads (user_id, root_post_id, created_at) VALUES (?, ?, ?)',
+      )
+      .bind(viewerId, postNormalId, now)
+      .run();
+
+    try {
+      const listTrace = createTrace();
+      const listRes = await req(
+        '/api/notifications',
+        createTracingD1(db, listTrace),
+        { token: viewerToken },
+      );
+      assert.equal(listRes.status, 200);
+      assert.ok(listTrace.roundTrips <= 2);
+      assert.equal(listTrace.batchCalls, 1);
+      assert.equal(listTrace.standaloneMutedWordQueries, 0);
+      assert.ok(
+        !listTrace.singles.some((s) => isStandaloneMutedThreadQuery(s.sql)),
+      );
+      assert.match(
+        listTrace.batches[0]?.[0]?.sql ?? '',
+        /\bLEFT\s+JOIN\s+posts\b/i,
+      );
+      assert.match(
+        listTrace.batches[0]?.[1]?.sql ?? '',
+        /\bLEFT\s+JOIN\s+posts\b/i,
+      );
+
+      const listBody = (await listRes.json()) as {
+        notifications: Array<{ id: string }>;
+        total: number;
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      // 8 visible total - 4 on postNormalId (2 unread likes, 1 unread comment, 1 read like) = 4
+      assert.equal(listBody.total, 4);
+      assert.equal(listBody.unreadCount, 4);
+      assert.deepEqual(listBody.unreadByType, {
+        like: 0,
+        comment: 0,
+        follow: 1,
+        follow_request: 0,
+        mention: 1,
+        repost: 1,
+        quote: 1,
+      });
+
+      const ucTrace = createTrace();
+      const ucRes = await req(
+        '/api/notifications/unread-count',
+        createTracingD1(db, ucTrace),
+        { token: viewerToken },
+      );
+      assert.equal(ucRes.status, 200);
+      assert.ok(ucTrace.roundTrips <= 2);
+      assert.equal(ucTrace.batchCalls, 1);
+      assert.deepEqual(
+        ((await ucRes.json()) as { unreadByType: UnreadByType }).unreadByType,
+        listBody.unreadByType,
+      );
+
+      // Internal non-session callers (omitting flags or omitting hasMutedThreads) must also exclude muted threads
+      const autoDetectUnread = await getNotificationsUnreadByType(db, viewerId);
+      assert.deepEqual(autoDetectUnread, listBody.unreadByType);
+
+      const fallbackTrace = createTrace();
+      const fallbackUnread = await getNotificationsUnreadByType(
+        createTracingD1(db, fallbackTrace),
+        viewerId,
+        { hasMutedWordRules: false },
+      );
+      assert.deepEqual(fallbackUnread, listBody.unreadByType);
+      assert.equal(fallbackTrace.roundTrips, 1);
+
+      // POST /api/notifications/read also respects folded hasMutedThreads in <= 2 round-trips
+      const readTrace = createTrace();
+      const readRes = await req(
+        '/api/notifications/read',
+        createTracingD1(db, readTrace),
+        {
+          method: 'POST',
+          token: viewerToken,
+          body: { ids: [`${prefix}_n_follow_1`] },
+        },
+      );
+      assert.equal(readRes.status, 200);
+      assert.ok(readTrace.roundTrips <= 2);
+      assert.equal(readTrace.batchCalls, 1);
+      const readBody = (await readRes.json()) as {
+        unreadCount: number;
+        unreadByType: UnreadByType;
+      };
+      assert.equal(readBody.unreadCount, 3);
+      assert.equal(readBody.unreadByType.follow, 0);
+    } finally {
+      await db
+        .prepare('DELETE FROM user_muted_threads WHERE user_id = ?')
+        .bind(viewerId)
+        .run();
+    }
+
+    // Immediately after removing last muted thread, fast path (no posts LEFT JOIN) is restored
+    const restoredTrace = createTrace();
+    const restoredRes = await req(
+      '/api/notifications/unread-count',
+      createTracingD1(db, restoredTrace),
+      { token: viewerToken },
+    );
+    assert.equal(restoredRes.status, 200);
+    assert.ok(restoredTrace.roundTrips <= 2);
+    assert.doesNotMatch(
+      restoredTrace.batches[0]?.[0]?.sql ?? '',
+      /\bLEFT\s+JOIN\s+posts\b/i,
+    );
+    const restoredBody = (await restoredRes.json()) as {
+      notificationsUnread: number;
+    };
+    // 7 original unread - 1 follow marked read = 6
+    assert.equal(restoredBody.notificationsUnread, 6);
   });
 
   it('bounds rows_read to unread rows only even when user has 1,000+ historical read notifications', async () => {

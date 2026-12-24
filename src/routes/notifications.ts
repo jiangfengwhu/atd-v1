@@ -38,7 +38,7 @@ export const notificationRoutes = new Hono<AppEnv>();
 
 notificationRoutes.get('/', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords } =
+  const { user, hasNotificationMutedWords, hasMutedThreads } =
     await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
@@ -70,9 +70,13 @@ notificationRoutes.get('/', async (c) => {
     user.id,
     nowIso,
   );
-  const threadMute = buildNotificationThreadMuteFilter('n', 'p', user.id);
-  const clauses = [...safety.clauses, ...threadMute.clauses];
-  const safetyParams = [...safety.params, ...threadMute.params];
+  const clauses = [...safety.clauses];
+  const safetyParams = [...safety.params];
+  if (hasMutedThreads) {
+    const threadMute = buildNotificationThreadMuteFilter('n', 'p', user.id);
+    clauses.push(...threadMute.clauses);
+    safetyParams.push(...threadMute.params);
+  }
   if (hasNotificationMutedWords) {
     const mutedWords = buildNotificationMutedWordsFilter(
       'n',
@@ -90,8 +94,10 @@ notificationRoutes.get('/', async (c) => {
     type === 'all'
       ? [user.id, ...safetyParams]
       : [user.id, type, ...safetyParams];
-  const countFromSql =
-    'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id';
+  const needsPostsJoin = hasNotificationMutedWords || hasMutedThreads;
+  const countFromSql = needsPostsJoin
+    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
+    : 'FROM notifications n';
 
   const countStmt = c.env.DB.prepare(
     `SELECT COUNT(*) AS total ${countFromSql} WHERE ${whereSql}`,
@@ -102,8 +108,19 @@ notificationRoutes.get('/', async (c) => {
     {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
     },
   );
+  const isThreadMutedSql = hasMutedThreads
+    ? `CASE WHEN p.id IS NOT NULL AND EXISTS (
+              SELECT 1 FROM user_muted_threads umt_me
+              WHERE umt_me.user_id = ?
+                AND umt_me.root_post_id = COALESCE(p.thread_root_id, p.id)
+            ) THEN 1 ELSE 0 END AS is_thread_muted`
+    : '0 AS is_thread_muted';
+  const rowsBindings = hasMutedThreads
+    ? [user.id, ...filterBindings, limit, offset]
+    : [...filterBindings, limit, offset];
   const rowsStmt = c.env.DB.prepare(
     `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
             n.content_preview, n.is_read, n.created_at,
@@ -117,11 +134,7 @@ notificationRoutes.get('/', async (c) => {
             COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
             p.thread_root_id AS post_thread_root_id,
             CASE WHEN p.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id) ELSE 1 END AS post_thread_count,
-            CASE WHEN p.id IS NOT NULL AND EXISTS (
-              SELECT 1 FROM user_muted_threads umt_me
-              WHERE umt_me.user_id = ?
-                AND umt_me.root_post_id = COALESCE(p.thread_root_id, p.id)
-            ) THEN 1 ELSE 0 END AS is_thread_muted
+            ${isThreadMutedSql}
      FROM notifications n
      JOIN users u ON u.id = n.actor_id
      LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -131,7 +144,7 @@ notificationRoutes.get('/', async (c) => {
      WHERE ${whereSql}
      ORDER BY n.created_at DESC
      LIMIT ? OFFSET ?`,
-  ).bind(user.id, ...filterBindings, limit, offset);
+  ).bind(...rowsBindings);
 
   const [countRes, unreadRes, rowsRes] = await c.env.DB.batch([
     countStmt,
@@ -155,7 +168,7 @@ notificationRoutes.get('/', async (c) => {
 
 notificationRoutes.get('/unread-count', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords } =
+  const { user, hasNotificationMutedWords, hasMutedThreads } =
     await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
@@ -165,6 +178,7 @@ notificationRoutes.get('/unread-count', async (c) => {
     buildNotificationsUnreadByTypeStatement(c.env.DB, user.id, {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
     }),
     buildMessagesUnreadCountStatement(c.env.DB, user.id),
   ]);
@@ -185,7 +199,7 @@ notificationRoutes.get('/unread-count', async (c) => {
 
 notificationRoutes.post('/read', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords } =
+  const { user, hasNotificationMutedWords, hasMutedThreads } =
     await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
@@ -204,6 +218,7 @@ notificationRoutes.post('/read', async (c) => {
     {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
     },
   );
 

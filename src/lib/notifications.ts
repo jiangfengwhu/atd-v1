@@ -284,6 +284,7 @@ export interface UnreadByTypeRow {
 export interface UnreadByTypeQueryOptions {
   nowIso?: string;
   hasMutedWordRules?: boolean;
+  hasMutedThreads?: boolean;
 }
 
 export function mapUnreadByTypeRows(
@@ -320,14 +321,19 @@ export function buildNotificationsUnreadByTypeQuery(
 ): { sql: string; params: string[] } {
   const nowIso = options?.nowIso ?? new Date().toISOString();
   const hasMutedWordRules = options?.hasMutedWordRules ?? false;
+  const hasMutedThreads = options?.hasMutedThreads ?? false;
   const safety = buildNotificationVisibilityFilter(
     'n.actor_id',
     userId,
     nowIso,
   );
-  const threadMute = buildNotificationThreadMuteFilter('n', 'p', userId);
-  const clauses = [...safety.clauses, ...threadMute.clauses];
-  const params = [userId, ...safety.params, ...threadMute.params];
+  const clauses = [...safety.clauses];
+  const params = [userId, ...safety.params];
+  if (hasMutedThreads) {
+    const threadMute = buildNotificationThreadMuteFilter('n', 'p', userId);
+    clauses.push(...threadMute.clauses);
+    params.push(...threadMute.params);
+  }
   if (hasMutedWordRules) {
     const mutedWords = buildNotificationMutedWordsFilter(
       'n',
@@ -338,7 +344,10 @@ export function buildNotificationsUnreadByTypeQuery(
     clauses.push(...mutedWords.clauses);
     params.push(...mutedWords.params);
   }
-  const fromSql = 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id';
+  const needsPostsJoin = hasMutedWordRules || hasMutedThreads;
+  const fromSql = needsPostsJoin
+    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
+    : 'FROM notifications n';
   const sql = `SELECT n.type, COUNT(*) AS cnt
        ${fromSql}
        WHERE n.recipient_id = ? AND n.is_read = 0
@@ -362,16 +371,52 @@ export async function getNotificationsUnreadByType(
   options?: UnreadByTypeQueryOptions,
 ): Promise<UnreadByType> {
   const nowIso = options?.nowIso ?? new Date().toISOString();
-  const hasMutedWordRules =
-    typeof options?.hasMutedWordRules === 'boolean'
-      ? options.hasMutedWordRules
-      : await hasActiveMutedWords(db, userId, {
-          nowIso,
-          onlyMuteNotifications: true,
-        });
+  const hasExplicitMutedWords = typeof options?.hasMutedWordRules === 'boolean';
+  const hasExplicitMutedThreads = typeof options?.hasMutedThreads === 'boolean';
+
+  let hasMutedWordRules: boolean;
+  let hasMutedThreads: boolean;
+
+  if (hasExplicitMutedWords && hasExplicitMutedThreads) {
+    hasMutedWordRules = options.hasMutedWordRules as boolean;
+    hasMutedThreads = options.hasMutedThreads as boolean;
+  } else if (!hasExplicitMutedWords && !hasExplicitMutedThreads) {
+    const flags = await db
+      .prepare(
+        `SELECT
+           EXISTS (
+             SELECT 1
+             FROM user_muted_words
+             WHERE user_id = ?
+               AND mute_notifications = 1
+               AND (expires_at IS NULL OR expires_at > ?)
+           ) AS has_muted_words,
+           EXISTS (
+             SELECT 1
+             FROM user_muted_threads
+             WHERE user_id = ?
+           ) AS has_muted_threads`,
+      )
+      .bind(userId, nowIso, userId)
+      .first<{ has_muted_words?: number; has_muted_threads?: number }>();
+    hasMutedWordRules = Boolean(flags?.has_muted_words);
+    hasMutedThreads = Boolean(flags?.has_muted_threads);
+  } else if (hasExplicitMutedWords) {
+    hasMutedWordRules = options.hasMutedWordRules as boolean;
+    // Safe fallback without adding an extra D1 round-trip when caller omits hasMutedThreads.
+    hasMutedThreads = true;
+  } else {
+    hasMutedWordRules = await hasActiveMutedWords(db, userId, {
+      nowIso,
+      onlyMuteNotifications: true,
+    });
+    hasMutedThreads = options.hasMutedThreads as boolean;
+  }
+
   const rows = await buildNotificationsUnreadByTypeStatement(db, userId, {
     nowIso,
     hasMutedWordRules,
+    hasMutedThreads,
   }).all<UnreadByTypeRow>();
 
   return mapUnreadByTypeRows(rows.results);
