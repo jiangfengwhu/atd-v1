@@ -5,11 +5,12 @@ import type { PostItem } from '@/lib/api';
 import { getQuotePolicyOption } from '@/lib/quotePolicy';
 import { cn } from '@/lib/utils';
 
-interface RepostMenuProps {
+export interface RepostMenuProps {
   post: PostItem;
   placement?: 'down' | 'up';
   align?: 'left' | 'right';
   triggerVariant?: 'card' | 'detail';
+  defaultOpen?: boolean;
   onToggleRepost?: (
     postId: string,
     currentlyReposted: boolean,
@@ -23,10 +24,11 @@ export function RepostMenu({
   placement = 'down',
   align = 'left',
   triggerVariant = 'card',
+  defaultOpen = false,
   onToggleRepost,
   onQuotePost,
 }: RepostMenuProps) {
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(defaultOpen);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);

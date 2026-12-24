@@ -5,11 +5,12 @@ import { useMenuKeyboard } from '@/hooks/useMenuKeyboard';
 import { api, type PostItem, type ShareChannel } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
-interface SharePostMenuProps {
+export interface SharePostMenuProps {
   post: PostItem;
   placement?: 'down' | 'up';
   align?: 'left' | 'right';
   triggerVariant?: 'card' | 'detail';
+  defaultOpen?: boolean;
   onShareViaDm: (post: PostItem) => void;
   onShareSuccess?: (
     postId: string,
@@ -31,11 +32,12 @@ export function SharePostMenu({
   placement = 'down',
   align = 'right',
   triggerVariant = 'card',
+  defaultOpen = false,
   onShareViaDm,
   onShareSuccess,
   onToast,
 }: SharePostMenuProps) {
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(defaultOpen);
   const [copied, setCopied] = React.useState(false);
   const [pending, setPending] = React.useState(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);

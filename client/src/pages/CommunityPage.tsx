@@ -32,15 +32,12 @@ import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import { AuthGateCard } from '@/components/AuthGateCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
-import { DiscoverSidebar } from '@/components/DiscoverSidebar';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import {
-  FeedFilterPanel,
   FeedFilterTrigger,
   type StructuredFilterValues,
-} from '@/components/FeedFilterPanel';
+} from '@/components/FeedFilterTrigger';
 import { FeedPostList } from '@/components/FeedPostList';
-import { MobileTopicsBar } from '@/components/MobileTopicsBar';
 import type { MuteTarget } from '@/components/MuteOptionsDialog';
 import type { ReportTarget } from '@/components/ReportDialog';
 import {
@@ -49,7 +46,6 @@ import {
   ViewFallback,
 } from '@/components/ResilienceFallbacks';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
-import { TopicContextBanner } from '@/components/TopicContextBanner';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -113,6 +109,26 @@ import { cn } from '@/lib/utils';
 
 const AuthDialog = React.lazy(() =>
   import('@/components/AuthDialog').then((m) => ({ default: m.AuthDialog })),
+);
+const DiscoverSidebar = React.lazy(() =>
+  import('@/components/DiscoverSidebar').then((m) => ({
+    default: m.DiscoverSidebar,
+  })),
+);
+const FeedFilterPanel = React.lazy(() =>
+  import('@/components/FeedFilterPanel').then((m) => ({
+    default: m.FeedFilterPanel,
+  })),
+);
+const MobileTopicsBar = React.lazy(() =>
+  import('@/components/MobileTopicsBar').then((m) => ({
+    default: m.MobileTopicsBar,
+  })),
+);
+const TopicContextBanner = React.lazy(() =>
+  import('@/components/TopicContextBanner').then((m) => ({
+    default: m.TopicContextBanner,
+  })),
 );
 const BookmarksView = React.lazy(() =>
   import('@/components/BookmarksView').then((m) => ({
@@ -3044,25 +3060,34 @@ export function CommunityPage() {
 
                     {/* Active Topic Context Banner */}
                     {activeTag && (
-                      <TopicContextBanner
-                        tag={activeTag}
-                        total={total}
-                        loading={loading}
-                        error={error}
-                        isAuthenticated={Boolean(user)}
-                        isFollowing={isTopicFollowed(activeTag)}
-                        followPending={isTopicFollowPending(activeTag)}
-                        onToggleFollow={() => {
-                          void toggleTopicFollow(activeTag, {
-                            postsCount: total,
-                          });
-                        }}
-                        onComposeInTopic={() => {
-                          setQuotingPost(null);
-                          handleOpenCompose();
-                        }}
-                        onClearTopic={() => selectTopicTag('')}
-                      />
+                      <React.Suspense
+                        fallback={
+                          <div
+                            aria-hidden="true"
+                            className="mb-3 h-[58px] rounded-2xl border border-accent/20 bg-accent-soft/20"
+                          />
+                        }
+                      >
+                        <TopicContextBanner
+                          tag={activeTag}
+                          total={total}
+                          loading={loading}
+                          error={error}
+                          isAuthenticated={Boolean(user)}
+                          isFollowing={isTopicFollowed(activeTag)}
+                          followPending={isTopicFollowPending(activeTag)}
+                          onToggleFollow={() => {
+                            void toggleTopicFollow(activeTag, {
+                              postsCount: total,
+                            });
+                          }}
+                          onComposeInTopic={() => {
+                            setQuotingPost(null);
+                            handleOpenCompose();
+                          }}
+                          onClearTopic={() => selectTopicTag('')}
+                        />
+                      </React.Suspense>
                     )}
 
                     {/* Mobile / Tablet Search & Collapsible Structured Filter */}
@@ -3100,29 +3125,44 @@ export function CommunityPage() {
                           onToggle={() => setMobileFilterOpen((prev) => !prev)}
                         />
                       </div>
-                      <FeedFilterPanel
-                        variant="mobile"
-                        open={mobileFilterOpen}
-                        isAuthenticated={Boolean(user)}
-                        authorFilter={authorFilter}
-                        sinceFilter={sinceFilter}
-                        untilFilter={untilFilter}
-                        onApply={applyStructuredFilters}
-                        onClose={() => setMobileFilterOpen(false)}
-                      />
+                      {mobileFilterOpen && (
+                        <React.Suspense fallback={null}>
+                          <FeedFilterPanel
+                            variant="mobile"
+                            open={mobileFilterOpen}
+                            isAuthenticated={Boolean(user)}
+                            authorFilter={authorFilter}
+                            sinceFilter={sinceFilter}
+                            untilFilter={untilFilter}
+                            onApply={applyStructuredFilters}
+                            onClose={() => setMobileFilterOpen(false)}
+                          />
+                        </React.Suspense>
+                      )}
                     </div>
 
                     {/* Mobile / Tablet Horizontal Scrollable Trending Topics Bar */}
-                    <MobileTopicsBar
-                      topics={discoverTopics}
-                      loading={discoverTopicsLoading}
-                      error={discoverTopicsError}
-                      onReload={loadDiscoverTopics}
-                      activeTag={activeTag}
-                      sort={sort}
-                      onSelectTag={selectTopicTag}
-                      onOpenDiscover={() => setDiscoverDrawerOpen(true)}
-                    />
+                    {!isDesktopDiscoverViewport && (
+                      <React.Suspense
+                        fallback={
+                          <div
+                            aria-hidden="true"
+                            className="mb-3 h-8 lg:hidden"
+                          />
+                        }
+                      >
+                        <MobileTopicsBar
+                          topics={discoverTopics}
+                          loading={discoverTopicsLoading}
+                          error={discoverTopicsError}
+                          onReload={loadDiscoverTopics}
+                          activeTag={activeTag}
+                          sort={sort}
+                          onSelectTag={selectTopicTag}
+                          onOpenDiscover={() => setDiscoverDrawerOpen(true)}
+                        />
+                      </React.Suspense>
+                    )}
 
                     {/* X.com Inline Titleless Post Composer */}
                     {user && !activeListId && sort !== 'following' && (
@@ -3860,53 +3900,62 @@ export function CommunityPage() {
                 variant="section"
                 resetKeys={[discoverRefreshKey, activeNav]}
               >
-                <DiscoverSidebar
-                  hidden={activeNav !== 'feed'}
-                  currentUser={user}
-                  activeTag={activeTag}
-                  sort={sort}
-                  refreshKey={discoverRefreshKey}
-                  topics={discoverTopics}
-                  topicsLoading={discoverTopicsLoading}
-                  topicsError={discoverTopicsError}
-                  onReloadTopics={loadDiscoverTopics}
-                  followedTopics={followedTopics}
-                  followedTopicsLoading={followedTopicsLoading}
-                  followedTopicsError={followedTopicsError}
-                  onReloadFollowedTopics={() => {
-                    void reloadFollowedTopics();
-                  }}
-                  isTopicFollowed={isTopicFollowed}
-                  isTopicFollowPending={isTopicFollowPending}
-                  onToggleTopicFollow={(tag, opts) => {
-                    void toggleTopicFollow(tag, opts);
-                  }}
-                  users={discoverUsers}
-                  usersLoading={discoverUsersLoading}
-                  usersError={discoverUsersError}
-                  onReloadUsers={loadDiscoverUsers}
-                  onUsersChange={setDiscoverUsers}
-                  searchInput={searchInput}
-                  activeQuery={activeQuery}
-                  authorFilter={authorFilter}
-                  sinceFilter={sinceFilter}
-                  untilFilter={untilFilter}
-                  onSearchInputChange={handleSearchInputChange}
-                  onSearchSubmit={handleSearchSubmit}
-                  onClearSearch={handleClearSearch}
-                  onApplyStructuredFilters={applyStructuredFilters}
-                  onSelectTag={selectTopicTag}
-                  onOpenUserProfile={goUserProfile}
-                  onOpenStarterPacks={openStarterPacksEntry}
-                  onRequireAuth={() => requireAuthThen()}
-                  onToast={showToast}
-                  onFollowChanged={() => {
-                    if (activeNav === 'feed' && sort === 'following') {
-                      feedLoadedKeyRef.current = null;
-                      void loadPosts();
-                    }
-                  }}
-                />
+                <React.Suspense
+                  fallback={
+                    <aside
+                      aria-hidden="true"
+                      className="hidden lg:block lg:w-[310px] lg:shrink-0"
+                    />
+                  }
+                >
+                  <DiscoverSidebar
+                    hidden={activeNav !== 'feed'}
+                    currentUser={user}
+                    activeTag={activeTag}
+                    sort={sort}
+                    refreshKey={discoverRefreshKey}
+                    topics={discoverTopics}
+                    topicsLoading={discoverTopicsLoading}
+                    topicsError={discoverTopicsError}
+                    onReloadTopics={loadDiscoverTopics}
+                    followedTopics={followedTopics}
+                    followedTopicsLoading={followedTopicsLoading}
+                    followedTopicsError={followedTopicsError}
+                    onReloadFollowedTopics={() => {
+                      void reloadFollowedTopics();
+                    }}
+                    isTopicFollowed={isTopicFollowed}
+                    isTopicFollowPending={isTopicFollowPending}
+                    onToggleTopicFollow={(tag, opts) => {
+                      void toggleTopicFollow(tag, opts);
+                    }}
+                    users={discoverUsers}
+                    usersLoading={discoverUsersLoading}
+                    usersError={discoverUsersError}
+                    onReloadUsers={loadDiscoverUsers}
+                    onUsersChange={setDiscoverUsers}
+                    searchInput={searchInput}
+                    activeQuery={activeQuery}
+                    authorFilter={authorFilter}
+                    sinceFilter={sinceFilter}
+                    untilFilter={untilFilter}
+                    onSearchInputChange={handleSearchInputChange}
+                    onSearchSubmit={handleSearchSubmit}
+                    onClearSearch={handleClearSearch}
+                    onApplyStructuredFilters={applyStructuredFilters}
+                    onSelectTag={selectTopicTag}
+                    onOpenUserProfile={goUserProfile}
+                    onOpenStarterPacks={openStarterPacksEntry}
+                    onRequireAuth={() => requireAuthThen()}
+                    onToast={showToast}
+                    onFollowChanged={() => {
+                      if (activeNav === 'feed' && sort === 'following') {
+                        feedLoadedKeyRef.current = null;
+                        void loadPosts();
+                      }
+                    }}
+                  />
+                </React.Suspense>
               </ErrorBoundary>
             )}
           </div>

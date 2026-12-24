@@ -11,6 +11,20 @@ const indexHtmlPath = path.join(distClientDir, 'index.html');
 
 const ENTRY_MAX_RAW_BYTES = 15 * 1024;
 const ENTRY_MAX_GZIP_BYTES = 6 * 1024;
+const COMMUNITY_PAGE_MAX_RAW_BYTES = 190 * 1024;
+const COMMUNITY_PAGE_MAX_GZIP_BYTES = 52 * 1024;
+
+const LAZY_COMMUNITY_CHUNK_PREFIXES = [
+  'DiscoverSidebar-',
+  'FeedFilterPanel-',
+  'TopicContextBanner-',
+  'MobileTopicsBar-',
+  'PostPollCard-',
+  'RepostMenu-',
+  'SafetyActionMenu-',
+  'SharePostMenu-',
+  'UserHoverCard-',
+];
 
 const FORBIDDEN_IN_ENTRY = [
   'react-easy-crop',
@@ -66,6 +80,7 @@ const REQUIRED_CHUNK_PREFIXES = [
   'ErrorBoundaryFallback-',
   'NetworkStatusBannerView-',
   'adminApi-',
+  ...LAZY_COMMUNITY_CHUNK_PREFIXES,
 ];
 
 function formatKb(bytes) {
@@ -138,6 +153,16 @@ if (missingPrefixes.length > 0) {
 
 const communityFile = assetFiles.find((f) => f.startsWith('CommunityPage-'));
 const communityStats = getChunkStats(path.join(assetsDir, communityFile));
+if (communityStats.rawBytes > COMMUNITY_PAGE_MAX_RAW_BYTES) {
+  fail(
+    `CommunityPage chunk ${communityFile} raw size ${formatKb(communityStats.rawBytes)} exceeds budget ${formatKb(COMMUNITY_PAGE_MAX_RAW_BYTES)}.`,
+  );
+}
+if (communityStats.gzipBytes > COMMUNITY_PAGE_MAX_GZIP_BYTES) {
+  fail(
+    `CommunityPage chunk ${communityFile} gzip size ${formatKb(communityStats.gzipBytes)} exceeds budget ${formatKb(COMMUNITY_PAGE_MAX_GZIP_BYTES)}.`,
+  );
+}
 for (const token of FORBIDDEN_IN_ENTRY) {
   if (communityStats.content.includes(token)) {
     fail(
@@ -174,6 +199,14 @@ while (staticQueue.length > 0) {
     if (importedFile.startsWith('adminApi-')) {
       fail(
         `Initial load chunk ${current} statically imports ${importedFile}. Admin API must not be loaded on CommunityPage.`,
+      );
+    }
+    const matchedLazyPrefix = LAZY_COMMUNITY_CHUNK_PREFIXES.find((prefix) =>
+      importedFile.startsWith(prefix),
+    );
+    if (matchedLazyPrefix) {
+      fail(
+        `Initial load chunk ${current} statically imports ${importedFile}. ${matchedLazyPrefix.slice(0, -1)} must be lazy-loaded on demand.`,
       );
     }
     if (!visitedStaticChunks.has(importedFile)) {
@@ -213,7 +246,7 @@ console.log(
   `  vendor-radix (${vendorRadixFile}): ${formatKb(vendorRadixStats.rawBytes)} raw | ${formatKb(vendorRadixStats.gzipBytes)} gzip`,
 );
 console.log(
-  `  CommunityPage (${communityFile}): ${formatKb(communityStats.rawBytes)} raw | ${formatKb(communityStats.gzipBytes)} gzip`,
+  `  CommunityPage (${communityFile}): ${formatKb(communityStats.rawBytes)} raw | ${formatKb(communityStats.gzipBytes)} gzip (budget <= ${formatKb(COMMUNITY_PAGE_MAX_RAW_BYTES)} raw / ${formatKb(COMMUNITY_PAGE_MAX_GZIP_BYTES)} gzip)`,
 );
 console.log(
   `  AdminPage (${adminFile}): ${formatKb(adminStats.rawBytes)} raw | ${formatKb(adminStats.gzipBytes)} gzip`,
