@@ -1,23 +1,19 @@
 import {
-  AtSign,
   CalendarClock,
   Clock,
   EyeOff,
   Globe,
   Lock,
-  Quote,
-  UserCheck,
   Users,
   X,
 } from 'lucide-react';
 import * as React from 'react';
+import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
 import type { PostVisibility, QuotePolicy, ReplyPolicy } from '@/lib/api';
 import {
   getPostVisibilityOption,
   POST_VISIBILITY_OPTIONS,
 } from '@/lib/postVisibility';
-import { QUOTE_POLICY_OPTIONS } from '@/lib/quotePolicy';
-import { REPLY_POLICY_OPTIONS } from '@/lib/replyPolicy';
 import { getSchedulePresets, toDateTimeLocalValue } from '@/lib/scheduledPosts';
 import { cn } from '@/lib/utils';
 
@@ -243,82 +239,28 @@ export function ComposerPublishSettingsPopover({
             <span className="block text-[11px] font-semibold text-ink-secondary">
               评论权限
             </span>
-            <label
-              className={cn(
-                'relative flex w-full items-center rounded-xl border bg-surface px-2.5 py-2 text-xs font-medium text-ink-primary transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
-                replyPolicy === 'none'
-                  ? 'border-warning-border bg-warning-bg/50 text-warning-fg'
-                  : replyPolicy !== 'everyone'
-                    ? 'border-accent/40 bg-accent-soft/40 text-accent-text'
-                    : 'border-line-subtle hover:bg-surface-subtle/60',
-              )}
-            >
-              {replyPolicy === 'everyone' ? (
-                <Globe className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-              ) : replyPolicy === 'following' ? (
-                <UserCheck className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-              ) : replyPolicy === 'mentioned' ? (
-                <AtSign className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-              ) : (
-                <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
-              )}
-              <select
-                aria-label="评论权限"
-                data-testid="composer-reply-policy-select"
-                value={replyPolicy}
-                onChange={(e) =>
-                  onReplyPolicyChange(e.target.value as ReplyPolicy)
-                }
-                disabled={submitting}
-                className="w-full cursor-pointer bg-transparent text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {REPLY_POLICY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <PostPolicySelectPill
+              kind="reply"
+              variant="field"
+              value={replyPolicy}
+              onChange={onReplyPolicyChange}
+              disabled={submitting}
+              testId="composer-reply-policy-select"
+            />
           </div>
 
           <div className="space-y-1">
             <span className="block text-[11px] font-semibold text-ink-secondary">
               引用权限
             </span>
-            <label
-              className={cn(
-                'relative flex w-full items-center rounded-xl border bg-surface px-2.5 py-2 text-xs font-medium text-ink-primary transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20',
-                quotePolicy === 'followers'
-                  ? 'border-accent/40 bg-accent-soft/40 text-accent-text'
-                  : quotePolicy === 'nobody'
-                    ? 'border-warning-border bg-warning-bg/50 text-warning-fg'
-                    : 'border-line-subtle hover:bg-surface-subtle/60',
-              )}
-            >
-              {quotePolicy === 'everyone' ? (
-                <Quote className="mr-1.5 h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-              ) : quotePolicy === 'followers' ? (
-                <Users className="mr-1.5 h-3.5 w-3.5 shrink-0 text-accent" />
-              ) : (
-                <Lock className="mr-1.5 h-3.5 w-3.5 shrink-0 text-warning-fg" />
-              )}
-              <select
-                aria-label="引用权限"
-                data-testid="composer-quote-policy-select"
-                value={quotePolicy}
-                onChange={(e) =>
-                  onQuotePolicyChange(e.target.value as QuotePolicy)
-                }
-                disabled={submitting}
-                className="w-full cursor-pointer bg-transparent text-xs font-medium text-ink-primary focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {QUOTE_POLICY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <PostPolicySelectPill
+              kind="quote"
+              variant="field"
+              value={quotePolicy}
+              onChange={onQuotePolicyChange}
+              disabled={submitting}
+              testId="composer-quote-policy-select"
+            />
           </div>
         </div>
 

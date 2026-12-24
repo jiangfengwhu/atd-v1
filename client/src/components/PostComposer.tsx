@@ -28,7 +28,6 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ComposerPublishSettingsPopover } from '@/components/ComposerPublishSettingsPopover';
-import { MediaUploadStatusOverlay } from '@/components/MediaUploadStatusOverlay';
 import {
   MentionPopover,
   useMentionPopoverPlacement,
@@ -36,7 +35,10 @@ import {
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { PostImageAltEditor } from '@/components/PostImageAltEditor';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
-import { PostImageQueueGrid } from '@/components/PostImageQueueGrid';
+import {
+  isMediaUploadItemUploading,
+  PostImageQueueSection,
+} from '@/components/PostImageQueueSection';
 import {
   QuotedPostCard,
   toQuotedPostSummary,
@@ -1751,22 +1753,6 @@ export function PostComposer({
     [images, cropTargetId],
   );
 
-  const editingAltItem = React.useMemo(
-    () =>
-      editingAltId && editingAltId !== '__auto__'
-        ? (images.find((img) => img.id === editingAltId) ?? null)
-        : null,
-    [images, editingAltId],
-  );
-
-  const editingAltIndex = React.useMemo(
-    () =>
-      editingAltItem
-        ? images.findIndex((img) => img.id === editingAltItem.id)
-        : -1,
-    [images, editingAltItem],
-  );
-
   const effectiveAutoImageUrl = pollEnabled ? '' : autoImageUrl;
   const hasComposerImages = images.length > 0 || Boolean(effectiveAutoImageUrl);
 
@@ -3348,85 +3334,34 @@ export function PostComposer({
             )}
 
             {/* Multi-Image Attachment Queue Preview */}
-            {images.length > 0 && (
-              <div className="space-y-2">
-                <PostImageQueueGrid
-                  items={images}
-                  getImageSrc={(item) => item.previewUrl}
-                  editingAltId={editingAltId}
-                  testIdPrefix="composer"
-                  getItemUploadStatus={(item) => item.status}
-                  isItemFailed={(item) =>
-                    item.status === 'error' || item.status === 'aborted'
-                  }
-                  isItemUploading={(item) =>
-                    item.status === 'queued' ||
-                    item.status === 'compressing' ||
-                    item.status === 'uploading'
-                  }
-                  renderTopLeft={(item) =>
-                    item.autoCompressedSize && item.status === 'uploaded' ? (
-                      <span
-                        data-testid="image-compression-badge"
-                        className="absolute left-2 top-2 rounded-full bg-black/75 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur"
-                      >
-                        已自动压缩至 {item.autoCompressedSize}
-                      </span>
-                    ) : null
-                  }
-                  renderOverlay={(item, idx) => (
-                    <MediaUploadStatusOverlay
-                      item={item}
-                      index={idx}
-                      testIdPrefix="composer-image"
-                      onCancel={removeImageById}
-                      onRetry={(itemId) =>
-                        threadQueues.retryItem(activePost.id, itemId)
-                      }
-                    />
-                  )}
-                  renderTopRightExtra={(item, idx) =>
-                    item.file &&
-                    item.status !== 'queued' &&
-                    item.status !== 'compressing' &&
-                    item.status !== 'uploading' ? (
-                      <button
-                        type="button"
-                        data-testid={`composer-image-crop-btn-${idx}`}
-                        onClick={() => setCropTargetId(item.id)}
-                        className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
-                      >
-                        <Crop className="h-3 w-3" />
-                        <span>裁剪编辑</span>
-                      </button>
-                    ) : null
-                  }
-                  onRemove={removeImageById}
-                  onToggleAlt={(id) =>
-                    setEditingAltId((prev) => (prev === id ? null : id))
-                  }
-                  onMove={moveImage}
-                />
-
-                {/* Inline Per-Image Alt Text Editor */}
-                {editingAltItem && (
-                  <PostImageAltEditor
-                    inputId={`composer-alt-input-${editingAltItem.id}`}
-                    label={`图 ${editingAltIndex + 1} / ${images.length} 的 Alt 描述`}
-                    value={editingAltItem.alt}
-                    onChange={(nextAlt) =>
-                      updateImageAlt(editingAltItem.id, nextAlt)
-                    }
-                    onDone={() => setEditingAltId(null)}
-                    editorTestId="composer-alt-editor"
-                    charCountTestId="composer-alt-char-count"
-                    textareaTestId="composer-alt-textarea"
-                    clearButtonTestId="composer-alt-clear-btn"
-                    doneButtonTestId="composer-alt-done-btn"
-                  />
-                )}
-              </div>
-            )}
+            <PostImageQueueSection
+              items={images}
+              editingAltId={editingAltId}
+              testIdPrefix="composer"
+              renderTopRightExtra={(item, idx) =>
+                item.file && !isMediaUploadItemUploading(item) ? (
+                  <button
+                    type="button"
+                    data-testid={`composer-image-crop-btn-${idx}`}
+                    onClick={() => setCropTargetId(item.id)}
+                    className="inline-flex items-center gap-1 rounded-full bg-black/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-black"
+                  >
+                    <Crop className="h-3 w-3" />
+                    <span>裁剪编辑</span>
+                  </button>
+                ) : null
+              }
+              onRemove={removeImageById}
+              onRetry={(itemId) =>
+                threadQueues.retryItem(activePost.id, itemId)
+              }
+              onToggleAlt={(id) =>
+                setEditingAltId((prev) => (prev === id ? null : id))
+              }
+              onChangeAlt={updateImageAlt}
+              onDoneAlt={() => setEditingAltId(null)}
+              onMove={moveImage}
+            />
 
             {/* Auto-Detected External Image URL Preview (when no uploaded files and no poll) */}
             {images.length === 0 && effectiveAutoImageUrl && (
