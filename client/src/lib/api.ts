@@ -201,6 +201,46 @@ export interface PostEditHistoryItem {
   editedAt: string;
 }
 
+export type ScheduledPostStatus =
+  'pending' | 'publishing' | 'published' | 'failed' | 'cancelled';
+
+export interface ScheduledPostItem {
+  id: string;
+  content: string;
+  imageUrl: string;
+  images: PostImageItem[];
+  tags: string[];
+  contentWarning: string;
+  isSensitive: boolean;
+  quotedPostId: string | null;
+  quotedPost: QuotedPostSummary | null;
+  replyPolicy: ReplyPolicy;
+  visibility: PostVisibility;
+  poll: CreatePollPayload | null;
+  scheduledAt: string;
+  status: ScheduledPostStatus;
+  publishedPostId: string | null;
+  errorMessage: string;
+  retryCount: number;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScheduledPostsListResponse {
+  scheduledPosts: ScheduledPostItem[];
+  counts: {
+    pending: number;
+    failed: number;
+  };
+  pagination: {
+    limit: number;
+    offset: number;
+    total: number;
+    hasMore: boolean;
+  };
+}
+
 export interface TrendingTopicItem {
   tag: string;
   postsCount: number;
@@ -1243,6 +1283,82 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  listScheduledPosts: (params?: {
+    status?: 'all' | 'pending' | 'failed';
+    limit?: number;
+    offset?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params?.status) sp.set('status', params.status);
+    if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.offset !== undefined) sp.set('offset', String(params.offset));
+    const qs = sp.toString();
+    return requestJson<ScheduledPostsListResponse>(
+      `/api/scheduled-posts${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  createScheduledPost: (payload: {
+    scheduledAt: string;
+    content: string;
+    imageUrl?: string;
+    images?: Array<{ url: string; alt?: string }>;
+    tags?: string[];
+    contentWarning?: string;
+    isSensitive?: boolean;
+    quotedPostId?: string;
+    replyPolicy?: ReplyPolicy;
+    visibility?: PostVisibility;
+    poll?: CreatePollPayload;
+  }) =>
+    requestJson<{ ok: true; scheduledPost: ScheduledPostItem }>(
+      '/api/scheduled-posts',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  updateScheduledPost: (
+    id: string,
+    payload: {
+      scheduledAt?: string;
+      content?: string;
+      imageUrl?: string;
+      images?: Array<{ url: string; alt?: string }>;
+      tags?: string[];
+      contentWarning?: string;
+      isSensitive?: boolean;
+      quotedPostId?: string | null;
+      replyPolicy?: ReplyPolicy;
+      visibility?: PostVisibility;
+      poll?: CreatePollPayload | null;
+    },
+  ) =>
+    requestJson<{ ok: true; scheduledPost: ScheduledPostItem }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteScheduledPost: (id: string) =>
+    requestJson<{ ok: true; id: string }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  publishScheduledPostNow: (id: string) =>
+    requestJson<{ ok: true; postId: string }>(
+      `/api/scheduled-posts/${encodeURIComponent(id)}/publish-now`,
+      {
+        method: 'POST',
+      },
+    ),
 
   createThread: (payload: {
     posts: Array<{
