@@ -14,7 +14,6 @@ import {
 import { runInBackground } from '../lib/background';
 import { projectProtectedContent } from '../lib/content-protection';
 import { USER_SESSION_COOKIE, USER_SESSION_VAULT_COOKIE } from '../lib/cookies';
-import { sha256Hex } from '../lib/crypto';
 import { checkDmPermissionsBatch } from '../lib/dm-privacy';
 import {
   buildFeedbackTicketsStatementsForPostIds,
@@ -26,7 +25,6 @@ import {
   mapFeedbackTicketRows,
   mapTicketEventRows,
   replyAndTransitionFeedbackTicket,
-  serializeFeedbackTicket,
 } from '../lib/feedback-tickets';
 import {
   buildCommentMentionsStatementsForCommentIds,
@@ -57,9 +55,19 @@ import {
   type PostPollRow,
   type PostPollVoteRow,
   type SanitizedPollInput,
-  sanitizePollInput,
   serializePoll,
 } from '../lib/polls';
+import {
+  buildOfficialFeedbackTicketStatements,
+  buildQuoteMetricsAndHeatStatements,
+  dispatchPostPublishSideEffects,
+  type FeedbackQueuePushItem,
+  findOfficialFeedbackMention,
+  loadAndValidateQuotedPost,
+  type PostPublishNotificationItem,
+  validatePostContentPayload,
+  validatePostPolicies,
+} from '../lib/post-publish';
 import {
   appendPostSearchConditions,
   buildAuthorLookupBatchPlan,
@@ -75,11 +83,8 @@ import {
 } from '../lib/post-tags';
 import {
   checkPostViewAccess,
-  isValidPostVisibility,
   normalizePostVisibility,
-  POST_QUOTE_VISIBILITY_ERROR,
   POST_REPOST_FORBIDDEN_FOLLOWERS_ERROR,
-  type PostVisibility,
 } from '../lib/post-visibility';
 import {
   deleteCommentCascade,
@@ -106,7 +111,6 @@ import {
 } from '../lib/public-api-cache';
 import {
   buildQuotePermissionStatements,
-  checkQuotePermission,
   isValidQuotePolicy,
   normalizeQuotePolicy,
   type QuotePolicy,
@@ -140,7 +144,6 @@ import type { AppEnv } from '../types';
 import { isConfiguredAdminSession } from './admin';
 import { getSessionUser, getSessionUserForFeed } from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
-import { tryPushToAutoDevStudio } from './signals';
 
 interface CommentRow {
   id: string;
@@ -1749,157 +1752,56 @@ postRoutes.post('/', async (c) => {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
-  let replyPolicy: ReplyPolicy = 'everyone';
-  if (
-    body.replyPolicy !== undefined &&
-    body.replyPolicy !== null &&
-    body.replyPolicy !== ''
-  ) {
-    if (!isValidReplyPolicy(body.replyPolicy)) {
-      return c.json({ error: '评论权限参数无效' }, 400);
-    }
-    replyPolicy = body.replyPolicy;
+  const policiesResult = validatePostPolicies(body);
+  if (!policiesResult.ok) {
+    return c.json({ error: policiesResult.error }, policiesResult.status);
   }
+  const { replyPolicy, quotePolicy, visibility } = policiesResult.value;
 
-  let quotePolicy: QuotePolicy = 'everyone';
-  if (
-    body.quotePolicy !== undefined &&
-    body.quotePolicy !== null &&
-    body.quotePolicy !== ''
-  ) {
-    if (!isValidQuotePolicy(body.quotePolicy)) {
-      return c.json({ error: '引用权限参数无效' }, 400);
-    }
-    quotePolicy = body.quotePolicy;
+  const contentResult = validatePostContentPayload(body);
+  if (!contentResult.ok) {
+    return c.json({ error: contentResult.error }, contentResult.status);
   }
-
-  let visibility: PostVisibility = 'public';
-  if (
-    body.visibility !== undefined &&
-    body.visibility !== null &&
-    body.visibility !== ''
-  ) {
-    if (!isValidPostVisibility(body.visibility)) {
-      return c.json({ error: '可见范围参数无效' }, 400);
-    }
-    visibility = body.visibility;
-  }
-
-  const content = typeof body.content === 'string' ? body.content.trim() : '';
-  const extraTags = sanitizeTags(body.tags);
-
-  const cwResult = sanitizeContentWarning(body.contentWarning);
-  if (!cwResult.ok) {
-    return c.json({ error: cwResult.error }, 400);
-  }
-  const contentWarning = cwResult.value;
-
-  const sensitiveResult = sanitizeIsSensitive(body.isSensitive);
-  if (!sensitiveResult.ok) {
-    return c.json({ error: sensitiveResult.error }, 400);
-  }
-  const isSensitive = sensitiveResult.value;
-
-  let quotedPostId: string | null = null;
-  if (
-    body.quotedPostId !== undefined &&
-    body.quotedPostId !== null &&
-    body.quotedPostId !== ''
-  ) {
-    if (typeof body.quotedPostId !== 'string' || !body.quotedPostId.trim()) {
-      return c.json({ error: '引用动态参数无效' }, 400);
-    }
-    quotedPostId = body.quotedPostId.trim();
-  }
-
-  if (content.length < 1 || content.length > 5000) {
-    return c.json({ error: '正文长度需在 1 到 5000 个字符之间' }, 400);
-  }
-  const imagesResult = sanitizePostImages(body.images, body.imageUrl);
-  if (!imagesResult.ok) {
-    return c.json({ error: imagesResult.error }, 400);
-  }
-  const { images, primaryImageUrl: imageUrl } = imagesResult;
-  const pollResult = sanitizePollInput(body.poll);
-  if (!pollResult.ok) {
-    return c.json({ error: pollResult.error }, 400);
-  }
-  const pollInput = pollResult.poll;
-  if (pollInput && (images.length > 0 || imageUrl.length > 0)) {
-    return c.json({ error: '图片与投票不能同时添加，请仅选择其一' }, 400);
-  }
-  if (extraTags === null) {
-    return c.json({ error: '话题标签格式无效' }, 400);
-  }
+  const {
+    content,
+    images,
+    imageUrl,
+    tags,
+    contentWarning,
+    isSensitive,
+    quotedPostId,
+    poll: pollInput,
+  } = contentResult.value;
 
   let quotedPostRow: QuotedPostRow | null = null;
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (quotedPostId) {
-    quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
-              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge
-       FROM posts p
-       JOIN users u ON u.id = p.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE p.id = ?
-       LIMIT 1`,
-    )
-      .bind(quotedPostId)
-      .first<QuotedPostRow>();
-    if (!quotedPostRow) {
-      return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
-    }
-    const quotedVisibility = normalizePostVisibility(quotedPostRow.visibility);
-    if (quotedVisibility === 'followers') {
-      const canViewQuoted = await checkPostViewAccess(c.env.DB, {
-        postId: quotedPostRow.id,
-        postAuthorId: quotedPostRow.author_id,
-        visibility: quotedVisibility,
-        viewerId: user.id,
-      });
-      if (!canViewQuoted) {
-        return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
-      }
-    }
-    const quotePermission = await checkQuotePermission(c.env.DB, {
-      postAuthorId: quotedPostRow.author_id,
-      quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+    const quotedResult = await loadAndValidateQuotedPost(c.env.DB, {
+      quotedPostId,
       viewerId: user.id,
+      visibility,
     });
-    if (!quotePermission.canQuote) {
-      return c.json(
-        { error: quotePermission.reason ?? '暂时无法引用该动态' },
-        403,
-      );
+    if (!quotedResult.ok) {
+      return c.json({ error: quotedResult.error }, quotedResult.status);
     }
-    if (quotedVisibility === 'followers' && visibility !== 'followers') {
-      return c.json({ error: POST_QUOTE_VISIBILITY_ERROR }, 403);
-    }
-    quotedPostSummary = serializeQuotedPost(quotedPostRow);
+    quotedPostRow = quotedResult.quotedPostRow;
+    quotedPostSummary = quotedResult.quotedPostSummary;
   }
 
-  const tags = mergePostTags(content, extraTags);
   const mentionTokens = extractMentionTokens(content);
   const mentions = await resolveMentionedUsers(c.env.DB, mentionTokens);
   const authorIsOfficial = await isOfficialUserId(c.env.DB, user.id);
   const postId = crypto.randomUUID();
   const nowIso = new Date().toISOString();
 
-  const officialFeedbackMention = mentions.find(
-    (m) =>
-      m.isOfficial && m.isFeedbackAccount !== false && m.userId !== user.id,
+  const officialFeedbackMention = findOfficialFeedbackMention(
+    mentions,
+    user.id,
   );
 
   let createdTicket: FeedbackTicketSummary | null = null;
   let createdPoll: PollSummary | null = null;
-  let feedbackQueuePush: {
-    rowId: string;
-    payload: Record<string, unknown>;
-  } | null = null;
+  let feedbackQueuePush: FeedbackQueuePushItem | null = null;
 
   const statements = [
     c.env.DB.prepare(
@@ -1946,154 +1848,44 @@ postRoutes.post('/', async (c) => {
 
   if (quotedPostId) {
     statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, reposts_count, quotes_count, updated_at)
-         VALUES (?, 0, 0, 0, 0, 1, ?)
-         ON CONFLICT(post_id) DO UPDATE SET
-           quotes_count = post_metrics.quotes_count + 1,
-           updated_at = excluded.updated_at`,
-      ).bind(quotedPostId, nowIso),
-      buildTopicHeatDeltaStatement(
-        c.env.DB,
-        quotedPostId,
-        TOPIC_HEAT_WEIGHTS.quote,
-        nowIso,
-      ),
+      ...buildQuoteMetricsAndHeatStatements(c.env.DB, quotedPostId, nowIso),
     );
   }
 
   if (officialFeedbackMention) {
-    const feedbackQueueId = `fb_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-    const ticketId = `tkt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-    const userHash = (await sha256Hex(`user:${user.id}`)).slice(0, 24);
-    const feedbackContent = content.slice(0, 1500);
-    const pageRoute = `/posts/${postId}`;
-    const metadata = {
-      sourceApp: 'atd-v1-community',
-      source: 'post_mention',
+    const builtFeedback = await buildOfficialFeedbackTicketStatements({
+      db: c.env.DB,
       postId,
-      ticketId,
-      feedbackQueueId,
       authorId: user.id,
       authorNickname: user.nickname,
-    };
-
-    statements.push(
-      c.env.DB.prepare(
-        `INSERT INTO autodev_feedback_queue
-          (id, content, category, page_route, user_hash, app_version, metadata_json, synced, created_at)
-         VALUES (?, ?, 'feature', ?, ?, '1.0.0', ?, 0, ?)`,
-      ).bind(
-        feedbackQueueId,
-        feedbackContent,
-        pageRoute,
-        userHash,
-        JSON.stringify(metadata),
-        nowIso,
-      ),
-      c.env.DB.prepare(
-        `INSERT INTO feedback_tickets
-          (id, post_id, author_id, official_user_id, feedback_queue_id, content, status, status_note, last_reply_comment_id, updated_by_admin, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', '', NULL, 0, ?, ?)`,
-      ).bind(
-        ticketId,
-        postId,
-        user.id,
-        officialFeedbackMention.userId,
-        feedbackQueueId,
-        feedbackContent,
-        nowIso,
-        nowIso,
-      ),
-    );
-
-    createdTicket = serializeFeedbackTicket({
-      id: ticketId,
-      post_id: postId,
-      feedback_queue_id: feedbackQueueId,
-      status: 'pending',
-      status_note: '',
-      updated_by_admin: 0,
-      created_at: nowIso,
-      updated_at: nowIso,
+      officialUserId: officialFeedbackMention.userId,
+      content,
+      nowIso,
     });
-
-    feedbackQueuePush = {
-      rowId: feedbackQueueId,
-      payload: {
-        content: feedbackContent,
-        category: 'feature',
-        pageRoute,
-        userId: userHash,
-        appVersion: '1.0.0',
-        metadata,
-      },
-    };
+    statements.push(...builtFeedback.statements);
+    createdTicket = builtFeedback.ticket;
+    feedbackQueuePush = builtFeedback.feedbackQueuePush;
   }
 
   await c.env.DB.batch(statements);
   invalidatePublicPostCountCache();
 
-  const postMentionRecipients = mentions.filter(
-    (m) => m.userId !== user.id && !m.isOfficial && !m.isFeedbackAccount,
-  );
-  const quotedAuthorId =
-    quotedPostRow && quotedPostRow.author_id !== user.id
-      ? quotedPostRow.author_id
-      : null;
-
-  if (postMentionRecipients.length > 0 || quotedAuthorId) {
-    const contentPreview = projectProtectedContent({
-      content,
-      contentWarning,
-      maxLength: 160,
-    }).summaryText;
-    runInBackground(
-      c,
-      async () => {
-        const tasks: Array<Promise<void>> = postMentionRecipients.map((m) =>
-          createOrUpdateNotification(c.env, {
-            recipientId: m.userId,
-            actorId: user.id,
-            type: 'mention',
-            postId,
-            commentId: null,
-            contentPreview,
-          }),
-        );
-        if (quotedAuthorId) {
-          tasks.push(
-            createOrUpdateNotification(c.env, {
-              recipientId: quotedAuthorId,
-              actorId: user.id,
-              type: 'quote',
-              postId,
-              commentId: null,
-              contentPreview,
-            }),
-          );
-        }
-        await Promise.all(tasks);
+  await dispatchPostPublishSideEffects({
+    env: c.env,
+    authorId: user.id,
+    notifications: [
+      {
+        postId,
+        content,
+        contentWarning,
+        mentions,
+        quotedAuthorId: quotedPostRow?.author_id ?? null,
       },
-      'post-create-notifications',
-    );
-  }
-
-  if (feedbackQueuePush) {
-    try {
-      c.executionCtx.waitUntil(
-        tryPushToAutoDevStudio({
-          env: c.env,
-          endpointPath: '/api/ingest/feedback',
-          table: 'autodev_feedback_queue',
-          rowId: feedbackQueuePush.rowId,
-          payload: feedbackQueuePush.payload,
-        }),
-      );
-    } catch {
-      // executionCtx unavailable in test environments
-    }
-  }
+    ],
+    feedbackQueuePushes: feedbackQueuePush ? [feedbackQueuePush] : [],
+    backgroundContext: c,
+    notificationLabel: 'post-create-notifications',
+  });
 
   return c.json(
     {
@@ -2169,41 +1961,11 @@ postRoutes.post('/threads', async (c) => {
     return c.json({ error: '请求格式错误' }, 400);
   }
 
-  let replyPolicy: ReplyPolicy = 'everyone';
-  if (
-    body.replyPolicy !== undefined &&
-    body.replyPolicy !== null &&
-    body.replyPolicy !== ''
-  ) {
-    if (!isValidReplyPolicy(body.replyPolicy)) {
-      return c.json({ error: '评论权限参数无效' }, 400);
-    }
-    replyPolicy = body.replyPolicy;
+  const policiesResult = validatePostPolicies(body);
+  if (!policiesResult.ok) {
+    return c.json({ error: policiesResult.error }, policiesResult.status);
   }
-
-  let quotePolicy: QuotePolicy = 'everyone';
-  if (
-    body.quotePolicy !== undefined &&
-    body.quotePolicy !== null &&
-    body.quotePolicy !== ''
-  ) {
-    if (!isValidQuotePolicy(body.quotePolicy)) {
-      return c.json({ error: '引用权限参数无效' }, 400);
-    }
-    quotePolicy = body.quotePolicy;
-  }
-
-  let visibility: PostVisibility = 'public';
-  if (
-    body.visibility !== undefined &&
-    body.visibility !== null &&
-    body.visibility !== ''
-  ) {
-    if (!isValidPostVisibility(body.visibility)) {
-      return c.json({ error: '可见范围参数无效' }, 400);
-    }
-    visibility = body.visibility;
-  }
+  const { replyPolicy, quotePolicy, visibility } = policiesResult.value;
 
   if (
     !Array.isArray(body.posts) ||
@@ -2247,84 +2009,35 @@ postRoutes.post('/threads', async (c) => {
       poll?: unknown;
     };
 
-    const content = typeof item.content === 'string' ? item.content.trim() : '';
-    if (content.length < 1 || content.length > 5000) {
-      return c.json(
-        { error: `第 ${i + 1} 条动态正文长度需在 1 到 5000 个字符之间` },
-        400,
-      );
+    const itemResult = validatePostContentPayload(item, {
+      itemNumber: i + 1,
+      allowQuote: i === 0,
+    });
+    if (!itemResult.ok) {
+      return c.json({ error: itemResult.error }, itemResult.status);
     }
 
-    const cwResult = sanitizeContentWarning(item.contentWarning);
-    if (!cwResult.ok) {
-      return c.json({ error: `第 ${i + 1} 条动态：${cwResult.error}` }, 400);
-    }
-
-    const sensitiveResult = sanitizeIsSensitive(item.isSensitive);
-    if (!sensitiveResult.ok) {
-      return c.json(
-        { error: `第 ${i + 1} 条动态：${sensitiveResult.error}` },
-        400,
-      );
-    }
-
-    const imagesResult = sanitizePostImages(item.images, item.imageUrl);
-    if (!imagesResult.ok) {
-      return c.json(
-        { error: `第 ${i + 1} 条动态：${imagesResult.error}` },
-        400,
-      );
-    }
-
-    const pollResult = sanitizePollInput(item.poll);
-    if (!pollResult.ok) {
-      return c.json({ error: `第 ${i + 1} 条动态：${pollResult.error}` }, 400);
-    }
-    if (
-      pollResult.poll &&
-      (imagesResult.images.length > 0 ||
-        imagesResult.primaryImageUrl.length > 0)
-    ) {
-      return c.json(
-        {
-          error: `第 ${i + 1} 条动态的图片与投票不能同时添加，请仅选择其一`,
-        },
-        400,
-      );
-    }
-
-    const extraTags = sanitizeTags(item.tags);
-    if (extraTags === null) {
-      return c.json({ error: `第 ${i + 1} 条动态的话题标签格式无效` }, 400);
-    }
-
-    let quotedPostId: string | null = null;
-    if (
-      item.quotedPostId !== undefined &&
-      item.quotedPostId !== null &&
-      item.quotedPostId !== ''
-    ) {
-      if (i > 0) {
-        return c.json({ error: '引用动态仅支持附加在串联首帖' }, 400);
-      }
-      if (typeof item.quotedPostId !== 'string' || !item.quotedPostId.trim()) {
-        return c.json({ error: '引用动态参数无效' }, 400);
-      }
-      quotedPostId = item.quotedPostId.trim();
-    }
-
-    const tags = mergePostTags(content, extraTags);
+    const {
+      content,
+      images,
+      imageUrl,
+      tags,
+      contentWarning,
+      isSensitive,
+      quotedPostId,
+      poll: pollInput,
+    } = itemResult.value;
     const mentionTokens = extractMentionTokens(content);
 
     validatedItems.push({
       content,
-      images: imagesResult.images,
-      imageUrl: imagesResult.primaryImageUrl,
+      images,
+      imageUrl,
       tags,
-      contentWarning: cwResult.value,
-      isSensitive: sensitiveResult.value,
+      contentWarning,
+      isSensitive,
       quotedPostId,
-      pollInput: pollResult.poll,
+      pollInput,
       mentionTokens,
     });
   }
@@ -2333,54 +2046,16 @@ postRoutes.post('/threads', async (c) => {
   let quotedPostRow: QuotedPostRow | null = null;
   let quotedPostSummary: QuotedPostSummary | null = null;
   if (rootQuotedPostId) {
-    quotedPostRow = await c.env.DB.prepare(
-      `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
-              u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
-              COALESCE(up.avatar_url, '') AS author_avatar_url,
-              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
-              COALESCE(oa.badge_label, '') AS author_official_badge
-       FROM posts p
-       JOIN users u ON u.id = p.author_id
-       LEFT JOIN user_profiles up ON up.user_id = u.id
-       LEFT JOIN official_accounts oa ON oa.user_id = u.id
-       WHERE p.id = ?
-       LIMIT 1`,
-    )
-      .bind(rootQuotedPostId)
-      .first<QuotedPostRow>();
-    if (!quotedPostRow) {
-      return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
-    }
-    const quotedVisibility = normalizePostVisibility(quotedPostRow.visibility);
-    if (quotedVisibility === 'followers') {
-      const canViewQuoted = await checkPostViewAccess(c.env.DB, {
-        postId: quotedPostRow.id,
-        postAuthorId: quotedPostRow.author_id,
-        visibility: quotedVisibility,
-        viewerId: user.id,
-      });
-      if (!canViewQuoted) {
-        return c.json({ error: '被引用的原动态不存在或已删除' }, 404);
-      }
-    }
-    const quotePermission = await checkQuotePermission(c.env.DB, {
-      postAuthorId: quotedPostRow.author_id,
-      quotePolicy: normalizeQuotePolicy(quotedPostRow.quote_policy),
+    const quotedResult = await loadAndValidateQuotedPost(c.env.DB, {
+      quotedPostId: rootQuotedPostId,
       viewerId: user.id,
+      visibility,
     });
-    if (!quotePermission.canQuote) {
-      return c.json(
-        { error: quotePermission.reason ?? '暂时无法引用该动态' },
-        403,
-      );
+    if (!quotedResult.ok) {
+      return c.json({ error: quotedResult.error }, quotedResult.status);
     }
-    if (quotedVisibility === 'followers' && visibility !== 'followers') {
-      return c.json(
-        { error: '引用仅关注者动态时，只能以“仅关注者”范围发布' },
-        403,
-      );
-    }
-    quotedPostSummary = serializeQuotedPost(quotedPostRow);
+    quotedPostRow = quotedResult.quotedPostRow;
+    quotedPostSummary = quotedResult.quotedPostSummary;
   }
 
   const allMentionTokens = Array.from(
@@ -2405,17 +2080,8 @@ postRoutes.post('/threads', async (c) => {
   let cachedUserHash: string | null = null;
   const statements: D1PreparedStatement[] = [];
   const createdPosts: SerializedPost[] = [];
-  const feedbackQueuePushes: Array<{
-    rowId: string;
-    payload: Record<string, unknown>;
-  }> = [];
-  const notificationTasksData: Array<{
-    postId: string;
-    content: string;
-    contentWarning: string;
-    mentionRecipients: ResolvedMention[];
-    quotedAuthorId: string | null;
-  }> = [];
+  const feedbackQueuePushes: FeedbackQueuePushItem[] = [];
+  const notificationItems: PostPublishNotificationItem[] = [];
 
   for (let i = 0; i < validatedItems.length; i += 1) {
     const item = validatedItems[i];
@@ -2478,114 +2144,43 @@ postRoutes.post('/threads', async (c) => {
 
     if (i === 0 && rootQuotedPostId) {
       statements.push(
-        c.env.DB.prepare(
-          `INSERT INTO post_metrics (post_id, views_count, bookmarks_count, shares_count, reposts_count, quotes_count, updated_at)
-           VALUES (?, 0, 0, 0, 0, 1, ?)
-           ON CONFLICT(post_id) DO UPDATE SET
-             quotes_count = post_metrics.quotes_count + 1,
-             updated_at = excluded.updated_at`,
-        ).bind(rootQuotedPostId, nowIso),
-        buildTopicHeatDeltaStatement(
+        ...buildQuoteMetricsAndHeatStatements(
           c.env.DB,
           rootQuotedPostId,
-          TOPIC_HEAT_WEIGHTS.quote,
           nowIso,
         ),
       );
     }
 
     let createdTicket: FeedbackTicketSummary | null = null;
-    const officialFeedbackMention = itemMentions.find(
-      (m) =>
-        m.isOfficial && m.isFeedbackAccount !== false && m.userId !== user.id,
+    const officialFeedbackMention = findOfficialFeedbackMention(
+      itemMentions,
+      user.id,
     );
     if (officialFeedbackMention) {
-      if (!cachedUserHash) {
-        cachedUserHash = (await sha256Hex(`user:${user.id}`)).slice(0, 24);
-      }
-      const feedbackQueueId = `fb_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-      const ticketId = `tkt_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
-      const feedbackContent = item.content.slice(0, 1500);
-      const pageRoute = `/posts/${postId}`;
-      const metadata = {
-        sourceApp: 'atd-v1-community',
-        source: 'post_mention',
+      const builtFeedback = await buildOfficialFeedbackTicketStatements({
+        db: c.env.DB,
         postId,
-        ticketId,
-        feedbackQueueId,
         authorId: user.id,
         authorNickname: user.nickname,
-      };
-
-      statements.push(
-        c.env.DB.prepare(
-          `INSERT INTO autodev_feedback_queue
-            (id, content, category, page_route, user_hash, app_version, metadata_json, synced, created_at)
-           VALUES (?, ?, 'feature', ?, ?, '1.0.0', ?, 0, ?)`,
-        ).bind(
-          feedbackQueueId,
-          feedbackContent,
-          pageRoute,
-          cachedUserHash,
-          JSON.stringify(metadata),
-          nowIso,
-        ),
-        c.env.DB.prepare(
-          `INSERT INTO feedback_tickets
-            (id, post_id, author_id, official_user_id, feedback_queue_id, content, status, status_note, last_reply_comment_id, updated_by_admin, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'pending', '', NULL, 0, ?, ?)`,
-        ).bind(
-          ticketId,
-          postId,
-          user.id,
-          officialFeedbackMention.userId,
-          feedbackQueueId,
-          feedbackContent,
-          nowIso,
-          nowIso,
-        ),
-      );
-
-      createdTicket = serializeFeedbackTicket({
-        id: ticketId,
-        post_id: postId,
-        feedback_queue_id: feedbackQueueId,
-        status: 'pending',
-        status_note: '',
-        updated_by_admin: 0,
-        created_at: nowIso,
-        updated_at: nowIso,
-      });
-
-      feedbackQueuePushes.push({
-        rowId: feedbackQueueId,
-        payload: {
-          content: feedbackContent,
-          category: 'feature',
-          pageRoute,
-          userId: cachedUserHash,
-          appVersion: '1.0.0',
-          metadata,
-        },
-      });
-    }
-
-    const postMentionRecipients = itemMentions.filter(
-      (m) => m.userId !== user.id && !m.isOfficial && !m.isFeedbackAccount,
-    );
-    const itemQuotedAuthorId =
-      i === 0 && quotedPostRow && quotedPostRow.author_id !== user.id
-        ? quotedPostRow.author_id
-        : null;
-    if (postMentionRecipients.length > 0 || itemQuotedAuthorId) {
-      notificationTasksData.push({
-        postId,
+        officialUserId: officialFeedbackMention.userId,
         content: item.content,
-        contentWarning: item.contentWarning,
-        mentionRecipients: postMentionRecipients,
-        quotedAuthorId: itemQuotedAuthorId,
+        nowIso,
+        cachedUserHash,
       });
+      cachedUserHash = builtFeedback.userHash;
+      statements.push(...builtFeedback.statements);
+      createdTicket = builtFeedback.ticket;
+      feedbackQueuePushes.push(builtFeedback.feedbackQueuePush);
     }
+
+    notificationItems.push({
+      postId,
+      content: item.content,
+      contentWarning: item.contentWarning,
+      mentions: itemMentions,
+      quotedAuthorId: i === 0 ? (quotedPostRow?.author_id ?? null) : null,
+    });
 
     createdPosts.push({
       id: postId,
@@ -2644,63 +2239,14 @@ postRoutes.post('/threads', async (c) => {
   await c.env.DB.batch(statements);
   invalidatePublicPostCountCache();
 
-  if (notificationTasksData.length > 0) {
-    runInBackground(
-      c,
-      async () => {
-        const tasks: Array<Promise<void>> = [];
-        for (const item of notificationTasksData) {
-          const contentPreview = projectProtectedContent({
-            content: item.content,
-            contentWarning: item.contentWarning,
-            maxLength: 160,
-          }).summaryText;
-          for (const m of item.mentionRecipients) {
-            tasks.push(
-              createOrUpdateNotification(c.env, {
-                recipientId: m.userId,
-                actorId: user.id,
-                type: 'mention',
-                postId: item.postId,
-                commentId: null,
-                contentPreview,
-              }),
-            );
-          }
-          if (item.quotedAuthorId) {
-            tasks.push(
-              createOrUpdateNotification(c.env, {
-                recipientId: item.quotedAuthorId,
-                actorId: user.id,
-                type: 'quote',
-                postId: item.postId,
-                commentId: null,
-                contentPreview,
-              }),
-            );
-          }
-        }
-        await Promise.all(tasks);
-      },
-      'thread-create-notifications',
-    );
-  }
-
-  for (const pushItem of feedbackQueuePushes) {
-    try {
-      c.executionCtx.waitUntil(
-        tryPushToAutoDevStudio({
-          env: c.env,
-          endpointPath: '/api/ingest/feedback',
-          table: 'autodev_feedback_queue',
-          rowId: pushItem.rowId,
-          payload: pushItem.payload,
-        }),
-      );
-    } catch {
-      // executionCtx unavailable in test environments
-    }
-  }
+  await dispatchPostPublishSideEffects({
+    env: c.env,
+    authorId: user.id,
+    notifications: notificationItems,
+    feedbackQueuePushes,
+    backgroundContext: c,
+    notificationLabel: 'thread-create-notifications',
+  });
 
   return c.json(
     {
