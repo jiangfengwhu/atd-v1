@@ -470,6 +470,13 @@ describe('SEO routes (robots.txt, sitemap.xml) and X-Robots-Tag controls', () =>
     );
     const staticXml = await staticRes.text();
     assert.ok(staticXml.includes('<loc>https://community.example.com/</loc>'));
+    assert.ok(
+      staticXml.includes('<loc>https://community.example.com/topics</loc>'),
+    );
+    assert.match(
+      staticXml,
+      /<url>\s*<loc>https:\/\/community\.example\.com\/topics<\/loc>\s*<lastmod>[^<]+<\/lastmod>\s*<\/url>/,
+    );
     assert.ok(!staticXml.includes('xmlns:image'));
 
     // Posts shard with Google Image Sitemap extension

@@ -76,6 +76,7 @@ export interface DiscoverCardsProps {
   onReloadUsers?: () => void;
   onUsersChange?: React.Dispatch<React.SetStateAction<RecommendedUserItem[]>>;
   onSelectTag: (tag: string) => void;
+  onOpenTopicsIndex?: () => void;
   onOpenUserProfile: (userId: string) => void;
   onOpenStarterPacks?: () => void;
   onRequireAuth: () => void;
@@ -106,6 +107,7 @@ export function DiscoverCards({
   onReloadUsers,
   onUsersChange,
   onSelectTag,
+  onOpenTopicsIndex,
   onOpenUserProfile,
   onOpenStarterPacks,
   onRequireAuth,
@@ -476,15 +478,29 @@ export function DiscoverCards({
             </span>
             <span>热门话题</span>
           </h2>
-          {activeTag && (
+          <div className="flex items-center gap-2">
+            {activeTag && (
+              <a
+                href={buildFeedHref({ sort: effectiveSort })}
+                onClick={(e) =>
+                  handleClientNavigation(e, () => onSelectTag(''))
+                }
+                className="text-[11px] font-semibold text-accent-text hover:underline"
+              >
+                重置筛选
+              </a>
+            )}
             <a
-              href={buildFeedHref({ sort: effectiveSort })}
-              onClick={(e) => handleClientNavigation(e, () => onSelectTag(''))}
-              className="text-[11px] font-semibold text-accent-text hover:underline"
+              href="/topics"
+              onClick={(e) => {
+                if (!onOpenTopicsIndex) return;
+                handleClientNavigation(e, onOpenTopicsIndex);
+              }}
+              className="text-[11px] font-semibold text-ink-secondary hover:text-accent-text hover:underline"
             >
-              重置筛选
+              全部话题
             </a>
-          )}
+          </div>
         </div>
 
         {topicsLoading ? (

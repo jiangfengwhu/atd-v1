@@ -1,7 +1,13 @@
 import type * as React from 'react';
 
 export type ActiveNav =
-  'feed' | 'post' | 'bookmarks' | 'notifications' | 'messages' | 'profile';
+  | 'feed'
+  | 'topics'
+  | 'post'
+  | 'bookmarks'
+  | 'notifications'
+  | 'messages'
+  | 'profile';
 
 export type FeedSort = 'latest' | 'hot' | 'following';
 
@@ -105,6 +111,9 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         detailCommentId: commentId,
       });
     }
+  }
+  if (pathname === '/topics' || pathname === '/topics/') {
+    return createRouteState({ view: 'topics', page });
   }
   if (pathname.startsWith('/topics/')) {
     const rawSegment = pathname.slice('/topics/'.length).split('/')[0] ?? '';
@@ -257,6 +266,12 @@ export function buildTopicRssHref(tag: string): string {
   return `/topics/${encodeURIComponent(tag.trim())}/rss.xml`;
 }
 
+export function buildTopicsIndexHref(page = 1): string {
+  return Number.isInteger(page) && page > 1
+    ? `/topics?page=${page}`
+    : '/topics';
+}
+
 export function buildPostHref(
   postId: string,
   options?: { commentId?: string | null },
@@ -313,6 +328,10 @@ export function resolveCanonicalPath(
       return null;
     }
     return buildUserHref(profileId);
+  }
+
+  if (options.activeNav === 'topics') {
+    return buildTopicsIndexHref(options.page);
   }
 
   const trimmedTag = options.activeTag?.trim() ?? '';

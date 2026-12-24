@@ -1064,11 +1064,18 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
       const lastmodResults = await c.env.DB.batch([
         ...buildSitemapLastmodStatements(c.env.DB, minTopicPosts),
       ]);
-      const { latestTimestamp } = reduceSitemapLastmodResults(lastmodResults);
+      const { latestTimestamp, topicsLastmod } =
+        reduceSitemapLastmodResults(lastmodResults);
 
       return sitemapXmlResponse(
         c,
-        buildSitemapXml([{ loc: `${origin}/`, lastmod: latestTimestamp }]),
+        buildSitemapXml([
+          { loc: `${origin}/`, lastmod: latestTimestamp },
+          {
+            loc: `${origin}/topics`,
+            lastmod: topicsLastmod ?? latestTimestamp,
+          },
+        ]),
         200,
         SITEMAP_LATEST_CACHE_CONTROL,
       );
@@ -1076,7 +1083,7 @@ seoRoutes.get('/sitemap-static.xml', async (c) => {
       console.error('Failed to generate sitemap-static.xml:', err);
       return sitemapXmlResponse(
         c,
-        buildSitemapXml([{ loc: `${origin}/` }]),
+        buildSitemapXml([{ loc: `${origin}/` }, { loc: `${origin}/topics` }]),
         503,
         SITEMAP_NO_STORE_CACHE_CONTROL,
       );

@@ -259,6 +259,18 @@ export interface TrendingTopicItem {
   isFollowing?: boolean;
 }
 
+export interface TopicsDirectoryResponse {
+  topics: TrendingTopicItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+    hasPrev: boolean;
+    hasNext: boolean;
+  };
+}
+
 export interface FollowedTopicItem {
   tag: string;
   postsCount: number;
@@ -1395,6 +1407,11 @@ export const api = {
   getDiscoverTopics: (limit = 6) =>
     requestJson<{ topics: TrendingTopicItem[] }>(
       `/api/discover/topics?limit=${limit}`,
+    ),
+
+  getTopicsDirectory: (page = 1, limit = 24) =>
+    requestJson<TopicsDirectoryResponse>(
+      `/api/discover/topics/directory?page=${page}&limit=${limit}`,
     ),
 
   // Topic Follow
