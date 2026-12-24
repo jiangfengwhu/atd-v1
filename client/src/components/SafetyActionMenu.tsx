@@ -17,6 +17,7 @@ export interface SafetyActionMenuProps {
   triggerTestId?: string;
   triggerClassName?: string;
   align?: 'left' | 'right';
+  defaultOpen?: boolean;
   isMuted?: boolean;
   isBlocked?: boolean;
   isThreadMuted?: boolean;
@@ -37,6 +38,7 @@ export function SafetyActionMenu({
   triggerTestId,
   triggerClassName,
   align = 'right',
+  defaultOpen = false,
   isMuted = false,
   isBlocked = false,
   isThreadMuted = false,
@@ -51,7 +53,7 @@ export function SafetyActionMenu({
   onUnblock,
   onReport,
 }: SafetyActionMenuProps) {
-  const [open, setOpen] = React.useState(false);
+  const [open, setOpen] = React.useState(defaultOpen);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const menuRef = React.useRef<HTMLDivElement | null>(null);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);

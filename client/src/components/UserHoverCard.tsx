@@ -23,6 +23,7 @@ interface UserHoverCardProps {
   onOpenProfile?: (userId: string) => void;
   children: React.ReactNode;
   className?: string;
+  initialOpenTriggerRef?: React.MutableRefObject<'hover' | 'focus' | null>;
 }
 
 const profileCache = new Map<string, PublicUserProfile>();
@@ -48,6 +49,7 @@ export function UserHoverCard({
   onOpenProfile,
   children,
   className,
+  initialOpenTriggerRef,
 }: UserHoverCardProps) {
   const instanceKeyRef = React.useRef<symbol>(Symbol('UserHoverCard'));
   const triggerRef = React.useRef<HTMLSpanElement | null>(null);
@@ -273,6 +275,27 @@ export function UserHoverCard({
       el.removeEventListener('focusout', handleFocusOut);
     };
   }, [scheduleOpen, scheduleClose, clearOpenTimer, handleFocusOut]);
+
+  React.useEffect(() => {
+    const initialTrigger = initialOpenTriggerRef?.current;
+    if (!initialTrigger || !isFinePointerDevice()) return;
+    initialOpenTriggerRef.current = null;
+    if (initialTrigger === 'hover') {
+      scheduleOpen(HOVER_OPEN_DELAY_MS);
+    } else if (initialTrigger === 'focus') {
+      const focusable = triggerRef.current?.querySelector<HTMLElement>(
+        'a, button, [tabindex]:not([tabindex="-1"])',
+      );
+      if (
+        focusable &&
+        document.activeElement !== focusable &&
+        (!document.activeElement || document.activeElement === document.body)
+      ) {
+        focusable.focus({ preventScroll: true });
+      }
+      scheduleOpen(Math.max(0, FOCUS_OPEN_DELAY_MS - 120));
+    }
+  }, [initialOpenTriggerRef, scheduleOpen]);
 
   React.useEffect(() => {
     if (!open) return;

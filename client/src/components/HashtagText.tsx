@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { OfficialBadge } from '@/components/OfficialBadge';
-import { UserHoverCard } from '@/components/UserHoverCard';
 import type { PostMentionItem } from '@/lib/api';
 import { splitContentByHashtags } from '@/lib/hashtags';
 import { buildMentionLookup, splitContentByMentions } from '@/lib/mentions';
@@ -12,6 +11,147 @@ import {
   isModifiedClick,
 } from '@/lib/routes';
 import { splitTextByUrls } from '@/lib/urlParser';
+
+const LazyUserHoverCard = React.lazy(() =>
+  import('@/components/UserHoverCard').then((m) => ({
+    default: m.UserHoverCard,
+  })),
+);
+
+const FOCUS_LAZY_ACTIVATE_DELAY_MS = 120;
+
+function isFinePointerDevice(): boolean {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.matchMedia !== 'function'
+  ) {
+    return true;
+  }
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+}
+
+interface MentionHoverWrapperProps {
+  mention: PostMentionItem;
+  onSelectMention?: (mention: PostMentionItem, e: React.MouseEvent) => void;
+  children: React.ReactNode;
+}
+
+function MentionHoverWrapper({
+  mention,
+  onSelectMention,
+  children,
+}: MentionHoverWrapperProps) {
+  const [activated, setActivated] = React.useState(false);
+  const triggerRef = React.useRef<HTMLSpanElement | null>(null);
+  const activatingRef = React.useRef(false);
+  const pendingTriggerRef = React.useRef<'hover' | 'focus' | null>(null);
+  const focusTimerRef = React.useRef<number | null>(null);
+  const lastPointerDownAtRef = React.useRef<number>(0);
+
+  const clearFocusTimer = React.useCallback(() => {
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+
+    const handlePointerEnter = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse' || !isFinePointerDevice()) return;
+      clearFocusTimer();
+      activatingRef.current = true;
+      pendingTriggerRef.current = 'hover';
+      setActivated(true);
+    };
+
+    const handlePointerLeave = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return;
+      if (pendingTriggerRef.current === 'hover') {
+        pendingTriggerRef.current = null;
+      }
+    };
+
+    const handlePointerDown = () => {
+      lastPointerDownAtRef.current = Date.now();
+      clearFocusTimer();
+      pendingTriggerRef.current = null;
+    };
+
+    const handleFocusIn = () => {
+      if (!isFinePointerDevice()) return;
+      if (Date.now() - lastPointerDownAtRef.current < 300) return;
+      clearFocusTimer();
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null;
+        activatingRef.current = true;
+        pendingTriggerRef.current = 'focus';
+        setActivated(true);
+      }, FOCUS_LAZY_ACTIVATE_DELAY_MS);
+    };
+
+    const handleFocusOut = (e: FocusEvent) => {
+      clearFocusTimer();
+      if (activatingRef.current && !e.relatedTarget) {
+        return;
+      }
+      if (pendingTriggerRef.current === 'focus') {
+        pendingTriggerRef.current = null;
+      }
+    };
+
+    el.addEventListener('pointerenter', handlePointerEnter);
+    el.addEventListener('pointerleave', handlePointerLeave);
+    el.addEventListener('pointerdown', handlePointerDown);
+    el.addEventListener('focusin', handleFocusIn);
+    el.addEventListener('focusout', handleFocusOut);
+    return () => {
+      clearFocusTimer();
+      el.removeEventListener('pointerenter', handlePointerEnter);
+      el.removeEventListener('pointerleave', handlePointerLeave);
+      el.removeEventListener('pointerdown', handlePointerDown);
+      el.removeEventListener('focusin', handleFocusIn);
+      el.removeEventListener('focusout', handleFocusOut);
+    };
+  }, [clearFocusTimer]);
+
+  const idleSpan = (
+    <span ref={triggerRef} className="inline-flex items-center align-middle">
+      {children}
+    </span>
+  );
+
+  if (!activated) {
+    return idleSpan;
+  }
+
+  return (
+    <React.Suspense fallback={idleSpan}>
+      <LazyUserHoverCard
+        userId={mention.userId}
+        initialUser={{
+          nickname: mention.nickname,
+          isOfficial: mention.isOfficial,
+          officialBadge: mention.officialBadge,
+        }}
+        initialOpenTriggerRef={pendingTriggerRef}
+        onOpenProfile={(uid) => {
+          if (onSelectMention) {
+            onSelectMention(mention, {
+              stopPropagation: () => {},
+            } as React.MouseEvent);
+          } else if (uid) {
+            window.history.pushState(null, '', buildUserHref(uid));
+          }
+        }}
+      >
+        {children}
+      </LazyUserHoverCard>
+    </React.Suspense>
+  );
+}
 
 interface HashtagTextProps {
   content: string;
@@ -129,23 +269,10 @@ export const HashtagText = React.memo(function HashtagText({
 
         if (node.type === 'mention') {
           return (
-            <UserHoverCard
+            <MentionHoverWrapper
               key={node.key}
-              userId={node.mention.userId}
-              initialUser={{
-                nickname: node.mention.nickname,
-                isOfficial: node.mention.isOfficial,
-                officialBadge: node.mention.officialBadge,
-              }}
-              onOpenProfile={(uid) => {
-                if (onSelectMention) {
-                  onSelectMention(node.mention, {
-                    stopPropagation: () => {},
-                  } as React.MouseEvent);
-                } else if (uid) {
-                  window.history.pushState(null, '', buildUserHref(uid));
-                }
-              }}
+              mention={node.mention}
+              onSelectMention={onSelectMention}
             >
               <a
                 href={buildUserHref(node.mention.userId)}
@@ -175,7 +302,7 @@ export const HashtagText = React.memo(function HashtagText({
                   />
                 )}
               </a>
-            </UserHoverCard>
+            </MentionHoverWrapper>
           );
         }
 

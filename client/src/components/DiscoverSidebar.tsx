@@ -15,10 +15,9 @@ import {
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import {
-  FeedFilterPanel,
   FeedFilterTrigger,
   type StructuredFilterValues,
-} from '@/components/FeedFilterPanel';
+} from '@/components/FeedFilterTrigger';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -40,6 +39,12 @@ import {
   handleClientNavigation,
 } from '@/lib/routes';
 import { cn } from '@/lib/utils';
+
+const FeedFilterPanel = React.lazy(() =>
+  import('@/components/FeedFilterPanel').then((m) => ({
+    default: m.FeedFilterPanel,
+  })),
+);
 
 export interface DiscoverCardsProps {
   hidden?: boolean;
@@ -822,16 +827,20 @@ export function DiscoverSidebar({
           />
         </div>
 
-        <FeedFilterPanel
-          variant="desktop"
-          open={filterOpen}
-          isAuthenticated={Boolean(cardProps.currentUser)}
-          authorFilter={authorFilter}
-          sinceFilter={sinceFilter}
-          untilFilter={untilFilter}
-          onApply={onApplyStructuredFilters}
-          onClose={() => setFilterOpen(false)}
-        />
+        {filterOpen && (
+          <React.Suspense fallback={null}>
+            <FeedFilterPanel
+              variant="desktop"
+              open={filterOpen}
+              isAuthenticated={Boolean(cardProps.currentUser)}
+              authorFilter={authorFilter}
+              sinceFilter={sinceFilter}
+              untilFilter={untilFilter}
+              onApply={onApplyStructuredFilters}
+              onClose={() => setFilterOpen(false)}
+            />
+          </React.Suspense>
+        )}
       </div>
 
       <DiscoverCards {...cardProps} hidden={hidden} />
