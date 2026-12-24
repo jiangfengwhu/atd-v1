@@ -6,6 +6,10 @@ import type {
 import { Hono } from 'hono';
 import { handleEdgeSeoRequest } from './lib/edge-seo';
 import { dispatchScheduledCron } from './lib/scheduled-cron';
+import {
+  applySecurityHeaders,
+  securityHeadersMiddleware,
+} from './lib/security-headers';
 import { adminRoutes } from './routes/admin';
 import { authRoutes, getSessionUser } from './routes/auth';
 import { bookmarkCollectionRoutes } from './routes/bookmark-collections';
@@ -64,13 +68,14 @@ app.onError((err, c) => {
     err,
     reqUrl: c.req.url,
   });
-  const res = c.json({ error: '服务器内部错误，请稍后重试' }, 500);
+  let res: Response = c.json({ error: '服务器内部错误，请稍后重试' }, 500);
   if (isNoIndexPath(c.req.path)) {
-    return withNoIndexHeader(res);
+    res = withNoIndexHeader(res);
   }
-  return res;
+  return applySecurityHeaders(res, c.req.url, c.req.raw.headers);
 });
 
+app.use('*', securityHeadersMiddleware);
 app.use('/api/*', noIndexApiMiddleware);
 
 app.route('/', seoRoutes);
