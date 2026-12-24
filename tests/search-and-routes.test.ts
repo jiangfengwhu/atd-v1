@@ -31,6 +31,12 @@ describe('frontend route search & filter encoding/decoding', () => {
       buildTopicHref('Rust', { sort: 'hot', page: 2 }),
       '/topics/Rust?sort=hot&page=2',
     );
+    assert.equal(buildTopicHref('AI', { lang: 'en' }), '/topics/AI?lang=en');
+    assert.equal(
+      buildTopicHref('AI', { sort: 'hot', lang: ' JA ', page: 2 }),
+      '/topics/AI?sort=hot&lang=ja&page=2',
+    );
+    assert.equal(buildTopicHref('AI', { lang: '   ' }), '/topics/AI');
   });
 
   it('encodes and decodes q, author, since, until, tag, sort, and page', () => {
