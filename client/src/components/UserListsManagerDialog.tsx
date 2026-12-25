@@ -3,6 +3,7 @@ import {
   ArrowRight,
   ArrowUp,
   Edit3,
+  EyeOff,
   List,
   Loader2,
   Lock,
@@ -36,8 +37,13 @@ import {
   type MentionCandidateItem,
   type UserListItem,
   type UserListMemberItem,
+  type UserListRepliesPolicy,
 } from '@/lib/api';
 import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
+import {
+  getUserListRepliesPolicyShortLabel,
+  USER_LIST_REPLIES_POLICY_OPTIONS,
+} from '@/lib/userListPolicy';
 import { cn } from '@/lib/utils';
 
 const MAX_LISTS_PER_USER = 20;
@@ -105,12 +111,18 @@ export function UserListsManagerPanel({
   const [createMode, setCreateMode] = React.useState(false);
   const [createName, setCreateName] = React.useState('');
   const [createDescription, setCreateDescription] = React.useState('');
+  const [createExclusive, setCreateExclusive] = React.useState(false);
+  const [createRepliesPolicy, setCreateRepliesPolicy] =
+    React.useState<UserListRepliesPolicy>('list');
   const [creating, setCreating] = React.useState(false);
 
   // Edit form state
   const [editMode, setEditMode] = React.useState(false);
   const [editName, setEditName] = React.useState('');
   const [editDescription, setEditDescription] = React.useState('');
+  const [editExclusive, setEditExclusive] = React.useState(false);
+  const [editRepliesPolicy, setEditRepliesPolicy] =
+    React.useState<UserListRepliesPolicy>('list');
   const [savingEdit, setSavingEdit] = React.useState(false);
 
   // Remove member / Delete list state
@@ -272,6 +284,8 @@ export function UserListsManagerPanel({
     setEditMode(false);
     setCreateName('');
     setCreateDescription('');
+    setCreateExclusive(false);
+    setCreateRepliesPolicy('list');
     setConfirmDeleteOpen(false);
     resetMemberSearch();
     void loadLists(initialSelectedListId ?? activeListId ?? null);
@@ -310,6 +324,8 @@ export function UserListsManagerPanel({
       const res = await api.createUserList({
         name: trimmedName,
         description: createDescription.trim(),
+        isExclusive: createExclusive,
+        repliesPolicy: createRepliesPolicy,
       });
       const nextLists = sortUserLists([res.list, ...lists]);
       setLists(nextLists);
@@ -320,6 +336,8 @@ export function UserListsManagerPanel({
       setMembers([]);
       setCreateName('');
       setCreateDescription('');
+      setCreateExclusive(false);
+      setCreateRepliesPolicy('list');
       setCreateMode(false);
       resetMemberSearch();
       onToast?.(`已创建私密列表「${res.list.name}」`);
@@ -334,6 +352,8 @@ export function UserListsManagerPanel({
     if (!selectedList) return;
     setEditName(selectedList.name);
     setEditDescription(selectedList.description);
+    setEditExclusive(Boolean(selectedList.isExclusive));
+    setEditRepliesPolicy(selectedList.repliesPolicy ?? 'list');
     setEditMode(true);
     setError(null);
   };
@@ -352,6 +372,8 @@ export function UserListsManagerPanel({
       const res = await api.updateUserList(selectedList.id, {
         name: trimmedName,
         description: editDescription.trim(),
+        isExclusive: editExclusive,
+        repliesPolicy: editRepliesPolicy,
       });
       const nextLists = sortUserLists(
         lists.map((item) => (item.id === selectedList.id ? res.list : item)),
@@ -577,6 +599,44 @@ export function UserListsManagerPanel({
               data-testid="lists-manager-create-desc"
               className="h-9 text-xs"
             />
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs">
+              <input
+                type="checkbox"
+                checked={createExclusive}
+                onChange={(e) => setCreateExclusive(e.target.checked)}
+                data-testid="lists-manager-create-exclusive"
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
+              />
+              <span className="min-w-0">
+                <span className="block font-semibold text-ink-primary">
+                  从关注流隐藏成员动态
+                </span>
+                <span className="mt-0.5 block text-[11px] text-ink-muted">
+                  开启后，该列表成员的发帖与转发不再出现在首页主关注流，仍保留在列表时间线中。
+                </span>
+              </span>
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="block font-semibold text-ink-secondary">
+                回复显示策略
+              </span>
+              <select
+                value={createRepliesPolicy}
+                onChange={(e) =>
+                  setCreateRepliesPolicy(
+                    e.target.value as UserListRepliesPolicy,
+                  )
+                }
+                data-testid="lists-manager-create-replies-policy"
+                className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
+              >
+                {USER_LIST_REPLIES_POLICY_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
             <div className="flex items-center justify-end gap-2">
               <Button
                 type="button"
@@ -650,6 +710,14 @@ export function UserListsManagerPanel({
                         <span className="truncate text-xs font-semibold text-ink-primary">
                           {item.name}
                         </span>
+                        {item.isExclusive && (
+                          <span
+                            data-testid={`lists-manager-item-exclusive-badge-${item.id}`}
+                            className="shrink-0 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                          >
+                            独占
+                          </span>
+                        )}
                       </div>
                       <span className="mt-0.5 text-[11px] text-ink-muted">
                         {item.membersCount} 位成员
@@ -716,6 +784,44 @@ export function UserListsManagerPanel({
                       data-testid="lists-manager-edit-desc"
                       className="h-9 text-xs"
                     />
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={editExclusive}
+                        onChange={(e) => setEditExclusive(e.target.checked)}
+                        data-testid="lists-manager-edit-exclusive"
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-accent"
+                      />
+                      <span className="min-w-0">
+                        <span className="block font-semibold text-ink-primary">
+                          从关注流隐藏成员动态
+                        </span>
+                        <span className="mt-0.5 block text-[11px] text-ink-muted">
+                          开启后，该列表成员的发帖与转发不再出现在首页主关注流，仍保留在列表时间线中。
+                        </span>
+                      </span>
+                    </label>
+                    <label className="block space-y-1 text-xs">
+                      <span className="block font-semibold text-ink-secondary">
+                        回复显示策略
+                      </span>
+                      <select
+                        value={editRepliesPolicy}
+                        onChange={(e) =>
+                          setEditRepliesPolicy(
+                            e.target.value as UserListRepliesPolicy,
+                          )
+                        }
+                        data-testid="lists-manager-edit-replies-policy"
+                        className="h-9 w-full rounded-xl border border-line-strong bg-surface px-3 text-xs text-ink-primary focus:border-accent focus:outline-none"
+                      >
+                        {USER_LIST_REPLIES_POLICY_OPTIONS.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     <div className="flex items-center justify-end gap-2">
                       <Button
                         type="button"
@@ -744,11 +850,28 @@ export function UserListsManagerPanel({
                 ) : (
                   <div className="space-y-2.5 border-b border-line-subtle pb-3">
                     <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <Lock className="h-3.5 w-3.5 shrink-0 text-accent-text" />
                         <h3 className="truncate text-sm font-bold text-ink-primary">
                           {selectedList.name}
                         </h3>
+                        {selectedList.isExclusive && (
+                          <span
+                            data-testid="lists-manager-detail-exclusive-badge"
+                            className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300"
+                          >
+                            <EyeOff className="h-3 w-3" />
+                            独占
+                          </span>
+                        )}
+                        <span
+                          data-testid="lists-manager-detail-replies-policy"
+                          className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary"
+                        >
+                          {getUserListRepliesPolicyShortLabel(
+                            selectedList.repliesPolicy,
+                          )}
+                        </span>
                       </div>
                       {selectedList.description ? (
                         <p className="mt-1 text-xs text-ink-secondary">

@@ -636,11 +636,11 @@ describe('Following feed preferences & per-account hide reposts', () => {
       'custom list feed should still include reposts',
     );
     assert.ok(
-      !listIds.has(postAReply),
-      'custom list feed should still exclude replies',
+      listIds.has(postAReply),
+      'custom list feed with default replies_policy=list should include replies to list members regardless of followingHideReplies',
     );
 
-    // 7. Reset followingHideReplies=false and verify latest/hot/list feeds still exclude replies
+    // 7. Reset followingHideReplies=false and verify latest/hot feeds still exclude replies while list follows replies_policy
     await req('/api/users/me/feed-preferences', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -683,8 +683,8 @@ describe('Following feed preferences & per-account hide reposts', () => {
       posts: Array<{ id: string }>;
     };
     assert.ok(
-      !listAfterResetJson.posts.some((p) => p.id === postAReply),
-      'custom list feed should never leak replies when followingHideReplies=false',
+      listAfterResetJson.posts.some((p) => p.id === postAReply),
+      'custom list feed with default replies_policy=list should include replies to list members',
     );
   });
 });

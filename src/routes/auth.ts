@@ -563,7 +563,12 @@ export async function getSessionUserForFeed(
   hasSessionCookie: boolean;
   hasActiveMutedWords: boolean;
   moderationListGate: Required<ModerationListSafetyGate>;
-  listRow: { id: string; owner_id: string } | null;
+  listRow: {
+    id: string;
+    owner_id: string;
+    is_exclusive: number;
+    replies_policy: string;
+  } | null;
   bookmarkCollectionRow: { id: string; owner_id: string } | null;
 }> {
   const token = getCookie(c, USER_SESSION_COOKIE);
@@ -599,7 +604,12 @@ export async function getSessionUserForFeed(
     | (SessionUserRow &
         ModerationListGateRow & { has_active_muted_words?: number })
     | null = null;
-  let listRow: { id: string; owner_id: string } | null = null;
+  let listRow: {
+    id: string;
+    owner_id: string;
+    is_exclusive: number;
+    replies_policy: string;
+  } | null = null;
   let bookmarkCollectionRow: { id: string; owner_id: string } | null = null;
 
   const batchStmts = [sessionStmt];
@@ -610,7 +620,7 @@ export async function getSessionUserForFeed(
     listIdx = batchStmts.length;
     batchStmts.push(
       c.env.DB.prepare(
-        'SELECT id, owner_id FROM user_lists WHERE id = ? LIMIT 1',
+        'SELECT id, owner_id, is_exclusive, replies_policy FROM user_lists WHERE id = ? LIMIT 1',
       ).bind(options.listId),
     );
   }
@@ -634,7 +644,12 @@ export async function getSessionUserForFeed(
     if (listIdx >= 0) {
       listRow =
         (batchResults[listIdx]?.results?.[0] as
-          | { id: string; owner_id: string }
+          | {
+              id: string;
+              owner_id: string;
+              is_exclusive: number;
+              replies_policy: string;
+            }
           | undefined) ?? null;
     }
     if (bookmarkCollectionIdx >= 0) {

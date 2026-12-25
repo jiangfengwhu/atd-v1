@@ -11,6 +11,23 @@ export const MIN_LIST_NAME_LENGTH = 1;
 export const MAX_LIST_NAME_LENGTH = 30;
 export const MAX_LIST_DESCRIPTION_LENGTH = 120;
 
+export type UserListRepliesPolicy = 'followed' | 'list' | 'none';
+export const DEFAULT_LIST_REPLIES_POLICY: UserListRepliesPolicy = 'list';
+const VALID_LIST_REPLIES_POLICIES = new Set<UserListRepliesPolicy>([
+  'followed',
+  'list',
+  'none',
+]);
+
+export function normalizeListRepliesPolicy(
+  raw: string | null | undefined,
+): UserListRepliesPolicy {
+  if (raw && VALID_LIST_REPLIES_POLICIES.has(raw as UserListRepliesPolicy)) {
+    return raw as UserListRepliesPolicy;
+  }
+  return DEFAULT_LIST_REPLIES_POLICY;
+}
+
 interface UserListRow {
   id: string;
   owner_id: string;
@@ -18,6 +35,8 @@ interface UserListRow {
   description: string;
   is_pinned: number;
   pin_order: number;
+  is_exclusive: number;
+  replies_policy: string;
   created_at: string;
   updated_at: string;
   members_count?: number;
@@ -75,6 +94,35 @@ function validateListDescription(
   return { ok: true, value: trimmed };
 }
 
+function validateListExclusive(
+  raw: unknown,
+): { ok: true; value: boolean | undefined } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (typeof raw !== 'boolean') {
+    return { ok: false, error: '独占列表状态参数无效' };
+  }
+  return { ok: true, value: raw };
+}
+
+function validateListRepliesPolicy(
+  raw: unknown,
+):
+  | { ok: true; value: UserListRepliesPolicy | undefined }
+  | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, value: undefined };
+  }
+  if (
+    typeof raw !== 'string' ||
+    !VALID_LIST_REPLIES_POLICIES.has(raw as UserListRepliesPolicy)
+  ) {
+    return { ok: false, error: '列表回复显示策略参数无效' };
+  }
+  return { ok: true, value: raw as UserListRepliesPolicy };
+}
+
 function serializeList(row: UserListRow) {
   const base = {
     id: row.id,
@@ -83,6 +131,8 @@ function serializeList(row: UserListRow) {
     description: row.description ?? '',
     isPinned: Boolean(row.is_pinned),
     pinOrder: Number(row.pin_order ?? 0),
+    isExclusive: Boolean(row.is_exclusive),
+    repliesPolicy: normalizeListRepliesPolicy(row.replies_policy),
     membersCount: Number(row.members_count ?? 0),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -107,7 +157,7 @@ async function getOwnedList(
   const row = await db
     .prepare(
       `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
-              ul.created_at, ul.updated_at,
+              ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
               (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
        FROM user_lists ul
        WHERE ul.id = ?
@@ -139,7 +189,7 @@ listRoutes.get('/', async (c) => {
   if (memberUserId) {
     const res = await c.env.DB.prepare(
       `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
-              ul.created_at, ul.updated_at,
+              ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
               (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
               CASE WHEN EXISTS (
                 SELECT 1 FROM user_list_members ulm2
@@ -159,7 +209,7 @@ listRoutes.get('/', async (c) => {
 
   const res = await c.env.DB.prepare(
     `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
-            ul.created_at, ul.updated_at,
+            ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
             (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
      FROM user_lists ul
      WHERE ul.owner_id = ?
@@ -187,7 +237,7 @@ listRoutes.get('/memberships/:userId', async (c) => {
 
   const res = await c.env.DB.prepare(
     `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
-            ul.created_at, ul.updated_at,
+            ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
             (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count,
             CASE WHEN EXISTS (
               SELECT 1 FROM user_list_members ulm2
@@ -221,7 +271,12 @@ listRoutes.post('/', async (c) => {
   }
 
   const body = await c.req
-    .json<{ name?: unknown; description?: unknown }>()
+    .json<{
+      name?: unknown;
+      description?: unknown;
+      isExclusive?: unknown;
+      repliesPolicy?: unknown;
+    }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
     return c.json({ error: '请求格式错误' }, 400);
@@ -236,6 +291,20 @@ listRoutes.post('/', async (c) => {
   if (!descResult.ok) {
     return c.json({ error: descResult.error }, 400);
   }
+
+  const exclusiveResult = validateListExclusive(body.isExclusive);
+  if (!exclusiveResult.ok) {
+    return c.json({ error: exclusiveResult.error }, 400);
+  }
+
+  const repliesPolicyResult = validateListRepliesPolicy(body.repliesPolicy);
+  if (!repliesPolicyResult.ok) {
+    return c.json({ error: repliesPolicyResult.error }, 400);
+  }
+
+  const isExclusive = exclusiveResult.value ?? false;
+  const repliesPolicy =
+    repliesPolicyResult.value ?? DEFAULT_LIST_REPLIES_POLICY;
 
   const countRow = await c.env.DB.prepare(
     'SELECT COUNT(*) AS cnt FROM user_lists WHERE owner_id = ?',
@@ -254,10 +323,19 @@ listRoutes.post('/', async (c) => {
   const now = new Date().toISOString();
 
   await c.env.DB.prepare(
-    `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO user_lists (id, owner_id, name, description, is_exclusive, replies_policy, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, user.id, nameResult.value, descResult.value, now, now)
+    .bind(
+      id,
+      user.id,
+      nameResult.value,
+      descResult.value,
+      isExclusive ? 1 : 0,
+      repliesPolicy,
+      now,
+      now,
+    )
     .run();
 
   return c.json(
@@ -270,6 +348,8 @@ listRoutes.post('/', async (c) => {
         description: descResult.value,
         isPinned: false,
         pinOrder: 0,
+        isExclusive,
+        repliesPolicy,
         membersCount: 0,
         createdAt: now,
         updatedAt: now,
@@ -352,7 +432,7 @@ listRoutes.put('/pinned-order', async (c) => {
 
   const updatedRes = await c.env.DB.prepare(
     `SELECT ul.id, ul.owner_id, ul.name, ul.description, ul.is_pinned, ul.pin_order,
-            ul.created_at, ul.updated_at,
+            ul.is_exclusive, ul.replies_policy, ul.created_at, ul.updated_at,
             (SELECT COUNT(*) FROM user_list_members ulm WHERE ulm.list_id = ul.id) AS members_count
      FROM user_lists ul
      WHERE ul.owner_id = ?
@@ -367,7 +447,7 @@ listRoutes.put('/pinned-order', async (c) => {
   });
 });
 
-// PATCH /api/lists/:id - update list name, description, isPinned, and/or pinOrder
+// PATCH /api/lists/:id - update list name, description, isPinned, pinOrder, isExclusive, and/or repliesPolicy
 listRoutes.patch('/:id', async (c) => {
   const user = await getSessionUser(c);
   if (!user) {
@@ -386,6 +466,8 @@ listRoutes.patch('/:id', async (c) => {
       description?: unknown;
       isPinned?: unknown;
       pinOrder?: unknown;
+      isExclusive?: unknown;
+      repliesPolicy?: unknown;
     }>()
     .catch(() => null);
   if (!body || typeof body !== 'object') {
@@ -415,6 +497,16 @@ listRoutes.patch('/:id', async (c) => {
     return c.json({ error: '固定状态参数无效' }, 400);
   }
 
+  const exclusiveResult = validateListExclusive(body.isExclusive);
+  if (!exclusiveResult.ok) {
+    return c.json({ error: exclusiveResult.error }, 400);
+  }
+
+  const repliesPolicyResult = validateListRepliesPolicy(body.repliesPolicy);
+  if (!repliesPolicyResult.ok) {
+    return c.json({ error: repliesPolicyResult.error }, 400);
+  }
+
   let explicitPinOrder: number | undefined;
   if (body.pinOrder !== undefined) {
     if (
@@ -430,6 +522,14 @@ listRoutes.patch('/:id', async (c) => {
   const wasPinned = Boolean(owned.list.is_pinned);
   const nextPinned = body.isPinned !== undefined ? body.isPinned : wasPinned;
   let nextPinOrder = Number(owned.list.pin_order ?? 0);
+  const nextExclusive =
+    exclusiveResult.value !== undefined
+      ? exclusiveResult.value
+      : Boolean(owned.list.is_exclusive);
+  const nextRepliesPolicy =
+    repliesPolicyResult.value !== undefined
+      ? repliesPolicyResult.value
+      : normalizeListRepliesPolicy(owned.list.replies_policy);
 
   if (!wasPinned && nextPinned) {
     const pinStats = await c.env.DB.prepare(
@@ -460,7 +560,7 @@ listRoutes.patch('/:id', async (c) => {
   const now = new Date().toISOString();
   await c.env.DB.prepare(
     `UPDATE user_lists
-     SET name = ?, description = ?, is_pinned = ?, pin_order = ?, updated_at = ?
+     SET name = ?, description = ?, is_pinned = ?, pin_order = ?, is_exclusive = ?, replies_policy = ?, updated_at = ?
      WHERE id = ? AND owner_id = ?`,
   )
     .bind(
@@ -468,6 +568,8 @@ listRoutes.patch('/:id', async (c) => {
       nextDescription,
       nextPinned ? 1 : 0,
       nextPinOrder,
+      nextExclusive ? 1 : 0,
+      nextRepliesPolicy,
       now,
       listId,
       user.id,
@@ -483,6 +585,8 @@ listRoutes.patch('/:id', async (c) => {
       description: nextDescription,
       isPinned: nextPinned,
       pinOrder: nextPinOrder,
+      isExclusive: nextExclusive,
+      repliesPolicy: nextRepliesPolicy,
       membersCount: Number(owned.list.members_count ?? 0),
       createdAt: owned.list.created_at,
       updatedAt: now,
