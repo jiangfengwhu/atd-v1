@@ -41,6 +41,7 @@ import {
   type QuotedPostSummary,
   type UserProfile,
 } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const INTERACTIONS_PAGE_SIZE = 20;
@@ -51,7 +52,7 @@ export interface PostInteractionsDialogProps {
   post: PostItem | null;
   initialTab: PostInteractionTab;
   currentUser: UserProfile | null;
-  onRequireAuth: () => void;
+  onRequireAuth: RequireAuthHandler;
   onOpenAuthor?: (userId: string) => void;
   onOpenPost?: (postId: string) => void;
   onQuoteDetachedChange?: (

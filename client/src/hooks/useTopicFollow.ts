@@ -7,6 +7,10 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
+import {
   applyOptimisticTopicFollow,
   isTagFollowed,
   normalizeTopicKey,
@@ -14,7 +18,7 @@ import {
 
 export interface UseTopicFollowOptions {
   currentUser: UserProfile | null;
-  onRequireAuth?: (afterAuth?: () => void) => void;
+  onRequireAuth?: RequireAuthHandler;
   onChanged?: (tag: string, following: boolean) => void;
   onToast?: ShowToastFn;
 }
@@ -204,7 +208,7 @@ export function useTopicFollow(
               ...toggleOptions,
               forceFollowing: true,
             });
-          });
+          }, AUTH_PROMPT_CONTEXTS.topicFollow);
         }
         return;
       }

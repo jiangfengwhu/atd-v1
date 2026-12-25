@@ -28,6 +28,10 @@ import {
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   buildFeedHref,
@@ -73,7 +77,7 @@ export interface DiscoverCardsProps {
   onOpenTopicsIndex?: () => void;
   onOpenUserProfile: (userId: string) => void;
   onOpenStarterPacks?: () => void;
-  onRequireAuth: () => void;
+  onRequireAuth: RequireAuthHandler;
   onFollowChanged?: (targetId: string, following: boolean) => void;
   onToast?: ShowToastFn;
 }
@@ -267,14 +271,9 @@ function DiscoverCardsInner({
     [users],
   );
 
-  const handleFollowAllRecommended = async () => {
-    if (!currentUser) {
-      onRequireAuth();
-      return;
-    }
-    if (batchFollowing || unfollowedUsers.length === 0) return;
+  const executeFollowAllRecommended = async (targetIds: string[]) => {
+    if (batchFollowing || targetIds.length === 0) return;
 
-    const targetIds = unfollowedUsers.map((u) => u.id);
     setBatchFollowing(true);
     try {
       const res = await api.followUsersBatch(targetIds);
@@ -351,6 +350,18 @@ function DiscoverCardsInner({
     } finally {
       setBatchFollowing(false);
     }
+  };
+
+  const handleFollowAllRecommended = async () => {
+    if (batchFollowing || unfollowedUsers.length === 0) return;
+    const targetIds = unfollowedUsers.map((u) => u.id);
+    if (!currentUser) {
+      onRequireAuth(() => {
+        void executeFollowAllRecommended(targetIds);
+      }, AUTH_PROMPT_CONTEXTS.followAllRecommended);
+      return;
+    }
+    await executeFollowAllRecommended(targetIds);
   };
 
   return (

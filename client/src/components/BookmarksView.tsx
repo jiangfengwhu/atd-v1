@@ -36,6 +36,7 @@ import {
   type ShareChannel,
   type UserProfile,
 } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import {
   buildPostCardAuthorAndSafetyProps,
   type PostCardAuthorAndSafetyCallbacks,
@@ -57,7 +58,7 @@ interface BookmarksViewProps extends PostCardAuthorAndSafetyCallbacks {
   refreshKey?: number;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
-  onRequireAuth?: () => void;
+  onRequireAuth?: RequireAuthHandler;
   onOpenPost: (postId: string) => void;
   onOpenAuthor: (userId: string) => void;
   onSelectTag: (tag: string) => void;

@@ -30,6 +30,7 @@ import {
   type UserStarterPackItem,
   type UserStarterPackMember,
 } from '@/lib/api';
+import type { RequireAuthHandler } from '@/lib/authPrompt';
 import {
   buildStarterPackHref,
   buildUserHref,
@@ -62,7 +63,7 @@ export interface StarterPackDetailViewProps {
   onGoBack: () => void;
   onOpenStarterPacks?: () => void;
   onOpenUserProfile: (userId: string) => void;
-  onRequireAuth: (pendingAction?: () => void) => void;
+  onRequireAuth: RequireAuthHandler;
   onToast?: ShowToastFn;
   onFollowStateChanged?: () => void;
   onPackMetaChange?: (meta: StarterPackMetaUpdate) => void;

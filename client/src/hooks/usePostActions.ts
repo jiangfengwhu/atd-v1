@@ -7,6 +7,11 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import {
+  AUTH_PROMPT_CONTEXTS,
+  type AuthPromptContext,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
+import {
   applyPostSyncToList,
   type PostSyncPatch,
   type PostSyncPinContext,
@@ -50,7 +55,7 @@ export interface UsePostActionsOptions {
   currentUser: UserProfile | null;
   shareSync?: ShareSyncState | null;
   postSync?: PostSyncState | null;
-  onRequireAuth?: (pendingAction?: () => void) => void;
+  onRequireAuth?: RequireAuthHandler;
   onLikeOptimistic?: (postId: string) => (() => void) | undefined;
   onBookmarkOptimistic?: (postId: string) => (() => void) | undefined;
   onRepostOptimistic?: (
@@ -245,7 +250,7 @@ export function applyOptimisticToggleOnPost(
   };
 }
 
-interface AuthGuardedToggleConfig<TResult> {
+export interface AuthGuardedToggleConfig<TResult> {
   inFlightRef: React.MutableRefObject<Set<string>>;
   optionsRef: React.MutableRefObject<UsePostActionsOptions>;
   onOptimistic: (
@@ -259,15 +264,17 @@ interface AuthGuardedToggleConfig<TResult> {
     res: TResult,
   ) => void;
   fallbackErrorMessage: string;
+  authPromptContext?: AuthPromptContext;
 }
 
-function createAuthGuardedToggleHandler<TResult>({
+export function createAuthGuardedToggleHandler<TResult>({
   inFlightRef,
   optionsRef,
   onOptimistic,
   request,
   onSuccess,
   fallbackErrorMessage,
+  authPromptContext,
 }: AuthGuardedToggleConfig<TResult>): (
   postId: string,
   e?: React.MouseEvent,
@@ -300,10 +307,78 @@ function createAuthGuardedToggleHandler<TResult>({
     if (!currentUser) {
       onRequireAuth?.(() => {
         void execute(postId);
-      });
+      }, authPromptContext);
       return;
     }
     await execute(postId);
+  };
+}
+
+export interface AuthGuardedRepostConfig {
+  inFlightRef: React.MutableRefObject<Set<string>>;
+  optionsRef: React.MutableRefObject<UsePostActionsOptions>;
+  repostPost?: (postId: string) => Promise<RepostToggleResult>;
+  unrepostPost?: (postId: string) => Promise<RepostToggleResult>;
+}
+
+export function createAuthGuardedRepostHandler({
+  inFlightRef,
+  optionsRef,
+  repostPost = (postId) => api.repostPost(postId),
+  unrepostPost = (postId) => api.unrepostPost(postId),
+}: AuthGuardedRepostConfig): (
+  postId: string,
+  currentlyReposted: boolean,
+  e?: React.MouseEvent,
+) => Promise<void> {
+  const execute = async (postId: string, currentlyReposted: boolean) => {
+    if (inFlightRef.current.has(postId)) {
+      return;
+    }
+    inFlightRef.current.add(postId);
+    const rollback = optionsRef.current.onRepostOptimistic?.(
+      postId,
+      currentlyReposted,
+    );
+    try {
+      const res = currentlyReposted
+        ? await unrepostPost(postId)
+        : await repostPost(postId);
+      optionsRef.current.onRepostToggled?.(postId, {
+        reposted: res.reposted,
+        repostsCount: res.repostsCount,
+        quotesCount: res.quotesCount,
+      });
+    } catch (err) {
+      rollback?.();
+      if (err instanceof ApiError && err.kind === 'unauthorized') {
+        return;
+      }
+      const fallbackMessage = currentlyReposted
+        ? '取消转发失败，请稍后重试'
+        : '转发失败，请稍后重试';
+      const message =
+        err instanceof ApiError && err.message ? err.message : fallbackMessage;
+      optionsRef.current.onActionError?.(message);
+    } finally {
+      inFlightRef.current.delete(postId);
+    }
+  };
+
+  return async (
+    postId: string,
+    currentlyReposted: boolean,
+    e?: React.MouseEvent,
+  ) => {
+    e?.stopPropagation();
+    const { currentUser, onRequireAuth } = optionsRef.current;
+    if (!currentUser) {
+      onRequireAuth?.(() => {
+        void execute(postId, currentlyReposted);
+      }, AUTH_PROMPT_CONTEXTS.repost);
+      return;
+    }
+    await execute(postId, currentlyReposted);
   };
 }
 
@@ -346,6 +421,7 @@ export function usePostActions(
           });
         },
         fallbackErrorMessage: '点赞失败，请稍后重试',
+        authPromptContext: AUTH_PROMPT_CONTEXTS.like,
       }),
     [],
   );
@@ -364,56 +440,17 @@ export function usePostActions(
           });
         },
         fallbackErrorMessage: '收藏失败，请稍后重试',
+        authPromptContext: AUTH_PROMPT_CONTEXTS.bookmark,
       }),
     [],
   );
 
-  const handleToggleRepost = React.useCallback(
-    async (
-      postId: string,
-      currentlyReposted: boolean,
-      e?: React.MouseEvent,
-    ) => {
-      e?.stopPropagation();
-      const { currentUser, onRequireAuth } = optionsRef.current;
-      if (!currentUser) {
-        onRequireAuth?.();
-        return;
-      }
-      if (repostInFlightRef.current.has(postId)) {
-        return;
-      }
-      repostInFlightRef.current.add(postId);
-      const rollback = optionsRef.current.onRepostOptimistic?.(
-        postId,
-        currentlyReposted,
-      );
-      try {
-        const res = currentlyReposted
-          ? await api.unrepostPost(postId)
-          : await api.repostPost(postId);
-        optionsRef.current.onRepostToggled?.(postId, {
-          reposted: res.reposted,
-          repostsCount: res.repostsCount,
-          quotesCount: res.quotesCount,
-        });
-      } catch (err) {
-        rollback?.();
-        if (err instanceof ApiError && err.kind === 'unauthorized') {
-          return;
-        }
-        const fallbackMessage = currentlyReposted
-          ? '取消转发失败，请稍后重试'
-          : '转发失败，请稍后重试';
-        const message =
-          err instanceof ApiError && err.message
-            ? err.message
-            : fallbackMessage;
-        optionsRef.current.onActionError?.(message);
-      } finally {
-        repostInFlightRef.current.delete(postId);
-      }
-    },
+  const handleToggleRepost = React.useMemo(
+    () =>
+      createAuthGuardedRepostHandler({
+        inFlightRef: repostInFlightRef,
+        optionsRef,
+      }),
     [],
   );
 

@@ -90,6 +90,7 @@ import {
   type UserListItem,
   type UserProfile,
 } from '@/lib/api';
+import type { AuthPromptContext } from '@/lib/authPrompt';
 import {
   type ComposerInitialHandoff,
   hasLocalInlineComposerDraft,
@@ -359,6 +360,8 @@ export function CommunityPage() {
 
   const [authOpen, setAuthOpen] = React.useState(false);
   const [authMode, setAuthMode] = React.useState<'login' | 'add'>('login');
+  const [authPromptContext, setAuthPromptContext] =
+    React.useState<AuthPromptContext | null>(null);
   const [pendingAction, setPendingAction] = React.useState<(() => void) | null>(
     null,
   );
@@ -1333,22 +1336,27 @@ export function CommunityPage() {
       setSavedSearchesError(null);
       setSavedSearchesLoading(false);
       showToast('登录状态已过期，请重新登录');
+      setPendingAction(null);
+      setAuthPromptContext(null);
       setAuthMode('login');
       setAuthOpen(true);
     });
   }, [showToast]);
 
-  const requireAuthThen = React.useCallback((action?: () => void) => {
-    if (action) {
-      setPendingAction(() => action);
-    }
-    setAuthMode('login');
-    setAuthOpen(true);
+  const clearAuthPromptState = React.useCallback(() => {
+    setPendingAction(null);
+    setAuthPromptContext(null);
   }, []);
 
-  const handleRequireAuth = React.useCallback(() => {
-    requireAuthThen();
-  }, [requireAuthThen]);
+  const requireAuthThen = React.useCallback(
+    (action?: () => void, context?: AuthPromptContext) => {
+      setPendingAction(action ? () => action : null);
+      setAuthPromptContext(context ?? null);
+      setAuthMode('login');
+      setAuthOpen(true);
+    },
+    [],
+  );
 
   const {
     followedTopics,
@@ -2681,7 +2689,7 @@ export function CommunityPage() {
   const handleRestoreQuote = React.useCallback(
     async (quotedPostId: string, quotingPostId: string) => {
       if (!user) {
-        handleRequireAuth();
+        requireAuthThen();
         return;
       }
       const key = `${quotedPostId}:${quotingPostId}`;
@@ -2709,13 +2717,13 @@ export function CommunityPage() {
         restoringQuotesRef.current.delete(key);
       }
     },
-    [user, handleRequireAuth, setPosts, emitPostSync, showToast],
+    [user, requireAuthThen, setPosts, emitPostSync, showToast],
   );
 
   const handleDetachQuote = React.useCallback(
     async (quotedPostId: string, quotingPostId: string) => {
       if (!user) {
-        handleRequireAuth();
+        requireAuthThen();
         return;
       }
       try {
@@ -2753,7 +2761,7 @@ export function CommunityPage() {
     },
     [
       user,
-      handleRequireAuth,
+      requireAuthThen,
       setPosts,
       emitPostSync,
       showToast,
@@ -2896,10 +2904,6 @@ export function CommunityPage() {
 
   const goMessagesRef = React.useRef(goMessages);
   goMessagesRef.current = goMessages;
-
-  const handleProfileRequireAuth = React.useCallback(() => {
-    requireAuthThen();
-  }, [requireAuthThen]);
 
   const handleOpenEditProfile = React.useCallback(() => {
     setProfileOpen(true);
@@ -3159,7 +3163,7 @@ export function CommunityPage() {
       onOpenTopicsIndex: handleOpenTopicsIndexRoot,
       onOpenUserProfile: goUserProfile,
       onOpenStarterPacks: openStarterPacksEntry,
-      onRequireAuth: handleRequireAuth,
+      onRequireAuth: requireAuthThen,
       onToast: showToast,
       onFollowChanged: handleDiscoverFollowChanged,
     }),
@@ -3187,7 +3191,7 @@ export function CommunityPage() {
       handleOpenTopicsIndexRoot,
       goUserProfile,
       openStarterPacksEntry,
-      handleRequireAuth,
+      requireAuthThen,
       showToast,
       handleDiscoverFollowChanged,
     ],
@@ -3457,6 +3461,7 @@ export function CommunityPage() {
                       > = {
                         'add-account': () => {
                           setAccountMenuOpen(false);
+                          clearAuthPromptState();
                           setAuthMode('add');
                           setAuthOpen(true);
                         },
@@ -3559,10 +3564,7 @@ export function CommunityPage() {
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => {
-                  setAuthMode('login');
-                  setAuthOpen(true);
-                }}
+                onClick={() => requireAuthThen()}
                 className="w-full h-10 rounded-full justify-center bg-surface shadow-card"
               >
                 <LogIn className="h-4 w-4" />
@@ -3638,10 +3640,7 @@ export function CommunityPage() {
                 <Button
                   variant="outline"
                   size="sm"
-                  onClick={() => {
-                    setAuthMode('login');
-                    setAuthOpen(true);
-                  }}
+                  onClick={() => requireAuthThen()}
                   className="h-8"
                 >
                   登录
@@ -4345,7 +4344,7 @@ export function CommunityPage() {
                         onRestoreQuote={handleRestoreQuote}
                         onShareViaDm={handleRequestShareViaDm}
                         onPostShared={handlePostSharedCount}
-                        onRequireAuth={handleRequireAuth}
+                        onRequireAuth={requireAuthThen}
                         onPollUpdated={handlePollUpdated}
                         onToast={showToast}
                         onOpenAuthor={goUserProfile}
@@ -4395,7 +4394,6 @@ export function CommunityPage() {
                       onGoFeed={handleGoFeed}
                       onOpenPost={openPostDetail}
                       onRequireAuth={requireAuthThen}
-                      onHandleRequireAuth={handleRequireAuth}
                       onSyncUpdatedPost={syncUpdatedPost}
                       onPostDeleted={(deletedId) => {
                         removePost(deletedId, true);
@@ -4464,7 +4462,7 @@ export function CommunityPage() {
                           refreshKey={profileRefreshKey}
                           shareSync={shareSync}
                           postSync={postSync}
-                          onRequireAuth={handleProfileRequireAuth}
+                          onRequireAuth={requireAuthThen}
                           onOpenEditProfile={handleOpenEditProfile}
                           onOpenSafetyLists={handleOpenSafetyLists}
                           onOpenAccountSecurity={handleOpenAccountSecurity}
@@ -4628,9 +4626,10 @@ export function CommunityPage() {
             sharedDiscoverCardProps={sharedDiscoverCardProps}
             authOpen={authOpen}
             authMode={authMode}
+            authPromptContext={authPromptContext}
             pendingAction={pendingAction}
             onAuthOpenChange={setAuthOpen}
-            onClearPendingAction={() => setPendingAction(null)}
+            onClearPendingAction={clearAuthPromptState}
             onboardingOpen={onboardingOpen}
             onboardingInitialStep={onboardingInitialStep}
             onboardingEntrySource={onboardingEntrySource}
@@ -4656,6 +4655,7 @@ export function CommunityPage() {
             onMobileAccountOpenChange={setMobileAccountOpen}
             onSwitchAccount={handleSwitchAccount}
             onAddAccount={() => {
+              clearAuthPromptState();
               setAuthMode('add');
               setAuthOpen(true);
             }}

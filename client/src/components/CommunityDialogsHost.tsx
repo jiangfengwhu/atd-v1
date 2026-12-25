@@ -16,6 +16,7 @@ import {
   type UserListItem,
   type UserProfile,
 } from '@/lib/api';
+import type { AuthPromptContext } from '@/lib/authPrompt';
 import { navigateToPath } from '@/lib/navigation';
 import { realtimeClient } from '@/lib/realtime';
 import type { ActiveNav, FeedSort } from '@/lib/routes';
@@ -132,6 +133,7 @@ export interface CommunityDialogsHostProps {
 
   authOpen: boolean;
   authMode: 'login' | 'add';
+  authPromptContext: AuthPromptContext | null;
   pendingAction: (() => void) | null;
   onAuthOpenChange: (open: boolean) => void;
   onClearPendingAction: () => void;
@@ -265,6 +267,7 @@ export function CommunityDialogsHost({
   sharedDiscoverCardProps,
   authOpen,
   authMode,
+  authPromptContext,
   pendingAction,
   onAuthOpenChange,
   onClearPendingAction,
@@ -364,6 +367,7 @@ export function CommunityDialogsHost({
             <AuthDialog
               open={authOpen}
               mode={authMode}
+              promptContext={authPromptContext}
               onOpenChange={(v) => {
                 onAuthOpenChange(v);
                 if (!v) onClearPendingAction();

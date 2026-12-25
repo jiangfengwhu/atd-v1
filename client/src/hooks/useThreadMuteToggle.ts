@@ -7,6 +7,11 @@ import {
   type PostItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  AUTH_PROMPT_CONTEXTS,
+  type AuthPromptContext,
+  type RequireAuthHandler,
+} from '@/lib/authPrompt';
 import { emitSafetySync } from '@/lib/safetySync';
 
 export type ThreadMuteTargetPost = Pick<
@@ -18,8 +23,11 @@ export interface UseThreadMuteToggleOptions<
   TPost extends ThreadMuteTargetPost = PostItem,
 > {
   currentUser: UserProfile | null;
-  requireAuthThen?: (pendingAction: () => void) => void;
-  onRequireAuth?: () => void;
+  requireAuthThen?: (
+    pendingAction: () => void,
+    context?: AuthPromptContext,
+  ) => void;
+  onRequireAuth?: RequireAuthHandler;
   onToast?: ShowToastFn;
   onSuccess?: (
     res: MuteThreadResponse,
@@ -111,13 +119,10 @@ export async function executeThreadMuteToggle<
 >(post: TPost, ctx: ThreadMuteToggleExecutionContext<TPost>): Promise<void> {
   const { currentUser, requireAuthThen, onRequireAuth } = ctx.getOptions();
   if (!currentUser) {
-    if (requireAuthThen) {
-      requireAuthThen(() => {
-        void runThreadMuteToggleRequest(post, ctx);
-      });
-    } else {
-      onRequireAuth?.();
-    }
+    const authHandler = requireAuthThen ?? onRequireAuth;
+    authHandler?.(() => {
+      void runThreadMuteToggleRequest(post, ctx);
+    }, AUTH_PROMPT_CONTEXTS.muteThread);
     return;
   }
 
