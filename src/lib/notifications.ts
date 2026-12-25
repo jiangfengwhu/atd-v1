@@ -823,7 +823,7 @@ export function buildNotificationsFilteredCountQuery(
     : 'FROM notifications n';
   const sql = `SELECT COUNT(*) AS cnt
        ${fromSql}
-       WHERE n.recipient_id = ? AND n.filtered_reason IS NOT NULL
+       WHERE n.recipient_id = ? AND n.filtered_reason IS NOT NULL AND n.filtered_reason >= ''
          AND ${clauses.join(' AND ')}`;
   return { sql, params };
 }
