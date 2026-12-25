@@ -84,9 +84,10 @@ export function PrivacyAccountSection({
   const [followRequestsError, setFollowRequestsError] = React.useState<
     string | null
   >(null);
-  const [handlingRequesterId, setHandlingRequesterId] = React.useState<
-    string | null
-  >(null);
+  const [handlingRequest, setHandlingRequest] = React.useState<{
+    requesterId: string;
+    action: 'approve' | 'reject';
+  } | null>(null);
 
   const onCountChangeRef = React.useRef(onFollowRequestsCountChange);
   onCountChangeRef.current = onFollowRequestsCountChange;
@@ -223,8 +224,8 @@ export function PrivacyAccountSection({
     item: FollowRequestItem,
     action: 'approve' | 'reject',
   ) => {
-    if (handlingRequesterId) return;
-    setHandlingRequesterId(item.requesterId);
+    if (handlingRequest) return;
+    setHandlingRequest({ requesterId: item.requesterId, action });
     setFollowRequestsError(null);
     try {
       const res =
@@ -247,7 +248,7 @@ export function PrivacyAccountSection({
         err instanceof ApiError ? err.message : '处理关注申请失败，请稍后重试',
       );
     } finally {
-      setHandlingRequesterId(null);
+      setHandlingRequest(null);
     }
   };
 
@@ -428,7 +429,12 @@ export function PrivacyAccountSection({
             className="space-y-2"
           >
             {followRequests.map((req) => {
-              const busy = handlingRequesterId === req.requesterId;
+              const isApproving =
+                handlingRequest?.requesterId === req.requesterId &&
+                handlingRequest.action === 'approve';
+              const isRejecting =
+                handlingRequest?.requesterId === req.requesterId &&
+                handlingRequest.action === 'reject';
               return (
                 <div
                   key={req.requesterId}
@@ -467,13 +473,13 @@ export function PrivacyAccountSection({
                       type="button"
                       size="sm"
                       data-testid={`security-approve-request-${req.requesterId}`}
-                      disabled={Boolean(handlingRequesterId)}
+                      disabled={Boolean(handlingRequest)}
                       onClick={() =>
                         void handleFollowRequestAction(req, 'approve')
                       }
                       className="h-8 px-3 text-xs"
                     >
-                      {busy ? (
+                      {isApproving ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : null}
                       通过
@@ -483,12 +489,15 @@ export function PrivacyAccountSection({
                       variant="outline"
                       size="sm"
                       data-testid={`security-reject-request-${req.requesterId}`}
-                      disabled={Boolean(handlingRequesterId)}
+                      disabled={Boolean(handlingRequest)}
                       onClick={() =>
                         void handleFollowRequestAction(req, 'reject')
                       }
                       className="h-8 px-3 text-xs"
                     >
+                      {isRejecting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : null}
                       拒绝
                     </Button>
                   </div>

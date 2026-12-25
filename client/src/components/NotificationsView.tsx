@@ -361,13 +361,13 @@ export function NotificationsView({
     string | null
   >(null);
   const [filteredActionBusyIds, setFilteredActionBusyIds] = React.useState<
-    Set<string>
-  >(() => new Set());
+    Record<string, 'approve' | 'dismiss'>
+  >({});
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const [requestActionBusyIds, setRequestActionBusyIds] = React.useState<
-    Set<string>
-  >(() => new Set());
+    Record<string, 'approve' | 'reject'>
+  >({});
   const [requestDecisions, setRequestDecisions] = React.useState<
     Record<string, 'approved' | 'rejected'>
   >({});
@@ -443,9 +443,13 @@ export function NotificationsView({
     fetchPage: createNotificationsPageFetcher(filter),
   });
 
+  const notificationsRef = React.useRef<NotificationItem[]>(notifications);
+  notificationsRef.current = notifications;
+
   const loadNotifications = React.useCallback(
     async (selectedFilter: FilterType) => {
       setActionError(null);
+      notificationsRef.current = [];
       await loadInitialNotifications(
         createNotificationsPageFetcher(selectedFilter),
       );
@@ -499,20 +503,18 @@ export function NotificationsView({
           debouncedRefresh.schedule();
         }
         if (filter === 'all' || filter === event.notification.type) {
-          let didMergeIntoExisting = false;
-          let targetGroupKey = '';
-          setNotifications((prev) => {
-            const result = mergeIncomingNotification(prev, event.notification);
-            didMergeIntoExisting = result.mergedIntoExisting;
-            targetGroupKey = result.groupKey;
-            return result.items;
-          });
-          if (!didMergeIntoExisting) {
+          const result = mergeIncomingNotification(
+            notificationsRef.current,
+            event.notification,
+          );
+          notificationsRef.current = result.items;
+          setNotifications(result.items);
+          if (!result.mergedIntoExisting) {
             setNotificationsTotal((prev) => prev + 1);
           }
-          if (targetGroupKey) {
+          if (result.groupKey) {
             setExpandedGroups((prev) => {
-              const groupState = prev[targetGroupKey];
+              const groupState = prev[result.groupKey];
               if (!groupState) return prev;
               const incomingActor = event.notification.actor;
               const exists = groupState.actors.some(
@@ -524,7 +526,7 @@ export function NotificationsView({
               ];
               return {
                 ...prev,
-                [targetGroupKey]: {
+                [result.groupKey]: {
                   ...groupState,
                   actors: nextActors,
                   total: exists ? groupState.total : groupState.total + 1,
@@ -561,7 +563,12 @@ export function NotificationsView({
           event.groupKey ||
           (event.ids && event.ids.length > 0)
         ) {
-          setNotifications((prev) => applyNotificationReadEvent(prev, event));
+          const nextItems = applyNotificationReadEvent(
+            notificationsRef.current,
+            event,
+          );
+          notificationsRef.current = nextItems;
+          setNotifications(nextItems);
         }
       }
     });
@@ -925,14 +932,13 @@ export function NotificationsView({
     decision: 'approve' | 'reject',
   ) => {
     const requesterId = item.actor.id;
-    if (requestActionBusyIds.has(requesterId)) return;
+    if (requestActionBusyIds[requesterId]) return;
 
     setActionError(null);
-    setRequestActionBusyIds((prev) => {
-      const next = new Set(prev);
-      next.add(requesterId);
-      return next;
-    });
+    setRequestActionBusyIds((prev) => ({
+      ...prev,
+      [requesterId]: decision,
+    }));
 
     try {
       const res =
@@ -986,10 +992,9 @@ export function NotificationsView({
     } finally {
       if (isMountedRef.current) {
         setRequestActionBusyIds((prev) => {
-          if (!prev.has(requesterId)) return prev;
-          const next = new Set(prev);
-          next.delete(requesterId);
-          return next;
+          if (!(requesterId in prev)) return prev;
+          const { [requesterId]: _removed, ...rest } = prev;
+          return rest;
         });
       }
     }
@@ -999,19 +1004,19 @@ export function NotificationsView({
     TRes extends { filteredCount: number },
   >(
     item: NotificationItem,
+    action: 'approve' | 'dismiss',
     options: {
       execute: (id: string) => Promise<TRes>;
       onSuccess: (res: TRes) => void;
       fallbackErrorMessage: string;
     },
   ) => {
-    if (filteredActionBusyIds.has(item.id) || clearingFiltered) return;
+    if (filteredActionBusyIds[item.id] || clearingFiltered) return;
     setActionError(null);
-    setFilteredActionBusyIds((prev) => {
-      const next = new Set(prev);
-      next.add(item.id);
-      return next;
-    });
+    setFilteredActionBusyIds((prev) => ({
+      ...prev,
+      [item.id]: action,
+    }));
 
     try {
       const res = await options.execute(item.id);
@@ -1029,17 +1034,16 @@ export function NotificationsView({
     } finally {
       if (isMountedRef.current) {
         setFilteredActionBusyIds((prev) => {
-          if (!prev.has(item.id)) return prev;
-          const next = new Set(prev);
-          next.delete(item.id);
-          return next;
+          if (!(item.id in prev)) return prev;
+          const { [item.id]: _removed, ...rest } = prev;
+          return rest;
         });
       }
     }
   };
 
   const handleApproveFilteredNotification = (item: NotificationItem) =>
-    runFilteredNotificationAction(item, {
+    runFilteredNotificationAction(item, 'approve', {
       execute: (id) => api.approveFilteredNotification(id),
       onSuccess: (res) => {
         setUnreadCount(res.unreadCount);
@@ -1051,7 +1055,7 @@ export function NotificationsView({
     });
 
   const handleDismissFilteredNotification = (item: NotificationItem) =>
-    runFilteredNotificationAction(item, {
+    runFilteredNotificationAction(item, 'dismiss', {
       execute: (id) => api.dismissFilteredNotification(id),
       onSuccess: () => {
         onToast?.('已忽略该通知', 'info');
@@ -1387,8 +1391,9 @@ export function NotificationsView({
               const isFollowRequest = item.type === 'follow_request';
               const isFilteredItem =
                 filter === 'filtered' || Boolean(item.filteredReason);
+              const filteredBusyAction = filteredActionBusyIds[item.id];
               const isFilteredBusy =
-                filteredActionBusyIds.has(item.id) || clearingFiltered;
+                Boolean(filteredBusyAction) || clearingFiltered;
               const filteredReasonLabel = item.filteredReason
                 ? FILTERED_REASON_LABELS[item.filteredReason]
                 : null;
@@ -1397,7 +1402,8 @@ export function NotificationsView({
                 isFollowRequest &&
                 !localDecision &&
                 item.followRequestStatus === 'pending';
-              const isRequestBusy = requestActionBusyIds.has(item.actor.id);
+              const requestBusyAction = requestActionBusyIds[item.actor.id];
+              const isRequestBusy = Boolean(requestBusyAction);
               const isGrouped = isGroupedNotificationCard(item);
               const inlineActors = getNotificationInlineActors(item);
               const actorCount = Math.max(
@@ -1769,7 +1775,7 @@ export function NotificationsView({
                           }}
                           className="h-8 px-3 text-xs"
                         >
-                          {isFilteredBusy ? (
+                          {filteredBusyAction === 'approve' ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
                             <Check className="h-3.5 w-3.5" />
@@ -1788,7 +1794,11 @@ export function NotificationsView({
                           }}
                           className="h-8 px-3 text-xs"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          {filteredBusyAction === 'dismiss' ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <X className="h-3.5 w-3.5" />
+                          )}
                           忽略
                         </Button>
                       </div>
@@ -1812,7 +1822,7 @@ export function NotificationsView({
                               }}
                               className="h-8 px-3.5 text-xs"
                             >
-                              {isRequestBusy ? (
+                              {requestBusyAction === 'approve' ? (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                               ) : null}
                               通过
@@ -1832,6 +1842,9 @@ export function NotificationsView({
                               }}
                               className="h-8 px-3.5 text-xs"
                             >
+                              {requestBusyAction === 'reject' ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : null}
                               拒绝
                             </Button>
                           </>
