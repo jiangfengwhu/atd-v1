@@ -3,6 +3,7 @@ import type {
   FeaturedTagSuggestionItem,
 } from '@shared/featured-tags';
 import type { PostLanguageCode } from '@shared/languages';
+import type { CloudPostDraftDto, PostDraftInput } from '@shared/post-drafts';
 import type {
   ProfileLink,
   ProfileLinkVerificationResult,
@@ -11,6 +12,7 @@ import type {
 } from '@shared/profile-links';
 
 export type {
+  CloudPostDraftDto,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
   ProfileLinkVerificationResult,
@@ -1029,11 +1031,18 @@ function dispatchUnauthorizedEvent(url: string, message: string): void {
 export class ApiError extends Error {
   status: number;
   kind: ApiErrorKind;
-  constructor(status: number, message: string, kind?: ApiErrorKind) {
+  data?: Record<string, unknown>;
+  constructor(
+    status: number,
+    message: string,
+    kind?: ApiErrorKind,
+    data?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.kind = kind ?? (status === 401 ? 'unauthorized' : 'server');
+    this.data = data;
   }
 }
 
@@ -1196,9 +1205,9 @@ export async function requestJson<T>(
       if (!skipUnauthorizedEvent) {
         dispatchUnauthorizedEvent(url, message);
       }
-      throw new ApiError(401, message, 'unauthorized');
+      throw new ApiError(401, message, 'unauthorized', data);
     }
-    throw new ApiError(res.status, message, 'server');
+    throw new ApiError(res.status, message, 'server', data);
   }
   return data as T;
 }
@@ -2889,6 +2898,77 @@ export const api = {
       `/api/bookmark-collections/${encodeURIComponent(collectionId)}/items/${encodeURIComponent(postId)}`,
       {
         method: 'DELETE',
+      },
+    ),
+
+  // Cloud Post Drafts
+  listDrafts: () =>
+    requestJson<{
+      drafts: CloudPostDraftDto[];
+      total: number;
+      maxLimit: number;
+    }>('/api/drafts', { skipUnauthorizedEvent: true }),
+
+  createDraft: (body: {
+    id?: string;
+    payload: PostDraftInput;
+    deviceLabel?: string;
+  }) =>
+    requestJson<{
+      ok: true;
+      draft: CloudPostDraftDto;
+      maxLimit: number;
+    }>('/api/drafts', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipUnauthorizedEvent: true,
+    }),
+
+  updateDraft: (
+    id: string,
+    body: {
+      payload: PostDraftInput;
+      expectedRevision: number;
+      deviceLabel?: string;
+    },
+  ) =>
+    requestJson<{
+      ok: true;
+      draft: CloudPostDraftDto;
+    }>(`/api/drafts/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+      skipUnauthorizedEvent: true,
+    }),
+
+  migrateDrafts: (body: {
+    drafts: Array<{
+      id?: string;
+      payload: PostDraftInput;
+      updatedAt?: number;
+      deviceLabel?: string;
+    }>;
+    deviceLabel?: string;
+  }) =>
+    requestJson<{
+      ok: true;
+      importedCount: number;
+      skippedCount: number;
+      drafts: CloudPostDraftDto[];
+      total: number;
+      maxLimit: number;
+    }>('/api/drafts/migrate', {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipUnauthorizedEvent: true,
+    }),
+
+  deleteDraft: (id: string) =>
+    requestJson<{ ok: true; id: string }>(
+      `/api/drafts/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        skipUnauthorizedEvent: true,
       },
     ),
 

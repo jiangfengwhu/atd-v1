@@ -2,115 +2,60 @@ import {
   extractHashtagsFromContent,
   MAX_HASHTAG_LENGTH,
 } from '@shared/hashtags';
-import type {
-  CreatePollPayload,
-  PostVisibility,
-  QuotePolicy,
-  ReplyPolicy,
-} from '@/lib/api';
+import {
+  type CloudPostDraftDto,
+  DEFAULT_DRAFT_POLL_DURATION_SECONDS,
+  hasPostDraftContent,
+  MAX_DRAFT_CONTENT_LENGTH,
+  MAX_DRAFT_CONTENT_WARNING_LENGTH,
+  MAX_DRAFT_DEVICE_LABEL_LENGTH,
+  MAX_DRAFT_PAYLOAD_BYTES,
+  MAX_DRAFT_POLL_OPTION_LENGTH,
+  MAX_DRAFT_POLL_OPTIONS,
+  MAX_SAVED_DRAFTS,
+  MAX_THREAD_POSTS,
+  MIN_DRAFT_POLL_OPTIONS,
+  type PostDraft,
+  type PostDraftInput,
+  type PostDraftPoll,
+  sanitizeDraftDeviceLabel,
+  sanitizePostDraft,
+  type ThreadPostDraftItem,
+  type ThreadPostDraftItemInput,
+} from '@shared/post-drafts';
 
-export const MAX_DRAFT_CONTENT_LENGTH = 5000;
-export const MAX_DRAFT_CONTENT_WARNING_LENGTH = 100;
-export const MIN_DRAFT_POLL_OPTIONS = 2;
-export const MAX_DRAFT_POLL_OPTIONS = 4;
-export const MAX_DRAFT_POLL_OPTION_LENGTH = 50;
-export const DEFAULT_DRAFT_POLL_DURATION_SECONDS: CreatePollPayload['durationSeconds'] = 86400;
-export const MAX_SAVED_DRAFTS = 20;
-export const MAX_THREAD_POSTS = 10;
+export {
+  type CloudPostDraftDto,
+  DEFAULT_DRAFT_POLL_DURATION_SECONDS,
+  hasPostDraftContent,
+  MAX_DRAFT_CONTENT_LENGTH,
+  MAX_DRAFT_CONTENT_WARNING_LENGTH,
+  MAX_DRAFT_DEVICE_LABEL_LENGTH,
+  MAX_DRAFT_PAYLOAD_BYTES,
+  MAX_DRAFT_POLL_OPTION_LENGTH,
+  MAX_DRAFT_POLL_OPTIONS,
+  MAX_SAVED_DRAFTS,
+  MAX_THREAD_POSTS,
+  MIN_DRAFT_POLL_OPTIONS,
+  type PostDraft,
+  type PostDraftInput,
+  type PostDraftPoll,
+  sanitizePostDraft,
+  type ThreadPostDraftItem,
+  type ThreadPostDraftItemInput,
+};
+
 export const POST_DRAFT_STORAGE_PREFIX = 'dev-community:post-draft:v1';
 export const POST_DRAFTS_V2_STORAGE_PREFIX = 'dev-community:post-drafts:v2';
+export const POST_DRAFTS_CLOUD_MIGRATED_PREFIX =
+  'dev-community:post-drafts-cloud-migrated:v1';
 export const POST_DRAFT_SYNC_EVENT = 'atd:post-draft-updated';
-
-const VALID_REPLY_POLICIES = new Set<ReplyPolicy>([
-  'everyone',
-  'following',
-  'mentioned',
-  'none',
-]);
-
-const VALID_QUOTE_POLICIES = new Set<QuotePolicy>([
-  'everyone',
-  'followers',
-  'nobody',
-]);
-
-const VALID_VISIBILITIES = new Set<PostVisibility>([
-  'public',
-  'unlisted',
-  'followers',
-]);
-
-const VALID_POLL_DURATIONS = new Set<CreatePollPayload['durationSeconds']>([
-  3600, 86400, 259200, 604800,
-]);
-
-export interface PostDraftPoll {
-  enabled: boolean;
-  options: string[];
-  multiple: boolean;
-  durationSeconds: CreatePollPayload['durationSeconds'];
-}
-
-export interface ThreadPostDraftItem {
-  content: string;
-  dismissedImageUrls: string[];
-  poll?: PostDraftPoll;
-  cwEnabled?: boolean;
-  contentWarning?: string;
-  isSensitive?: boolean;
-}
-
-export interface ThreadPostDraftItemInput {
-  content: string;
-  dismissedImageUrls?: string[];
-  poll?: {
-    enabled?: boolean;
-    options?: string[];
-    multiple?: boolean;
-    durationSeconds?: number;
-  } | null;
-  cwEnabled?: boolean;
-  contentWarning?: string;
-  isSensitive?: boolean;
-}
-
-export interface PostDraft {
-  content: string;
-  dismissedImageUrls: string[];
-  posts?: ThreadPostDraftItem[];
-  activeIndex?: number;
-  poll?: PostDraftPoll;
-  cwEnabled?: boolean;
-  contentWarning?: string;
-  isSensitive?: boolean;
-  visibility?: PostVisibility;
-  replyPolicy?: ReplyPolicy;
-  quotePolicy?: QuotePolicy;
-  updatedAt: number;
-}
-
-export interface PostDraftInput {
-  content?: string;
-  dismissedImageUrls?: string[];
-  posts?: ThreadPostDraftItemInput[];
-  activeIndex?: number;
-  poll?: {
-    enabled?: boolean;
-    options?: string[];
-    multiple?: boolean;
-    durationSeconds?: number;
-  } | null;
-  cwEnabled?: boolean;
-  contentWarning?: string;
-  isSensitive?: boolean;
-  visibility?: string;
-  replyPolicy?: string;
-  quotePolicy?: string;
-  updatedAt?: number;
-}
 
 export interface SavedPostDraft extends PostDraft {
   id: string;
+  revision?: number;
+  deviceLabel?: string;
+  cloudSynced?: boolean;
 }
 
 export interface PostDraftStoreV2 {
@@ -186,6 +131,42 @@ export function getPostDraftsV2StorageKey(
 }
 
 /**
+ * Build the per-user cloud migration marker localStorage key.
+ */
+export function getPostDraftsCloudMigratedKey(
+  userId?: string | null,
+): string | null {
+  const cleanUserId = (userId ?? '').trim();
+  if (!cleanUserId) return null;
+  return `${POST_DRAFTS_CLOUD_MIGRATED_PREFIX}:${cleanUserId}`;
+}
+
+export function hasMigratedPostDraftsToCloud(userId?: string | null): boolean {
+  const key = getPostDraftsCloudMigratedKey(userId);
+  if (!key) return false;
+  const storage = getSafeLocalStorage();
+  if (!storage) return false;
+  try {
+    return storage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markPostDraftsMigratedToCloud(userId?: string | null): boolean {
+  const key = getPostDraftsCloudMigratedKey(userId);
+  if (!key) return false;
+  const storage = getSafeLocalStorage();
+  if (!storage) return false;
+  try {
+    storage.setItem(key, '1');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Normalize an initial topic tag (trim, strip leading #, clamp to MAX_HASHTAG_LENGTH).
  */
 export function normalizeInitialTag(tag?: string | null): string {
@@ -211,273 +192,6 @@ export function contentContainsTag(content: string, tag: string): boolean {
   const targetLower = normalized.toLowerCase();
   const tags = extractHashtagsFromContent(content);
   return tags.some((t) => t.toLowerCase() === targetLower);
-}
-
-function sanitizeDismissedImageUrls(urls: unknown): string[] {
-  if (!Array.isArray(urls)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of urls) {
-    if (typeof item !== 'string') continue;
-    const trimmed = item.trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-    if (out.length >= 20) break;
-  }
-  return out;
-}
-
-function sanitizeReplyPolicy(value: unknown): ReplyPolicy {
-  if (
-    typeof value === 'string' &&
-    VALID_REPLY_POLICIES.has(value as ReplyPolicy)
-  ) {
-    return value as ReplyPolicy;
-  }
-  return 'everyone';
-}
-
-function sanitizePollDuration(
-  value: unknown,
-): CreatePollPayload['durationSeconds'] {
-  if (
-    typeof value === 'number' &&
-    VALID_POLL_DURATIONS.has(value as CreatePollPayload['durationSeconds'])
-  ) {
-    return value as CreatePollPayload['durationSeconds'];
-  }
-  return DEFAULT_DRAFT_POLL_DURATION_SECONDS;
-}
-
-function sanitizeDraftPoll(raw: unknown): PostDraftPoll | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const record = raw as Record<string, unknown>;
-  const enabled = Boolean(record.enabled);
-  if (!enabled) return undefined;
-
-  const options: string[] = [];
-  if (Array.isArray(record.options)) {
-    for (const item of record.options) {
-      if (options.length >= MAX_DRAFT_POLL_OPTIONS) break;
-      if (typeof item === 'string') {
-        options.push(item.slice(0, MAX_DRAFT_POLL_OPTION_LENGTH));
-      } else {
-        options.push('');
-      }
-    }
-  }
-  while (options.length < MIN_DRAFT_POLL_OPTIONS) {
-    options.push('');
-  }
-
-  return {
-    enabled: true,
-    options,
-    multiple: Boolean(record.multiple),
-    durationSeconds: sanitizePollDuration(record.durationSeconds),
-  };
-}
-
-function sanitizeVisibility(value: unknown): PostVisibility | undefined {
-  if (
-    typeof value === 'string' &&
-    VALID_VISIBILITIES.has(value as PostVisibility)
-  ) {
-    return value as PostVisibility;
-  }
-  return undefined;
-}
-
-function sanitizeThreadDraftItems(rawPosts: unknown): ThreadPostDraftItem[] {
-  if (!Array.isArray(rawPosts)) return [];
-  const out: ThreadPostDraftItem[] = [];
-  for (const item of rawPosts) {
-    if (out.length >= MAX_THREAD_POSTS) break;
-    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    if (typeof rec.content !== 'string') continue;
-    const poll = sanitizeDraftPoll(rec.poll);
-    const rawCw =
-      typeof rec.contentWarning === 'string'
-        ? rec.contentWarning.slice(0, MAX_DRAFT_CONTENT_WARNING_LENGTH)
-        : '';
-    const cwEnabled = Boolean(rec.cwEnabled) || rawCw.trim().length > 0;
-    const contentWarning = cwEnabled ? rawCw : '';
-    const isSensitive = Boolean(rec.isSensitive);
-    out.push({
-      content: rec.content.slice(0, MAX_DRAFT_CONTENT_LENGTH),
-      dismissedImageUrls: sanitizeDismissedImageUrls(rec.dismissedImageUrls),
-      ...(poll ? { poll } : {}),
-      ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
-      ...(isSensitive ? { isSensitive: true } : {}),
-    });
-  }
-  return out;
-}
-
-/**
- * Determine whether a draft has any meaningful content or non-default composer configuration.
- */
-export function hasPostDraftContent(
-  draft: Partial<PostDraft> | PostDraftInput | null | undefined,
-  defaultVisibility: PostVisibility = 'public',
-): boolean {
-  if (!draft) return false;
-  if (typeof draft.content === 'string' && draft.content.trim().length > 0) {
-    return true;
-  }
-  if (
-    Array.isArray(draft.posts) &&
-    draft.posts.some(
-      (p) =>
-        (typeof p?.content === 'string' && p.content.trim().length > 0) ||
-        Boolean(p?.poll?.enabled) ||
-        Boolean(p?.cwEnabled) ||
-        (typeof p?.contentWarning === 'string' &&
-          p.contentWarning.trim().length > 0) ||
-        Boolean(p?.isSensitive),
-    )
-  ) {
-    return true;
-  }
-  if (draft.poll?.enabled) {
-    return true;
-  }
-  if (
-    draft.cwEnabled ||
-    (typeof draft.contentWarning === 'string' &&
-      draft.contentWarning.trim().length > 0)
-  ) {
-    return true;
-  }
-  if (draft.isSensitive) {
-    return true;
-  }
-  const visibility = sanitizeVisibility(draft.visibility);
-  if (visibility && visibility !== defaultVisibility) {
-    return true;
-  }
-  const policy = sanitizeReplyPolicy(draft.replyPolicy);
-  if (policy !== 'everyone') {
-    return true;
-  }
-  const quotePolicy =
-    typeof draft.quotePolicy === 'string' &&
-    VALID_QUOTE_POLICIES.has(draft.quotePolicy as QuotePolicy)
-      ? (draft.quotePolicy as QuotePolicy)
-      : 'everyone';
-  if (quotePolicy !== 'everyone') {
-    return true;
-  }
-  return false;
-}
-
-/**
- * Normalize and sanitize a raw or partial draft object into a validated PostDraft.
- * Supports both multi-post thread drafts (`posts[]`) and legacy single-post (`content`) drafts.
- * Returns null if the payload is malformed or contains no meaningful content/config.
- */
-export function sanitizePostDraft(raw: unknown): PostDraft | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const record = raw as Record<string, unknown>;
-
-  const topPoll = sanitizeDraftPoll(record.poll);
-  const topRawCw =
-    typeof record.contentWarning === 'string'
-      ? record.contentWarning.slice(0, MAX_DRAFT_CONTENT_WARNING_LENGTH)
-      : '';
-  const topCwEnabled = Boolean(record.cwEnabled) || topRawCw.trim().length > 0;
-  const topContentWarning = topCwEnabled ? topRawCw : '';
-  const topIsSensitive = Boolean(record.isSensitive);
-
-  let posts: ThreadPostDraftItem[];
-  let activeIndex = 0;
-
-  if (Array.isArray(record.posts)) {
-    posts = sanitizeThreadDraftItems(record.posts);
-    if (posts.length === 0) return null;
-    // Backwards compatibility: legacy v2 drafts stored first-post poll/CW/isSensitive only at top level.
-    const first = posts[0];
-    const mergedPoll = first.poll ?? topPoll;
-    const mergedCwEnabled = Boolean(first.cwEnabled) || topCwEnabled;
-    const mergedContentWarning = first.cwEnabled
-      ? (first.contentWarning ?? '')
-      : topContentWarning;
-    const mergedIsSensitive = Boolean(first.isSensitive) || topIsSensitive;
-    posts[0] = {
-      content: first.content,
-      dismissedImageUrls: first.dismissedImageUrls,
-      ...(mergedPoll ? { poll: mergedPoll } : {}),
-      ...(mergedCwEnabled
-        ? { cwEnabled: true, contentWarning: mergedContentWarning }
-        : {}),
-      ...(mergedIsSensitive ? { isSensitive: true } : {}),
-    };
-
-    const rawActive =
-      typeof record.activeIndex === 'number' &&
-      Number.isInteger(record.activeIndex)
-        ? record.activeIndex
-        : 0;
-    activeIndex = Math.max(0, Math.min(rawActive, posts.length - 1));
-  } else {
-    if (typeof record.content !== 'string') return null;
-    const content = record.content.slice(0, MAX_DRAFT_CONTENT_LENGTH);
-    const dismissedImageUrls = sanitizeDismissedImageUrls(
-      record.dismissedImageUrls,
-    );
-    posts = [
-      {
-        content,
-        dismissedImageUrls,
-        ...(topPoll ? { poll: topPoll } : {}),
-        ...(topCwEnabled
-          ? { cwEnabled: true, contentWarning: topContentWarning }
-          : {}),
-        ...(topIsSensitive ? { isSensitive: true } : {}),
-      },
-    ];
-    activeIndex = 0;
-  }
-
-  const primary = posts[0];
-  const content = primary.content;
-  const dismissedImageUrls = primary.dismissedImageUrls;
-  const poll = primary.poll;
-  const cwEnabled = Boolean(primary.cwEnabled);
-  const contentWarning = cwEnabled ? (primary.contentWarning ?? '') : '';
-  const isSensitive = Boolean(primary.isSensitive);
-  const visibility = sanitizeVisibility(record.visibility);
-  const replyPolicy = sanitizeReplyPolicy(record.replyPolicy);
-  const quotePolicy =
-    typeof record.quotePolicy === 'string' &&
-    VALID_QUOTE_POLICIES.has(record.quotePolicy as QuotePolicy)
-      ? (record.quotePolicy as QuotePolicy)
-      : 'everyone';
-  const updatedAt =
-    typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
-      ? record.updatedAt
-      : Date.now();
-
-  const normalized: PostDraft = {
-    content,
-    dismissedImageUrls,
-    posts,
-    activeIndex,
-    ...(poll ? { poll } : {}),
-    ...(cwEnabled ? { cwEnabled: true, contentWarning } : {}),
-    ...(isSensitive ? { isSensitive: true } : {}),
-    ...(visibility ? { visibility } : {}),
-    ...(replyPolicy !== 'everyone' ? { replyPolicy } : {}),
-    ...(quotePolicy !== 'everyone' ? { quotePolicy } : {}),
-    updatedAt,
-  };
-
-  if (!hasPostDraftContent(normalized)) {
-    return null;
-  }
-  return normalized;
 }
 
 /**
@@ -567,6 +281,27 @@ function emptyDraftStore(): PostDraftStoreV2 {
   };
 }
 
+function sanitizeSavedDraftMetadata(record: Record<string, unknown>): {
+  revision?: number;
+  deviceLabel?: string;
+  cloudSynced?: boolean;
+} {
+  const revision =
+    typeof record.revision === 'number' &&
+    Number.isInteger(record.revision) &&
+    record.revision >= 1
+      ? record.revision
+      : undefined;
+  const deviceLabel = sanitizeDraftDeviceLabel(record.deviceLabel) || undefined;
+  const cloudSynced =
+    typeof record.cloudSynced === 'boolean' ? record.cloudSynced : undefined;
+  return {
+    ...(revision !== undefined ? { revision } : {}),
+    ...(deviceLabel !== undefined ? { deviceLabel } : {}),
+    ...(cloudSynced !== undefined ? { cloudSynced } : {}),
+  };
+}
+
 function sanitizeSavedDraftList(rawList: unknown): SavedPostDraft[] {
   if (!Array.isArray(rawList)) return [];
   const seenIds = new Set<string>();
@@ -585,9 +320,11 @@ function sanitizeSavedDraftList(rawList: unknown): SavedPostDraft[] {
     if (seenIds.has(rawId)) continue;
     seenIds.add(rawId);
 
+    const meta = sanitizeSavedDraftMetadata(record);
     out.push({
       ...sanitized,
       id: rawId,
+      ...meta,
     });
   }
 
@@ -608,7 +345,13 @@ function persistV2Store(
         ? (store.drafts.find((d) => d.id === store.activeDraftId) ?? null)
         : null;
       if (active) {
-        const { id: _id, ...mirrorDraft } = active;
+        const {
+          id: _id,
+          revision: _rev,
+          deviceLabel: _dev,
+          cloudSynced: _synced,
+          ...mirrorDraft
+        } = active;
         storage.setItem(v1MirrorKey, JSON.stringify(mirrorDraft));
       } else {
         storage.removeItem(v1MirrorKey);
@@ -618,6 +361,27 @@ function persistV2Store(
   } catch {
     return false;
   }
+}
+
+/**
+ * Convert a server CloudPostDraftDto into a local SavedPostDraft entry.
+ */
+export function cloudDraftToSavedDraft(
+  cloud: CloudPostDraftDto,
+): SavedPostDraft {
+  const parsedUpdatedAt = Date.parse(cloud.updatedAt);
+  const updatedAt = Number.isFinite(parsedUpdatedAt)
+    ? parsedUpdatedAt
+    : cloud.payload.updatedAt;
+  const deviceLabel = sanitizeDraftDeviceLabel(cloud.deviceLabel) || undefined;
+  return {
+    ...cloud.payload,
+    updatedAt,
+    id: cloud.id,
+    revision: cloud.revision,
+    ...(deviceLabel ? { deviceLabel } : {}),
+    cloudSynced: true,
+  };
 }
 
 /**
@@ -661,6 +425,7 @@ export function readPostDraftList(userId?: string | null): PostDraftStoreV2 {
       const migrated: SavedPostDraft = {
         ...legacyDraft,
         id: generateDraftId(),
+        cloudSynced: false,
       };
       const store: PostDraftStoreV2 = {
         version: 2,
@@ -685,6 +450,9 @@ export interface SavePostDraftToListOptions {
   draftId?: string | null;
   createNew?: boolean;
   sourceId?: string;
+  revision?: number;
+  deviceLabel?: string;
+  cloudSynced?: boolean;
 }
 
 export interface SavePostDraftToListResult {
@@ -751,9 +519,25 @@ export function savePostDraftToList(
       ? options.draftId.trim()
       : generateDraftId();
 
+  const existing = !options.createNew
+    ? (currentStore.drafts.find((item) => item.id === targetId) ?? null)
+    : null;
+
+  const nextRevision =
+    options.revision !== undefined ? options.revision : existing?.revision;
+  const nextDeviceLabel =
+    options.deviceLabel !== undefined
+      ? sanitizeDraftDeviceLabel(options.deviceLabel) || undefined
+      : existing?.deviceLabel;
+  const nextCloudSynced =
+    options.cloudSynced !== undefined ? options.cloudSynced : false;
+
   const savedDraft: SavedPostDraft = {
     ...normalized,
     id: targetId,
+    ...(nextRevision !== undefined ? { revision: nextRevision } : {}),
+    ...(nextDeviceLabel !== undefined ? { deviceLabel: nextDeviceLabel } : {}),
+    cloudSynced: nextCloudSynced,
   };
 
   const nextDrafts = [
@@ -781,6 +565,194 @@ export function savePostDraftToList(
   });
 
   return { ok, draft: savedDraft, store: nextStore };
+}
+
+/**
+ * Reconcile cloud drafts into the local v2 store while preserving unsynced local edits.
+ */
+export function mergeCloudDraftsIntoLocalStore(
+  userId: string | null | undefined,
+  cloudDrafts: CloudPostDraftDto[],
+  options: {
+    sourceId?: string;
+    deletedIds?: ReadonlySet<string>;
+    migratedUpdatedAtById?: ReadonlyMap<string, number>;
+  } = {},
+): PostDraftStoreV2 {
+  const v2Key = getPostDraftsV2StorageKey(userId);
+  const v1Key = getPostDraftStorageKey(userId);
+  if (!v2Key || !v1Key) {
+    return emptyDraftStore();
+  }
+
+  const currentStore = readPostDraftList(userId);
+  const localById = new Map<string, SavedPostDraft>();
+  for (const item of currentStore.drafts) {
+    localById.set(item.id, item);
+  }
+
+  const mergedById = new Map<string, SavedPostDraft>();
+
+  for (const cloud of cloudDrafts) {
+    if (options.deletedIds?.has(cloud.id)) continue;
+    const local = localById.get(cloud.id);
+    const migratedAt = options.migratedUpdatedAtById?.get(cloud.id);
+    const cloudSaved = cloudDraftToSavedDraft(cloud);
+    if (migratedAt !== undefined && local) {
+      if (local.updatedAt > migratedAt) {
+        // User edited draft while migration was in flight: keep edits with new server revision
+        mergedById.set(cloud.id, {
+          ...local,
+          revision: cloudSaved.revision,
+          deviceLabel: cloudSaved.deviceLabel,
+          cloudSynced: false,
+        });
+      } else {
+        mergedById.set(cloud.id, cloudSaved);
+      }
+    } else if (local && local.cloudSynced === false) {
+      // Preserve pending local edits so next push can sync or detect 409 conflict
+      mergedById.set(cloud.id, local);
+    } else {
+      mergedById.set(cloud.id, cloudSaved);
+    }
+  }
+
+  // Keep local drafts that have never been synced or have pending offline edits
+  for (const local of currentStore.drafts) {
+    if (mergedById.has(local.id)) continue;
+    if (local.cloudSynced === false || local.revision === undefined) {
+      mergedById.set(local.id, local);
+    }
+  }
+
+  const nextDrafts = Array.from(mergedById.values())
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_SAVED_DRAFTS);
+
+  const nextActiveId =
+    currentStore.activeDraftId &&
+    nextDrafts.some((d) => d.id === currentStore.activeDraftId)
+      ? currentStore.activeDraftId
+      : null;
+
+  const nextStore: PostDraftStoreV2 = {
+    version: 2,
+    activeDraftId: nextActiveId,
+    drafts: nextDrafts,
+  };
+
+  const storage = getSafeLocalStorage();
+  if (storage) {
+    persistV2Store(storage, v2Key, v1Key, nextStore);
+  }
+
+  const activeDraft = nextActiveId
+    ? (nextDrafts.find((d) => d.id === nextActiveId) ?? null)
+    : null;
+  emitDraftSyncEvent({
+    key: v1Key,
+    draft: activeDraft,
+    draftId: nextActiveId,
+    drafts: nextDrafts,
+    sourceId: options.sourceId,
+  });
+
+  return nextStore;
+}
+
+export interface ApplyCloudSnapshotResult {
+  store: PostDraftStoreV2;
+  draft: SavedPostDraft | null;
+  hasNewerLocalEdits: boolean;
+}
+
+/**
+ * Apply a single server draft snapshot to the local v2 store.
+ * If `pushedUpdatedAt` is given and local edits are strictly newer, preserves the local
+ * content while updating the server revision and flagging `hasNewerLocalEdits`.
+ */
+export function applyCloudDraftSnapshotToLocalStore(
+  userId: string | null | undefined,
+  cloudDraft: CloudPostDraftDto,
+  options: {
+    pushedUpdatedAt?: number;
+    setActive?: boolean;
+    sourceId?: string;
+  } = {},
+): ApplyCloudSnapshotResult {
+  const v2Key = getPostDraftsV2StorageKey(userId);
+  const v1Key = getPostDraftStorageKey(userId);
+  if (!v2Key || !v1Key) {
+    return {
+      store: emptyDraftStore(),
+      draft: null,
+      hasNewerLocalEdits: false,
+    };
+  }
+
+  const currentStore = readPostDraftList(userId);
+  const existing =
+    currentStore.drafts.find((item) => item.id === cloudDraft.id) ?? null;
+
+  const hasNewerLocalEdits = Boolean(
+    options.pushedUpdatedAt !== undefined &&
+      existing &&
+      existing.updatedAt > options.pushedUpdatedAt,
+  );
+
+  const cloudSaved = cloudDraftToSavedDraft(cloudDraft);
+  const updatedEntry: SavedPostDraft =
+    hasNewerLocalEdits && existing
+      ? {
+          ...existing,
+          revision: cloudSaved.revision,
+          deviceLabel: cloudSaved.deviceLabel,
+          cloudSynced: false,
+        }
+      : cloudSaved;
+
+  const nextDrafts = [
+    updatedEntry,
+    ...currentStore.drafts.filter((item) => item.id !== cloudDraft.id),
+  ]
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_SAVED_DRAFTS);
+
+  const nextActiveId = options.setActive
+    ? updatedEntry.id
+    : currentStore.activeDraftId &&
+        nextDrafts.some((d) => d.id === currentStore.activeDraftId)
+      ? currentStore.activeDraftId
+      : null;
+
+  const nextStore: PostDraftStoreV2 = {
+    version: 2,
+    activeDraftId: nextActiveId,
+    drafts: nextDrafts,
+  };
+
+  const storage = getSafeLocalStorage();
+  if (storage) {
+    persistV2Store(storage, v2Key, v1Key, nextStore);
+  }
+
+  const activeDraft = nextActiveId
+    ? (nextDrafts.find((d) => d.id === nextActiveId) ?? null)
+    : null;
+  emitDraftSyncEvent({
+    key: v1Key,
+    draft: activeDraft,
+    draftId: nextActiveId,
+    drafts: nextDrafts,
+    sourceId: options.sourceId,
+  });
+
+  return {
+    store: nextStore,
+    draft: updatedEntry,
+    hasNewerLocalEdits,
+  };
 }
 
 export interface SwitchActiveDraftResult {

@@ -26,6 +26,7 @@
     "tests/dm-permissions-and-scroll.test.ts",
     "tests/dm-realtime-read-and-guards.test.ts",
     "tests/dm-recipient-search.test.ts",
+    "tests/draft-cloud-sync.test.ts",
     "tests/draft-storage.test.ts",
     "tests/follow-toggle-helpers.test.ts",
     "tests/following-feed-preferences-ui.test.ts",
