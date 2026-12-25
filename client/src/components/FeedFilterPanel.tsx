@@ -250,7 +250,8 @@ export function FeedFilterPanel({
             }}
             className="flex h-8 w-full rounded-xl border border-line-subtle bg-surface px-2.5 text-xs text-ink-primary transition focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
           >
-            <option value="">全部语言（按默认偏好）</option>
+            <option value="">默认（首页按语言偏好）</option>
+            <option value="all">全部语言（忽略偏好）</option>
             {SUPPORTED_LANGUAGES.map((item) => (
               <option key={item.code} value={item.code}>
                 {item.label}（{item.nativeLabel} · {item.code}）

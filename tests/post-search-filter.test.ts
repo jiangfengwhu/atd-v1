@@ -70,6 +70,7 @@ function makeParsedSearch(
     keywords: [],
     authors: [],
     languages: [],
+    ignorePreferredLanguages: false,
     requireCurrentUser: false,
     inBookmarks: false,
     sinceIso: null,

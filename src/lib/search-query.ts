@@ -20,6 +20,7 @@ export interface ParsedPostSearchQuery {
   keywords: string[];
   authors: string[];
   languages: PostLanguageCode[];
+  ignorePreferredLanguages: boolean;
   requireCurrentUser: boolean;
   inBookmarks: boolean;
   sinceIso: string | null;
@@ -192,6 +193,7 @@ export function parsePostSearchQuery(
   const authorSeen = new Set<string>();
   const languages: PostLanguageCode[] = [];
   const languageSeen = new Set<PostLanguageCode>();
+  let ignorePreferredLanguages = false;
   let invalidLanguageError: string | null = null;
   let requireCurrentUser = false;
   let inBookmarks = false;
@@ -233,6 +235,10 @@ export function parsePostSearchQuery(
       .map((part) => part.trim())
       .filter(Boolean);
     for (const part of parts) {
+      if (part.toLowerCase() === 'all') {
+        ignorePreferredLanguages = true;
+        continue;
+      }
       const normalized = normalizeLanguageCode(part);
       if (!normalized) {
         if (!invalidLanguageError) {
@@ -365,6 +371,7 @@ export function parsePostSearchQuery(
     keywords,
     authors,
     languages,
+    ignorePreferredLanguages,
     requireCurrentUser,
     inBookmarks,
     sinceIso,

@@ -63,10 +63,11 @@ test.describe('Post language tagging, structured filter, and preferred reading l
     await expect(enCard).toBeVisible();
     await expect(enCard.getByTestId('post-language-badge')).toHaveText('EN');
 
-    // 2. Publish a Japanese post via API and an untagged legacy post via API
+    // 2. Publish a Japanese post (with a hashtag for topic testing) via API and an untagged legacy post via API
+    const topicTag = `topic${runTag}`;
     const jaRes = await page.request.post('/api/posts', {
       data: {
-        content: `日本語アップデート ${runTag}`,
+        content: `日本語アップデート #${topicTag} ${runTag}`,
         language: 'ja',
       },
     });
@@ -83,15 +84,22 @@ test.describe('Post language tagging, structured filter, and preferred reading l
     await expect(
       page
         .locator('article')
-        .filter({ hasText: `日本語アップデート ${runTag}` }),
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
     ).toBeVisible();
 
-    // 3. Open desktop filter panel and filter by language = en
+    // 3. Open desktop filter panel, check new labels, and filter by language = en
     const filterTrigger = page.getByTestId('desktop-filter-toggle');
     await filterTrigger.click();
     const filterPanel = page.getByTestId('desktop-filter-panel');
     await expect(filterPanel).toBeVisible();
-    await filterPanel.getByTestId('desktop-filter-lang').selectOption('en');
+    const filterLangSelect = filterPanel.getByTestId('desktop-filter-lang');
+    await expect(filterLangSelect.locator('option[value=""]')).toHaveText(
+      '默认（首页按语言偏好）',
+    );
+    await expect(filterLangSelect.locator('option[value="all"]')).toHaveText(
+      '全部语言（忽略偏好）',
+    );
+    await filterLangSelect.selectOption('en');
 
     if (shouldCapture) {
       await openInlineComposer(page);
@@ -112,7 +120,7 @@ test.describe('Post language tagging, structured filter, and preferred reading l
     await expect(
       page
         .locator('article')
-        .filter({ hasText: `日本語アップデート ${runTag}` }),
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
     ).toHaveCount(0);
 
     // 4. Clear language filter chip
@@ -121,7 +129,7 @@ test.describe('Post language tagging, structured filter, and preferred reading l
     await expect(
       page
         .locator('article')
-        .filter({ hasText: `日本語アップデート ${runTag}` }),
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
     ).toBeVisible();
 
     // 5. Configure preferred reading language (en) and default post language (ja) in /settings/privacy
@@ -156,8 +164,11 @@ test.describe('Post language tagging, structured filter, and preferred reading l
       'ja',
     );
 
-    // 6. Return to feed: preferredLanguages=['en'] keeps 'en' + untagged legacy post, hides 'ja'
+    // 6. Return to feed: preferredLanguages=['en'] keeps 'en' + untagged legacy post, hides 'ja', and shows home banner
     await page.goto('/');
+    const homePrefBanner = page.getByTestId('home-preferred-languages-banner');
+    await expect(homePrefBanner).toBeVisible();
+    await expect(homePrefBanner).toContainText('英语');
     await expect(
       page.locator('article').filter({ hasText: `English update ${runTag}` }),
     ).toBeVisible();
@@ -169,10 +180,109 @@ test.describe('Post language tagging, structured filter, and preferred reading l
     await expect(
       page
         .locator('article')
-        .filter({ hasText: `日本語アップデート ${runTag}` }),
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
     ).toHaveCount(0);
 
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/post-language-home-banner.png',
+        fullPage: false,
+      });
+    }
+
+    // 7. Click one-click "临时查看全部语言" -> URL syncs to lang=all, chip shows 语言:全部语言, ja post appears, stable across reload
+    await page.getByTestId('home-view-all-languages-btn').click();
+    await expect(page).toHaveURL(/[?&]lang=all/);
+    await expect(page.getByTestId('active-filter-lang-chip')).toContainText(
+      '语言:全部语言',
+    );
+    await expect(homePrefBanner).toHaveCount(0);
+    await expect(
+      page
+        .locator('article')
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
+    ).toBeVisible();
+
+    if (shouldCapture) {
+      await page.screenshot({
+        path: '/tmp/post-language-all-override.png',
+        fullPage: false,
+      });
+    }
+
+    await page.reload();
+    await expect(page).toHaveURL(/[?&]lang=all/);
+    await expect(page.getByTestId('active-filter-lang-chip')).toContainText(
+      '语言:全部语言',
+    );
+    await expect(
+      page
+        .locator('article')
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
+    ).toBeVisible();
+
+    // Clear lang=all chip -> restores home preferred languages filtering
+    await page.getByTestId('active-filter-lang-chip').click();
+    await expect(page).not.toHaveURL(/[?&]lang=all/);
+    await expect(homePrefBanner).toBeVisible();
+    await expect(
+      page
+        .locator('article')
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
+    ).toHaveCount(0);
+
+    // 8. Select "全部语言（忽略偏好）" from FeedFilterPanel -> shows 语言:全部语言
+    await filterTrigger.click();
+    await expect(filterPanel).toBeVisible();
+    await filterPanel.getByTestId('desktop-filter-lang').selectOption('all');
+    await filterPanel.getByTestId('desktop-filter-apply').click();
+    await expect(page).toHaveURL(/[?&]lang=all/);
+    await expect(page.getByTestId('active-filter-lang-chip')).toContainText(
+      '语言:全部语言',
+    );
+    await page.getByTestId('active-filter-lang-chip').click();
+    await expect(homePrefBanner).toBeVisible();
+
+    // 9. Keyword search recalls non-preferred Japanese post by default (no need to change account settings)
+    const desktopInput = page.locator(
+      'aside[aria-label="发现导航"] input[aria-label="搜索动态"]',
+    );
+    await desktopInput.fill(runTag);
+    await desktopInput.press('Enter');
+    await expect(
+      page
+        .locator('article')
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
+    ).toBeVisible();
+
+    // Save this search so we can test applying a saved search from a topic page
+    await page.getByTestId('save-current-search-button').click();
+    await expect(page.getByTestId('save-current-search-button')).toContainText(
+      '已保存',
+    );
+
+    // 10. Topic page recalls non-preferred Japanese post by default, and clicking saved search clears activeTag & /topics/...
+    await page.goto(`/topics/${encodeURIComponent(topicTag)}`);
+    await expect(
+      page
+        .locator('article')
+        .filter({ hasText: `日本語アップデート #${topicTag} ${runTag}` }),
+    ).toBeVisible();
+
+    await desktopInput.fill('');
+    await desktopInput.click();
+    const dropdown = page.getByTestId('desktop-search-suggestions');
+    await expect(dropdown).toBeVisible();
+    await dropdown.getByText(runTag).first().click();
+
+    await expect(page).not.toHaveURL(/\/topics\//);
+    await expect(page).toHaveURL(new RegExp(`[?&]q=${runTag}`));
+    await expect(
+      page.locator('article').filter({ hasText: `English update ${runTag}` }),
+    ).toBeVisible();
+
     // Verify composer pre-selects account defaultPostLanguage ('ja')
+    await page.goto('/');
     await openInlineComposer(page);
     await expect(
       page
