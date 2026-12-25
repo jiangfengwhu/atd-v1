@@ -332,6 +332,11 @@ export function CommunityPage() {
     id: string;
     nickname: string;
   } | null>(null);
+  const [bookmarkCollectionTarget, setBookmarkCollectionTarget] =
+    React.useState<{
+      postId: string;
+      postPreview: string;
+    } | null>(null);
   const listMenuRef = React.useRef<HTMLDivElement | null>(null);
   const listMenuPanelRef = React.useRef<HTMLDivElement | null>(null);
   const listMenuTriggerRef = React.useRef<HTMLButtonElement | null>(null);
@@ -2547,6 +2552,39 @@ export function CommunityPage() {
     [setPosts, emitPostSync],
   );
 
+  const handleManageBookmarkCollections = React.useCallback(
+    (targetPost: PostItem, e?: React.MouseEvent) => {
+      e?.stopPropagation();
+      const openPicker = () => {
+        setBookmarkCollectionTarget({
+          postId: targetPost.id,
+          postPreview: targetPost.content,
+        });
+      };
+      if (!userRef.current) {
+        requireAuthThen(openPicker);
+        return;
+      }
+      openPicker();
+    },
+    [requireAuthThen],
+  );
+
+  const handleBookmarkCollectionMembershipChanged = React.useCallback(
+    (
+      postId: string,
+      _collectionIds: string[],
+      autoBookmarked?: boolean,
+      bookmarksCount?: number,
+    ) => {
+      if (autoBookmarked && bookmarksCount !== undefined) {
+        handlePostBookmarkChanged(postId, true, bookmarksCount);
+      }
+      setBookmarksRefreshKey((k) => k + 1);
+    },
+    [handlePostBookmarkChanged],
+  );
+
   const handlePostLikeChanged = React.useCallback(
     (postId: string, liked: boolean, likesCount: number) => {
       const patch = {
@@ -2757,6 +2795,7 @@ export function CommunityPage() {
       setListsManagerOpen(false);
       setListsManagerInitialId(null);
       setAddToListTarget(null);
+      setBookmarkCollectionTarget(null);
       if (activeListIdRef.current) {
         activeListIdRef.current = '';
         setActiveListId('');
@@ -3241,6 +3280,7 @@ export function CommunityPage() {
       deletingPost ||
       (listsManagerOpen && user) ||
       (addToListTarget && user) ||
+      (bookmarkCollectionTarget && user) ||
       shortcutsHelpOpen,
   );
 
@@ -4295,6 +4335,9 @@ export function CommunityPage() {
                         onOpen={openPostDetail}
                         onToggleLike={handleToggleLike}
                         onToggleBookmark={handleToggleBookmark}
+                        onManageBookmarkCollections={
+                          handleManageBookmarkCollections
+                        }
                         onToggleRepost={handleToggleRepost}
                         onQuotePost={handleRequestQuotePost}
                         onDetachQuote={handleDetachQuote}
@@ -4376,6 +4419,9 @@ export function CommunityPage() {
                         })
                       }
                       onBookmarkChanged={handlePostBookmarkChanged}
+                      onManageBookmarkCollections={
+                        handleManageBookmarkCollections
+                      }
                       onLikeChanged={handlePostLikeChanged}
                       onPollUpdated={handlePollUpdated}
                       onAddAuthorToList={handleAddAuthorToList}
@@ -4444,6 +4490,9 @@ export function CommunityPage() {
                           onUserListsChanged={handleProfileUserListsChanged}
                           onLikeChanged={handlePostLikeChanged}
                           onBookmarkChanged={handlePostBookmarkChanged}
+                          onManageBookmarkCollections={
+                            handleManageBookmarkCollections
+                          }
                           onPollUpdated={handlePollUpdated}
                           onPinChanged={handleProfilePinChanged}
                           onCurrentUserUpdated={handleProfileCurrentUserUpdated}
@@ -4663,6 +4712,13 @@ export function CommunityPage() {
                 void loadPosts();
               }
             }}
+            bookmarkCollectionTarget={bookmarkCollectionTarget}
+            onCloseBookmarkCollectionTarget={() =>
+              setBookmarkCollectionTarget(null)
+            }
+            onBookmarkCollectionMembershipChanged={
+              handleBookmarkCollectionMembershipChanged
+            }
             shortcutsHelpOpen={shortcutsHelpOpen}
             onShortcutsHelpOpenChange={setShortcutsHelpOpen}
             onUserUpdated={setUser}

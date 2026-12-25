@@ -475,6 +475,7 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark: (postId: string, e: React.MouseEvent) => void;
+  onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
   onToggleRepost: (
     postId: string,
     currentlyReposted: boolean,
@@ -515,6 +516,7 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
   onOpen,
   onToggleLike,
   onToggleBookmark,
+  onManageBookmarkCollections,
   onToggleRepost,
   onAddAuthorToList,
   onToggleMuteThread,
@@ -591,6 +593,12 @@ const ProfilePostListTab = React.memo(function ProfilePostListTab({
                 onOpen={onOpen}
                 onToggleLike={onToggleLike}
                 onToggleBookmark={onToggleBookmark}
+                onManageBookmarkCollections={
+                  currentUserId &&
+                  (value === 'bookmarks' || post.bookmarkedByMe)
+                    ? onManageBookmarkCollections
+                    : undefined
+                }
                 onToggleRepost={onToggleRepost}
                 onQuotePost={onQuotePost}
                 onDetachQuote={onDetachQuote}
@@ -905,6 +913,7 @@ interface ProfileViewProps extends PostCardAuthorAndSafetyCallbacks {
     bookmarked: boolean,
     bookmarksCount: number,
   ) => void;
+  onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
   onPinChanged?: (
     postId: string,
@@ -1378,6 +1387,7 @@ function ProfileViewInner({
   onToast,
   onLikeChanged,
   onBookmarkChanged,
+  onManageBookmarkCollections,
   onPollUpdated,
   onPinChanged,
   onAddAuthorToList,
@@ -2890,6 +2900,7 @@ function ProfileViewInner({
       onOpen: onOpenPost,
       onToggleLike: handleTogglePostLike,
       onToggleBookmark: handleTogglePostBookmark,
+      onManageBookmarkCollections,
       onToggleRepost: handleTogglePostRepost,
       onQuotePost,
       onDetachQuote,
@@ -2917,6 +2928,7 @@ function ProfileViewInner({
       onOpenPost,
       handleTogglePostLike,
       handleTogglePostBookmark,
+      onManageBookmarkCollections,
       handleTogglePostRepost,
       onQuotePost,
       onDetachQuote,

@@ -104,6 +104,11 @@ const AddToListDialog = React.lazy(() =>
     default: m.AddToListDialog,
   })),
 );
+const BookmarkCollectionPickerDialog = React.lazy(() =>
+  import('@/components/BookmarkCollectionPickerDialog').then((m) => ({
+    default: m.BookmarkCollectionPickerDialog,
+  })),
+);
 const KeyboardShortcutsDialog = React.lazy(() =>
   import('@/components/KeyboardShortcutsDialog').then((m) => ({
     default: m.KeyboardShortcutsDialog,
@@ -210,6 +215,15 @@ export interface CommunityDialogsHostProps {
   onCloseAddToListTarget: () => void;
   onAddToListChanged: () => void;
 
+  bookmarkCollectionTarget: { postId: string; postPreview: string } | null;
+  onCloseBookmarkCollectionTarget: () => void;
+  onBookmarkCollectionMembershipChanged: (
+    postId: string,
+    collectionIds: string[],
+    autoBookmarked?: boolean,
+    bookmarksCount?: number,
+  ) => void;
+
   shortcutsHelpOpen: boolean;
   onShortcutsHelpOpenChange: (open: boolean) => void;
 
@@ -307,6 +321,9 @@ export function CommunityDialogsHost({
   addToListTarget,
   onCloseAddToListTarget,
   onAddToListChanged,
+  bookmarkCollectionTarget,
+  onCloseBookmarkCollectionTarget,
+  onBookmarkCollectionMembershipChanged,
   shortcutsHelpOpen,
   onShortcutsHelpOpenChange,
   onUserUpdated,
@@ -893,6 +910,27 @@ export function CommunityDialogsHost({
               targetUser={addToListTarget}
               onToast={onToast}
               onListsChanged={onAddToListChanged}
+            />
+          </React.Suspense>
+        </ErrorBoundary>
+      )}
+
+      {bookmarkCollectionTarget && user && (
+        <ErrorBoundary
+          variant="dialog"
+          resetKeys={[bookmarkCollectionTarget.postId, user.id]}
+          onClose={onCloseBookmarkCollectionTarget}
+        >
+          <React.Suspense fallback={<DialogLoadingFallback />}>
+            <BookmarkCollectionPickerDialog
+              open={Boolean(bookmarkCollectionTarget)}
+              onOpenChange={(open) => {
+                if (!open) onCloseBookmarkCollectionTarget();
+              }}
+              postId={bookmarkCollectionTarget.postId}
+              postPreview={bookmarkCollectionTarget.postPreview}
+              onToast={onToast}
+              onMembershipChanged={onBookmarkCollectionMembershipChanged}
             />
           </React.Suspense>
         </ErrorBoundary>

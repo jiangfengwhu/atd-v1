@@ -23,6 +23,7 @@ export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
   onOpen: (postId: string) => void;
   onToggleLike: (postId: string, e: React.MouseEvent) => void;
   onToggleBookmark: (postId: string, e: React.MouseEvent) => void;
+  onManageBookmarkCollections?: (post: PostItem, e: React.MouseEvent) => void;
   onToggleRepost: (
     postId: string,
     currentlyReposted: boolean,
@@ -75,6 +76,7 @@ function areFeedPostListPropsEqual(
     prev.onOpen === next.onOpen &&
     prev.onToggleLike === next.onToggleLike &&
     prev.onToggleBookmark === next.onToggleBookmark &&
+    prev.onManageBookmarkCollections === next.onManageBookmarkCollections &&
     prev.onToggleRepost === next.onToggleRepost &&
     prev.onQuotePost === next.onQuotePost &&
     prev.onDetachQuote === next.onDetachQuote &&
@@ -112,6 +114,7 @@ export const FeedPostList = React.memo(function FeedPostList({
   onOpen,
   onToggleLike,
   onToggleBookmark,
+  onManageBookmarkCollections,
   onToggleRepost,
   onQuotePost,
   onDetachQuote,
@@ -157,6 +160,11 @@ export const FeedPostList = React.memo(function FeedPostList({
           onOpen={onOpen}
           onToggleLike={onToggleLike}
           onToggleBookmark={onToggleBookmark}
+          onManageBookmarkCollections={
+            currentUserId && post.bookmarkedByMe
+              ? onManageBookmarkCollections
+              : undefined
+          }
           onToggleRepost={onToggleRepost}
           onQuotePost={onQuotePost}
           onDetachQuote={onDetachQuote}
