@@ -45,6 +45,7 @@ test.describe('CSV Batch Import E2E', () => {
     await page.goto('/profile', { waitUntil: 'networkidle' });
 
     // 1. Open DataExportDialog and verify symmetric Export + Import buttons
+    await page.getByTestId('profile-more-actions-btn').click();
     await page.getByTestId('profile-data-export-btn').click();
     const exportDialog = page.getByTestId('data-export-dialog');
     await expect(exportDialog).toBeVisible();
@@ -116,6 +117,7 @@ test.describe('CSV Batch Import E2E', () => {
     await expect(exportDialog).toBeHidden();
 
     // 3. Open SafetyListsDialog -> Muted Words tab -> Quick CSV Import in Overwrite mode
+    await page.getByTestId('profile-more-actions-btn').click();
     await page.getByTestId('profile-safety-lists-btn').click();
     const safetyDialog = page.getByTestId('safety-lists-dialog');
     await expect(safetyDialog).toBeVisible();
@@ -213,6 +215,7 @@ test.describe('CSV Batch Import E2E', () => {
 
     // Navigate to Profile via SPA nav and open SafetyListsDialog so CommunityPage stays mounted
     await page.locator('nav[aria-label="主导航"] a[href="/profile"]').click();
+    await page.getByTestId('profile-more-actions-btn').click();
     await page.getByTestId('profile-safety-lists-btn').click();
     const safetyDialog = page.getByTestId('safety-lists-dialog');
     await expect(safetyDialog).toBeVisible();

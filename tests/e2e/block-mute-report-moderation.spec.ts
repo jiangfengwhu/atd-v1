@@ -514,6 +514,7 @@ test.describe('User safety (block/mute/report) & admin moderation queue', () => 
 
       // Visit own profile -> open SafetyListsDialog -> verify blocked user is listed
       await page.goto('/profile', { waitUntil: 'networkidle' });
+      await page.locator('[data-testid="profile-more-actions-btn"]').click();
       await page.locator('[data-testid="profile-safety-lists-btn"]').click();
       const safetyDialog = page.locator('[data-testid="safety-lists-dialog"]');
       await expect(safetyDialog).toBeVisible();

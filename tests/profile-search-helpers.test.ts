@@ -5,6 +5,7 @@ import {
   buildProfileActivitySearchParams,
   hasActiveProfileFilters,
   isSearchableProfileTab,
+  reconcileSelectedFeaturedTag,
   toggleSelectedFeaturedTag,
 } from '../client/src/lib/profile-search';
 import {
@@ -98,5 +99,30 @@ describe('Featured tag validation & profile in-page search helpers', () => {
     assert.equal(unfilteredKey, 'u1:posts:0');
     assert.notEqual(filteredKey, unfilteredKey);
     assert.equal(likesKey, 'u1:likes:0');
+  });
+
+  it('reconciles selected featured tag case-insensitively when featured tags update', () => {
+    assert.equal(reconcileSelectedFeaturedTag(null, [{ tag: '设计' }]), null);
+    assert.equal(reconcileSelectedFeaturedTag('   ', [{ tag: '设计' }]), null);
+
+    // Clears selection when the selected tag is removed
+    assert.equal(
+      reconcileSelectedFeaturedTag('设计', [{ tag: '摄影' }, { tag: '旅行' }]),
+      null,
+    );
+    assert.equal(reconcileSelectedFeaturedTag('设计', []), null);
+
+    // Keeps selection when other tags change but selected tag still exists (case-insensitive)
+    assert.equal(
+      reconcileSelectedFeaturedTag('TypeScript', [
+        { tag: 'typescript' },
+        { tag: '摄影' },
+      ]),
+      'TypeScript',
+    );
+    assert.equal(
+      reconcileSelectedFeaturedTag('设计', [{ tag: '设计' }, { tag: '前端' }]),
+      '设计',
+    );
   });
 });
