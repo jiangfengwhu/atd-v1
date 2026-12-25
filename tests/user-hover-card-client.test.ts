@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import {
   getCachedUserHoverCard,
+  getUserHoverCardViewer,
   invalidateUserHoverCardCache,
   loadUserHoverCard,
+  setUserHoverCardViewer,
 } from '../client/src/components/UserHoverCard';
-import { api, type UserHoverCardProfile } from '../client/src/lib/api';
+import { executeFollowToggle } from '../client/src/hooks/useFollowToggle';
+import {
+  api,
+  type UserHoverCardProfile,
+  type UserProfile,
+} from '../client/src/lib/api';
 
 function makeCard(
   overrides: Partial<UserHoverCardProfile> = {},
@@ -58,6 +65,7 @@ describe('UserHoverCard client API, cache, and concurrency deduplication', () =>
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    setUserHoverCardViewer(null);
     invalidateUserHoverCardCache();
   });
 
@@ -223,5 +231,181 @@ describe('UserHoverCard client API, cache, and concurrency deduplication', () =>
     const refreshedCard = await loadUserHoverCard('u/note');
     assert.equal(refreshedCard.privateNote, '新私密备注');
     assert.equal(getCachedUserHoverCard('u/note')?.privateNote, '新私密备注');
+  });
+
+  it('isolates hover card cache across viewer account switches and logout', async () => {
+    setUserHoverCardViewer('viewer-a');
+    assert.equal(getUserHoverCardViewer(), 'viewer-a');
+
+    let fetchCalls = 0;
+    const cardForA = makeCard({
+      id: 'u-target',
+      privateNote: 'A 的私密备注',
+      isFollowing: true,
+      followsYou: true,
+      isMutualFollow: true,
+    });
+    const cardForB = makeCard({
+      id: 'u-target',
+      privateNote: '',
+      isFollowing: false,
+      followsYou: false,
+      isMutualFollow: false,
+      knownFollowers: [],
+      knownFollowersCount: 0,
+    });
+    const cardForAnon = makeCard({
+      id: 'u-target',
+      privateNote: '',
+      isFollowing: false,
+      followsYou: false,
+      isMutualFollow: false,
+      knownFollowers: [],
+      knownFollowersCount: 0,
+    });
+
+    const loadedA = await loadUserHoverCard('u-target', async () => {
+      fetchCalls += 1;
+      return { user: cardForA };
+    });
+    assert.equal(loadedA.privateNote, 'A 的私密备注');
+    assert.equal(
+      getCachedUserHoverCard('u-target')?.privateNote,
+      'A 的私密备注',
+    );
+
+    // Setting the same viewer again should be a no-op and preserve cache
+    setUserHoverCardViewer('viewer-a');
+    assert.equal(
+      getCachedUserHoverCard('u-target')?.privateNote,
+      'A 的私密备注',
+    );
+
+    // Switching to viewer B must immediately clear A's cache and trigger a fresh load
+    setUserHoverCardViewer('viewer-b');
+    assert.equal(getUserHoverCardViewer(), 'viewer-b');
+    assert.equal(getCachedUserHoverCard('u-target'), undefined);
+
+    const loadedB = await loadUserHoverCard('u-target', async () => {
+      fetchCalls += 1;
+      return { user: cardForB };
+    });
+    assert.equal(fetchCalls, 2);
+    assert.equal(loadedB.privateNote, '');
+    assert.equal(loadedB.isFollowing, false);
+    assert.equal(loadedB.isMutualFollow, false);
+    assert.deepEqual(getCachedUserHoverCard('u-target'), cardForB);
+
+    // Logging out to anonymous viewer must immediately clear B's cache
+    setUserHoverCardViewer(null);
+    assert.equal(getUserHoverCardViewer(), null);
+    assert.equal(getCachedUserHoverCard('u-target'), undefined);
+
+    const loadedAnon = await loadUserHoverCard('u-target', async () => {
+      fetchCalls += 1;
+      return { user: cardForAnon };
+    });
+    assert.equal(fetchCalls, 3);
+    assert.equal(loadedAnon.privateNote, '');
+    assert.equal(loadedAnon.isFollowing, false);
+  });
+
+  it('prevents stale inflight response from previous viewer from polluting new viewer cache', async () => {
+    setUserHoverCardViewer('viewer-a');
+    const deferredA = createDeferred<{ user: UserHoverCardProfile }>();
+    const cardA = makeCard({
+      id: 'u-race',
+      privateNote: '机密备注仅 A 可见',
+      isFollowing: true,
+    });
+    const cardB = makeCard({
+      id: 'u-race',
+      privateNote: '',
+      isFollowing: false,
+    });
+
+    const pendingA = loadUserHoverCard('u-race', () => deferredA.promise);
+
+    // Switch viewer before viewer A's request resolves
+    setUserHoverCardViewer('viewer-b');
+    assert.equal(getCachedUserHoverCard('u-race'), undefined);
+
+    // Resolve viewer A's stale request
+    deferredA.resolve({ user: cardA });
+    await pendingA;
+
+    // Viewer B's cache must remain empty (no leakage from viewer A)
+    assert.equal(getCachedUserHoverCard('u-race'), undefined);
+
+    // Viewer B's own load should fetch fresh data and cache it under viewer B
+    const loadedB = await loadUserHoverCard('u-race', async () => ({
+      user: cardB,
+    }));
+    assert.equal(loadedB.privateNote, '');
+    assert.equal(loadedB.isFollowing, false);
+    assert.deepEqual(getCachedUserHoverCard('u-race'), cardB);
+  });
+
+  it('executeFollowToggle invalidates hover card cache on success and preserves cache on failure', async () => {
+    const currentUser: UserProfile = {
+      id: 'viewer-a',
+      email: 'a@example.com',
+      nickname: '用户A',
+      avatarSeed: 'seed-a',
+      avatarUrl: '',
+      bio: '',
+      isOfficial: false,
+      isPrivate: false,
+      createdAt: '2026-06-15T12:00:00.000Z',
+    };
+    setUserHoverCardViewer(currentUser.id);
+    await loadUserHoverCard('u-follow-target', async () => ({
+      user: makeCard({ id: 'u-follow-target', isFollowing: false }),
+    }));
+    assert.equal(getCachedUserHoverCard('u-follow-target')?.isFollowing, false);
+
+    const inFlight = new Set<string>();
+    let rolledBack = false;
+    await executeFollowToggle(
+      {
+        targetId: 'u-follow-target',
+        onRollback: () => {
+          rolledBack = true;
+        },
+      },
+      { currentUser },
+      inFlight,
+      undefined,
+      {
+        toggleFollowApi: async () => {
+          throw new Error('temporary failure');
+        },
+      },
+    );
+    assert.equal(rolledBack, true);
+    assert.equal(getCachedUserHoverCard('u-follow-target')?.isFollowing, false);
+
+    let succeeded = false;
+    await executeFollowToggle(
+      {
+        targetId: 'u-follow-target',
+        onSuccess: () => {
+          succeeded = true;
+        },
+      },
+      { currentUser },
+      inFlight,
+      undefined,
+      {
+        toggleFollowApi: async () => ({
+          ok: true,
+          following: true,
+          followersCount: 35,
+          followingCount: 13,
+        }),
+      },
+    );
+    assert.equal(succeeded, true);
+    assert.equal(getCachedUserHoverCard('u-follow-target'), undefined);
   });
 });

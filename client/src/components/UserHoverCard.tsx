@@ -3,10 +3,28 @@ import * as React from 'react';
 import { createPortal } from 'react-dom';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { OfficialBadge } from '@/components/OfficialBadge';
-import { api, type UserHoverCardProfile } from '@/lib/api';
+import type { UserHoverCardProfile } from '@/lib/api';
 import { formatKnownFollowersText } from '@/lib/known-followers';
-import { subscribeSafetySync } from '@/lib/safetySync';
+import {
+  closeOtherUserHoverCards,
+  getCachedUserHoverCard,
+  getUserHoverCardCacheEpoch,
+  getUserHoverCardViewer,
+  invalidateUserHoverCardCache,
+  loadUserHoverCard,
+  registerUserHoverCardCloser,
+  setUserHoverCardViewer,
+  subscribeUserHoverCardCacheInvalidation,
+} from '@/lib/userHoverCardCache';
 import { cn } from '@/lib/utils';
+
+export {
+  getCachedUserHoverCard,
+  getUserHoverCardViewer,
+  invalidateUserHoverCardCache,
+  loadUserHoverCard,
+  setUserHoverCardViewer,
+};
 
 interface HoverInitialUser {
   nickname: string;
@@ -28,68 +46,10 @@ interface UserHoverCardProps {
   initialOpenTriggerRef?: React.MutableRefObject<'hover' | 'focus' | null>;
 }
 
-const profileCache = new Map<string, UserHoverCardProfile>();
-const inflightCardRequests = new Map<string, Promise<UserHoverCardProfile>>();
-const cacheInvalidationListeners = new Set<(userId?: string) => void>();
-const activeCardClosers = new Map<symbol, () => void>();
 const HOVER_OPEN_DELAY_MS = 180;
 const FOCUS_OPEN_DELAY_MS = 350;
 const CLOSE_DELAY_MS = 160;
 const MAX_SCROLL_DRIFT_PX = 400;
-
-export function getCachedUserHoverCard(
-  userId: string,
-): UserHoverCardProfile | undefined {
-  return profileCache.get(userId);
-}
-
-export function loadUserHoverCard(
-  userId: string,
-  fetcher: (id: string) => Promise<{ user: UserHoverCardProfile }> = (id) =>
-    api.getUserHoverCard(id),
-): Promise<UserHoverCardProfile> {
-  const cached = profileCache.get(userId);
-  if (cached) {
-    return Promise.resolve(cached);
-  }
-  const existing = inflightCardRequests.get(userId);
-  if (existing) {
-    return existing;
-  }
-  const promise = fetcher(userId)
-    .then((res) => {
-      if (inflightCardRequests.get(userId) === promise) {
-        profileCache.set(userId, res.user);
-      }
-      return res.user;
-    })
-    .finally(() => {
-      if (inflightCardRequests.get(userId) === promise) {
-        inflightCardRequests.delete(userId);
-      }
-    });
-  inflightCardRequests.set(userId, promise);
-  return promise;
-}
-
-export function invalidateUserHoverCardCache(userId?: string): void {
-  if (userId) {
-    profileCache.delete(userId);
-    inflightCardRequests.delete(userId);
-  } else {
-    profileCache.clear();
-    inflightCardRequests.clear();
-  }
-  for (const listener of Array.from(cacheInvalidationListeners)) {
-    listener(userId);
-  }
-}
-
-subscribeSafetySync((event) => {
-  if (event.action === 'block' || event.action === 'unblock') {
-    invalidateUserHoverCardCache(event.userId);
-  }
-});
 
 function isFinePointerDevice(): boolean {
   if (
@@ -128,12 +88,13 @@ export function UserHoverCard({
     placement: 'bottom',
   });
   const [profile, setProfile] = React.useState<UserHoverCardProfile | null>(
-    () => profileCache.get(userId) ?? null,
+    () => getCachedUserHoverCard(userId) ?? null,
   );
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState(false);
   const activeUserIdRef = React.useRef(userId);
   activeUserIdRef.current = userId;
+  const invalidationVersionRef = React.useRef(0);
 
   const clearOpenTimer = React.useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -165,28 +126,27 @@ export function UserHoverCard({
   }, [clearOpenTimer, clearCloseTimer, cancelPositionRaf]);
 
   React.useEffect(() => {
-    setProfile(profileCache.get(userId) ?? null);
+    setProfile(getCachedUserHoverCard(userId) ?? null);
     setError(false);
   }, [userId]);
 
   React.useEffect(() => {
-    const handleInvalidate = (targetUserId?: string) => {
+    return subscribeUserHoverCardCacheInvalidation((targetUserId) => {
       if (!targetUserId || targetUserId === userId) {
+        invalidationVersionRef.current += 1;
         setProfile(null);
+        setLoading(false);
+        setError(false);
       }
-    };
-    cacheInvalidationListeners.add(handleInvalidate);
-    return () => {
-      cacheInvalidationListeners.delete(handleInvalidate);
-    };
+    });
   }, [userId]);
 
   React.useEffect(() => {
     const key = instanceKeyRef.current;
-    activeCardClosers.set(key, closeImmediately);
+    const unregister = registerUserHoverCardCloser(key, closeImmediately);
     return () => {
       closeImmediately();
-      activeCardClosers.delete(key);
+      unregister();
     };
   }, [closeImmediately]);
 
@@ -235,7 +195,7 @@ export function UserHoverCard({
 
   const ensureProfileLoaded = React.useCallback(() => {
     if (!userId) return;
-    const cached = profileCache.get(userId);
+    const cached = getCachedUserHoverCard(userId);
     if (cached) {
       setProfile(cached);
       setError(false);
@@ -244,17 +204,24 @@ export function UserHoverCard({
     setLoading(true);
     setError(false);
     const requestedUserId = userId;
+    const requestEpoch = getUserHoverCardCacheEpoch();
+    const requestInvalidationVersion = invalidationVersionRef.current;
+    const isRequestCurrent = () =>
+      activeUserIdRef.current === requestedUserId &&
+      getUserHoverCardCacheEpoch() === requestEpoch &&
+      invalidationVersionRef.current === requestInvalidationVersion;
+
     loadUserHoverCard(requestedUserId)
       .then((cardUser) => {
-        if (activeUserIdRef.current !== requestedUserId) return;
+        if (!isRequestCurrent()) return;
         setProfile(cardUser);
       })
       .catch(() => {
-        if (activeUserIdRef.current !== requestedUserId) return;
+        if (!isRequestCurrent()) return;
         setError(true);
       })
       .finally(() => {
-        if (activeUserIdRef.current !== requestedUserId) return;
+        if (!isRequestCurrent()) return;
         setLoading(false);
       });
   }, [userId]);
@@ -266,12 +233,7 @@ export function UserHoverCard({
     if (!el?.isConnected) return;
     if (!updatePosition()) return;
 
-    const myKey = instanceKeyRef.current;
-    for (const [key, closeFn] of activeCardClosers.entries()) {
-      if (key !== myKey) {
-        closeFn();
-      }
-    }
+    closeOtherUserHoverCards(instanceKeyRef.current);
     openTriggerTopRef.current = el.getBoundingClientRect().top;
     setOpen(true);
     ensureProfileLoaded();

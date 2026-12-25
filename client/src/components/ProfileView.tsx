@@ -689,6 +689,12 @@ export function ProfileView({
   const [noteDraft, setNoteDraft] = React.useState('');
   const [noteSaving, setNoteSaving] = React.useState(false);
   const [noteError, setNoteError] = React.useState<string | null>(null);
+  const [confirmClearNoteOpen, setConfirmClearNoteOpen] = React.useState(false);
+  const isMountedRef = React.useRef(true);
+  const activeUserIdRef = React.useRef(userId);
+  activeUserIdRef.current = userId;
+  const activeProfileIdRef = React.useRef<string | null>(profile?.id ?? null);
+  activeProfileIdRef.current = profile?.id ?? null;
   const [searchInput, setSearchInput] = React.useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState('');
   const [selectedFeaturedTag, setSelectedFeaturedTag] = React.useState<
@@ -776,44 +782,68 @@ export function ProfileView({
     setNoteEditing(false);
     setNoteDraft(profilePrivateNote);
     setNoteError(null);
+    setNoteSaving(false);
+    setConfirmClearNoteOpen(false);
   }, [profileId, profilePrivateNote]);
 
   const handleSavePrivateNote = React.useCallback(
-    async (nextRawNote: string) => {
-      if (!profile || profile.isSelf || !currentUser || noteSaving) return;
+    async (nextRawNote: string): Promise<boolean> => {
+      if (!profile || profile.isSelf || !currentUser || noteSaving) {
+        return false;
+      }
       const normalized = nextRawNote.trim();
       if (Array.from(normalized).length > MAX_PRIVATE_NOTE_LENGTH) {
         setNoteError(`私密备注最多 ${MAX_PRIVATE_NOTE_LENGTH} 字`);
-        return;
+        return false;
       }
+      const targetProfileId = profile.id;
+      const targetUserId = userId;
+      const isStillActiveProfile = () =>
+        isMountedRef.current &&
+        activeProfileIdRef.current === targetProfileId &&
+        activeUserIdRef.current === targetUserId;
+
       setNoteSaving(true);
       setNoteError(null);
       try {
-        const res = await api.updateUserPrivateNote(profile.id, normalized);
+        const res = await api.updateUserPrivateNote(
+          targetProfileId,
+          normalized,
+        );
+        invalidateUserHoverCardCache(targetProfileId);
+        if (!isStillActiveProfile()) {
+          return false;
+        }
         setProfile((prev) =>
-          prev && prev.id === profile.id
+          prev && prev.id === targetProfileId
             ? { ...prev, privateNote: res.privateNote }
             : prev,
         );
-        invalidateUserHoverCardCache(profile.id);
         setNoteDraft(res.privateNote);
         setNoteEditing(false);
         onToast?.(
           res.privateNote ? '私密备注已保存' : '私密备注已清空',
           'success',
         );
+        return true;
       } catch (err) {
+        if (!isStillActiveProfile()) {
+          return false;
+        }
         const msg =
           err instanceof ApiError
             ? err.message
             : '保存私密备注失败，请稍后重试';
         setNoteError(msg);
         onToast?.(msg, 'error');
+        return false;
       } finally {
-        setNoteSaving(false);
+        if (isStillActiveProfile()) {
+          setNoteSaving(false);
+        }
       }
     },
-    [currentUser, noteSaving, onToast, profile],
+    [currentUser, noteSaving, onToast, profile, userId],
   );
 
   const activity = usePaginatedList<
@@ -962,9 +992,6 @@ export function ProfileView({
 
   const onProfileLoadedRef = React.useRef(onProfileLoaded);
   onProfileLoadedRef.current = onProfileLoaded;
-  const isMountedRef = React.useRef(true);
-  const activeUserIdRef = React.useRef(userId);
-  activeUserIdRef.current = userId;
 
   React.useEffect(() => {
     isMountedRef.current = true;
@@ -1044,6 +1071,8 @@ export function ProfileView({
       setDebouncedSearchQuery('');
       setSelectedFeaturedTag(null);
       setFeaturedTagsDialogOpen(false);
+      setNoteSaving(false);
+      setConfirmClearNoteOpen(false);
     }
   }, [userId]);
 
@@ -2571,9 +2600,10 @@ export function ProfileView({
                           data-testid="profile-private-note-clear-btn"
                           disabled={noteSaving}
                           onClick={() => {
-                            void handleSavePrivateNote('');
+                            setNoteError(null);
+                            setConfirmClearNoteOpen(true);
                           }}
-                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-muted transition hover:bg-surface hover:text-danger-text disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-ink-muted transition hover:bg-surface hover:text-danger-fg disabled:opacity-50"
                         >
                           {noteSaving && (
                             <Loader2 className="h-3 w-3 animate-spin" />
@@ -2629,7 +2659,7 @@ export function ProfileView({
                       {noteError && (
                         <p
                           data-testid="profile-private-note-error"
-                          className="text-xs text-danger-text"
+                          className="text-xs text-danger-fg"
                         >
                           {noteError}
                         </p>
@@ -2640,7 +2670,7 @@ export function ProfileView({
                           className={cn(
                             'text-[11px] tabular-nums',
                             isOverLimit
-                              ? 'font-semibold text-danger-text'
+                              ? 'font-semibold text-danger-fg'
                               : 'text-ink-muted',
                           )}
                         >
@@ -2652,11 +2682,13 @@ export function ProfileView({
                               type="button"
                               size="sm"
                               variant="ghost"
+                              data-testid="profile-private-note-edit-clear-btn"
                               disabled={noteSaving}
                               onClick={() => {
-                                void handleSavePrivateNote('');
+                                setNoteError(null);
+                                setConfirmClearNoteOpen(true);
                               }}
-                              className="h-7 px-2.5 text-xs text-ink-muted hover:text-danger-text"
+                              className="h-7 px-2.5 text-xs text-ink-muted hover:text-danger-fg"
                             >
                               清空
                             </Button>
@@ -3526,6 +3558,27 @@ export function ProfileView({
           />
         </React.Suspense>
       )}
+
+      <ConfirmDialog
+        open={confirmClearNoteOpen}
+        onOpenChange={(open) => {
+          if (!open && noteSaving) return;
+          setConfirmClearNoteOpen(open);
+        }}
+        title="确认清空私密备注？"
+        description="清空后将永久删除你为该用户记录的私密备注，且无法恢复。"
+        confirmLabel="确认清空"
+        variant="destructive"
+        loading={noteSaving}
+        error={noteError}
+        testId="profile-private-note-clear-confirm-dialog"
+        onConfirm={async () => {
+          const cleared = await handleSavePrivateNote('');
+          if (cleared) {
+            setConfirmClearNoteOpen(false);
+          }
+        }}
+      />
 
       <ConfirmDialog
         open={confirmBlockOpen}
