@@ -47,6 +47,21 @@ const USER_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const PROFILE_LINK_VERIFY_COOLDOWN_MS = 30 * 1000;
 const profileLinkVerifyCooldowns = new Map<string, number>();
 
+const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
+  COALESCE(u.is_private, 0) AS is_private,
+  COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
+  COALESCE(u.require_alt_text, 0) AS require_alt_text,
+  COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
+  COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
+  COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
+  COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
+  u.default_post_language,
+  COALESCE(up.avatar_url, '') AS avatar_url,
+  COALESCE(up.bio, '') AS bio,
+  COALESCE(up.banner_url, '') AS banner_url,
+  COALESCE(up.links_json, '[]') AS links_json,
+  COALESCE(up.dm_policy, 'everyone') AS dm_policy`;
+
 export function resetProfileLinkVerifyCooldownForTests(): void {
   profileLinkVerifyCooldowns.clear();
 }
@@ -131,6 +146,130 @@ function mapUserRow(row: UserRow): AuthUser {
   };
 }
 
+function serializeAuthUser(
+  user: AuthUser,
+  overrides?: Partial<AuthUser>,
+): AuthUser {
+  const merged = overrides ? { ...user, ...overrides } : user;
+  return {
+    id: merged.id,
+    email: merged.email,
+    nickname: merged.nickname,
+    avatarSeed: merged.avatarSeed,
+    avatarUrl: merged.avatarUrl,
+    bio: merged.bio,
+    bannerUrl: merged.bannerUrl,
+    links: merged.links,
+    dmPolicy: merged.dmPolicy ?? 'everyone',
+    isPrivate: Boolean(merged.isPrivate),
+    postSubscriptionPolicy: merged.postSubscriptionPolicy ?? 'followers',
+    requireAltText: Boolean(merged.requireAltText),
+    followingHideReposts: Boolean(merged.followingHideReposts),
+    followingHideReplies: Boolean(merged.followingHideReplies),
+    followingHideQuotes: Boolean(merged.followingHideQuotes),
+    preferredLanguages: merged.preferredLanguages ?? [],
+    defaultPostLanguage: merged.defaultPostLanguage ?? null,
+    createdAt: merged.createdAt,
+  };
+}
+
+async function isOfficialAuthUser(
+  db: AppEnv['Bindings']['DB'],
+  user: Pick<AuthUser, 'id' | 'email'>,
+): Promise<boolean> {
+  return (
+    (await isOfficialUserId(db, user.id)) ||
+    (await isOfficialAccountEmail(db, user.email))
+  );
+}
+
+type EmailRebindPreconditionResult =
+  | {
+      ok: true;
+      newEmail: string;
+      currentOtpId: string;
+    }
+  | {
+      ok: false;
+      status: 400 | 401 | 403 | 409 | 429;
+      error: string;
+    };
+
+async function validateEmailRebindPreconditions(
+  db: AppEnv['Bindings']['DB'],
+  user: Pick<AuthUser, 'id' | 'email'>,
+  params: {
+    newEmail: string;
+    currentCode: string;
+    newCode?: string;
+    requireNewCode?: boolean;
+  },
+): Promise<EmailRebindPreconditionResult> {
+  const newEmail = params.newEmail.trim().toLowerCase();
+  const currentCode = params.currentCode.trim();
+  const newCode = (params.newCode ?? '').trim();
+
+  if (!isValidEmail(newEmail)) {
+    return { ok: false, status: 400, error: '请输入有效的新邮箱地址' };
+  }
+  if (newEmail === user.email.trim().toLowerCase()) {
+    return { ok: false, status: 400, error: '新邮箱不能与当前绑定邮箱相同' };
+  }
+  if (params.requireNewCode) {
+    if (!/^\d{6}$/.test(currentCode) || !/^\d{6}$/.test(newCode)) {
+      return {
+        ok: false,
+        status: 400,
+        error: '请输入完整的原邮箱与新邮箱 6 位验证码',
+      };
+    }
+  } else if (!/^\d{6}$/.test(currentCode)) {
+    return {
+      ok: false,
+      status: 400,
+      error: '请先输入原邮箱收到的 6 位验证码',
+    };
+  }
+
+  if (await isOfficialAccountEmail(db, newEmail)) {
+    return {
+      ok: false,
+      status: 403,
+      error: '该邮箱为官方系统保留邮箱，不可绑定',
+    };
+  }
+
+  const occupied = await db
+    .prepare('SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1')
+    .bind(newEmail, user.id)
+    .first<{ id: string }>();
+  if (occupied) {
+    return { ok: false, status: 409, error: '该邮箱已被其他账号绑定' };
+  }
+
+  const currentCheck = await verifyScopedOtp({
+    db,
+    purpose: 'change_email_current',
+    email: user.email,
+    code: currentCode,
+    userId: user.id,
+    consume: false,
+  });
+  if (!currentCheck.ok || !currentCheck.otpId) {
+    return {
+      ok: false,
+      status: currentCheck.status ?? 401,
+      error: currentCheck.error ?? '原邮箱验证码无效，请重新获取',
+    };
+  }
+
+  return {
+    ok: true,
+    newEmail,
+    currentOtpId: currentCheck.otpId,
+  };
+}
+
 function touchSessionActivityIfNeeded(
   c: Context<AppEnv>,
   sessionId: string | undefined,
@@ -185,20 +324,7 @@ async function resolveVaultAccounts(c: Context<AppEnv>): Promise<{
   const placeholders = tokenHashes.map(() => '?').join(', ');
 
   const rows = await c.env.DB.prepare(
-    `SELECT s.token_hash, u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
-              COALESCE(u.is_private, 0) AS is_private,
-              COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
-              COALESCE(u.require_alt_text, 0) AS require_alt_text,
-              COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
-              COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
-              COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
-              COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
-              u.default_post_language,
-              COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio,
-              COALESCE(up.banner_url, '') AS banner_url,
-              COALESCE(up.links_json, '[]') AS links_json,
-              COALESCE(up.dm_policy, 'everyone') AS dm_policy
+    `SELECT s.token_hash, ${AUTH_USER_SELECT_COLUMNS}
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -242,23 +368,7 @@ function serializeAccountSummaries(
   activeUserId: string | null,
 ) {
   return entries.map((e) => ({
-    id: e.user.id,
-    email: e.user.email,
-    nickname: e.user.nickname,
-    avatarSeed: e.user.avatarSeed,
-    avatarUrl: e.user.avatarUrl,
-    bio: e.user.bio,
-    bannerUrl: e.user.bannerUrl,
-    links: e.user.links,
-    dmPolicy: e.user.dmPolicy ?? 'everyone',
-    isPrivate: Boolean(e.user.isPrivate),
-    requireAltText: Boolean(e.user.requireAltText),
-    followingHideReposts: Boolean(e.user.followingHideReposts),
-    followingHideReplies: Boolean(e.user.followingHideReplies),
-    followingHideQuotes: Boolean(e.user.followingHideQuotes),
-    preferredLanguages: e.user.preferredLanguages ?? [],
-    defaultPostLanguage: e.user.defaultPostLanguage ?? null,
-    createdAt: e.user.createdAt,
+    ...serializeAuthUser(e.user),
     isActive: e.user.id === activeUserId,
   }));
 }
@@ -334,20 +444,7 @@ export async function getSessionUser(
 
   const row = await c.env.DB.prepare(
     `SELECT s.id AS session_id, s.last_active_at,
-            u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
-            COALESCE(u.is_private, 0) AS is_private,
-            COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
-            COALESCE(u.require_alt_text, 0) AS require_alt_text,
-            COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
-            COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
-            COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
-            COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
-            u.default_post_language,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio,
-            COALESCE(up.banner_url, '') AS banner_url,
-            COALESCE(up.links_json, '[]') AS links_json,
-            COALESCE(up.dm_policy, 'everyone') AS dm_policy
+            ${AUTH_USER_SELECT_COLUMNS}
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -386,20 +483,7 @@ export async function getSessionUserForFeed(
   const tokenHash = await sha256Hex(token);
   const sessionStmt = c.env.DB.prepare(
     `SELECT s.id AS session_id, s.last_active_at,
-            u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
-            COALESCE(u.is_private, 0) AS is_private,
-            COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
-            COALESCE(u.require_alt_text, 0) AS require_alt_text,
-            COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
-            COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
-            COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
-            COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
-            u.default_post_language,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio,
-            COALESCE(up.banner_url, '') AS banner_url,
-            COALESCE(up.links_json, '[]') AS links_json,
-            COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+            ${AUTH_USER_SELECT_COLUMNS},
             EXISTS (
               SELECT 1
               FROM user_muted_words mw
@@ -501,18 +585,7 @@ export async function getSessionUserForNotifications(
   const tokenHash = await sha256Hex(token);
 
   const row = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
-              COALESCE(u.is_private, 0) AS is_private,
-              COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
-              COALESCE(u.require_alt_text, 0) AS require_alt_text,
-              COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
-              COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
-              COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
-              COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
-              u.default_post_language,
-              COALESCE(up.avatar_url, '') AS avatar_url,
-              COALESCE(up.bio, '') AS bio,
-              COALESCE(up.dm_policy, 'everyone') AS dm_policy,
+    `SELECT ${AUTH_USER_SELECT_COLUMNS},
               EXISTS (
                 SELECT 1
                 FROM user_muted_words mw
@@ -904,20 +977,7 @@ authRoutes.post('/verify-code', async (c) => {
   let isNewUser = false;
   let reactivated = false;
   let user = await c.env.DB.prepare(
-    `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.status, u.created_at,
-            COALESCE(u.is_private, 0) AS is_private,
-            COALESCE(u.post_subscription_policy, 'followers') AS post_subscription_policy,
-            COALESCE(u.require_alt_text, 0) AS require_alt_text,
-            COALESCE(u.following_hide_reposts, 0) AS following_hide_reposts,
-            COALESCE(u.following_hide_replies, 0) AS following_hide_replies,
-            COALESCE(u.following_hide_quotes, 0) AS following_hide_quotes,
-            COALESCE(u.preferred_languages_json, '[]') AS preferred_languages_json,
-            u.default_post_language,
-            COALESCE(up.avatar_url, '') AS avatar_url,
-            COALESCE(up.bio, '') AS bio,
-            COALESCE(up.banner_url, '') AS banner_url,
-            COALESCE(up.links_json, '[]') AS links_json,
-            COALESCE(up.dm_policy, 'everyone') AS dm_policy
+    `SELECT u.status, ${AUTH_USER_SELECT_COLUMNS}
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
      WHERE u.email = ?
@@ -1049,26 +1109,7 @@ authRoutes.get('/me', async (c) => {
   }
   return c.json({
     authenticated: true,
-    user: {
-      id: user.id,
-      email: user.email,
-      nickname: user.nickname,
-      avatarSeed: user.avatarSeed,
-      avatarUrl: user.avatarUrl,
-      bio: user.bio,
-      bannerUrl: user.bannerUrl,
-      links: user.links,
-      dmPolicy: user.dmPolicy ?? 'everyone',
-      isPrivate: Boolean(user.isPrivate),
-      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
-      requireAltText: Boolean(user.requireAltText),
-      followingHideReposts: Boolean(user.followingHideReposts),
-      followingHideReplies: Boolean(user.followingHideReplies),
-      followingHideQuotes: Boolean(user.followingHideQuotes),
-      preferredLanguages: user.preferredLanguages ?? [],
-      defaultPostLanguage: user.defaultPostLanguage ?? null,
-      createdAt: user.createdAt,
-    },
+    user: serializeAuthUser(user),
   });
 });
 
@@ -1336,26 +1377,13 @@ authRoutes.patch('/profile', async (c) => {
 
   return c.json({
     ok: true,
-    user: {
-      id: user.id,
-      email: user.email,
+    user: serializeAuthUser(user, {
       nickname: nextNickname,
-      avatarSeed: user.avatarSeed,
       avatarUrl: nextAvatarUrl,
       bio: nextBio,
       bannerUrl: nextBannerUrl,
       links: nextLinks,
-      dmPolicy: user.dmPolicy ?? 'everyone',
-      isPrivate: Boolean(user.isPrivate),
-      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
-      requireAltText: Boolean(user.requireAltText),
-      followingHideReposts: Boolean(user.followingHideReposts),
-      followingHideReplies: Boolean(user.followingHideReplies),
-      followingHideQuotes: Boolean(user.followingHideQuotes),
-      preferredLanguages: user.preferredLanguages ?? [],
-      defaultPostLanguage: user.defaultPostLanguage ?? null,
-      createdAt: user.createdAt,
-    },
+    }),
     ...(linkVerification
       ? {
           verificationResults: linkVerification.verificationResults,
@@ -1377,26 +1405,7 @@ authRoutes.post('/profile/links/verify', async (c) => {
   if (user.links.length === 0) {
     return c.json({
       ok: true,
-      user: {
-        id: user.id,
-        email: user.email,
-        nickname: user.nickname,
-        avatarSeed: user.avatarSeed,
-        avatarUrl: user.avatarUrl,
-        bio: user.bio,
-        bannerUrl: user.bannerUrl,
-        links: [],
-        dmPolicy: user.dmPolicy ?? 'everyone',
-        isPrivate: Boolean(user.isPrivate),
-        postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
-        requireAltText: Boolean(user.requireAltText),
-        followingHideReposts: Boolean(user.followingHideReposts),
-        followingHideReplies: Boolean(user.followingHideReplies),
-        followingHideQuotes: Boolean(user.followingHideQuotes),
-        preferredLanguages: user.preferredLanguages ?? [],
-        defaultPostLanguage: user.defaultPostLanguage ?? null,
-        createdAt: user.createdAt,
-      },
+      user: serializeAuthUser(user, { links: [] }),
       verificationResults: [],
       summary: {
         total: 0,
@@ -1464,26 +1473,7 @@ authRoutes.post('/profile/links/verify', async (c) => {
 
   return c.json({
     ok: true,
-    user: {
-      id: user.id,
-      email: user.email,
-      nickname: user.nickname,
-      avatarSeed: user.avatarSeed,
-      avatarUrl: user.avatarUrl,
-      bio: user.bio,
-      bannerUrl: user.bannerUrl,
-      links: verifiedLinks,
-      dmPolicy: user.dmPolicy ?? 'everyone',
-      isPrivate: Boolean(user.isPrivate),
-      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
-      requireAltText: Boolean(user.requireAltText),
-      followingHideReposts: Boolean(user.followingHideReposts),
-      followingHideReplies: Boolean(user.followingHideReplies),
-      followingHideQuotes: Boolean(user.followingHideQuotes),
-      preferredLanguages: user.preferredLanguages ?? [],
-      defaultPostLanguage: user.defaultPostLanguage ?? null,
-      createdAt: user.createdAt,
-    },
+    user: serializeAuthUser(user, { links: verifiedLinks }),
     verificationResults: verifiedBatch.verificationResults,
     summary: verifiedBatch.summary,
   });
@@ -1593,10 +1583,7 @@ authRoutes.post('/email/send-current-code', async (c) => {
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
-  if (
-    (await isOfficialUserId(c.env.DB, user.id)) ||
-    (await isOfficialAccountEmail(c.env.DB, user.email))
-  ) {
+  if (await isOfficialAuthUser(c.env.DB, user)) {
     return c.json({ error: '官方系统账号不支持更换绑定邮箱' }, 403);
   }
 
@@ -1612,63 +1599,23 @@ authRoutes.post('/email/send-new-code', async (c) => {
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
-  if (
-    (await isOfficialUserId(c.env.DB, user.id)) ||
-    (await isOfficialAccountEmail(c.env.DB, user.email))
-  ) {
+  if (await isOfficialAuthUser(c.env.DB, user)) {
     return c.json({ error: '官方系统账号不支持更换绑定邮箱' }, 403);
   }
 
   const body = await c.req
     .json<{ newEmail?: unknown; currentCode?: unknown }>()
     .catch(() => null);
-  const newEmail =
-    typeof body?.newEmail === 'string'
-      ? body.newEmail.trim().toLowerCase()
-      : '';
-  const currentCode =
-    typeof body?.currentCode === 'string' ? body.currentCode.trim() : '';
-
-  if (!isValidEmail(newEmail)) {
-    return c.json({ error: '请输入有效的新邮箱地址' }, 400);
-  }
-  if (newEmail === user.email.trim().toLowerCase()) {
-    return c.json({ error: '新邮箱不能与当前绑定邮箱相同' }, 400);
-  }
-  if (!/^\d{6}$/.test(currentCode)) {
-    return c.json({ error: '请先输入原邮箱收到的 6 位验证码' }, 400);
-  }
-
-  if (await isOfficialAccountEmail(c.env.DB, newEmail)) {
-    return c.json({ error: '该邮箱为官方系统保留邮箱，不可绑定' }, 403);
-  }
-
-  const occupied = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1',
-  )
-    .bind(newEmail, user.id)
-    .first<{ id: string }>();
-  if (occupied) {
-    return c.json({ error: '该邮箱已被其他账号绑定' }, 409);
-  }
-
-  const currentVerify = await verifyScopedOtp({
-    db: c.env.DB,
-    purpose: 'change_email_current',
-    email: user.email,
-    code: currentCode,
-    userId: user.id,
-    consume: false,
+  const precondition = await validateEmailRebindPreconditions(c.env.DB, user, {
+    newEmail: typeof body?.newEmail === 'string' ? body.newEmail : '',
+    currentCode: typeof body?.currentCode === 'string' ? body.currentCode : '',
   });
-  if (!currentVerify.ok) {
-    return c.json(
-      { error: currentVerify.error ?? '原邮箱验证码无效，请重新获取' },
-      currentVerify.status ?? 401,
-    );
+  if (!precondition.ok) {
+    return c.json({ error: precondition.error }, precondition.status);
   }
 
   return issueAndDeliverOtp(c, {
-    email: newEmail,
+    email: precondition.newEmail,
     purpose: 'change_email_new',
     userId: user.id,
   });
@@ -1679,62 +1626,25 @@ authRoutes.post('/email/confirm', async (c) => {
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
-  if (
-    (await isOfficialUserId(c.env.DB, user.id)) ||
-    (await isOfficialAccountEmail(c.env.DB, user.email))
-  ) {
+  if (await isOfficialAuthUser(c.env.DB, user)) {
     return c.json({ error: '官方系统账号不支持更换绑定邮箱' }, 403);
   }
 
   const body = await c.req
     .json<{ newEmail?: unknown; currentCode?: unknown; newCode?: unknown }>()
     .catch(() => null);
-  const newEmail =
-    typeof body?.newEmail === 'string'
-      ? body.newEmail.trim().toLowerCase()
-      : '';
-  const currentCode =
-    typeof body?.currentCode === 'string' ? body.currentCode.trim() : '';
   const newCode = typeof body?.newCode === 'string' ? body.newCode.trim() : '';
-
-  if (!isValidEmail(newEmail)) {
-    return c.json({ error: '请输入有效的新邮箱地址' }, 400);
-  }
-  if (newEmail === user.email.trim().toLowerCase()) {
-    return c.json({ error: '新邮箱不能与当前绑定邮箱相同' }, 400);
-  }
-  if (!/^\d{6}$/.test(currentCode) || !/^\d{6}$/.test(newCode)) {
-    return c.json({ error: '请输入完整的原邮箱与新邮箱 6 位验证码' }, 400);
-  }
-
-  if (await isOfficialAccountEmail(c.env.DB, newEmail)) {
-    return c.json({ error: '该邮箱为官方系统保留邮箱，不可绑定' }, 403);
-  }
-
-  const occupied = await c.env.DB.prepare(
-    'SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1',
-  )
-    .bind(newEmail, user.id)
-    .first<{ id: string }>();
-  if (occupied) {
-    return c.json({ error: '该邮箱已被其他账号绑定' }, 409);
-  }
-
-  // Verify both OTPs before consuming either
-  const currentCheck = await verifyScopedOtp({
-    db: c.env.DB,
-    purpose: 'change_email_current',
-    email: user.email,
-    code: currentCode,
-    userId: user.id,
-    consume: false,
+  const precondition = await validateEmailRebindPreconditions(c.env.DB, user, {
+    newEmail: typeof body?.newEmail === 'string' ? body.newEmail : '',
+    currentCode: typeof body?.currentCode === 'string' ? body.currentCode : '',
+    newCode,
+    requireNewCode: true,
   });
-  if (!currentCheck.ok || !currentCheck.otpId) {
-    return c.json(
-      { error: currentCheck.error ?? '原邮箱验证码无效，请重新获取' },
-      currentCheck.status ?? 401,
-    );
+  if (!precondition.ok) {
+    return c.json({ error: precondition.error }, precondition.status);
   }
+
+  const { newEmail, currentOtpId } = precondition;
 
   const newCheck = await verifyScopedOtp({
     db: c.env.DB,
@@ -1757,7 +1667,7 @@ authRoutes.post('/email/confirm', async (c) => {
      SET consumed = 1
      WHERE id = ? AND consumed = 0 AND attempts < ? AND expires_at > ?`,
   )
-    .bind(currentCheck.otpId, OTP_MAX_ATTEMPTS, new Date().toISOString())
+    .bind(currentOtpId, OTP_MAX_ATTEMPTS, new Date().toISOString())
     .run();
   if (!consumeCurrentRes.meta.changes || consumeCurrentRes.meta.changes < 1) {
     return c.json({ error: '原邮箱验证码已被使用或已失效，请重新获取' }, 401);
@@ -1783,24 +1693,7 @@ authRoutes.post('/email/confirm', async (c) => {
   return c.json({
     ok: true,
     revokedOtherSessionsCount: Number(revokeRes?.meta?.changes ?? 0),
-    user: {
-      id: user.id,
-      email: newEmail,
-      nickname: user.nickname,
-      avatarSeed: user.avatarSeed,
-      avatarUrl: user.avatarUrl,
-      bio: user.bio,
-      dmPolicy: user.dmPolicy ?? 'everyone',
-      isPrivate: Boolean(user.isPrivate),
-      postSubscriptionPolicy: user.postSubscriptionPolicy ?? 'followers',
-      requireAltText: Boolean(user.requireAltText),
-      followingHideReposts: Boolean(user.followingHideReposts),
-      followingHideReplies: Boolean(user.followingHideReplies),
-      followingHideQuotes: Boolean(user.followingHideQuotes),
-      preferredLanguages: user.preferredLanguages ?? [],
-      defaultPostLanguage: user.defaultPostLanguage ?? null,
-      createdAt: user.createdAt,
-    },
+    user: serializeAuthUser(user, { email: newEmail }),
   });
 });
 
@@ -1811,10 +1704,7 @@ authRoutes.post('/deactivate', async (c) => {
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
-  if (
-    (await isOfficialUserId(c.env.DB, user.id)) ||
-    (await isOfficialAccountEmail(c.env.DB, user.email))
-  ) {
+  if (await isOfficialAuthUser(c.env.DB, user)) {
     return c.json({ error: '官方系统账号不可停用' }, 403);
   }
 
@@ -1846,10 +1736,7 @@ authRoutes.post('/delete/send-code', async (c) => {
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
-  if (
-    (await isOfficialUserId(c.env.DB, user.id)) ||
-    (await isOfficialAccountEmail(c.env.DB, user.email))
-  ) {
+  if (await isOfficialAuthUser(c.env.DB, user)) {
     return c.json({ error: '官方系统账号不可注销' }, 403);
   }
 
@@ -1865,10 +1752,7 @@ authRoutes.post('/delete/confirm', async (c) => {
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
-  if (
-    (await isOfficialUserId(c.env.DB, user.id)) ||
-    (await isOfficialAccountEmail(c.env.DB, user.email))
-  ) {
+  if (await isOfficialAuthUser(c.env.DB, user)) {
     return c.json({ error: '官方系统账号不可注销' }, 403);
   }
 

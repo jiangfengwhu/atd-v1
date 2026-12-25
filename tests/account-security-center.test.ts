@@ -14,7 +14,7 @@ import {
   OFFICIAL_FEEDBACK_EMAIL,
   OFFICIAL_FEEDBACK_USER_ID,
 } from '../src/lib/official';
-import { authRoutes } from '../src/routes/auth';
+import { authRoutes, getSessionUserForNotifications } from '../src/routes/auth';
 import { userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
@@ -613,5 +613,130 @@ describe('Account Security Center backend APIs', () => {
         `Expected 403 for official account on ${ep.path}, got ${res.status}`,
       );
     }
+  });
+
+  it('returns consistent complete AuthUser fields across accounts summary, email confirm, and notification session loader', async () => {
+    const oldEmail = `${prefix}_fields_old@example.com`;
+    const newEmail = `${prefix}_fields_new@example.com`;
+    createdEmails.push(newEmail);
+
+    const login = await loginViaOtp(oldEmail);
+    const nowIso = new Date().toISOString();
+    const expectedBannerUrl = '/api/uploads/fields_banner_123';
+    const expectedLinks = [{ label: 'Blog', url: 'https://blog.example.com/' }];
+
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE users
+           SET post_subscription_policy = 'everyone', updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(nowIso, login.user.id),
+      db
+        .prepare(
+          `INSERT INTO user_profiles (user_id, avatar_url, bio, banner_url, links_json, updated_at)
+           VALUES (?, '', 'fields bio', ?, ?, ?)
+           ON CONFLICT(user_id) DO UPDATE SET
+             bio = excluded.bio,
+             banner_url = excluded.banner_url,
+             links_json = excluded.links_json,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(
+          login.user.id,
+          expectedBannerUrl,
+          JSON.stringify(expectedLinks),
+          nowIso,
+        ),
+    ]);
+
+    // 1. GET /api/auth/accounts includes postSubscriptionPolicy
+    const accountsRes = await apiFetch('/api/auth/accounts', {
+      cookies: login.cookies,
+    });
+    assert.equal(accountsRes.status, 200);
+    const accountsBody = (await accountsRes.json()) as {
+      accounts: Array<{
+        id: string;
+        postSubscriptionPolicy?: string;
+        bannerUrl?: string;
+        links?: Array<{ label: string; url: string }>;
+        isActive: boolean;
+      }>;
+    };
+    const summary = accountsBody.accounts.find((a) => a.id === login.user.id);
+    assert.ok(summary);
+    assert.equal(summary.postSubscriptionPolicy, 'everyone');
+    assert.equal(summary.bannerUrl, expectedBannerUrl);
+    assert.deepEqual(summary.links, expectedLinks);
+    assert.equal(summary.isActive, true);
+
+    // 2. getSessionUserForNotifications includes bannerUrl and links
+    const probeApp = new Hono<AppEnv>();
+    probeApp.get('/probe-notif-session', async (c) => {
+      const res = await getSessionUserForNotifications(c);
+      return c.json({ user: res.user });
+    });
+    const probeRes = await probeApp.fetch(
+      new Request('http://127.0.0.1:8787/probe-notif-session', {
+        headers: { Cookie: toCookieHeader(login.cookies) },
+      }),
+      { DB: db },
+    );
+    assert.equal(probeRes.status, 200);
+    const probeBody = (await probeRes.json()) as {
+      user: {
+        id: string;
+        bannerUrl?: string;
+        links?: Array<{ label: string; url: string }>;
+        postSubscriptionPolicy?: string;
+      } | null;
+    };
+    assert.equal(probeBody.user?.id, login.user.id);
+    assert.equal(probeBody.user?.bannerUrl, expectedBannerUrl);
+    assert.deepEqual(probeBody.user?.links, expectedLinks);
+    assert.equal(probeBody.user?.postSubscriptionPolicy, 'everyone');
+
+    // 3. POST /api/auth/email/confirm includes bannerUrl and links
+    const curOtpRes = await apiFetch('/api/auth/email/send-current-code', {
+      method: 'POST',
+      cookies: login.cookies,
+    });
+    assert.equal(curOtpRes.status, 200);
+    const { devCode: currentCode } = (await curOtpRes.json()) as {
+      devCode: string;
+    };
+
+    const newOtpRes = await apiFetch('/api/auth/email/send-new-code', {
+      method: 'POST',
+      body: { newEmail, currentCode },
+      cookies: login.cookies,
+    });
+    assert.equal(newOtpRes.status, 200);
+    const { devCode: newCode } = (await newOtpRes.json()) as {
+      devCode: string;
+    };
+
+    const confirmRes = await apiFetch('/api/auth/email/confirm', {
+      method: 'POST',
+      body: { newEmail, currentCode, newCode },
+      cookies: login.cookies,
+    });
+    assert.equal(confirmRes.status, 200);
+    const confirmBody = (await confirmRes.json()) as {
+      ok: true;
+      user: {
+        id: string;
+        email: string;
+        bannerUrl?: string;
+        links?: Array<{ label: string; url: string }>;
+        postSubscriptionPolicy?: string;
+      };
+    };
+    assert.equal(confirmBody.user.email, newEmail);
+    assert.equal(confirmBody.user.bannerUrl, expectedBannerUrl);
+    assert.deepEqual(confirmBody.user.links, expectedLinks);
+    assert.equal(confirmBody.user.postSubscriptionPolicy, 'everyone');
   });
 });
