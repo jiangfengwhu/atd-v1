@@ -11,6 +11,7 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { ApiError, api, type BookmarkCollectionItem } from '@/lib/api';
+import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
 import { cn } from '@/lib/utils';
 
 const MAX_COLLECTION_NAME_LENGTH = 30;
@@ -47,25 +48,68 @@ export function BookmarkCollectionPickerDialog({
   const [newName, setNewName] = React.useState('');
   const [creating, setCreating] = React.useState(false);
 
-  const loadMemberships = React.useCallback(async () => {
-    if (!postId) return;
+  const openRef = React.useRef(open);
+  openRef.current = open;
+  const activePostIdRef = React.useRef(postId);
+  activePostIdRef.current = postId;
+  const loadRequestSeqRef = React.useRef(0);
+
+  const loadMemberships = React.useCallback(async (targetPostId: string) => {
+    const requestSeq = ++loadRequestSeqRef.current;
+    setCollections([]);
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getBookmarkCollectionMemberships(postId);
+      const res = await api.getBookmarkCollectionMemberships(targetPostId);
+      if (
+        !isLatestActiveRequest(
+          loadRequestSeqRef.current,
+          requestSeq,
+          openRef.current && activePostIdRef.current === targetPostId,
+        )
+      ) {
+        return;
+      }
       setCollections(res.collections);
     } catch (err) {
+      if (
+        !isLatestActiveRequest(
+          loadRequestSeqRef.current,
+          requestSeq,
+          openRef.current && activePostIdRef.current === targetPostId,
+        )
+      ) {
+        return;
+      }
       setError(err instanceof ApiError ? err.message : '加载收藏夹失败');
+      setCollections([]);
     } finally {
-      setLoading(false);
+      if (
+        isLatestActiveRequest(
+          loadRequestSeqRef.current,
+          requestSeq,
+          openRef.current && activePostIdRef.current === targetPostId,
+        )
+      ) {
+        setLoading(false);
+      }
     }
-  }, [postId]);
+  }, []);
 
   React.useEffect(() => {
     if (open && postId) {
       setNewName('');
-      void loadMemberships();
+      setTogglingId(null);
+      void loadMemberships(postId);
+      return () => {
+        loadRequestSeqRef.current += 1;
+      };
     }
+    loadRequestSeqRef.current += 1;
+    setCollections([]);
+    setError(null);
+    setLoading(false);
+    setTogglingId(null);
   }, [open, postId, loadMemberships]);
 
   const handleToggle = async (

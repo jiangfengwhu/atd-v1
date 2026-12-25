@@ -103,6 +103,7 @@ import {
   resolveIncomingNotificationUnreadCount,
   shouldSyncNotificationUnread,
 } from '@/lib/realtime-unread-sync';
+import { resolveFeedFilterResetHandler } from '@/lib/requestSeqGuard';
 import {
   type ActiveNav,
   buildFeedBrowserUrl,
@@ -1693,6 +1694,14 @@ export function CommunityPage() {
       }),
     );
   };
+
+  const resetFeedFiltersForCurrentContext = resolveFeedFilterResetHandler(
+    activeListId,
+    {
+      clearFeedFiltersPreserveList,
+      resetAllFilters,
+    },
+  );
 
   const navigateTopView = React.useCallback(
     (nav: ActiveNav, url: string) => {
@@ -4011,7 +4020,7 @@ export function CommunityPage() {
                           onToggleSaveCurrentSearch={
                             handleToggleSaveCurrentSearch
                           }
-                          onResetAllFilters={resetAllFilters}
+                          onResetAllFilters={resetFeedFiltersForCurrentContext}
                         />
                       </React.Suspense>
                     )}
@@ -4086,7 +4095,7 @@ export function CommunityPage() {
                                 <Button
                                   variant="outline"
                                   size="sm"
-                                  onClick={resetAllFilters}
+                                  onClick={resetFeedFiltersForCurrentContext}
                                 >
                                   清除筛选
                                 </Button>
@@ -4107,7 +4116,7 @@ export function CommunityPage() {
                                 <Button
                                   variant="gradient"
                                   size="sm"
-                                  onClick={resetAllFilters}
+                                  onClick={resetFeedFiltersForCurrentContext}
                                 >
                                   清除筛选
                                 </Button>

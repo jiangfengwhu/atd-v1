@@ -37,6 +37,7 @@ import {
   type UserListItem,
   type UserListMemberItem,
 } from '@/lib/api';
+import { isLatestActiveRequest } from '@/lib/requestSeqGuard';
 import { cn } from '@/lib/utils';
 
 const MAX_LISTS_PER_USER = 20;
@@ -155,27 +156,69 @@ export function UserListsManagerPanel({
 
   const onListsChangedRef = React.useRef(onListsChanged);
   onListsChangedRef.current = onListsChanged;
+  const activeRef = React.useRef(active);
+  activeRef.current = active;
+  const membersRequestSeqRef = React.useRef(0);
+  const listsRequestSeqRef = React.useRef(0);
 
   const loadMembers = React.useCallback(async (listId: string) => {
+    const requestSeq = ++membersRequestSeqRef.current;
+    setMembers([]);
     setLoadingMembers(true);
     setError(null);
     try {
       const res = await api.getUserListMembers(listId);
+      if (
+        !isLatestActiveRequest(
+          membersRequestSeqRef.current,
+          requestSeq,
+          activeRef.current,
+        )
+      ) {
+        return;
+      }
       setMembers(res.members);
     } catch (err) {
+      if (
+        !isLatestActiveRequest(
+          membersRequestSeqRef.current,
+          requestSeq,
+          activeRef.current,
+        )
+      ) {
+        return;
+      }
       setError(err instanceof ApiError ? err.message : '加载列表成员失败');
       setMembers([]);
     } finally {
-      setLoadingMembers(false);
+      if (
+        isLatestActiveRequest(
+          membersRequestSeqRef.current,
+          requestSeq,
+          activeRef.current,
+        )
+      ) {
+        setLoadingMembers(false);
+      }
     }
   }, []);
 
   const loadLists = React.useCallback(
     async (preferredId?: string | null) => {
+      const requestSeq = ++listsRequestSeqRef.current;
       setLoadingLists(true);
       setError(null);
       try {
         const res = await api.listUserLists();
+        if (
+          !isLatestActiveRequest(
+            listsRequestSeqRef.current,
+            requestSeq,
+            activeRef.current,
+          )
+        ) {
+          return;
+        }
         setLists(res.lists);
         const nextId =
           (preferredId && res.lists.some((l) => l.id === preferredId)
@@ -187,27 +230,51 @@ export function UserListsManagerPanel({
         if (nextId) {
           void loadMembers(nextId);
         } else {
+          membersRequestSeqRef.current += 1;
+          setLoadingMembers(false);
           setMembers([]);
         }
       } catch (err) {
+        if (
+          !isLatestActiveRequest(
+            listsRequestSeqRef.current,
+            requestSeq,
+            activeRef.current,
+          )
+        ) {
+          return;
+        }
         setError(err instanceof ApiError ? err.message : '加载个人列表失败');
       } finally {
-        setLoadingLists(false);
+        if (
+          isLatestActiveRequest(
+            listsRequestSeqRef.current,
+            requestSeq,
+            activeRef.current,
+          )
+        ) {
+          setLoadingLists(false);
+        }
       }
     },
     [loadMembers],
   );
 
   React.useEffect(() => {
-    if (active) {
-      setCreateMode(false);
-      setEditMode(false);
-      setCreateName('');
-      setCreateDescription('');
-      setConfirmDeleteOpen(false);
-      resetMemberSearch();
-      void loadLists(initialSelectedListId ?? activeListId ?? null);
+    if (!active) {
+      listsRequestSeqRef.current += 1;
+      membersRequestSeqRef.current += 1;
+      setLoadingLists(false);
+      setLoadingMembers(false);
+      return;
     }
+    setCreateMode(false);
+    setEditMode(false);
+    setCreateName('');
+    setCreateDescription('');
+    setConfirmDeleteOpen(false);
+    resetMemberSearch();
+    void loadLists(initialSelectedListId ?? activeListId ?? null);
   }, [
     active,
     initialSelectedListId,
@@ -215,6 +282,14 @@ export function UserListsManagerPanel({
     loadLists,
     resetMemberSearch,
   ]);
+
+  React.useEffect(() => {
+    return () => {
+      activeRef.current = false;
+      listsRequestSeqRef.current += 1;
+      membersRequestSeqRef.current += 1;
+    };
+  }, []);
 
   const handleSelectList = (list: UserListItem) => {
     setSelectedListId(list.id);
@@ -239,6 +314,8 @@ export function UserListsManagerPanel({
       const nextLists = sortUserLists([res.list, ...lists]);
       setLists(nextLists);
       onListsChangedRef.current?.(nextLists);
+      membersRequestSeqRef.current += 1;
+      setLoadingMembers(false);
       setSelectedListId(res.list.id);
       setMembers([]);
       setCreateName('');
@@ -417,6 +494,8 @@ export function UserListsManagerPanel({
       if (nextSelected) {
         void loadMembers(nextSelected);
       } else {
+        membersRequestSeqRef.current += 1;
+        setLoadingMembers(false);
         setMembers([]);
       }
       onToast?.(`已删除列表「${deletedName}」`);
