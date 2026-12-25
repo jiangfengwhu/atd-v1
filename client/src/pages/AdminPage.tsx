@@ -37,7 +37,7 @@ import {
 } from '@/components/TicketStatusBadge';
 import { Badge } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
-import { Button } from '@/components/ui/button';
+import { Button, type ButtonProps } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
 import { useTheme } from '@/hooks/useTheme';
@@ -289,6 +289,187 @@ function useMediaQuery(query: string): boolean {
   }, [query]);
 
   return matches;
+}
+
+interface AdminPasswordFormSectionProps {
+  Icon: React.ComponentType<{ className?: string }>;
+  sectionClassName?: string;
+  currentPasswordInputRef: React.Ref<HTMLInputElement>;
+  currentPassword: string;
+  onCurrentPasswordChange: (value: string) => void;
+  newPassword: string;
+  onNewPasswordChange: (value: string) => void;
+  confirmPassword: string;
+  onConfirmPasswordChange: (value: string) => void;
+  newPasswordPlaceholder: string;
+  error: string | null;
+  onDismissError: () => void;
+  saving: boolean;
+  submitLabel: string;
+  submitVariant?: ButtonProps['variant'];
+  onSubmit: (e: React.FormEvent) => void;
+}
+
+function AdminPasswordFormSection({
+  Icon,
+  sectionClassName,
+  currentPasswordInputRef,
+  currentPassword,
+  onCurrentPasswordChange,
+  newPassword,
+  onNewPasswordChange,
+  confirmPassword,
+  onConfirmPasswordChange,
+  newPasswordPlaceholder,
+  error,
+  onDismissError,
+  saving,
+  submitLabel,
+  submitVariant,
+  onSubmit,
+}: AdminPasswordFormSectionProps) {
+  return (
+    <section
+      className={cn(
+        'rounded-2xl border border-line-subtle bg-surface p-6',
+        sectionClassName,
+      )}
+    >
+      <div className="mb-4 flex items-center gap-2">
+        <Icon className="h-4 w-4 text-mention-fg" />
+        <h2 className="text-base font-bold text-ink-primary">修改管理员密码</h2>
+      </div>
+
+      <form onSubmit={onSubmit} noValidate className="space-y-4">
+        <div className="space-y-1.5">
+          <label
+            htmlFor="cur-pwd"
+            className="text-xs font-semibold text-ink-secondary"
+          >
+            当前密码
+          </label>
+          <Input
+            ref={currentPasswordInputRef}
+            id="cur-pwd"
+            type="password"
+            required
+            value={currentPassword}
+            onChange={(e) => onCurrentPasswordChange(e.target.value)}
+            placeholder="输入当前管理员密码"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="new-pwd"
+            className="text-xs font-semibold text-ink-secondary"
+          >
+            新密码（至少 12 位）
+          </label>
+          <Input
+            id="new-pwd"
+            type="password"
+            required
+            value={newPassword}
+            onChange={(e) => onNewPasswordChange(e.target.value)}
+            placeholder={newPasswordPlaceholder}
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="confirm-pwd"
+            className="text-xs font-semibold text-ink-secondary"
+          >
+            确认新密码
+          </label>
+          <Input
+            id="confirm-pwd"
+            type="password"
+            required
+            value={confirmPassword}
+            onChange={(e) => onConfirmPasswordChange(e.target.value)}
+            placeholder="再次输入新密码"
+          />
+        </div>
+
+        {error && (
+          <Banner variant="danger" onDismiss={onDismissError}>
+            {error}
+          </Banner>
+        )}
+
+        <Button
+          type="submit"
+          variant={submitVariant}
+          disabled={saving}
+          className="w-full rounded-xl"
+        >
+          {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+          {submitLabel}
+        </Button>
+      </form>
+    </section>
+  );
+}
+
+interface AdminOffsetPaginationProps {
+  total: number;
+  offset: number;
+  pageSize: number;
+  loading: boolean;
+  disableNext: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  testIdPrefix: string;
+}
+
+function AdminOffsetPagination({
+  total,
+  offset,
+  pageSize,
+  loading,
+  disableNext,
+  onPrev,
+  onNext,
+  testIdPrefix,
+}: AdminOffsetPaginationProps) {
+  if (total <= 0) return null;
+
+  const currentPage = Math.floor(offset / pageSize) + 1;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+
+  return (
+    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
+      <span data-testid={`${testIdPrefix}-pagination-info`}>
+        第 {currentPage} / {totalPages} 页 · 共 {total} 条
+      </span>
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={offset === 0 || loading}
+          data-testid={`${testIdPrefix}-prev-btn`}
+          onClick={onPrev}
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          上一页
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disableNext || loading}
+          data-testid={`${testIdPrefix}-next-btn`}
+          onClick={onNext}
+        >
+          下一页
+          <ChevronRight className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 export function AdminPage() {
@@ -1336,87 +1517,23 @@ export function AdminPage() {
               </div>
             </Banner>
 
-            <section className="rounded-2xl border border-line-subtle bg-surface p-6 shadow-card">
-              <div className="mb-4 flex items-center gap-2">
-                <Key className="h-4 w-4 text-mention-fg" />
-                <h2 className="text-base font-bold text-ink-primary">
-                  修改管理员密码
-                </h2>
-              </div>
-
-              <form
-                onSubmit={handleChangePassword}
-                noValidate
-                className="space-y-4"
-              >
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="cur-pwd"
-                    className="text-xs font-semibold text-ink-secondary"
-                  >
-                    当前密码
-                  </label>
-                  <Input
-                    ref={currentPasswordInputRef}
-                    id="cur-pwd"
-                    type="password"
-                    required
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    placeholder="输入当前管理员密码"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="new-pwd"
-                    className="text-xs font-semibold text-ink-secondary"
-                  >
-                    新密码（至少 12 位）
-                  </label>
-                  <Input
-                    id="new-pwd"
-                    type="password"
-                    required
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="输入至少 12 位新密码"
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="confirm-pwd"
-                    className="text-xs font-semibold text-ink-secondary"
-                  >
-                    确认新密码
-                  </label>
-                  <Input
-                    id="confirm-pwd"
-                    type="password"
-                    required
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="再次输入新密码"
-                  />
-                </div>
-
-                {pwdErr && (
-                  <Banner variant="danger" onDismiss={() => setPwdErr(null)}>
-                    {pwdErr}
-                  </Banner>
-                )}
-
-                <Button
-                  type="submit"
-                  disabled={savingPwd}
-                  className="w-full rounded-xl"
-                >
-                  {savingPwd && <Loader2 className="h-4 w-4 animate-spin" />}
-                  更新管理员密码并进入后台
-                </Button>
-              </form>
-            </section>
+            <AdminPasswordFormSection
+              Icon={Key}
+              sectionClassName="shadow-card"
+              currentPasswordInputRef={currentPasswordInputRef}
+              currentPassword={currentPassword}
+              onCurrentPasswordChange={setCurrentPassword}
+              newPassword={newPassword}
+              onNewPasswordChange={setNewPassword}
+              confirmPassword={confirmPassword}
+              onConfirmPasswordChange={setConfirmPassword}
+              newPasswordPlaceholder="输入至少 12 位新密码"
+              error={pwdErr}
+              onDismissError={() => setPwdErr(null)}
+              saving={savingPwd}
+              submitLabel="更新管理员密码并进入后台"
+              onSubmit={handleChangePassword}
+            />
           </div>
         ) : loadingDashboard && !hasLoadedDashboardOnce ? (
           <div
@@ -1723,93 +1840,23 @@ export function AdminPage() {
                   </section>
 
                   {/* Change Admin Password */}
-                  <section className="rounded-2xl border border-line-subtle bg-surface p-6">
-                    <div className="mb-4 flex items-center gap-2">
-                      <Lock className="h-4 w-4 text-mention-fg" />
-                      <h2 className="text-base font-bold text-ink-primary">
-                        修改管理员密码
-                      </h2>
-                    </div>
-
-                    <form
-                      onSubmit={handleChangePassword}
-                      noValidate
-                      className="space-y-4"
-                    >
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="cur-pwd"
-                          className="text-xs font-semibold text-ink-secondary"
-                        >
-                          当前密码
-                        </label>
-                        <Input
-                          ref={currentPasswordInputRef}
-                          id="cur-pwd"
-                          type="password"
-                          required
-                          value={currentPassword}
-                          onChange={(e) => setCurrentPassword(e.target.value)}
-                          placeholder="输入当前管理员密码"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="new-pwd"
-                          className="text-xs font-semibold text-ink-secondary"
-                        >
-                          新密码（至少 12 位）
-                        </label>
-                        <Input
-                          id="new-pwd"
-                          type="password"
-                          required
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder="输入新密码"
-                        />
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label
-                          htmlFor="confirm-pwd"
-                          className="text-xs font-semibold text-ink-secondary"
-                        >
-                          确认新密码
-                        </label>
-                        <Input
-                          id="confirm-pwd"
-                          type="password"
-                          required
-                          value={confirmPassword}
-                          onChange={(e) => setConfirmPassword(e.target.value)}
-                          placeholder="再次输入新密码"
-                        />
-                      </div>
-
-                      {pwdErr && (
-                        <Banner
-                          variant="danger"
-                          onDismiss={() => setPwdErr(null)}
-                        >
-                          {pwdErr}
-                        </Banner>
-                      )}
-
-                      <Button
-                        type="submit"
-                        variant="outline"
-                        disabled={savingPwd}
-                        className="w-full rounded-xl"
-                      >
-                        {savingPwd && (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        )}
-                        更新管理员密码
-                      </Button>
-                    </form>
-                  </section>
+                  <AdminPasswordFormSection
+                    Icon={Lock}
+                    currentPasswordInputRef={currentPasswordInputRef}
+                    currentPassword={currentPassword}
+                    onCurrentPasswordChange={setCurrentPassword}
+                    newPassword={newPassword}
+                    onNewPasswordChange={setNewPassword}
+                    confirmPassword={confirmPassword}
+                    onConfirmPasswordChange={setConfirmPassword}
+                    newPasswordPlaceholder="输入新密码"
+                    error={pwdErr}
+                    onDismissError={() => setPwdErr(null)}
+                    saving={savingPwd}
+                    submitLabel="更新管理员密码"
+                    submitVariant="outline"
+                    onSubmit={handleChangePassword}
+                  />
                 </div>
               )}
 
@@ -2789,63 +2836,28 @@ export function AdminPage() {
                     </div>
                   )}
 
-                  {reportsTotal > 0 && (
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
-                      <span data-testid="admin-reports-pagination-info">
-                        第{' '}
-                        {Math.floor(reportsOffset / ADMIN_REPORTS_PAGE_SIZE) +
-                          1}{' '}
-                        /{' '}
-                        {Math.max(
-                          1,
-                          Math.ceil(reportsTotal / ADMIN_REPORTS_PAGE_SIZE),
-                        )}{' '}
-                        页 · 共 {reportsTotal} 条
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={reportsOffset === 0 || loadingReports}
-                          data-testid="admin-reports-prev-btn"
-                          onClick={() => {
-                            void reloadReports(
-                              reportStatusFilter,
-                              reportTypeFilter,
-                              Math.max(
-                                0,
-                                reportsOffset - ADMIN_REPORTS_PAGE_SIZE,
-                              ),
-                            );
-                          }}
-                        >
-                          <ChevronLeft className="h-3.5 w-3.5" />
-                          上一页
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={
-                            reportsOffset + reports.length >= reportsTotal ||
-                            loadingReports
-                          }
-                          data-testid="admin-reports-next-btn"
-                          onClick={() => {
-                            void reloadReports(
-                              reportStatusFilter,
-                              reportTypeFilter,
-                              reportsOffset + ADMIN_REPORTS_PAGE_SIZE,
-                            );
-                          }}
-                        >
-                          下一页
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  )}
+                  <AdminOffsetPagination
+                    total={reportsTotal}
+                    offset={reportsOffset}
+                    pageSize={ADMIN_REPORTS_PAGE_SIZE}
+                    loading={loadingReports}
+                    disableNext={reportsOffset + reports.length >= reportsTotal}
+                    testIdPrefix="admin-reports"
+                    onPrev={() => {
+                      void reloadReports(
+                        reportStatusFilter,
+                        reportTypeFilter,
+                        Math.max(0, reportsOffset - ADMIN_REPORTS_PAGE_SIZE),
+                      );
+                    }}
+                    onNext={() => {
+                      void reloadReports(
+                        reportStatusFilter,
+                        reportTypeFilter,
+                        reportsOffset + ADMIN_REPORTS_PAGE_SIZE,
+                      );
+                    }}
+                  />
                 </section>
               )}
 
@@ -3232,53 +3244,26 @@ export function AdminPage() {
                     </div>
                   )}
 
-                  {postsTotal > 0 && (
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-4 text-xs text-ink-muted">
-                      <span data-testid="admin-posts-pagination-info">
-                        第 {Math.floor(postsOffset / ADMIN_POSTS_PAGE_SIZE) + 1}{' '}
-                        /{' '}
-                        {Math.max(
-                          1,
-                          Math.ceil(postsTotal / ADMIN_POSTS_PAGE_SIZE),
-                        )}{' '}
-                        页 · 共 {postsTotal} 条
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={postsOffset === 0 || loadingPosts}
-                          data-testid="admin-posts-prev-btn"
-                          onClick={() => {
-                            void loadPosts(
-                              Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
-                              postsQuery,
-                            );
-                          }}
-                        >
-                          <ChevronLeft className="h-3.5 w-3.5" />
-                          上一页
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={!postsHasMore || loadingPosts}
-                          data-testid="admin-posts-next-btn"
-                          onClick={() => {
-                            void loadPosts(
-                              postsOffset + ADMIN_POSTS_PAGE_SIZE,
-                              postsQuery,
-                            );
-                          }}
-                        >
-                          下一页
-                          <ChevronRight className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </div>
-                  )}
+                  <AdminOffsetPagination
+                    total={postsTotal}
+                    offset={postsOffset}
+                    pageSize={ADMIN_POSTS_PAGE_SIZE}
+                    loading={loadingPosts}
+                    disableNext={!postsHasMore}
+                    testIdPrefix="admin-posts"
+                    onPrev={() => {
+                      void loadPosts(
+                        Math.max(0, postsOffset - ADMIN_POSTS_PAGE_SIZE),
+                        postsQuery,
+                      );
+                    }}
+                    onNext={() => {
+                      void loadPosts(
+                        postsOffset + ADMIN_POSTS_PAGE_SIZE,
+                        postsQuery,
+                      );
+                    }}
+                  />
                 </section>
               )}
             </div>
