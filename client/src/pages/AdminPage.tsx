@@ -64,6 +64,7 @@ import {
   ADMIN_TABS,
   type AdminTab,
   buildAdminTabHref,
+  buildModerationListHref,
   buildPostHref,
   buildUserHref,
   DEFAULT_ADMIN_TAB,
@@ -85,6 +86,116 @@ const TREND_TOPIC_STATUS_LABELS: Record<string, string> = {
   skipped: '已跳过',
   removed: '已清理',
 };
+
+interface ReportTargetTypeMeta {
+  label: string;
+  deletable: boolean;
+  deleteActionLabel?: string;
+  deleteConfirmTitle?: string;
+}
+
+const REPORT_TARGET_TYPE_META: Record<ReportTargetType, ReportTargetTypeMeta> =
+  {
+    post: {
+      label: '动态',
+      deletable: true,
+      deleteActionLabel: '删帖并结案',
+      deleteConfirmTitle: '确认删除被举报动态并结案？',
+    },
+    comment: {
+      label: '评论',
+      deletable: true,
+      deleteActionLabel: '删评并结案',
+      deleteConfirmTitle: '确认删除被举报评论并结案？',
+    },
+    user: {
+      label: '用户',
+      deletable: false,
+    },
+    message: {
+      label: '私信',
+      deletable: false,
+    },
+    moderation_list: {
+      label: '治理名单',
+      deletable: true,
+      deleteActionLabel: '删除名单并结案',
+      deleteConfirmTitle: '确认删除被举报治理名单并结案？',
+    },
+  };
+
+const REPORT_TYPE_FILTER_OPTIONS: ReadonlyArray<{
+  key: 'all' | ReportTargetType;
+  label: string;
+}> = [
+  { key: 'all', label: '全部类型' },
+  { key: 'post', label: REPORT_TARGET_TYPE_META.post.label },
+  { key: 'comment', label: REPORT_TARGET_TYPE_META.comment.label },
+  { key: 'user', label: REPORT_TARGET_TYPE_META.user.label },
+  { key: 'message', label: REPORT_TARGET_TYPE_META.message.label },
+  {
+    key: 'moderation_list',
+    label: REPORT_TARGET_TYPE_META.moderation_list.label,
+  },
+];
+
+const ACTIVE_TICKET_STATUSES: ReadonlySet<FeedbackTicketStatus> = new Set([
+  'pending',
+  'confirmed',
+  'in_progress',
+]);
+
+function getReportTargetTypeLabel(targetType: ReportTargetType): string {
+  return REPORT_TARGET_TYPE_META[targetType]?.label ?? targetType;
+}
+
+function formatModerationListModeLabel(mode: string): string {
+  if (mode === 'block') return '拉黑';
+  if (mode === 'mute') return '屏蔽';
+  return mode;
+}
+
+function formatReportSnapshotContent(report: AdminReportItem): string {
+  const snapshot = report.snapshot;
+  if (
+    report.targetType === 'moderation_list' ||
+    snapshot?.type === 'moderation_list'
+  ) {
+    const name = typeof snapshot?.name === 'string' ? snapshot.name.trim() : '';
+    const description =
+      typeof snapshot?.description === 'string'
+        ? snapshot.description.trim()
+        : '';
+    const recommendedMode =
+      typeof snapshot?.recommendedMode === 'string'
+        ? snapshot.recommendedMode.trim()
+        : '';
+    const lines: string[] = [];
+    if (name) {
+      lines.push(`治理名单：${name}`);
+    }
+    if (recommendedMode) {
+      lines.push(`推荐模式：${formatModerationListModeLabel(recommendedMode)}`);
+    }
+    if (description) {
+      lines.push(`简介：${description}`);
+    }
+    if (lines.length > 0) {
+      return lines.join('\n');
+    }
+  }
+
+  if (typeof snapshot?.content === 'string') {
+    return snapshot.content;
+  }
+  if (typeof snapshot?.bio === 'string') {
+    return `${String(snapshot?.nickname || '')}：${snapshot.bio}`;
+  }
+  if (typeof snapshot?.nickname === 'string') {
+    return `用户：${snapshot.nickname}`;
+  }
+  return report.contentSnapshot;
+}
 
 function formatTrendTopicStatus(status: string): string {
   return TREND_TOPIC_STATUS_LABELS[status] ?? status;
@@ -933,6 +1044,31 @@ export function AdminPage() {
     }
   };
 
+  const refreshTrendsAfterSync = React.useCallback(
+    async (options: { shouldRefreshPostsAndStats: boolean }) => {
+      const tasks: Promise<unknown>[] = [
+        adminApi.adminGetTrendsStatus().then((freshTrends) => {
+          setTrendsStatus(freshTrends);
+          setTrendsLoadErr(null);
+        }),
+      ];
+
+      if (options.shouldRefreshPostsAndStats) {
+        tasks.push(
+          loadPosts(postsOffset, postsQuery),
+          adminApi.adminGetSettings().then((freshSettings) => {
+            setSettings((prev) =>
+              prev ? { ...prev, stats: freshSettings.stats } : freshSettings,
+            );
+          }),
+        );
+      }
+
+      await Promise.allSettled(tasks);
+    },
+    [loadPosts, postsOffset, postsQuery],
+  );
+
   const handleManualTrendsSync = async (publishTemplates = false) => {
     setTrendsErr(null);
     setSyncingTrends(true);
@@ -955,7 +1091,10 @@ export function AdminPage() {
         );
       }
       setConfirmTemplatePublishOpen(false);
-      await loadDashboard();
+      await refreshTrendsAfterSync({
+        shouldRefreshPostsAndStats:
+          publishTemplates && res.run.publishedCount > 0,
+      });
     } catch (err) {
       setTrendsErr(err instanceof ApiError ? err.message : '手动同步失败');
       adminApi
@@ -1040,6 +1179,13 @@ export function AdminPage() {
       setReplyingTicketId(null);
     }
   };
+
+  const activeTicketsCount = React.useMemo(
+    () =>
+      tickets.filter((ticket) => ACTIVE_TICKET_STATUSES.has(ticket.status))
+        .length,
+    [tickets],
+  );
 
   const filteredTickets =
     ticketFilter === 'all'
@@ -1401,7 +1547,7 @@ export function AdminPage() {
                   key === 'reports'
                     ? reportCounts.pending
                     : key === 'tickets'
-                      ? tickets.length
+                      ? activeTicketsCount
                       : key === 'posts'
                         ? postsTotal
                         : null;
@@ -2198,15 +2344,7 @@ export function AdminPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {(
-                          [
-                            { key: 'all', label: '全部类型' },
-                            { key: 'post', label: '动态' },
-                            { key: 'comment', label: '评论' },
-                            { key: 'user', label: '用户' },
-                            { key: 'message', label: '私信' },
-                          ] as const
-                        ).map((item) => (
+                        {REPORT_TYPE_FILTER_OPTIONS.map((item) => (
                           <button
                             key={item.key}
                             type="button"
@@ -2285,22 +2423,13 @@ export function AdminPage() {
                           reportNoteDrafts[report.id] ??
                           report.resolutionNote ??
                           '';
-                        const targetTypeLabel =
-                          report.targetType === 'post'
-                            ? '动态'
-                            : report.targetType === 'comment'
-                              ? '评论'
-                              : report.targetType === 'user'
-                                ? '用户'
-                                : '私信';
+                        const targetTypeMeta =
+                          REPORT_TARGET_TYPE_META[report.targetType];
+                        const targetTypeLabel = getReportTargetTypeLabel(
+                          report.targetType,
+                        );
                         const snapshotContent =
-                          typeof report.snapshot?.content === 'string'
-                            ? report.snapshot.content
-                            : typeof report.snapshot?.bio === 'string'
-                              ? `${String(report.snapshot?.nickname || '')}：${report.snapshot.bio}`
-                              : typeof report.snapshot?.nickname === 'string'
-                                ? `用户：${report.snapshot.nickname}`
-                                : report.contentSnapshot;
+                          formatReportSnapshotContent(report);
                         const snapshotImages = extractSnapshotImages(
                           report.snapshot,
                         );
@@ -2327,6 +2456,11 @@ export function AdminPage() {
                         const targetUserHref =
                           report.targetType === 'user'
                             ? buildUserHref(report.targetId)
+                            : null;
+                        const targetModerationListHref =
+                          report.targetType === 'moderation_list' &&
+                          report.targetExists
+                            ? buildModerationListHref(report.targetId)
                             : null;
                         const targetAuthorHref = report.targetAuthor.id
                           ? buildUserHref(report.targetAuthor.id)
@@ -2408,6 +2542,18 @@ export function AdminPage() {
                                     className="inline-flex items-center gap-1 font-semibold text-accent-text hover:underline"
                                   >
                                     查看用户主页
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                )}
+                                {targetModerationListHref && (
+                                  <a
+                                    href={targetModerationListHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid={`report-moderation-list-link-${report.id}`}
+                                    className="inline-flex items-center gap-1 font-semibold text-accent-text hover:underline"
+                                  >
+                                    查看治理名单
                                     <ExternalLink className="h-3 w-3" />
                                   </a>
                                 )}
@@ -2617,8 +2763,7 @@ export function AdminPage() {
                                   )}
                                   标记已处理
                                 </Button>
-                                {(report.targetType === 'post' ||
-                                  report.targetType === 'comment') &&
+                                {targetTypeMeta?.deletable &&
                                   report.targetExists && (
                                     <Button
                                       type="button"
@@ -2632,9 +2777,8 @@ export function AdminPage() {
                                       }}
                                     >
                                       <Trash2 className="h-3.5 w-3.5" />
-                                      {report.targetType === 'post'
-                                        ? '删帖并结案'
-                                        : '删评并结案'}
+                                      {targetTypeMeta.deleteActionLabel ??
+                                        '删除并结案'}
                                     </Button>
                                   )}
                               </div>
@@ -2717,8 +2861,12 @@ export function AdminPage() {
                       <h2 className="text-base font-bold text-ink-primary">
                         反馈工单管理（@官方反馈）
                       </h2>
-                      <Badge variant="neutral" className="px-2 text-xs">
-                        {tickets.length}
+                      <Badge
+                        variant="neutral"
+                        data-testid="admin-tickets-summary-badge"
+                        className="px-2 text-xs"
+                      >
+                        待处理 {activeTicketsCount} / 共 {tickets.length}
                       </Badge>
                     </div>
 
@@ -3228,9 +3376,10 @@ export function AdminPage() {
           }
         }}
         title={
-          deleteReportTarget?.targetType === 'post'
-            ? '确认删除被举报动态并结案？'
-            : '确认删除被举报评论并结案？'
+          (deleteReportTarget
+            ? REPORT_TARGET_TYPE_META[deleteReportTarget.targetType]
+                ?.deleteConfirmTitle
+            : undefined) ?? '确认删除被举报内容并结案？'
         }
         description="删除后该内容将从社区永久移除（举报快照记录仍会保留用于审计），并将本条举报标记为已处理。"
         confirmLabel="确认删除并结案"
