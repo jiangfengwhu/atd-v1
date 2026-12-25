@@ -776,4 +776,113 @@ describe('CSV batch import API integration tests', () => {
       .first<{ cnt: number }>();
     assert.ok((logCount?.cnt ?? 0) >= 6);
   });
+
+  it('preserves missing-header errors, mute option header aliases, defaults, and issue messages', async () => {
+    const futureIso = new Date(Date.now() + 72 * 3600 * 1000).toISOString();
+    const pastIso = new Date(Date.now() - 7200 * 1000).toISOString();
+
+    // Missing required user_id header error messages per category
+    const missingHeaderCases: Array<[string, string]> = [
+      ['follows', '关注名单 CSV 缺少必需表头列：user_id'],
+      ['blocks', '拉黑名单 CSV 缺少必需表头列：user_id'],
+      ['mutes', '屏蔽名单 CSV 缺少必需表头列：user_id'],
+    ];
+    for (const [category, expectedError] of missingHeaderCases) {
+      const res = await req(`/api/imports/csv/${category}/preview`, {
+        method: 'POST',
+        cookie: mainCookie,
+        json: { csv: 'nickname\nAlice\n', mode: 'merge' },
+      });
+      assert.equal(res.status, 400);
+      const body = (await res.json()) as { error: string };
+      assert.equal(body.error, expectedError);
+    }
+
+    // Mutes preview: hide_notifications alias, empty user_id, duplicate, self-mute, invalid bool, invalid date, expired
+    const mutesAliasCsv = serializeCsv(
+      ['user_id', 'hide_notifications', 'expire_at'],
+      [
+        ['', 'true', ''],
+        [pub2Id, 'false', futureIso],
+        [pub2Id, 'true', futureIso],
+        [mainId, 'true', ''],
+        [privId, 'maybe', ''],
+        [blockedPeerId, 'true', 'invalid-date'],
+        [officialId, 'true', pastIso],
+      ],
+    );
+    const mutesPreviewRes = await req('/api/imports/csv/mutes/preview', {
+      method: 'POST',
+      cookie: mainCookie,
+      json: { csv: mutesAliasCsv, mode: 'merge' },
+    });
+    assert.equal(mutesPreviewRes.status, 200);
+    const mutesPreview =
+      (await mutesPreviewRes.json()) as CsvImportPreviewResult;
+    assert.equal(mutesPreview.summary.totalRows, 7);
+    assert.equal(mutesPreview.summary.toAdd, 1);
+    assert.equal(mutesPreview.summary.toSkip, 2);
+    assert.equal(mutesPreview.summary.toFail, 4);
+    assert.deepEqual(
+      mutesPreview.issues.map((i) => ({
+        kind: i.kind,
+        identifier: i.identifier,
+        reason: i.reason,
+      })),
+      [
+        { kind: 'failed', identifier: '(空)', reason: '缺少 user_id 字段' },
+        {
+          kind: 'skipped',
+          identifier: pub2Id,
+          reason: 'CSV 中存在重复记录',
+        },
+        { kind: 'failed', identifier: mainId, reason: '不能屏蔽自己' },
+        {
+          kind: 'failed',
+          identifier: privId,
+          reason: 'mute_notifications 必须为 true 或 false',
+        },
+        {
+          kind: 'failed',
+          identifier: blockedPeerId,
+          reason: 'expires_at 时间格式无效',
+        },
+        {
+          kind: 'skipped',
+          identifier: officialId,
+          reason: '屏蔽规则已过期，已跳过',
+        },
+      ],
+    );
+
+    // Muted words preview: mutenotifications alias, invalid bool, invalid date, expired
+    const mwAliasCsv = serializeCsv(
+      ['keyword', 'mutenotifications', 'expire_at'],
+      [
+        [`alias_ok_${runId}`, 'true', futureIso],
+        [`alias_bad_bool_${runId}`, 'not_bool', ''],
+        [`alias_bad_date_${runId}`, 'false', 'not-a-date'],
+        [`alias_expired_${runId}`, 'true', pastIso],
+      ],
+    );
+    const mwPreviewRes = await req('/api/imports/csv/muted_words/preview', {
+      method: 'POST',
+      cookie: mainCookie,
+      json: { csv: mwAliasCsv, mode: 'merge' },
+    });
+    assert.equal(mwPreviewRes.status, 200);
+    const mwPreview = (await mwPreviewRes.json()) as CsvImportPreviewResult;
+    assert.equal(mwPreview.summary.totalRows, 4);
+    assert.equal(mwPreview.summary.toAdd, 1);
+    assert.equal(mwPreview.summary.toSkip, 1);
+    assert.equal(mwPreview.summary.toFail, 2);
+    assert.deepEqual(
+      mwPreview.issues.map((i) => ({ kind: i.kind, reason: i.reason })),
+      [
+        { kind: 'failed', reason: 'mute_notifications 必须为 true 或 false' },
+        { kind: 'failed', reason: 'expires_at 时间格式无效' },
+        { kind: 'skipped', reason: '屏蔽词规则已过期，已跳过' },
+      ],
+    );
+  });
 });
