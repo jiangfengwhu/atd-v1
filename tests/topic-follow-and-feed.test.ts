@@ -388,7 +388,7 @@ describe('Topic follow API & hybrid following feed integration tests', () => {
     assert.equal(guestDiscover.status, 200);
     assert.equal(
       guestDiscover.headers.get('cache-control'),
-      'public, s-maxage=60, stale-while-revalidate=120',
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
     );
 
     const authDiscover = await app.request(

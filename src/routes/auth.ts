@@ -485,6 +485,70 @@ export async function getSessionUser(
   return user;
 }
 
+interface SessionFollowedTagRow {
+  session_id: string;
+  last_active_at: string | null;
+  user_id: string;
+  followed_tag: string | null;
+}
+
+export async function getSessionFollowedTags(c: Context<AppEnv>): Promise<{
+  userId: string | null;
+  followedTagsLower: Set<string> | null;
+}> {
+  const token = getCookie(c, USER_SESSION_COOKIE);
+  if (!token) {
+    return { userId: null, followedTagsLower: null };
+  }
+  const tokenHash = await sha256Hex(token);
+  const now = new Date().toISOString();
+
+  try {
+    const res = await c.env.DB.prepare(
+      `SELECT s.id AS session_id,
+              s.last_active_at,
+              u.id AS user_id,
+              uft.tag AS followed_tag
+         FROM sessions s
+         JOIN users u ON u.id = s.user_id
+         LEFT JOIN user_followed_tags uft ON uft.user_id = u.id
+         WHERE s.token_hash = ?
+           AND s.expires_at > ?
+           AND u.status = 'active'`,
+    )
+      .bind(tokenHash, now)
+      .all<SessionFollowedTagRow>();
+
+    const rows = res.results ?? [];
+    if (rows.length === 0) {
+      return { userId: null, followedTagsLower: null };
+    }
+
+    const firstRow = rows[0];
+    touchSessionActivityIfNeeded(
+      c,
+      firstRow.session_id,
+      firstRow.last_active_at,
+      now,
+    );
+
+    const followedTagsLower = new Set<string>();
+    for (const row of rows) {
+      if (row.followed_tag) {
+        followedTagsLower.add(row.followed_tag.toLowerCase());
+      }
+    }
+
+    return {
+      userId: firstRow.user_id,
+      followedTagsLower,
+    };
+  } catch (err) {
+    console.warn('Failed to query session followed tags:', err);
+    return { userId: null, followedTagsLower: null };
+  }
+}
+
 export async function getSessionUserForFeed(
   c: Context<AppEnv>,
   nowIso: string = new Date().toISOString(),
