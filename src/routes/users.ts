@@ -3858,10 +3858,73 @@ userRoutes.get('/:id/follows', async (c) => {
   }
   const { limit, offset } = pagination;
 
+  const rawRelation = c.req.query('relation');
+  const relation =
+    rawRelation === undefined || rawRelation === '' ? 'all' : rawRelation;
+  if (
+    relation !== 'all' &&
+    relation !== 'mutual' &&
+    relation !== 'not_following_back'
+  ) {
+    return c.json({ error: '查询参数无效' }, 400);
+  }
+  if (relation !== 'all' && !sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const qLower = (c.req.query('q') || '').trim().slice(0, 64).toLowerCase();
+
   const joinField = type === 'following' ? 'uf.following_id' : 'uf.follower_id';
   const whereField =
     type === 'following' ? 'uf.follower_id' : 'uf.following_id';
   const viewerId = sessionUser?.id ?? '';
+
+  const extraWhereClauses: string[] = [];
+  const extraWhereParams: unknown[] = [];
+
+  if (qLower.length > 0) {
+    const likePattern = `%${escapeSqlLike(qLower)}%`;
+    extraWhereClauses.push(
+      `(u.nickname_lower LIKE ? ESCAPE '\\' OR LOWER(COALESCE(up.bio, '')) LIKE ? ESCAPE '\\')`,
+    );
+    extraWhereParams.push(likePattern, likePattern);
+  }
+
+  if (relation === 'mutual') {
+    extraWhereClauses.push(
+      `EXISTS (
+        SELECT 1 FROM user_follows f_out
+        WHERE f_out.follower_id = ? AND f_out.following_id = u.id
+      ) AND EXISTS (
+        SELECT 1 FROM user_follows f_in
+        WHERE f_in.follower_id = u.id AND f_in.following_id = ?
+      )`,
+    );
+    extraWhereParams.push(viewerId, viewerId);
+  } else if (relation === 'not_following_back') {
+    if (type === 'following') {
+      extraWhereClauses.push(
+        `u.id != ? AND NOT EXISTS (
+          SELECT 1 FROM user_follows f_rel
+          WHERE f_rel.follower_id = u.id AND f_rel.following_id = ?
+        )`,
+      );
+      extraWhereParams.push(viewerId, viewerId);
+    } else {
+      extraWhereClauses.push(
+        `u.id != ? AND NOT EXISTS (
+          SELECT 1 FROM user_follows f_rel
+          WHERE f_rel.follower_id = ? AND f_rel.following_id = u.id
+        )`,
+      );
+      extraWhereParams.push(viewerId, viewerId);
+    }
+  }
+
+  const extraWhereSql =
+    extraWhereClauses.length > 0
+      ? `\n         AND ${extraWhereClauses.join('\n         AND ')}`
+      : '';
 
   const batchResult = await runFollowListBatchQuery({
     db: c.env.DB,
@@ -3872,13 +3935,14 @@ userRoutes.get('/:id/follows', async (c) => {
       `SELECT COUNT(*) AS total
        FROM user_follows uf
        JOIN users u ON u.id = ${joinField}
+       LEFT JOIN user_profiles up ON up.user_id = u.id
        WHERE ${whereField} = ?
          AND (? = '' OR NOT EXISTS (
            SELECT 1 FROM user_blocks ub
            WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
               OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-         ))`,
-    ).bind(targetId, viewerId, viewerId, viewerId),
+         ))${extraWhereSql}`,
+    ).bind(targetId, viewerId, viewerId, viewerId, ...extraWhereParams),
     listStmt: c.env.DB.prepare(
       `SELECT u.id, u.nickname, u.avatar_seed,
               COALESCE(up.avatar_url, '') AS avatar_url,
@@ -3905,7 +3969,7 @@ userRoutes.get('/:id/follows', async (c) => {
            SELECT 1 FROM user_blocks ub
            WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
               OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-         ))
+         ))${extraWhereSql}
        ORDER BY uf.created_at DESC
        LIMIT ? OFFSET ?`,
     ).bind(
@@ -3919,6 +3983,7 @@ userRoutes.get('/:id/follows', async (c) => {
       viewerId,
       viewerId,
       viewerId,
+      ...extraWhereParams,
       limit,
       offset,
     ),

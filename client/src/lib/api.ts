@@ -1772,14 +1772,29 @@ export const api = {
     type: 'following' | 'followers',
     limit = 30,
     offset = 0,
-  ) =>
-    requestJson<{
+    options?: {
+      q?: string;
+      relation?: 'all' | 'mutual' | 'not_following_back';
+    },
+  ) => {
+    const params = new URLSearchParams({
+      type,
+      limit: String(limit),
+      offset: String(offset),
+    });
+    const trimmedQ = options?.q?.trim();
+    if (trimmedQ) {
+      params.set('q', trimmedQ);
+    }
+    if (options?.relation && options.relation !== 'all') {
+      params.set('relation', options.relation);
+    }
+    return requestJson<{
       type: 'following' | 'followers';
       users: FollowUserItem[];
       total: number;
-    }>(
-      `/api/users/${encodeURIComponent(userId)}/follows?type=${type}&limit=${limit}&offset=${offset}`,
-    ),
+    }>(`/api/users/${encodeURIComponent(userId)}/follows?${params.toString()}`);
+  },
 
   getKnownFollowers: (userId: string, limit = 30, offset = 0) =>
     requestJson<{
