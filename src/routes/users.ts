@@ -3,6 +3,7 @@ import type {
   D1PreparedStatement,
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
+import { isValidCommentSort } from '../../shared/comments';
 import {
   type FeaturedTagItem,
   type FeaturedTagSuggestionItem,
@@ -29,6 +30,12 @@ import {
   type UnreadByTypeRow,
 } from '../lib/notifications';
 import { isOfficialUserId } from '../lib/official';
+import {
+  getUserPostCleanupPolicy,
+  previewPostCleanup,
+  upsertUserPostCleanupPolicy,
+  validatePostCleanupPolicyPayload,
+} from '../lib/post-cleanup';
 import {
   appendPostSearchConditions,
   resolvePostSearchAuthors,
@@ -2090,6 +2097,71 @@ userRoutes.put('/me/privacy', async (c) => {
   });
 });
 
+userRoutes.get('/me/post-cleanup-policy', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const policy = await getUserPostCleanupPolicy(c.env.DB, sessionUser.id);
+  return c.json({
+    ok: true,
+    policy,
+  });
+});
+
+userRoutes.put('/me/post-cleanup-policy', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<unknown>().catch(() => null);
+  const validated = validatePostCleanupPolicyPayload(body, {
+    requireEnabled: true,
+  });
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const policy = await upsertUserPostCleanupPolicy(
+    c.env.DB,
+    sessionUser.id,
+    validated.value,
+  );
+  return c.json({
+    ok: true,
+    policy,
+  });
+});
+
+userRoutes.post('/me/post-cleanup-policy/preview', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<unknown>().catch(() => null);
+  const validated = validatePostCleanupPolicyPayload(body, {
+    requireEnabled: false,
+  });
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const preview = await previewPostCleanup(
+    c.env.DB,
+    sessionUser.id,
+    validated.value,
+  );
+  return c.json({
+    ok: true,
+    matchedCount: preview.matchedCount,
+    oldestMatchedAt: preview.oldestMatchedAt,
+    cutoffIso: preview.cutoffIso,
+  });
+});
+
 userRoutes.put('/me/accessibility', async (c) => {
   const sessionUser = await getSessionUser(c);
   if (!sessionUser) {
@@ -2243,6 +2315,47 @@ userRoutes.put('/me/feed-preferences', async (c) => {
     followingHideReposts: nextHideReposts,
     followingHideReplies: nextHideReplies,
     followingHideQuotes: nextHideQuotes,
+  });
+});
+
+userRoutes.put('/me/comment-preferences', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      defaultCommentSort?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  if (!isValidCommentSort(body.defaultCommentSort)) {
+    return c.json(
+      {
+        error:
+          'defaultCommentSort 参数无效，仅支持 oldest、newest、following_first',
+      },
+      400,
+    );
+  }
+
+  const nextDefaultCommentSort = body.defaultCommentSort;
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET default_comment_sort = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(nextDefaultCommentSort, nowIso, sessionUser.id)
+    .run();
+
+  return c.json({
+    ok: true,
+    defaultCommentSort: nextDefaultCommentSort,
   });
 });
 

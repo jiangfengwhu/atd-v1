@@ -73,6 +73,16 @@ test.describe
           `搜索测试卡罗尔${suffix}`,
         );
 
+        // Establish follow relationships so seeded messages land in the primary inbox (not message requests)
+        expect(
+          (
+            await ctxAlice.request.post(`/api/users/${carol.id}/follow`)
+          ).status(),
+        ).toBe(200);
+        expect(
+          (await ctxBob.request.post(`/api/users/${alice.id}/follow`)).status(),
+        ).toBe(200);
+
         // Seed a conversation between Alice and Carol for conversation search filtering
         const seedCarol = await ctxCarol.request.post(
           `/api/messages/with/${alice.id}`,

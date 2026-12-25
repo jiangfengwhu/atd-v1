@@ -67,7 +67,7 @@ test.describe('DM shared post visibility, block, and content protection', () => 
         makeEmail('dmsp-author'),
         '原作者小岚',
       );
-      await loginUser(
+      const sender = await loginUser(
         ctxSender.request,
         makeEmail('dmsp-sender'),
         '分享好友阿明',
@@ -83,7 +83,7 @@ test.describe('DM shared post visibility, block, and content protection', () => 
         '未关注路人',
       );
 
-      // Sender and Receiver follow Author; Outsider does not
+      // Sender and Receiver follow Author; Receiver also follows Sender so shared DMs enter the primary inbox
       expect(
         (
           await ctxSender.request.post(`/api/users/${author.id}/follow`)
@@ -91,6 +91,9 @@ test.describe('DM shared post visibility, block, and content protection', () => 
       ).toBe(200);
       expect(
         (await page.request.post(`/api/users/${author.id}/follow`)).status(),
+      ).toBe(200);
+      expect(
+        (await page.request.post(`/api/users/${sender.id}/follow`)).status(),
       ).toBe(200);
 
       const imageUrl = await uploadTestImage(ctxAuthor.request);

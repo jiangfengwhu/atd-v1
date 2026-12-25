@@ -1,9 +1,16 @@
+import type { CommentSortMode } from '@shared/comments';
 import type { DmConversationBox, DmRequestStatus } from '@shared/dm';
 import type {
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
 } from '@shared/featured-tags';
 import type { PostLanguageCode } from '@shared/languages';
+import type {
+  PostCleanupPolicy,
+  PostCleanupPolicyInput,
+  PostCleanupPolicyRules,
+  PostCleanupPreviewResult,
+} from '@shared/post-cleanup';
 import type { CloudPostDraftDto, PostDraftInput } from '@shared/post-drafts';
 import type {
   ProfileLink,
@@ -20,10 +27,15 @@ import type {
 
 export type {
   CloudPostDraftDto,
+  CommentSortMode,
   DmConversationBox,
   DmRequestStatus,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
+  PostCleanupPolicy,
+  PostCleanupPolicyInput,
+  PostCleanupPolicyRules,
+  PostCleanupPreviewResult,
   ProfileLinkVerificationResult,
   ProfileLinkVerificationSummary,
   ProfileLinkVerifyFailureCode,
@@ -56,6 +68,7 @@ export interface UserProfile {
   followingHideQuotes?: boolean;
   preferredLanguages?: PostLanguageCode[];
   defaultPostLanguage?: PostLanguageCode | null;
+  defaultCommentSort?: CommentSortMode;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt?: string;
@@ -404,6 +417,8 @@ export interface CommentReplyItem {
   mentions?: PostMentionItem[];
   author: PostAuthor;
   replyToUser: { id: string; nickname: string } | null;
+  hiddenByAuthor?: boolean;
+  hiddenAt?: string | null;
   createdAt: string;
 }
 
@@ -414,11 +429,15 @@ export interface CommentItem {
   author: PostAuthor;
   ticketEvent?: CommentTicketEvent | null;
   replies?: CommentReplyItem[];
+  hiddenByAuthor?: boolean;
+  hiddenAt?: string | null;
   createdAt: string;
 }
 
 export interface CommentPagination {
   totalTopLevel: number;
+  hiddenTopLevelCount?: number;
+  sort?: CommentSortMode;
   hasMore: boolean;
   nextCursor: string | null;
 }
@@ -1679,6 +1698,30 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getPostCleanupPolicy: () =>
+    requestJson<{
+      ok: true;
+      policy: PostCleanupPolicy;
+    }>('/api/users/me/post-cleanup-policy'),
+
+  updatePostCleanupPolicy: (payload: PostCleanupPolicyInput) =>
+    requestJson<{
+      ok: true;
+      policy: PostCleanupPolicy;
+    }>('/api/users/me/post-cleanup-policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  previewPostCleanupPolicy: (payload: PostCleanupPolicyRules) =>
+    requestJson<{ ok: true } & PostCleanupPreviewResult>(
+      '/api/users/me/post-cleanup-policy/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+
   updateAccessibilityPreferences: (payload: { requireAltText: boolean }) =>
     requestJson<{
       ok: true;
@@ -1712,6 +1755,17 @@ export const api = {
       followingHideReplies: boolean;
       followingHideQuotes: boolean;
     }>('/api/users/me/feed-preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  updateCommentPreferences: (payload: {
+    defaultCommentSort: CommentSortMode;
+  }) =>
+    requestJson<{
+      ok: true;
+      defaultCommentSort: CommentSortMode;
+    }>('/api/users/me/comment-preferences', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
@@ -2037,7 +2091,12 @@ export const api = {
 
   getPost: (
     id: string,
-    options?: { commentLimit?: number; commentOffset?: number },
+    options?: {
+      commentLimit?: number;
+      commentOffset?: number;
+      sort?: CommentSortMode;
+      hiddenOnly?: boolean;
+    },
   ) => {
     const sp = new URLSearchParams();
     if (options?.commentLimit !== undefined) {
@@ -2045,6 +2104,12 @@ export const api = {
     }
     if (options?.commentOffset !== undefined) {
       sp.set('commentOffset', String(options.commentOffset));
+    }
+    if (options?.sort) {
+      sp.set('sort', options.sort);
+    }
+    if (options?.hiddenOnly) {
+      sp.set('hiddenOnly', '1');
     }
     const qs = sp.toString();
     return requestJson<{
@@ -2057,11 +2122,18 @@ export const api = {
 
   getPostComments: (
     id: string,
-    params?: { cursor?: string | null; limit?: number },
+    params?: {
+      cursor?: string | null;
+      limit?: number;
+      sort?: CommentSortMode;
+      hiddenOnly?: boolean;
+    },
   ) => {
     const sp = new URLSearchParams();
     if (params?.cursor) sp.set('cursor', params.cursor);
     if (params?.limit !== undefined) sp.set('limit', String(params.limit));
+    if (params?.sort) sp.set('sort', params.sort);
+    if (params?.hiddenOnly) sp.set('hiddenOnly', '1');
     const qs = sp.toString();
     return requestJson<{
       comments: CommentItem[];
@@ -2420,6 +2492,60 @@ export const api = {
       commentsCount: number;
     }>(
       `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  hideComment: (postId: string, commentId: string) =>
+    requestJson<{
+      ok: true;
+      commentId: string;
+      hiddenByAuthor: true;
+      hiddenAt: string | null;
+    }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/hide`,
+      {
+        method: 'POST',
+      },
+    ),
+
+  unhideComment: (postId: string, commentId: string) =>
+    requestJson<{
+      ok: true;
+      commentId: string;
+      hiddenByAuthor: false;
+      hiddenAt: null;
+    }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/hide`,
+      {
+        method: 'DELETE',
+      },
+    ),
+
+  hideCommentReply: (postId: string, commentId: string, replyId: string) =>
+    requestJson<{
+      ok: true;
+      commentId: string;
+      replyId: string;
+      hiddenByAuthor: true;
+      hiddenAt: string | null;
+    }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies/${encodeURIComponent(replyId)}/hide`,
+      {
+        method: 'POST',
+      },
+    ),
+
+  unhideCommentReply: (postId: string, commentId: string, replyId: string) =>
+    requestJson<{
+      ok: true;
+      commentId: string;
+      replyId: string;
+      hiddenByAuthor: false;
+      hiddenAt: null;
+    }>(
+      `/api/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/replies/${encodeURIComponent(replyId)}/hide`,
       {
         method: 'DELETE',
       },

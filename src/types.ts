@@ -3,6 +3,7 @@ import type {
   DurableObjectNamespace,
   Fetcher,
 } from '@cloudflare/workers-types';
+import type { CommentSortMode } from '../shared/comments';
 import type { PostLanguageCode } from '../shared/languages';
 import type { ProfileLink } from '../shared/profile-links';
 import type { DmPolicy } from './lib/dm-privacy';
@@ -51,6 +52,7 @@ export interface AuthUser {
   followingHideQuotes?: boolean;
   preferredLanguages?: PostLanguageCode[];
   defaultPostLanguage?: PostLanguageCode | null;
+  defaultCommentSort?: CommentSortMode;
   isOfficial?: boolean;
   officialBadge?: string;
   createdAt: string;

@@ -479,12 +479,16 @@ describe('GET /api/posts/:id and GET /api/posts/:id/comments pagination helpers'
     assert.deepEqual(detailBody.comments, []);
     assert.deepEqual(detailBody.commentPagination, {
       totalTopLevel: 0,
+      hiddenTopLevelCount: 0,
+      sort: 'oldest',
       hasMore: false,
       nextCursor: null,
     });
     assert.deepEqual(commentsBody.comments, []);
     assert.deepEqual(commentsBody.commentPagination, {
       totalTopLevel: 0,
+      hiddenTopLevelCount: 0,
+      sort: 'oldest',
       hasMore: false,
       nextCursor: null,
     });
