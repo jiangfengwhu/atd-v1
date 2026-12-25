@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import {
   ProtectedSummaryText,
   ProtectedThumbnail,
@@ -238,6 +239,11 @@ export function NotificationsView({
   const [markingAll, setMarkingAll] = React.useState(false);
   const [markingCategory, setMarkingCategory] = React.useState(false);
   const [clearingFiltered, setClearingFiltered] = React.useState(false);
+  const [clearFilteredDialogOpen, setClearFilteredDialogOpen] =
+    React.useState(false);
+  const [clearFilteredError, setClearFilteredError] = React.useState<
+    string | null
+  >(null);
   const [filteredActionBusyIds, setFilteredActionBusyIds] = React.useState<
     Set<string>
   >(() => new Set());
@@ -625,6 +631,9 @@ export function NotificationsView({
 
   const markSingleNotificationRead = React.useCallback(
     async (item: NotificationItem): Promise<boolean> => {
+      if (filter === 'filtered' || item.filteredReason) {
+        return false;
+      }
       if (item.isRead) return true;
       const itemKey = getNotificationItemKey(item);
       if (markingIdsRef.current.has(itemKey)) return false;
@@ -681,7 +690,7 @@ export function NotificationsView({
         markingIdsRef.current.delete(itemKey);
       }
     },
-    [onUnreadUpdated, setNotifications],
+    [filter, onUnreadUpdated, setNotifications],
   );
 
   const fetchGroupActorsPage = React.useCallback(
@@ -948,6 +957,17 @@ export function NotificationsView({
     }
   };
 
+  const handleOpenClearFilteredDialog = () => {
+    if (
+      clearingFiltered ||
+      (filteredCount === 0 && notifications.length === 0)
+    ) {
+      return;
+    }
+    setClearFilteredError(null);
+    setClearFilteredDialogOpen(true);
+  };
+
   const handleClearAllFiltered = async () => {
     if (
       clearingFiltered ||
@@ -956,6 +976,7 @@ export function NotificationsView({
       return;
     }
     setClearingFiltered(true);
+    setClearFilteredError(null);
     setActionError(null);
     try {
       await api.clearFilteredNotifications();
@@ -963,6 +984,7 @@ export function NotificationsView({
       setNotifications([]);
       setNotificationsTotal(0);
       setFilteredCount(0);
+      setClearFilteredDialogOpen(false);
       onToast?.('已清空全部已过滤通知', 'info');
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -970,7 +992,7 @@ export function NotificationsView({
         err instanceof ApiError
           ? err.message
           : '清空已过滤通知失败，请稍后重试';
-      setActionError(msg);
+      setClearFilteredError(msg);
       onToast?.(msg, 'error');
     } finally {
       if (isMountedRef.current) {
@@ -1049,27 +1071,7 @@ export function NotificationsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {filter === 'filtered' ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="notifications-clear-filtered-btn"
-              disabled={
-                clearingFiltered ||
-                (filteredCount === 0 && notifications.length === 0)
-              }
-              onClick={() => void handleClearAllFiltered()}
-              className="h-9 rounded-full px-4 text-xs font-semibold"
-            >
-              {clearingFiltered ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Trash2 className="h-3.5 w-3.5" />
-              )}
-              全部清空
-            </Button>
-          ) : (
+          {filter !== 'filtered' && (
             <>
               {filter !== 'all' && getTabUnreadCount(filter) > 0 && (
                 <Button
@@ -1174,14 +1176,33 @@ export function NotificationsView({
       {filter === 'filtered' && (
         <div
           data-testid="notifications-filtered-banner"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-line-subtle bg-surface-subtle px-4 py-3 text-xs text-ink-secondary"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface-subtle px-4 py-3 text-xs text-ink-secondary"
         >
-          <div className="flex items-start gap-2">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
             <Filter className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" />
             <span>
               以下通知命中了你的来源过滤规则，已自动隔离且不计入主未读红点。点击“放行”可移回主通知列表，点击“忽略”或“全部清空”将永久移除。
             </span>
           </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="notifications-clear-filtered-btn"
+            disabled={
+              clearingFiltered ||
+              (filteredCount === 0 && notifications.length === 0)
+            }
+            onClick={handleOpenClearFilteredDialog}
+            className="h-8 shrink-0 rounded-full border-danger/35 bg-surface px-3.5 text-xs font-semibold text-danger-fg hover:border-danger/60 hover:bg-danger-bg hover:text-danger-fg"
+          >
+            {clearingFiltered ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="h-3.5 w-3.5" />
+            )}
+            全部清空
+          </Button>
         </div>
       )}
 
@@ -1293,7 +1314,7 @@ export function NotificationsView({
                     role={isDeletedPost ? undefined : 'button'}
                     data-deleted-post={isDeletedPost ? 'true' : undefined}
                     data-grouped-notification={isGrouped ? 'true' : undefined}
-                    data-group-key={item.groupKey ?? itemKey}
+                    data-group-key={itemKey}
                     onClick={(e) => {
                       if (
                         (e.target as HTMLElement | null)?.closest(
@@ -1738,7 +1759,7 @@ export function NotificationsView({
                             <p className="text-[11px] text-ink-muted">
                               原动态已被删除
                             </p>
-                            {!item.isRead && (
+                            {!isFilteredItem && !item.isRead && (
                               <button
                                 type="button"
                                 onClick={async (e) => {
@@ -1884,6 +1905,25 @@ export function NotificationsView({
           />
         </div>
       )}
+      <ConfirmDialog
+        open={clearFilteredDialogOpen}
+        onOpenChange={(nextOpen) => {
+          if (clearingFiltered) return;
+          setClearFilteredDialogOpen(nextOpen);
+          if (!nextOpen) {
+            setClearFilteredError(null);
+          }
+        }}
+        testId="clear-filtered-confirm-dialog"
+        variant="destructive"
+        title="确认清空全部已过滤通知？"
+        description={`将永久删除当前 ${Math.max(filteredCount, notifications.length)} 条已过滤通知，清空后无法恢复，且不会移回主通知列表。`}
+        confirmLabel={clearingFiltered ? '清空中...' : '确认清空'}
+        cancelLabel="取消"
+        loading={clearingFiltered}
+        error={clearFilteredError}
+        onConfirm={handleClearAllFiltered}
+      />
       <NotificationPreferencesDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}

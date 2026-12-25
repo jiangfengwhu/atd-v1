@@ -10,7 +10,9 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import {
   applyNotificationReadEvent,
+  computeClientNotificationGroupKey,
   formatGroupedActorsHeadline,
+  getNotificationItemKey,
   mergeIncomingNotification,
   type NotificationItemLike,
 } from '../client/src/lib/notificationGrouping';
@@ -776,5 +778,161 @@ describe('Grouped notifications API, actor expansion, groupKey mark-read, and cl
     });
     assert.equal(afterRead[0]?.isRead, true);
     assert.equal(afterRead[1]?.isRead, false);
+  });
+
+  it('isolates filtered notifications with unique single:<id> groupKeys and restores grouping on approve', async () => {
+    await clearRecipientNotifications();
+    realtime.clear();
+
+    const filteredLikeIds = [
+      `${prefix}_flike_1`,
+      `${prefix}_flike_2`,
+      `${prefix}_flike_3`,
+    ];
+    const filteredFollowIds = [`${prefix}_ffollow_1`, `${prefix}_ffollow_2`];
+    const normalLikeId = `${prefix}_nlike_1`;
+
+    await db.batch([
+      ...filteredLikeIds.map((id, idx) =>
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+             VALUES (?, ?, ?, 'like', ?, NULL, '热门测试动态正文', 0, ?, 'not_following')`,
+          )
+          .bind(
+            id,
+            recipientId,
+            actorIds[idx],
+            hotPostId,
+            `2026-07-10T12:0${idx}:00.000Z`,
+          ),
+      ),
+      ...filteredFollowIds.map((id, idx) =>
+        db
+          .prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+             VALUES (?, ?, ?, 'follow', NULL, NULL, '关注了你', 0, ?, 'new_account')`,
+          )
+          .bind(
+            id,
+            recipientId,
+            actorIds[10 + idx],
+            `2026-07-10T12:1${idx}:00.000Z`,
+          ),
+      ),
+      db
+        .prepare(
+          `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+           VALUES (?, ?, ?, 'like', ?, NULL, '热门测试动态正文', 0, '2026-07-10T11:50:00.000Z', NULL)`,
+        )
+        .bind(normalLikeId, recipientId, actorIds[20], hotPostId),
+    ]);
+
+    // GET /api/notifications?type=filtered must return all 5 filtered items with unique single:<id> groupKeys
+    const filteredRes = await req('/api/notifications?type=filtered&limit=50');
+    assert.equal(filteredRes.status, 200);
+    const filteredData = (await filteredRes.json()) as {
+      notifications: Array<
+        GroupedNotifResponseItem & { filteredReason?: string }
+      >;
+      total: number;
+      filteredCount: number;
+    };
+    assert.equal(filteredData.total, 5);
+    assert.equal(filteredData.filteredCount, 5);
+    assert.equal(filteredData.notifications.length, 5);
+
+    const groupKeys = filteredData.notifications.map((n) => n.groupKey);
+    assert.equal(new Set(groupKeys).size, 5);
+    for (const item of filteredData.notifications) {
+      assert.equal(item.groupKey, `single:${item.id}`);
+      assert.ok(item.filteredReason);
+    }
+
+    // Approve one filtered like -> groupKey must restore to like:<hotPostId> and group normally in main inbox
+    const approveRes = await req(
+      `/api/notifications/${filteredLikeIds[0]}/approve`,
+      { method: 'POST' },
+    );
+    assert.equal(approveRes.status, 200);
+    const approveData = (await approveRes.json()) as {
+      ok: true;
+      filteredCount: number;
+      notification:
+        | (GroupedNotifResponseItem & { filteredReason?: string })
+        | null;
+    };
+    assert.equal(approveData.filteredCount, 4);
+    assert.ok(approveData.notification);
+    assert.equal(approveData.notification.groupKey, `like:${hotPostId}`);
+    assert.equal(approveData.notification.filteredReason, undefined);
+
+    // Main grouped inbox should merge the approved like with the existing normal like on hotPostId
+    const mainRes = await req('/api/notifications?type=all&grouped=true');
+    assert.equal(mainRes.status, 200);
+    const mainData = (await mainRes.json()) as {
+      notifications: GroupedNotifResponseItem[];
+      total: number;
+      filteredCount: number;
+    };
+    assert.equal(mainData.filteredCount, 4);
+    const hotLikeGroup = mainData.notifications.find(
+      (n) => n.groupKey === `like:${hotPostId}`,
+    );
+    assert.ok(hotLikeGroup);
+    assert.equal(hotLikeGroup.actorCount, 2);
+  });
+
+  it('forces single:<id> key on client when filteredReason is present', () => {
+    const filteredLikeWithCollidingKey: NotificationItemLike = {
+      id: 'fl-1',
+      groupKey: 'like:post-99',
+      type: 'like',
+      isRead: false,
+      contentPreview: '测试',
+      createdAt: '2026-07-10T10:00:00.000Z',
+      filteredReason: 'not_following',
+      actor: { id: 'u1', nickname: '陌生人A', avatarSeed: 's1', avatarUrl: '' },
+      post: { id: 'post-99' },
+    };
+    const filteredFollowWithoutKey: NotificationItemLike = {
+      id: 'ff-2',
+      type: 'follow',
+      isRead: false,
+      contentPreview: '关注了你',
+      createdAt: '2026-07-10T10:05:00.000Z',
+      filteredReason: 'new_account',
+      actor: { id: 'u2', nickname: '陌生人B', avatarSeed: 's2', avatarUrl: '' },
+      post: null,
+    };
+    const normalLike: NotificationItemLike = {
+      id: 'nl-3',
+      type: 'like',
+      isRead: false,
+      contentPreview: '测试',
+      createdAt: '2026-07-10T10:10:00.000Z',
+      filteredReason: null,
+      actor: { id: 'u3', nickname: '好友C', avatarSeed: 's3', avatarUrl: '' },
+      post: { id: 'post-99' },
+    };
+
+    assert.equal(
+      computeClientNotificationGroupKey(filteredLikeWithCollidingKey),
+      'single:fl-1',
+    );
+    assert.equal(
+      getNotificationItemKey(filteredLikeWithCollidingKey),
+      'single:fl-1',
+    );
+    assert.equal(
+      computeClientNotificationGroupKey(filteredFollowWithoutKey),
+      'single:ff-2',
+    );
+    assert.equal(
+      getNotificationItemKey(filteredFollowWithoutKey),
+      'single:ff-2',
+    );
+    assert.equal(computeClientNotificationGroupKey(normalLike), 'like:post-99');
+    assert.equal(getNotificationItemKey(normalLike), 'like:post-99');
   });
 });
