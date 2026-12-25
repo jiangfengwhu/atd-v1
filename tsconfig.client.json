@@ -28,6 +28,7 @@
     "tests/dm-permissions-and-scroll.test.ts",
     "tests/dm-recipient-search.test.ts",
     "tests/draft-storage.test.ts",
+    "tests/follow-toggle-helpers.test.ts",
     "tests/following-feed-preferences-ui.test.ts",
     "tests/media-upload-queue.test.ts",
     "tests/notification-preferences-queue.test.ts",
