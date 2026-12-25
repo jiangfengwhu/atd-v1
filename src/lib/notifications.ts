@@ -4,13 +4,19 @@ import type {
 } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
 import { projectProtectedContent } from './content-protection';
-import { pushUserEvent, type RealtimePushBudget } from './realtime';
+import {
+  pushUserEvent,
+  pushUserEventWithResult,
+  type RealtimePushBudget,
+} from './realtime';
 import {
   buildHasActiveMutedWordsStatement,
   buildHasMutedThreadsStatement,
   buildIsThreadMutedStatement,
+  buildModerationListGateSelectColumns,
   buildModerationListGateStatement,
   buildNotificationMutedWordsFilter,
+  buildNotificationRecipientSafetyFilter,
   buildNotificationSuppressionStatement,
   buildNotificationThreadMuteFilter,
   buildNotificationVisibilityFilter,
@@ -1217,6 +1223,629 @@ export async function createOrUpdateNotification(
       },
     );
   }
+}
+
+export const DEFAULT_BATCH_NOTIFICATION_CHUNK_SIZE = 50;
+export const MAX_BATCH_NOTIFICATION_CHUNK_SIZE = 50;
+export const DEFAULT_BATCH_NOTIFICATION_PUSH_CONCURRENCY = 10;
+export const MAX_BATCH_NOTIFICATION_PUSH_CONCURRENCY = 20;
+
+export interface CreateOrUpdateNotificationsBatchParams {
+  recipientIds: readonly string[];
+  actorId: string;
+  type: NotificationType;
+  postId?: string | null;
+  commentId?: string | null;
+  contentPreview?: string;
+  nowIso?: string;
+  chunkSize?: number;
+  pushConcurrency?: number;
+  realtimeBudget?: RealtimePushBudget;
+}
+
+export interface CreateOrUpdateNotificationsBatchResult {
+  recipientCount: number;
+  chunksProcessed: number;
+  insertedCount: number;
+  updatedCount: number;
+  filteredCount: number;
+  suppressedCount: number;
+  mutedWordSuppressedCount: number;
+  pushedCount: number;
+}
+
+interface BatchActorAndPostRow extends ModerationListGateRow {
+  id: string;
+  nickname: string;
+  avatar_seed: string;
+  created_at: string | null;
+  avatar_url: string;
+  bio: string;
+  joined_post_id: string | null;
+  post_content: string | null;
+  post_image_url: string | null;
+  post_content_warning: string | null;
+  post_is_sensitive: number | null;
+  post_thread_root_id: string | null;
+  post_thread_count: number | null;
+}
+
+interface BatchRecipientPrecheckRow
+  extends NotificationPreferencesRow,
+    ModerationListGateRow {
+  recipient_id: string;
+  has_prefs: number;
+  recipient_follows_actor: number;
+  actor_follows_recipient: number;
+  has_muted_words: number;
+  has_muted_threads: number;
+  follow_request_pending: number;
+}
+
+async function runWithConcurrencyLimit<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+
+  const runners = Array.from({ length: limit }, async () => {
+    while (nextIndex < items.length) {
+      const current = nextIndex;
+      nextIndex += 1;
+      await worker(items[current], current);
+    }
+  });
+
+  await Promise.all(runners);
+}
+
+/**
+ * Batch notification fan-out primitive for a single actor targeting multiple recipients.
+ * Processes recipients in fixed-size chunks (default 50, keeping all SQL IN-clause
+ * parameter counts well below D1's 100-bind limit) while preserving full behavioral
+ * parity with `createOrUpdateNotification`:
+ * - Self-notification skip & recipient deduplication
+ * - Bidirectional block, active mute, and moderation-list suppression
+ * - Notification preferences & filtered box (`filtered_reason`) evaluation
+ * - Unread same-type notification deduplication/update
+ * - Muted-word real-time push suppression
+ * - Batched unread-by-type aggregation and bounded-concurrency `pushUserEvent` delivery
+ */
+export async function createOrUpdateNotificationsBatch(
+  env: Pick<Bindings, 'DB' | 'USER_REALTIME'>,
+  params: CreateOrUpdateNotificationsBatchParams,
+): Promise<CreateOrUpdateNotificationsBatchResult> {
+  const { actorId, type } = params;
+  const result: CreateOrUpdateNotificationsBatchResult = {
+    recipientCount: 0,
+    chunksProcessed: 0,
+    insertedCount: 0,
+    updatedCount: 0,
+    filteredCount: 0,
+    suppressedCount: 0,
+    mutedWordSuppressedCount: 0,
+    pushedCount: 0,
+  };
+
+  if (!actorId || !params.recipientIds || params.recipientIds.length === 0) {
+    return result;
+  }
+
+  const seenRecipients = new Set<string>();
+  const uniqueRecipientIds: string[] = [];
+  for (const rawId of params.recipientIds) {
+    if (typeof rawId !== 'string') continue;
+    const recipientId = rawId.trim();
+    if (
+      !recipientId ||
+      recipientId === actorId ||
+      seenRecipients.has(recipientId)
+    ) {
+      continue;
+    }
+    seenRecipients.add(recipientId);
+    uniqueRecipientIds.push(recipientId);
+  }
+
+  result.recipientCount = uniqueRecipientIds.length;
+  if (uniqueRecipientIds.length === 0) {
+    return result;
+  }
+
+  const postId = params.postId ?? null;
+  const commentId = params.commentId ?? null;
+  const contentPreview = (params.contentPreview ?? '').slice(0, 160);
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const chunkSize = Math.max(
+    1,
+    Math.min(
+      MAX_BATCH_NOTIFICATION_CHUNK_SIZE,
+      Math.floor(params.chunkSize ?? DEFAULT_BATCH_NOTIFICATION_CHUNK_SIZE),
+    ),
+  );
+  const pushConcurrency = Math.max(
+    1,
+    Math.min(
+      MAX_BATCH_NOTIFICATION_PUSH_CONCURRENCY,
+      Math.floor(
+        params.pushConcurrency ?? DEFAULT_BATCH_NOTIFICATION_PUSH_CONCURRENCY,
+      ),
+    ),
+  );
+
+  // Round-trip 1: fetch actor profile, moderation-list gate, and optional post metadata
+  const actorRow = postId
+    ? await env.DB.prepare(
+        `SELECT u.id, u.nickname, u.avatar_seed, u.created_at,
+                COALESCE(up.avatar_url, '') AS avatar_url,
+                COALESCE(up.bio, '') AS bio,
+                p.id AS joined_post_id,
+                ${NOTIFICATION_POST_CONTENT_PREVIEW_SQL},
+                p.image_url AS post_image_url,
+                COALESCE(p.content_warning, '') AS post_content_warning,
+                COALESCE(p.is_sensitive, 0) AS post_is_sensitive,
+                p.thread_root_id AS post_thread_root_id,
+                CASE WHEN p.thread_root_id IS NOT NULL
+                  THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id)
+                  ELSE 1 END AS post_thread_count,
+                ${buildModerationListGateSelectColumns('u.id')}
+         FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         LEFT JOIN posts p ON p.id = ?
+         WHERE u.id = ?
+         LIMIT 1`,
+      )
+        .bind(postId, actorId)
+        .first<BatchActorAndPostRow>()
+    : await env.DB.prepare(
+        `SELECT u.id, u.nickname, u.avatar_seed, u.created_at,
+                COALESCE(up.avatar_url, '') AS avatar_url,
+                COALESCE(up.bio, '') AS bio,
+                NULL AS joined_post_id,
+                NULL AS post_content,
+                NULL AS post_image_url,
+                '' AS post_content_warning,
+                0 AS post_is_sensitive,
+                NULL AS post_thread_root_id,
+                1 AS post_thread_count,
+                ${buildModerationListGateSelectColumns('u.id')}
+         FROM users u
+         LEFT JOIN user_profiles up ON up.user_id = u.id
+         WHERE u.id = ?
+         LIMIT 1`,
+      )
+        .bind(actorId)
+        .first<BatchActorAndPostRow>();
+
+  if (!actorRow) {
+    result.suppressedCount = uniqueRecipientIds.length;
+    return result;
+  }
+
+  const actorModerationListGate = mapModerationListGateRow(actorRow);
+  const recipientSafety = buildNotificationRecipientSafetyFilter(
+    'u.id',
+    actorId,
+    nowIso,
+    actorModerationListGate,
+  );
+  const recipientSafetySql = recipientSafety.clauses.join('\n         AND ');
+  const isDedupPostType =
+    (type === 'like' || type === 'repost') && Boolean(postId);
+  const isDedupFollowType = type === 'follow' || type === 'follow_request';
+  const checkThreadMute =
+    type !== 'follow' && type !== 'follow_request' && Boolean(postId);
+
+  for (
+    let offset = 0;
+    offset < uniqueRecipientIds.length;
+    offset += chunkSize
+  ) {
+    const chunkIds = uniqueRecipientIds.slice(offset, offset + chunkSize);
+    result.chunksProcessed += 1;
+    const placeholders = chunkIds.map(() => '?').join(', ');
+
+    // Round-trip 2 (per chunk): precheck eligible recipients, preferences, follow relations,
+    // muted flags, existing unread notifications, and optional muted-thread checks.
+    const precheckStatements: D1PreparedStatement[] = [
+      env.DB.prepare(
+        `SELECT
+           u.id AS recipient_id,
+           CASE WHEN unp.user_id IS NOT NULL THEN 1 ELSE 0 END AS has_prefs,
+           unp.allow_like,
+           unp.allow_comment,
+           unp.allow_mention,
+           unp.allow_repost,
+           unp.allow_quote,
+           unp.allow_follow,
+           COALESCE(unp.notify_new_post, 1) AS notify_new_post,
+           unp.only_from_following,
+           unp.for_not_following,
+           unp.for_not_followers,
+           unp.for_new_accounts,
+           unp.for_no_avatar,
+           EXISTS (
+             SELECT 1 FROM user_follows uf1
+             WHERE uf1.follower_id = u.id AND uf1.following_id = ?
+           ) AS recipient_follows_actor,
+           EXISTS (
+             SELECT 1 FROM user_follows uf2
+             WHERE uf2.follower_id = ? AND uf2.following_id = u.id
+           ) AS actor_follows_recipient,
+           EXISTS (
+             SELECT 1 FROM user_muted_words mw
+             WHERE mw.user_id = u.id
+               AND mw.mute_notifications = 1
+               AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+           ) AS has_muted_words,
+           EXISTS (
+             SELECT 1 FROM user_muted_threads umt
+             WHERE umt.user_id = u.id
+           ) AS has_muted_threads,
+           ${
+             type === 'follow_request'
+               ? `EXISTS (
+             SELECT 1 FROM follow_requests fr
+             WHERE fr.target_id = u.id AND fr.requester_id = ?
+           ) AS follow_request_pending,`
+               : '0 AS follow_request_pending,'
+           }
+           ${buildModerationListGateSelectColumns('u.id')}
+         FROM users u
+         LEFT JOIN user_notification_preferences unp ON unp.user_id = u.id
+         WHERE u.id IN (${placeholders})
+           AND ${recipientSafetySql}`,
+      ).bind(
+        actorId,
+        actorId,
+        nowIso,
+        ...(type === 'follow_request' ? [actorId] : []),
+        ...chunkIds,
+        ...recipientSafety.params,
+      ),
+    ];
+
+    let existingUnreadIndex: number | null = null;
+    if (isDedupPostType && postId) {
+      existingUnreadIndex = precheckStatements.length;
+      precheckStatements.push(
+        env.DB.prepare(
+          `SELECT id, recipient_id
+           FROM notifications
+           WHERE actor_id = ? AND type = ? AND post_id = ? AND is_read = 0
+             AND recipient_id IN (${placeholders})`,
+        ).bind(actorId, type, postId, ...chunkIds),
+      );
+    } else if (isDedupFollowType) {
+      existingUnreadIndex = precheckStatements.length;
+      precheckStatements.push(
+        env.DB.prepare(
+          `SELECT id, recipient_id
+           FROM notifications
+           WHERE actor_id = ? AND type = ? AND is_read = 0
+             AND recipient_id IN (${placeholders})`,
+        ).bind(actorId, type, ...chunkIds),
+      );
+    }
+
+    let threadMutedIndex: number | null = null;
+    if (checkThreadMute && postId) {
+      threadMutedIndex = precheckStatements.length;
+      precheckStatements.push(
+        type === 'quote'
+          ? env.DB.prepare(
+              `SELECT DISTINCT umt.user_id AS recipient_id
+               FROM posts p
+               LEFT JOIN posts qp ON qp.id = p.quoted_post_id
+               JOIN user_muted_threads umt
+                 ON umt.user_id IN (${placeholders})
+                AND (
+                  umt.root_post_id = COALESCE(p.thread_root_id, p.id)
+                  OR (qp.id IS NOT NULL AND umt.root_post_id = COALESCE(qp.thread_root_id, qp.id))
+                )
+               WHERE p.id = ?`,
+            ).bind(...chunkIds, postId)
+          : env.DB.prepare(
+              `SELECT DISTINCT umt.user_id AS recipient_id
+               FROM posts p
+               JOIN user_muted_threads umt
+                 ON umt.user_id IN (${placeholders})
+                AND umt.root_post_id = COALESCE(p.thread_root_id, p.id)
+               WHERE p.id = ?`,
+            ).bind(...chunkIds, postId),
+      );
+    }
+
+    const precheckResults = await env.DB.batch(precheckStatements);
+    const eligibleRows = (precheckResults[0]?.results ??
+      []) as BatchRecipientPrecheckRow[];
+    const eligibleById = new Map<string, BatchRecipientPrecheckRow>();
+    for (const row of eligibleRows) {
+      eligibleById.set(row.recipient_id, row);
+    }
+
+    const existingUnreadByRecipient = new Map<string, string>();
+    if (existingUnreadIndex !== null) {
+      const existingRows = (precheckResults[existingUnreadIndex]?.results ??
+        []) as Array<{ id: string; recipient_id: string }>;
+      for (const row of existingRows) {
+        if (
+          row.recipient_id &&
+          row.id &&
+          !existingUnreadByRecipient.has(row.recipient_id)
+        ) {
+          existingUnreadByRecipient.set(row.recipient_id, row.id);
+        }
+      }
+    }
+
+    const mutedThreadRecipients = new Set<string>();
+    if (threadMutedIndex !== null) {
+      const mutedRows = (precheckResults[threadMutedIndex]?.results ??
+        []) as Array<{ recipient_id: string }>;
+      for (const row of mutedRows) {
+        if (row.recipient_id) {
+          mutedThreadRecipients.add(row.recipient_id);
+        }
+      }
+    }
+
+    interface PlannedWrite {
+      recipientId: string;
+      notificationId: string;
+      isUpdate: boolean;
+      filteredReason: NotificationFilteredReason | null;
+      hasMutedWordRules: boolean;
+      hasMutedThreads: boolean;
+      followRequestPending: boolean;
+      actorFollowsRecipient: boolean;
+      moderationListGate: Required<ModerationListSafetyGate>;
+    }
+
+    const plannedWrites: PlannedWrite[] = [];
+    for (const recipientId of chunkIds) {
+      const row = eligibleById.get(recipientId);
+      if (!row || mutedThreadRecipients.has(recipientId)) {
+        result.suppressedCount += 1;
+        continue;
+      }
+
+      const prefs = rowToNotificationPreferences(row.has_prefs ? row : null);
+      const policyDecision = evaluateNotificationPolicy(
+        prefs,
+        type,
+        {
+          recipientFollowsActor: Boolean(row.recipient_follows_actor),
+          actorFollowsRecipient: Boolean(row.actor_follows_recipient),
+          actorCreatedAt: actorRow.created_at ?? null,
+          actorAvatarUrl: actorRow.avatar_url ?? '',
+        },
+        nowIso,
+      );
+
+      if (policyDecision.action === 'drop') {
+        result.suppressedCount += 1;
+        continue;
+      }
+
+      const filteredReason: NotificationFilteredReason | null =
+        policyDecision.action === 'filter' ? policyDecision.reason : null;
+      const existingId = existingUnreadByRecipient.get(recipientId);
+      const notificationId = existingId ?? crypto.randomUUID();
+
+      plannedWrites.push({
+        recipientId,
+        notificationId,
+        isUpdate: Boolean(existingId),
+        filteredReason,
+        hasMutedWordRules: Boolean(row.has_muted_words),
+        hasMutedThreads: Boolean(row.has_muted_threads),
+        followRequestPending: Boolean(row.follow_request_pending),
+        actorFollowsRecipient: Boolean(row.actor_follows_recipient),
+        moderationListGate: mapModerationListGateRow(row),
+      });
+    }
+
+    if (plannedWrites.length === 0) {
+      continue;
+    }
+
+    // Round-trip 3 (per chunk): batch INSERT/UPDATE notifications + optional muted-word check
+    const writeStatements: D1PreparedStatement[] = [];
+    const mutedWordCheckIds: string[] = [];
+
+    for (const plan of plannedWrites) {
+      if (plan.isUpdate) {
+        writeStatements.push(
+          env.DB.prepare(
+            'UPDATE notifications SET content_preview = ?, created_at = ?, filtered_reason = ? WHERE id = ?',
+          ).bind(
+            contentPreview,
+            nowIso,
+            plan.filteredReason,
+            plan.notificationId,
+          ),
+        );
+        result.updatedCount += 1;
+      } else {
+        writeStatements.push(
+          env.DB.prepare(
+            `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+          ).bind(
+            plan.notificationId,
+            plan.recipientId,
+            actorId,
+            type,
+            postId,
+            commentId,
+            contentPreview,
+            nowIso,
+            plan.filteredReason,
+          ),
+        );
+        result.insertedCount += 1;
+      }
+
+      if (plan.filteredReason !== null) {
+        result.filteredCount += 1;
+      } else if (plan.hasMutedWordRules) {
+        mutedWordCheckIds.push(plan.recipientId);
+      }
+    }
+
+    let mutedWordResultIndex: number | null = null;
+    if (mutedWordCheckIds.length > 0) {
+      mutedWordResultIndex = writeStatements.length;
+      const mwPlaceholders = mutedWordCheckIds.map(() => '?').join(', ');
+      writeStatements.push(
+        env.DB.prepare(
+          `SELECT DISTINCT mw.user_id
+           FROM user_muted_words mw
+           LEFT JOIN posts p ON p.id = ?
+           WHERE mw.user_id IN (${mwPlaceholders})
+             AND mw.mute_notifications = 1
+             AND (mw.expires_at IS NULL OR mw.expires_at > ?)
+             AND (
+               mw.actor_scope = 'all'
+               OR NOT EXISTS (
+                 SELECT 1
+                 FROM user_follows uf_mw
+                 WHERE uf_mw.follower_id = mw.user_id
+                   AND uf_mw.following_id = ?
+               )
+             )
+             AND (
+               (
+                 mw.target IN ('content', 'both')
+                 AND (
+                   INSTR(LOWER(?), mw.keyword) > 0
+                   OR INSTR(LOWER(COALESCE(p.content, '')), mw.keyword) > 0
+                 )
+               )
+               OR (
+                 mw.target IN ('tag', 'both')
+                 AND ? IS NOT NULL
+                 AND EXISTS (
+                   SELECT 1
+                   FROM post_tags pt_mw
+                   WHERE pt_mw.post_id = ?
+                     AND LOWER(pt_mw.tag) = mw.keyword
+                 )
+               )
+             )`,
+        ).bind(
+          postId,
+          ...mutedWordCheckIds,
+          nowIso,
+          actorId,
+          contentPreview,
+          postId,
+          postId,
+        ),
+      );
+    }
+
+    const writeResults = await env.DB.batch(writeStatements);
+
+    const mutedWordSuppressedIds = new Set<string>();
+    if (mutedWordResultIndex !== null) {
+      const mwRows = (writeResults[mutedWordResultIndex]?.results ??
+        []) as Array<{ user_id: string }>;
+      for (const row of mwRows) {
+        if (row.user_id) {
+          mutedWordSuppressedIds.add(row.user_id);
+        }
+      }
+    }
+
+    const pushTargets: PlannedWrite[] = [];
+    for (const plan of plannedWrites) {
+      if (plan.filteredReason !== null) {
+        continue;
+      }
+      if (mutedWordSuppressedIds.has(plan.recipientId)) {
+        result.mutedWordSuppressedCount += 1;
+        continue;
+      }
+      pushTargets.push(plan);
+    }
+
+    if (pushTargets.length === 0 || !env.USER_REALTIME) {
+      continue;
+    }
+
+    // Round-trip 4 (per chunk): batch unread-by-type aggregation for push-eligible recipients
+    const unreadResults = await env.DB.batch(
+      pushTargets.map((plan) =>
+        buildNotificationsUnreadByTypeStatement(env.DB, plan.recipientId, {
+          nowIso,
+          hasMutedWordRules: plan.hasMutedWordRules,
+          hasMutedThreads: plan.hasMutedThreads,
+          moderationListGate: plan.moderationListGate,
+        }),
+      ),
+    );
+
+    await runWithConcurrencyLimit(
+      pushTargets,
+      pushConcurrency,
+      async (plan, idx) => {
+        const syntheticRow: NotificationRow = {
+          id: plan.notificationId,
+          recipient_id: plan.recipientId,
+          actor_id: actorId,
+          type,
+          post_id: postId,
+          comment_id: commentId,
+          content_preview: contentPreview,
+          is_read: 0,
+          created_at: nowIso,
+          filtered_reason: null,
+          actor_nickname: actorRow.nickname,
+          actor_avatar_seed: actorRow.avatar_seed,
+          actor_avatar_url: actorRow.avatar_url,
+          actor_bio: actorRow.bio,
+          follow_request_pending: plan.followRequestPending ? 1 : 0,
+          follow_request_approved: plan.actorFollowsRecipient ? 1 : 0,
+          joined_post_id: actorRow.joined_post_id,
+          post_content: actorRow.post_content,
+          post_image_url: actorRow.post_image_url,
+          post_content_warning: actorRow.post_content_warning,
+          post_is_sensitive: actorRow.post_is_sensitive,
+          post_thread_root_id: actorRow.post_thread_root_id,
+          post_thread_count: actorRow.post_thread_count,
+          is_thread_muted: 0,
+        };
+        const notification = serializeNotification(syntheticRow);
+        const unreadByType = mapUnreadByTypeRows(
+          unreadResults[idx]?.results as UnreadByTypeRow[] | undefined,
+        );
+        const pushRes = await pushUserEventWithResult(
+          env,
+          plan.recipientId,
+          {
+            type: 'notification:new',
+            notification,
+            unreadCount: sumUnreadByType(unreadByType),
+            unreadByType,
+          },
+          {
+            budget: params.realtimeBudget,
+            source: `notification:${type}`,
+          },
+        );
+        if (pushRes.ok) {
+          result.pushedCount += 1;
+        }
+      },
+    );
+  }
+
+  return result;
 }
 
 export async function clearUnreadLikeNotification(
