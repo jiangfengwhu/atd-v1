@@ -527,7 +527,7 @@ export function ModerationListDetailView({
                       disabled={subBusy}
                       data-testid="moderation-detail-unsubscribe-btn"
                       onClick={() => void handleUnsubscribe()}
-                      className="h-8 rounded-full px-3 text-xs text-danger hover:bg-danger-soft"
+                      className="h-8 rounded-full px-3 text-xs text-danger-fg hover:bg-danger-bg"
                     >
                       取消订阅
                     </Button>
@@ -701,7 +701,7 @@ export function ModerationListDetailView({
                         size="sm"
                         disabled={memberBusyId === `rem:${member.id}`}
                         onClick={() => void handleRemoveMember(member)}
-                        className="h-7 shrink-0 px-2 text-xs text-danger hover:bg-danger-soft"
+                        className="h-7 shrink-0 px-2 text-xs text-danger-fg hover:bg-danger-bg"
                       >
                         <UserMinus className="h-3.5 w-3.5" />
                         移除

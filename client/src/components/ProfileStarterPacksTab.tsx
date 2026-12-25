@@ -190,7 +190,7 @@ export function ProfileStarterPacksTab({
       className="space-y-4 outline-none"
     >
       {isSelf && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface px-4 py-3 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-line-subtle bg-surface px-4 py-3 shadow-card">
           <div>
             <p className="text-sm font-bold text-ink-primary">我的公开关注包</p>
             <p className="text-xs text-ink-muted tabular-nums">
@@ -276,7 +276,7 @@ export function ProfileStarterPacksTab({
               <article
                 key={pack.id}
                 data-testid={`starter-pack-card-${pack.id}`}
-                className="rounded-2xl border border-line-subtle bg-surface p-4 shadow-xs transition hover:border-line-strong"
+                className="rounded-2xl border border-line-subtle bg-surface p-4 shadow-card transition hover:border-line-strong"
               >
                 <div className="flex items-start justify-between gap-3">
                   <a

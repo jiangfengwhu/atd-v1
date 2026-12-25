@@ -430,6 +430,11 @@ export interface UserHoverCardProfile {
   isSelf: boolean;
 }
 
+export interface ModerationListSourceRef {
+  id: string;
+  name: string;
+}
+
 export interface PublicUserProfile {
   id: string;
   nickname: string;
@@ -469,8 +474,12 @@ export interface PublicUserProfile {
   knownFollowersCount?: number;
   knownFollowers?: KnownFollowerPreview[];
   isBlockedByMe?: boolean;
+  isDirectlyBlockedByMe?: boolean;
+  blockedByModerationLists?: ModerationListSourceRef[];
   hasBlockedMe?: boolean;
   isMutedByMe?: boolean;
+  isDirectlyMutedByMe?: boolean;
+  mutedByModerationLists?: ModerationListSourceRef[];
   muteNotifications?: boolean;
   muteExpiresAt?: string | null;
   canMessage?: boolean;
@@ -2888,6 +2897,20 @@ export const api = {
       offset: number;
     }>(
       `/api/moderation-lists/${encodeURIComponent(listId)}/members${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  checkModerationListMembers: (listId: string, userIds: string[]) => {
+    const query = new URLSearchParams();
+    if (userIds.length > 0) {
+      query.set('userIds', userIds.join(','));
+    }
+    const qs = query.toString();
+    return requestJson<{
+      listId: string;
+      memberIds: string[];
+    }>(
+      `/api/moderation-lists/${encodeURIComponent(listId)}/members/check${qs ? `?${qs}` : ''}`,
     );
   },
 

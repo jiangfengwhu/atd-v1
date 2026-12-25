@@ -627,6 +627,52 @@ moderationListRoutes.get('/:id/members', async (c) => {
   });
 });
 
+// GET /api/moderation-lists/:id/members/check - lightweight batch membership check by candidate user IDs
+moderationListRoutes.get('/:id/members/check', async (c) => {
+  const listId = c.req.param('id').trim();
+  if (!listId) {
+    return c.json({ error: '治理名单 ID 无效' }, 400);
+  }
+
+  const existing = await c.env.DB.prepare(
+    'SELECT id FROM moderation_lists WHERE id = ? LIMIT 1',
+  )
+    .bind(listId)
+    .first<{ id: string }>();
+  if (!existing) {
+    return c.json({ error: '治理名单不存在或已被删除' }, 404);
+  }
+
+  const rawUserIds = c.req.query('userIds') ?? '';
+  const uniqueIds = Array.from(
+    new Set(
+      rawUserIds
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    ),
+  ).slice(0, 50);
+
+  if (uniqueIds.length === 0) {
+    return c.json({ listId, memberIds: [] as string[] });
+  }
+
+  const placeholders = uniqueIds.map(() => '?').join(', ');
+  const rows = await c.env.DB.prepare(
+    `SELECT member_user_id
+     FROM moderation_list_members
+     WHERE list_id = ?
+       AND member_user_id IN (${placeholders})`,
+  )
+    .bind(listId, ...uniqueIds)
+    .all<{ member_user_id: string }>();
+
+  return c.json({
+    listId,
+    memberIds: (rows.results ?? []).map((r) => r.member_user_id),
+  });
+});
+
 // POST /api/moderation-lists/:id/members - add a member (owner only, no notification sent)
 moderationListRoutes.post('/:id/members', async (c) => {
   const user = await getSessionUser(c);

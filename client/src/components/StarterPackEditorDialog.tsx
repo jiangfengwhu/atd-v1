@@ -421,7 +421,7 @@ export function StarterPackEditorDialog({
                       <span
                         key={member.id}
                         data-testid={`starter-pack-selected-member-${member.id}`}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface py-1 pl-1.5 pr-2 text-xs font-medium text-ink-primary shadow-xs"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-line-subtle bg-surface py-1 pl-1.5 pr-2 text-xs font-medium text-ink-primary shadow-sm"
                       >
                         <AvatarBadge
                           seed={member.avatarSeed}

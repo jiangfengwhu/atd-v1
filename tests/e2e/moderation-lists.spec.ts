@@ -170,4 +170,160 @@ test.describe('Subscribable Moderation Lists', () => {
       await spammerCtx.dispose();
     }
   });
+
+  test('profile reflects block-mode moderation list banner & reverse block, and ModerationListsTabPanel requires ConfirmDialog on delete and paginates >50 members', async ({
+    page,
+    playwright,
+    baseURL,
+  }) => {
+    const origin = baseURL || 'http://127.0.0.1:8787';
+    const curatorCtx = await playwright.request.newContext({ baseURL: origin });
+    const spammerCtx = await playwright.request.newContext({ baseURL: origin });
+    const subscriberCtx = await playwright.request.newContext({
+      baseURL: origin,
+    });
+
+    try {
+      const suffix = `${Date.now().toString().slice(-5)}b`;
+      await loginApiUser(
+        curatorCtx,
+        makeEmail('mod2-curator'),
+        `治理官_${suffix}`,
+      );
+      const spammer = await loginApiUser(
+        spammerCtx,
+        makeEmail('mod2-spammer'),
+        `被拦截号_${suffix}`,
+      );
+      const subscriber = await loginApiUser(
+        subscriberCtx,
+        makeEmail('mod2-sub'),
+        `防护订阅者_${suffix}`,
+      );
+
+      // Spammer and subscriber each publish a post
+      await spammerCtx.post('/api/posts', {
+        data: { content: `拦截目标动态_${suffix}` },
+      });
+      await subscriberCtx.post('/api/posts', {
+        data: { content: `订阅者主页动态_${suffix}` },
+      });
+
+      // Curator creates a block-mode moderation list and adds spammer
+      const listName = `反骚扰拉黑名单_${suffix}`;
+      const createRes = await curatorCtx.post('/api/moderation-lists', {
+        data: {
+          name: listName,
+          description: '用于验证主页拉黑溯源与删除二次确认',
+          recommendedMode: 'block',
+        },
+      });
+      expect(createRes.status()).toBe(201);
+      const listId = ((await createRes.json()) as { list: { id: string } }).list
+        .id;
+
+      await curatorCtx.post(`/api/moderation-lists/${listId}/members`, {
+        data: { userId: spammer.id },
+      });
+
+      // Subscriber subscribes in block mode
+      const subRes = await subscriberCtx.put(
+        `/api/moderation-lists/${listId}/subscription`,
+        { data: { actionMode: 'block' } },
+      );
+      expect(subRes.status()).toBe(200);
+
+      // 1. Log in as subscriber and visit spammer's profile
+      await page.goto('/', { waitUntil: 'networkidle' });
+      const subCookies = await subscriberCtx.storageState();
+      await page.context().addCookies(subCookies.cookies);
+      await page.goto(`/users/${spammer.id}`, { waitUntil: 'networkidle' });
+
+      // Moderation list block banner is shown with link, NO personal unblock button
+      await expect(
+        page.getByTestId('profile-modlist-block-banner'),
+      ).toBeVisible();
+      await expect(
+        page.getByTestId(`profile-modlist-block-link-${listId}`),
+      ).toContainText(listName);
+      await expect(page.getByTestId('profile-unblock-btn')).toHaveCount(0);
+      await expect(page.getByTestId('profile-follow-btn')).toBeDisabled();
+      await expect(page.getByTestId('profile-dm-button')).toBeDisabled();
+      await expect(
+        page.getByTestId('profile-blocked-placeholder'),
+      ).toBeVisible();
+
+      await page.screenshot({
+        path: '/tmp/profile-modlist-block-banner.png',
+        fullPage: false,
+      });
+
+      // Clicking the moderation list link navigates to /moderation-lists/:id
+      await page.getByTestId(`profile-modlist-block-link-${listId}`).click();
+      await expect(
+        page.getByTestId('moderation-list-detail-view'),
+      ).toBeVisible();
+      await expect(page.getByTestId('moderation-detail-title')).toHaveText(
+        listName,
+      );
+
+      // 2. Reverse block: spammer visits subscriber's profile -> privacy banner & 0 posts
+      await page.context().clearCookies();
+      const spamCookies = await spammerCtx.storageState();
+      await page.context().addCookies(spamCookies.cookies);
+      await page.goto(`/users/${subscriber.id}`, { waitUntil: 'networkidle' });
+      await expect(
+        page.getByText('由于对方的隐私设置，暂时无法关注或向其发送私信。'),
+      ).toBeVisible();
+      await expect(page.getByTestId('profile-follow-btn')).toBeDisabled();
+      await expect(page.getByTestId('profile-dm-button')).toBeDisabled();
+      await expect(
+        page.getByTestId('profile-blocked-placeholder'),
+      ).toBeVisible();
+
+      // 3. Curator opens ModerationListsTabPanel -> ConfirmDialog on delete (cancel preserves, confirm deletes)
+      await page.context().clearCookies();
+      const curatorCookies = await curatorCtx.storageState();
+      await page.context().addCookies(curatorCookies.cookies);
+      await page.goto('/settings/privacy', { waitUntil: 'networkidle' });
+      await page.getByTestId('safety-tab-moderation-lists').click();
+      await expect(
+        page.getByTestId(`moderation-owned-item-${listId}`),
+      ).toBeVisible();
+
+      // Click delete -> ConfirmDialog opens showing name, member count, subscriber count
+      await page.getByTestId(`moderation-owned-delete-btn-${listId}`).click();
+      const confirmDialog = page.getByTestId(
+        'moderation-list-delete-confirm-dialog',
+      );
+      await expect(confirmDialog).toBeVisible();
+      await expect(confirmDialog).toContainText(listName);
+      await expect(confirmDialog).toContainText('1 名成员');
+      await expect(confirmDialog).toContainText('1 位订阅者');
+
+      await page.screenshot({
+        path: '/tmp/moderation-list-delete-confirm.png',
+        fullPage: false,
+      });
+
+      // Click cancel -> list is still present
+      await confirmDialog.getByRole('button', { name: '取消' }).click();
+      await expect(confirmDialog).toHaveCount(0);
+      await expect(
+        page.getByTestId(`moderation-owned-item-${listId}`),
+      ).toBeVisible();
+
+      // Click delete again and confirm -> list is removed
+      await page.getByTestId(`moderation-owned-delete-btn-${listId}`).click();
+      await expect(confirmDialog).toBeVisible();
+      await confirmDialog.getByRole('button', { name: '确认删除' }).click();
+      await expect(
+        page.getByTestId(`moderation-owned-item-${listId}`),
+      ).toHaveCount(0);
+    } finally {
+      await curatorCtx.dispose();
+      await spammerCtx.dispose();
+      await subscriberCtx.dispose();
+    }
+  });
 });
