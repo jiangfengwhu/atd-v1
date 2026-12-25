@@ -20,6 +20,8 @@ export interface UseFollowToggleOptions {
 
 export interface ToggleFollowParams {
   targetId: string;
+  prevFollowing?: boolean;
+  prevRequested?: boolean;
   onOptimistic?: () => void;
   onSuccess?: (result: FollowToggleResult) => void;
   onRollback?: () => void;
@@ -43,7 +45,14 @@ export async function executeFollowToggle(
   onPendingChange?: (targetId: string, pending: boolean) => void,
   deps: ExecuteFollowToggleDeps = {},
 ): Promise<void> {
-  const { targetId, onOptimistic, onSuccess, onRollback } = params;
+  const {
+    targetId,
+    prevFollowing,
+    prevRequested,
+    onOptimistic,
+    onSuccess,
+    onRollback,
+  } = params;
   const { currentUser, onRequireAuth, onToast } = options;
   const toggleFollowApi = deps.toggleFollowApi ?? api.toggleFollow;
   const invalidateHoverCardCache =
@@ -65,6 +74,19 @@ export async function executeFollowToggle(
     const res = await toggleFollowApi(targetId);
     invalidateHoverCardCache(targetId);
     onSuccess?.(res);
+    if (prevFollowing !== undefined || prevRequested !== undefined) {
+      const wasFollowing = Boolean(prevFollowing);
+      const wasRequested = Boolean(!wasFollowing && prevRequested);
+      const resRequested = Boolean(
+        !res.following &&
+          (res.requested || res.followRequestStatus === 'pending'),
+      );
+      if (!wasFollowing && resRequested && !wasRequested) {
+        onToast?.('已发送关注申请，等待对方审批');
+      } else if (wasRequested && !resRequested && !res.following) {
+        onToast?.('已撤回关注申请');
+      }
+    }
   } catch (err) {
     onRollback?.();
     if (err instanceof ApiError && err.kind === 'unauthorized') {
