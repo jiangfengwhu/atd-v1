@@ -145,7 +145,7 @@ export interface QuotedPostSummary {
   content: string;
   imageUrl: string;
   images: PostImageItem[];
-  tags: string[];
+  tags?: string[];
   contentWarning?: string;
   isSensitive?: boolean;
   visibility?: PostVisibility;

@@ -739,6 +739,7 @@ function buildDedupedRepostFeedQuery(options: {
   return `${cteSql}\n${buildPostSelectQuery({
     fromClause,
     includeViewerState: true,
+    contentMode: 'list',
     extraSelectSql: [
       'de.repost_user_id AS reposted_by_id,',
       'ru.nickname AS reposted_by_nickname,',
@@ -1703,6 +1704,7 @@ postRoutes.get('/', async (c) => {
       listQuery = buildPostSelectQuery({
         fromClause: fromPostsSql,
         includeViewerState: Boolean(user),
+        contentMode: 'list',
         ...(useWindowCount
           ? { extraSelectSql: 'COUNT(*) OVER() AS total_count' }
           : {}),

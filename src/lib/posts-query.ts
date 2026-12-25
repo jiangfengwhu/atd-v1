@@ -67,10 +67,10 @@ export interface QuotedPostSummary {
   content: string;
   imageUrl: string;
   images: PostImageItem[];
-  tags: string[];
+  tags?: string[];
   contentWarning: string;
   isSensitive: boolean;
-  visibility: PostVisibility;
+  visibility?: PostVisibility;
   author: {
     id: string;
     nickname: string;
@@ -97,7 +97,7 @@ export interface QuotedPostRow {
   content: string;
   image_url: string;
   images_json?: string | null;
-  tags_json: string;
+  tags_json?: string | null;
   content_warning?: string | null;
   is_sensitive?: number | null;
   quote_policy?: string | null;
@@ -115,6 +115,7 @@ export interface PostRow {
   id: string;
   author_id: string;
   content: string;
+  content_pre_truncated?: number | null;
   image_url: string;
   images_json?: string | null;
   tags_json: string;
@@ -274,6 +275,9 @@ export interface SerializePostOptions {
 }
 
 export const LIST_POST_CONTENT_MAX_CHARS = 300;
+export const LIST_POST_CONTENT_SQL_PREFIX_CHARS = 600;
+export const LIST_POST_TOKEN_LOOKAHEAD = 300;
+export const LIST_QUOTED_POST_CONTENT_MAX_CHARS = 240;
 const LIST_POST_CONTENT_LINE_UNITS = 88;
 const LIST_POST_CONTENT_MAX_LINES = 6;
 
@@ -316,12 +320,15 @@ function findGraphemeAndLineSafeCut(
   lineUnits = LIST_POST_CONTENT_LINE_UNITS,
 ): number {
   const segmenter = getGraphemeSegmenter();
+  // Bound the input slice so Intl.Segmenter never inspects arbitrarily long tails
+  const boundedContent =
+    content.length > maxChars + 64 ? content.slice(0, maxChars + 64) : content;
   let lastSafeEnd = 0;
   let lines = 0;
   let col = 0;
 
   if (segmenter) {
-    for (const seg of segmenter.segment(content)) {
+    for (const seg of segmenter.segment(boundedContent)) {
       const segEnd = seg.index + seg.segment.length;
       if (segEnd > maxChars) {
         break;
@@ -386,14 +393,16 @@ function findGraphemeAndLineSafeCut(
 export function truncatePostContentForList(
   content: string,
   maxChars = LIST_POST_CONTENT_MAX_CHARS,
+  options?: { preTruncated?: boolean },
 ): { content: string; truncated: boolean } {
+  const preTruncated = Boolean(options?.preTruncated);
   if (!content || maxChars <= 0) {
-    return { content, truncated: false };
+    return { content, truncated: preTruncated };
   }
 
   let cut = findGraphemeAndLineSafeCut(content, maxChars);
   if (cut >= content.length) {
-    return { content, truncated: false };
+    return { content, truncated: preTruncated };
   }
 
   const adjustForSpan = (start: number, end: number) => {
@@ -407,7 +416,13 @@ export function truncatePostContentForList(
     }
   };
 
-  for (const match of content.matchAll(URL_PATTERN)) {
+  const scanWindowLimit = cut + LIST_POST_TOKEN_LOOKAHEAD;
+  const scanWindow =
+    content.length > scanWindowLimit
+      ? content.slice(0, scanWindowLimit)
+      : content;
+
+  for (const match of scanWindow.matchAll(URL_PATTERN)) {
     const start = match.index ?? 0;
     if (start >= cut) break;
     const cleaned = stripTrailingPunctuation(match[0]);
@@ -415,20 +430,20 @@ export function truncatePostContentForList(
     adjustForSpan(start, start + cleaned.length);
   }
 
-  for (const match of content.matchAll(HASHTAG_PATTERN)) {
+  for (const match of scanWindow.matchAll(HASHTAG_PATTERN)) {
     const start = match.index ?? 0;
     if (start >= cut) break;
     adjustForSpan(start, start + match[0].length);
   }
 
-  for (const match of content.matchAll(MENTION_PATTERN)) {
+  for (const match of scanWindow.matchAll(MENTION_PATTERN)) {
     const start = match.index ?? 0;
     if (start >= cut) break;
     adjustForSpan(start, start + match[0].length);
   }
 
   if (cut >= content.length) {
-    return { content, truncated: false };
+    return { content, truncated: preTruncated };
   }
 
   const sliced = content.slice(0, cut);
@@ -436,7 +451,7 @@ export function truncatePostContentForList(
   const result = trimmed.length > 0 ? trimmed : sliced;
 
   if (result.length >= content.length) {
-    return { content, truncated: false };
+    return { content, truncated: preTruncated };
   }
 
   return { content: result, truncated: true };
@@ -447,6 +462,7 @@ export interface BuildPostSelectQueryOptions {
   postAlias?: string;
   includeViewerState: boolean;
   fixedBookmarkedByMe?: boolean;
+  contentMode?: PostSerializationMode;
   extraSelectSql?: string;
   extraJoinSql?: string;
   whereClause?: string;
@@ -503,30 +519,64 @@ export function parsePostImages(
   return [];
 }
 
-export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
+function truncateQuotedContentSafely(
+  content: string,
+  maxChars = LIST_QUOTED_POST_CONTENT_MAX_CHARS,
+): string {
+  if (!content || content.length <= maxChars) {
+    return content;
+  }
+  let cut = maxChars;
+  const code = content.charCodeAt(cut - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    cut -= 1;
+  }
+  return content.slice(0, cut);
+}
+
+export function serializeQuotedPost(
+  row: QuotedPostRow,
+  options?: { mode?: PostSerializationMode },
+): QuotedPostSummary {
   const isOfficial = Boolean(row.author_is_official);
   const images = parsePostImages(row.images_json, row.image_url);
   const imageUrl = row.image_url || images[0]?.url || '';
+  const author = {
+    id: row.author_id,
+    nickname: row.author_nickname,
+    avatarSeed: row.author_avatar_seed,
+    avatarUrl: row.author_avatar_url ?? '',
+    isOfficial,
+    ...(isOfficial
+      ? { officialBadge: row.author_official_badge || '官方' }
+      : {}),
+  };
+
+  if (options?.mode === 'list') {
+    return {
+      id: row.id,
+      unavailable: false,
+      content: truncateQuotedContentSafely(row.content),
+      imageUrl,
+      images,
+      contentWarning: row.content_warning ?? '',
+      isSensitive: Boolean(row.is_sensitive),
+      author,
+      createdAt: row.created_at,
+    };
+  }
+
   return {
     id: row.id,
     unavailable: false,
     content: row.content,
     imageUrl,
     images,
-    tags: parseTagsJson(row.tags_json),
+    tags: parseTagsJson(row.tags_json ?? '[]'),
     contentWarning: row.content_warning ?? '',
     isSensitive: Boolean(row.is_sensitive),
     visibility: normalizePostVisibility(row.visibility),
-    author: {
-      id: row.author_id,
-      nickname: row.author_nickname,
-      avatarSeed: row.author_avatar_seed,
-      avatarUrl: row.author_avatar_url ?? '',
-      isOfficial,
-      ...(isOfficial
-        ? { officialBadge: row.author_official_badge || '官方' }
-        : {}),
-    },
+    author,
     createdAt: row.created_at,
     editedAt: row.edited_at ?? null,
   };
@@ -534,8 +584,22 @@ export function serializeQuotedPost(row: QuotedPostRow): QuotedPostSummary {
 
 export function buildUnavailableQuotedPost(
   postId: string,
-  options?: { detached?: boolean },
+  options?: { detached?: boolean; mode?: PostSerializationMode },
 ): QuotedPostSummary {
+  if (options?.mode === 'list') {
+    return {
+      id: postId,
+      unavailable: true,
+      ...(options?.detached ? { detached: true } : {}),
+      content: '',
+      imageUrl: '',
+      images: [],
+      contentWarning: '',
+      isSensitive: false,
+      author: null,
+      createdAt: null,
+    };
+  }
   return {
     id: postId,
     unavailable: true,
@@ -628,11 +692,31 @@ export function serializePost(
   const editedAt = row.edited_at ?? null;
 
   if (options?.mode === 'list') {
+    const maxContentChars =
+      options.maxContentChars ?? LIST_POST_CONTENT_MAX_CHARS;
+    const preTruncated = Boolean(row.content_pre_truncated);
+    const previewWindowLimit = Math.max(
+      LIST_POST_CONTENT_SQL_PREFIX_CHARS,
+      maxContentChars + LIST_POST_TOKEN_LOOKAHEAD,
+    );
+    const previewWindowClipped =
+      preTruncated || row.content.length > previewWindowLimit;
+    const previewWindow =
+      row.content.length > previewWindowLimit
+        ? row.content.slice(0, previewWindowLimit)
+        : row.content;
+    const candidatePreviewUrl =
+      images.length === 0 ? getPrimaryPreviewUrl(previewWindow) : null;
     const primaryPreviewUrl =
-      images.length === 0 ? getPrimaryPreviewUrl(row.content) : null;
+      candidatePreviewUrl &&
+      previewWindowClipped &&
+      previewWindow.endsWith(candidatePreviewUrl)
+        ? null
+        : candidatePreviewUrl;
     const { content, truncated } = truncatePostContentForList(
       row.content,
-      options.maxContentChars ?? LIST_POST_CONTENT_MAX_CHARS,
+      maxContentChars,
+      { preTruncated },
     );
 
     const leanAuthor: LeanSerializedPost['author'] = {
@@ -824,8 +908,13 @@ export function buildPostSelectQuery(
     ? `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${isThreadMutedExpr},\n       ${enrichmentFlagsExpr},\n       ${extraSelect}`
     : `${bookmarkedByMeExpr},\n       ${repostedByMeExpr},\n       ${isThreadMutedExpr},\n       ${enrichmentFlagsExpr}`;
 
+  const contentSelectExpr =
+    options.contentMode === 'list'
+      ? `SUBSTR(${alias}.content, 1, ${LIST_POST_CONTENT_SQL_PREFIX_CHARS}) AS content, CASE WHEN LENGTH(${alias}.content) > ${LIST_POST_CONTENT_SQL_PREFIX_CHARS} THEN 1 ELSE 0 END AS content_pre_truncated`
+      : `${alias}.content`;
+
   const lines = [
-    `SELECT ${alias}.id, ${alias}.author_id, ${alias}.content, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
+    `SELECT ${alias}.id, ${alias}.author_id, ${contentSelectExpr}, ${alias}.image_url, ${alias}.images_json, ${alias}.tags_json, ${alias}.content_warning, ${alias}.is_sensitive, ${alias}.quoted_post_id, ${alias}.reply_policy, ${alias}.quote_policy, ${alias}.visibility, ${alias}.language, ${alias}.thread_root_id, ${alias}.parent_post_id, ${alias}.thread_position,`,
     `       CASE WHEN ${alias}.thread_root_id IS NOT NULL THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = ${alias}.thread_root_id) ELSE 1 END AS thread_count,`,
     `       ${alias}.likes_count, ${alias}.comments_count, ${alias}.created_at, ${alias}.updated_at, ${alias}.edited_at,`,
     '       COALESCE(pm.views_count, 0) AS views_count,',
@@ -885,6 +974,7 @@ export interface BuildQuotedPostsStatementsOptions {
   nowIso?: string;
   includeMutedWordsFilter?: boolean;
   moderationListGate?: ModerationListSafetyGate;
+  mode?: PostSerializationMode;
 }
 
 export function buildQuotedPostsStatementsForIds(
@@ -927,6 +1017,11 @@ export function buildQuotedPostsStatementsForIds(
       ? `\n             AND ${extraClauses.join('\n             AND ')}`
       : '';
 
+  const isListMode = options?.mode === 'list';
+  const quotedSelectColumns = isListMode
+    ? `p.id, p.author_id, SUBSTR(p.content, 1, ${LIST_QUOTED_POST_CONTENT_MAX_CHARS}) AS content, p.image_url, p.images_json, p.content_warning, p.is_sensitive, p.visibility, p.created_at,`
+    : 'p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,';
+
   const statements: D1PreparedStatement[] = [];
   for (let i = 0; i < uniqueIds.length; i += QUERY_CHUNK_SIZE) {
     const chunk = uniqueIds.slice(i, i + QUERY_CHUNK_SIZE);
@@ -934,7 +1029,7 @@ export function buildQuotedPostsStatementsForIds(
     statements.push(
       db
         .prepare(
-          `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json, p.content_warning, p.is_sensitive, p.quote_policy, p.visibility, p.created_at, p.edited_at,
+          `SELECT ${quotedSelectColumns}
                   u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
                   COALESCE(up.avatar_url, '') AS author_avatar_url,
                   CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -969,6 +1064,7 @@ export async function fetchPostEnrichments(
     nowIso?: string;
     viewerHasActiveMutedWords?: boolean;
     moderationListGate?: ModerationListSafetyGate;
+    mode?: PostSerializationMode;
   },
 ): Promise<{
   mentionsMap: Map<string, ResolvedMention[]>;
@@ -1034,6 +1130,7 @@ export async function fetchPostEnrichments(
       nowIso: options?.nowIso,
       includeMutedWordsFilter: options?.viewerHasActiveMutedWords,
       moderationListGate: options?.moderationListGate,
+      mode: options?.mode,
     },
   );
   const detachedQuoteStmts = buildDetachedQuotesStatementsForQuotingPostIds(
@@ -1163,7 +1260,10 @@ export async function fetchPostEnrichments(
     ) {
       continue;
     }
-    quotedPostsMap.set(qRow.id, serializeQuotedPost(qRow));
+    quotedPostsMap.set(
+      qRow.id,
+      serializeQuotedPost(qRow, { mode: options?.mode }),
+    );
   }
 
   const pollRows: PostPollRow[] = [];
@@ -1282,6 +1382,7 @@ export async function hydratePosts(
         nowIso: options?.nowIso,
         viewerHasActiveMutedWords: options?.viewerHasActiveMutedWords,
         moderationListGate: options?.moderationListGate,
+        mode: options?.mode,
       })
     : {
         mentionsMap: new Map<string, ResolvedMention[]>(),
@@ -1308,9 +1409,14 @@ export async function hydratePosts(
   return rows.map((row) => {
     const quotedPost = row.quoted_post_id
       ? detachedQuoteKeys.has(makeDetachedQuoteKey(row.quoted_post_id, row.id))
-        ? buildUnavailableQuotedPost(row.quoted_post_id, { detached: true })
+        ? buildUnavailableQuotedPost(row.quoted_post_id, {
+            detached: true,
+            mode: options?.mode,
+          })
         : (quotedPostsMap.get(row.quoted_post_id) ??
-          buildUnavailableQuotedPost(row.quoted_post_id))
+          buildUnavailableQuotedPost(row.quoted_post_id, {
+            mode: options?.mode,
+          }))
       : null;
     const repostedByMe = Boolean(row.reposted_by_me);
     return options?.mode === 'list'

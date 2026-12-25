@@ -233,6 +233,7 @@ const PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS: Omit<
   'includeViewerState'
 > = {
   fromClause: 'FROM deduped_events de JOIN posts p ON p.id = de.post_id',
+  contentMode: 'list',
   extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
   extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
   orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
@@ -4167,6 +4168,7 @@ userRoutes.get('/:id/activity', async (c) => {
       fromClause: 'FROM post_bookmarks pb JOIN posts p ON p.id = pb.post_id',
       includeViewerState: true,
       fixedBookmarkedByMe: true,
+      contentMode: 'list',
       whereClause,
       orderByClause: 'ORDER BY pb.created_at DESC',
       limitClause: 'LIMIT ? OFFSET ?',
@@ -4250,6 +4252,7 @@ userRoutes.get('/:id/activity', async (c) => {
       const whereClause = `WHERE ${conditions.join(' AND ')}`;
       const listSql = buildPostSelectQuery({
         includeViewerState: Boolean(sessionUser),
+        contentMode: 'list',
         whereClause,
         orderByClause: 'ORDER BY p.created_at DESC, p.id DESC',
         limitClause: 'LIMIT ? OFFSET ?',
@@ -4407,6 +4410,7 @@ ${buildPostSelectQuery({
 
     const mediaListSql = buildPostSelectQuery({
       includeViewerState: Boolean(sessionUser),
+      contentMode: 'list',
       whereClause: mediaWhereClause,
       orderByClause: 'ORDER BY p.created_at DESC',
       limitClause: 'LIMIT ? OFFSET ?',
@@ -4464,6 +4468,7 @@ ${buildPostSelectQuery({
     const likesListSql = buildPostSelectQuery({
       fromClause: 'FROM post_likes pl JOIN posts p ON p.id = pl.post_id',
       includeViewerState: Boolean(sessionUser),
+      contentMode: 'list',
       whereClause: likesWhereClause,
       orderByClause: 'ORDER BY pl.created_at DESC',
       limitClause: 'LIMIT ? OFFSET ?',
