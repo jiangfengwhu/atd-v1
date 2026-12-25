@@ -981,6 +981,55 @@ export function ProfileView({
     }
   }, [currentUser, onToast, profile, safetyBusy]);
 
+  const handleToggleHideReposts = React.useCallback(
+    async (nextHideReposts: boolean) => {
+      if (!profile || !currentUser || safetyBusy) return;
+      const targetId = profile.id;
+      const targetNickname = profile.nickname;
+      const prevHideReposts = Boolean(profile.hideReposts);
+      setSafetyBusy(true);
+      setProfile((prev) =>
+        prev && prev.id === targetId
+          ? { ...prev, hideReposts: nextHideReposts }
+          : prev,
+      );
+      try {
+        const res = await api.updateFollowPreferences(targetId, {
+          hideReposts: nextHideReposts,
+        });
+        if (!isMountedRef.current) return;
+        setProfile((prev) =>
+          prev && prev.id === targetId
+            ? { ...prev, hideReposts: res.hideReposts }
+            : prev,
+        );
+        onToast?.(
+          res.hideReposts
+            ? `已隐藏 ${targetNickname} 的转发，关注流将仅显示其原创内容`
+            : `已恢复显示 ${targetNickname} 的转发`,
+        );
+      } catch (err) {
+        if (isMountedRef.current) {
+          setProfile((prev) =>
+            prev && prev.id === targetId
+              ? { ...prev, hideReposts: prevHideReposts }
+              : prev,
+          );
+        }
+        onToast?.(
+          err instanceof ApiError
+            ? err.message
+            : '更新转发偏好失败，请稍后重试',
+        );
+      } finally {
+        if (isMountedRef.current) {
+          setSafetyBusy(false);
+        }
+      }
+    },
+    [currentUser, onToast, profile, safetyBusy],
+  );
+
   const handleToggleFollow = async () => {
     if (!profile) return;
     const targetId = profile.id;
@@ -1035,6 +1084,7 @@ export function ProfileView({
             ? {
                 ...prev,
                 isFollowing: res.following,
+                hideReposts: res.following ? prev.hideReposts : false,
                 hasRequestedFollow: resRequested,
                 followRequestStatus: resRequested ? 'pending' : 'none',
                 isMutualFollow: Boolean(
@@ -1920,8 +1970,29 @@ export function ProfileView({
                     triggerClassName="h-9 w-9 border border-line-strong bg-surface"
                     isMuted={Boolean(profile.isMutedByMe)}
                     isBlocked={Boolean(profile.isBlockedByMe)}
+                    hideReposts={Boolean(profile.hideReposts)}
                     hideBlock={Boolean(profile.isOfficial)}
                     reportLabel="举报用户"
+                    onHideReposts={
+                      currentUser &&
+                      profile.isFollowing &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe
+                        ? () => {
+                            void handleToggleHideReposts(true);
+                          }
+                        : undefined
+                    }
+                    onShowReposts={
+                      currentUser &&
+                      profile.isFollowing &&
+                      !profile.isBlockedByMe &&
+                      !profile.hasBlockedMe
+                        ? () => {
+                            void handleToggleHideReposts(false);
+                          }
+                        : undefined
+                    }
                     onMute={() => {
                       if (!currentUser) {
                         onRequireAuth();

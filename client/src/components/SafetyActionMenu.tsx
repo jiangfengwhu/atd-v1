@@ -8,6 +8,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Repeat2,
   Trash2,
   Volume2,
   VolumeX,
@@ -28,9 +29,12 @@ export interface SafetyActionMenuProps {
   isBlocked?: boolean;
   isThreadMuted?: boolean;
   isPinned?: boolean;
+  hideReposts?: boolean;
   hideBlock?: boolean;
   reportLabel?: string;
   onAddToList?: () => void;
+  onHideReposts?: () => void;
+  onShowReposts?: () => void;
   onMuteThread?: () => void;
   onUnmuteThread?: () => void;
   onTogglePin?: () => void;
@@ -55,9 +59,12 @@ export function SafetyActionMenu({
   isBlocked = false,
   isThreadMuted = false,
   isPinned = false,
+  hideReposts = false,
   hideBlock = false,
   reportLabel = '举报',
   onAddToList,
+  onHideReposts,
+  onShowReposts,
   onMuteThread,
   onUnmuteThread,
   onTogglePin,
@@ -86,6 +93,9 @@ export function SafetyActionMenu({
     triggerRef,
   });
 
+  const hasHideRepostsAction = hideReposts
+    ? Boolean(onShowReposts)
+    : Boolean(onHideReposts);
   const hasThreadMuteAction = isThreadMuted
     ? Boolean(onUnmuteThread)
     : Boolean(onMuteThread);
@@ -94,6 +104,7 @@ export function SafetyActionMenu({
     !hideBlock && (isBlocked ? Boolean(onUnblock) : Boolean(onBlock));
   const hasAnyAction =
     Boolean(onAddToList) ||
+    hasHideRepostsAction ||
     hasThreadMuteAction ||
     Boolean(onTogglePin) ||
     Boolean(onEdit) ||
@@ -252,6 +263,41 @@ export function SafetyActionMenu({
             >
               <ListPlus className="h-3.5 w-3.5 shrink-0 text-accent-text" />
               <span>加入列表</span>
+            </button>
+          )}
+
+          {hasHideRepostsAction && (
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={
+                hideReposts
+                  ? 'safety-menu-show-reposts'
+                  : 'safety-menu-hide-reposts'
+              }
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                if (hideReposts) {
+                  onShowReposts?.();
+                } else {
+                  onHideReposts?.();
+                }
+              }}
+              className={cn(
+                'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-semibold transition',
+                hideReposts
+                  ? 'text-accent-text hover:bg-accent-soft/70'
+                  : 'text-ink-secondary hover:bg-surface-muted hover:text-ink-primary',
+              )}
+            >
+              <Repeat2
+                className={cn(
+                  'h-3.5 w-3.5 shrink-0',
+                  hideReposts ? 'text-accent-text' : 'text-ink-muted',
+                )}
+              />
+              <span>{hideReposts ? '恢复此人转发' : '隐藏此人转发'}</span>
             </button>
           )}
 

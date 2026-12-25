@@ -518,6 +518,7 @@ interface UserHoverCardRow {
 
 interface ViewerRelationRow {
   is_following: number;
+  hide_reposts?: number;
   has_requested_follow: number;
   follows_you: number;
   is_blocked_by_me: number;
@@ -654,7 +655,8 @@ function buildViewerRelationStatement(
     return db
       .prepare(
         `SELECT
-           EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS is_following,
+           CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+           COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
            EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
            EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
            EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
@@ -664,6 +666,9 @@ function buildViewerRelationStatement(
            um.expires_at AS mute_expires_at,
            (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
          FROM (SELECT 1) AS _rel
+         LEFT JOIN user_follows uf_rel
+           ON uf_rel.follower_id = ?
+          AND uf_rel.following_id = ?
          LEFT JOIN user_mutes um
            ON um.muter_id = ?
           AND um.muted_id = ?
@@ -673,14 +678,14 @@ function buildViewerRelationStatement(
       .bind(
         viewerId,
         targetId,
-        viewerId,
-        targetId,
         targetId,
         viewerId,
         viewerId,
         targetId,
         targetId,
         viewerId,
+        viewerId,
+        targetId,
         viewerId,
         targetId,
         viewerId,
@@ -692,24 +697,30 @@ function buildViewerRelationStatement(
   return db
     .prepare(
       `SELECT
-         EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS is_following,
+         CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+         COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
          EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
          EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
          EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
          EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me,
-         (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note`,
+         (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
+       FROM (SELECT 1) AS _rel
+       LEFT JOIN user_follows uf_rel
+         ON uf_rel.follower_id = ?
+        AND uf_rel.following_id = ?
+       LIMIT 1`,
     )
     .bind(
       viewerId,
       targetId,
-      viewerId,
-      targetId,
       targetId,
       viewerId,
       viewerId,
       targetId,
       targetId,
       viewerId,
+      viewerId,
+      targetId,
       viewerId,
       targetId,
     );
@@ -1717,6 +1728,154 @@ userRoutes.put('/me/language-preferences', async (c) => {
   });
 });
 
+userRoutes.put('/me/feed-preferences', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{
+      followingHideReposts?: unknown;
+      followingHideReplies?: unknown;
+      followingHideQuotes?: unknown;
+    }>()
+    .catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return c.json({ error: '请求格式错误' }, 400);
+  }
+
+  const hasReposts = body.followingHideReposts !== undefined;
+  const hasReplies = body.followingHideReplies !== undefined;
+  const hasQuotes = body.followingHideQuotes !== undefined;
+  if (!hasReposts && !hasReplies && !hasQuotes) {
+    return c.json(
+      {
+        error:
+          '请至少提供 followingHideReposts、followingHideReplies 或 followingHideQuotes 参数',
+      },
+      400,
+    );
+  }
+
+  if (
+    (hasReposts && typeof body.followingHideReposts !== 'boolean') ||
+    (hasReplies && typeof body.followingHideReplies !== 'boolean') ||
+    (hasQuotes && typeof body.followingHideQuotes !== 'boolean')
+  ) {
+    return c.json({ error: '关注流偏好参数需为布尔值' }, 400);
+  }
+
+  const nextHideReposts = hasReposts
+    ? (body.followingHideReposts as boolean)
+    : Boolean(sessionUser.followingHideReposts);
+  const nextHideReplies = hasReplies
+    ? (body.followingHideReplies as boolean)
+    : Boolean(sessionUser.followingHideReplies);
+  const nextHideQuotes = hasQuotes
+    ? (body.followingHideQuotes as boolean)
+    : Boolean(sessionUser.followingHideQuotes);
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `UPDATE users
+     SET following_hide_reposts = ?, following_hide_replies = ?, following_hide_quotes = ?, updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(
+      nextHideReposts ? 1 : 0,
+      nextHideReplies ? 1 : 0,
+      nextHideQuotes ? 1 : 0,
+      nowIso,
+      sessionUser.id,
+    )
+    .run();
+
+  return c.json({
+    ok: true,
+    followingHideReposts: nextHideReposts,
+    followingHideReplies: nextHideReplies,
+    followingHideQuotes: nextHideQuotes,
+  });
+});
+
+userRoutes.get('/me/hidden-repost-accounts', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const offsetRaw = c.req.query('offset');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 50;
+  const offset = offsetRaw !== undefined ? Number(offsetRaw) : 0;
+
+  if (
+    limitRaw === '' ||
+    offsetRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    !Number.isInteger(offset) ||
+    offset < 0
+  ) {
+    return c.json({ error: '分页参数无效' }, 400);
+  }
+
+  const [countRes, listRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM user_follows uf
+       JOIN users u ON u.id = uf.following_id
+       WHERE uf.follower_id = ? AND uf.hide_reposts = 1 AND u.status = 'active'`,
+    ).bind(sessionUser.id),
+    c.env.DB.prepare(
+      `SELECT u.id, u.nickname, u.avatar_seed,
+              COALESCE(up.avatar_url, '') AS avatar_url,
+              COALESCE(up.bio, '') AS bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+              COALESCE(oa.badge_label, '') AS official_badge,
+              uf.created_at AS followed_at
+       FROM user_follows uf
+       JOIN users u ON u.id = uf.following_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE uf.follower_id = ? AND uf.hide_reposts = 1 AND u.status = 'active'
+       ORDER BY uf.created_at DESC, u.id ASC
+       LIMIT ? OFFSET ?`,
+    ).bind(sessionUser.id, limit, offset),
+  ]);
+
+  const total = Number(
+    (countRes.results?.[0] as { cnt?: number } | undefined)?.cnt ?? 0,
+  );
+  const rows = (listRes.results ?? []) as Array<{
+    id: string;
+    nickname: string;
+    avatar_seed: string;
+    avatar_url: string;
+    bio: string;
+    is_official: number;
+    official_badge: string;
+    followed_at: string;
+  }>;
+
+  const accounts = rows.map((row) => ({
+    id: row.id,
+    nickname: row.nickname,
+    avatarSeed: row.avatar_seed,
+    avatarUrl: row.avatar_url ?? '',
+    bio: row.bio ?? '',
+    isOfficial: Boolean(row.is_official),
+    ...(row.is_official ? { officialBadge: row.official_badge || '官方' } : {}),
+    followedAt: row.followed_at,
+  }));
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ accounts, total });
+});
+
 userRoutes.get('/me/follow-requests', async (c) => {
   const sessionUser = await getSessionUser(c);
   if (!sessionUser) {
@@ -2288,6 +2447,7 @@ WHERE ${profileVisFilter.clause}`,
   const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
   const hasBlock = isBlockedByMe || hasBlockedMe;
   const isFollowing = Boolean(relationRow?.is_following);
+  const hideReposts = isFollowing && Boolean(relationRow?.hide_reposts);
   const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
   const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
   const hasRequestedFollow = Boolean(relationRow?.has_requested_follow);
@@ -2338,6 +2498,7 @@ WHERE ${profileVisFilter.clause}`,
     commentsCount: hasBlock ? 0 : Number(commentsRow?.cnt ?? 0),
     repliesCount: hasBlock ? 0 : Number(repliesRow?.cnt ?? 0),
     isFollowing,
+    hideReposts,
     isPrivate: Boolean(row.is_private),
     ...(!isSelf
       ? {
@@ -2384,6 +2545,41 @@ WHERE ${profileVisFilter.clause}`,
   c.header('Vary', 'Cookie');
   c.header('Cache-Control', 'private, no-store');
   return c.json({ user: userPayload });
+});
+
+userRoutes.put('/:id/follow-preferences', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const targetId = c.req.param('id');
+  if (targetId === sessionUser.id) {
+    return c.json({ error: '不能对自己设置关注偏好' }, 400);
+  }
+
+  const body = await c.req.json<{ hideReposts?: unknown }>().catch(() => null);
+  if (!body || typeof body.hideReposts !== 'boolean') {
+    return c.json({ error: 'hideReposts 参数需为布尔值' }, 400);
+  }
+
+  const updateRes = await c.env.DB.prepare(
+    `UPDATE user_follows
+     SET hide_reposts = ?
+     WHERE follower_id = ? AND following_id = ?`,
+  )
+    .bind(body.hideReposts ? 1 : 0, sessionUser.id, targetId)
+    .run();
+
+  if (!updateRes.meta.changes || updateRes.meta.changes === 0) {
+    return c.json({ error: '请先关注该用户后再设置转发偏好' }, 404);
+  }
+
+  return c.json({
+    ok: true,
+    targetId,
+    hideReposts: body.hideReposts,
+  });
 });
 
 userRoutes.put('/:id/note', async (c) => {

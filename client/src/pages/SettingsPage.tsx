@@ -6,6 +6,7 @@ import {
   List,
   Loader2,
   LogIn,
+  Rss,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -47,6 +48,11 @@ const SafetyListsPanel = React.lazy(() =>
     default: m.SafetyListsPanel,
   })),
 );
+const FollowingFeedPreferencesPanel = React.lazy(() =>
+  import('@/components/FollowingFeedPreferencesPanel').then((m) => ({
+    default: m.FollowingFeedPreferencesPanel,
+  })),
+);
 const NotificationPreferencesPanel = React.lazy(() =>
   import('@/components/NotificationPreferencesDialog').then((m) => ({
     default: m.NotificationPreferencesPanel,
@@ -72,6 +78,7 @@ const SECTION_ICONS: Record<SettingsSectionId, typeof UserCheck> = {
   profile: UserCheck,
   security: ShieldCheck,
   privacy: Shield,
+  feed: Rss,
   notifications: Bell,
   export: Download,
   lists: List,
@@ -469,6 +476,31 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                         );
                       }}
                       onChanged={(msg, tone = 'info') => showToast(msg, tone)}
+                    />
+                  )}
+
+                  {activeSection === 'feed' && (
+                    <FollowingFeedPreferencesPanel
+                      active
+                      user={user}
+                      onPreferencesUpdated={(next) => {
+                        setUser((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                followingHideReposts: next.followingHideReposts,
+                                followingHideReplies: next.followingHideReplies,
+                                followingHideQuotes: next.followingHideQuotes,
+                              }
+                            : prev,
+                        );
+                      }}
+                      onOpenUser={(targetUserId) =>
+                        navigateToPath(
+                          `/users/${encodeURIComponent(targetUserId)}`,
+                        )
+                      }
+                      onToast={showToast}
                     />
                   )}
 
