@@ -4805,6 +4805,7 @@ export function CommunityPage() {
                           onOpenPost={openPostDetail}
                           onOpenUserProfile={goUserProfile}
                           onOpenStarterPack={goStarterPack}
+                          onOpenModerationList={goModerationList}
                           onSelectTag={handleSelectTagFromAnyView}
                           onStartMessage={(peerId) => goMessages(peerId)}
                           onQuotePost={handleRequestQuotePost}

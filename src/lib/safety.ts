@@ -461,7 +461,7 @@ export function buildNotificationMutedWordsFilter(
  * SQL predicate ensuring a user column is NOT an official system account.
  * Used to guarantee block-mode moderation lists never block official accounts.
  */
-function buildNotOfficialUserSql(userIdExpr: string): string {
+export function buildNotOfficialUserSql(userIdExpr: string): string {
   return `(${userIdExpr} NOT IN ('${OFFICIAL_FEEDBACK_USER_ID}', '${OFFICIAL_TRENDS_USER_ID}') AND NOT EXISTS (SELECT 1 FROM official_accounts oa WHERE oa.user_id = ${userIdExpr}))`;
 }
 

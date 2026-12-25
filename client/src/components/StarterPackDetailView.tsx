@@ -479,7 +479,7 @@ export function StarterPackDetailView({
               disabled={deleting}
               onClick={handleOpenDeleteDialog}
               data-testid="starter-pack-delete-btn"
-              className="text-danger-fg hover:border-danger-fg/40 hover:bg-danger-soft/40"
+              className="text-danger-fg hover:border-danger-border hover:bg-danger-bg"
             >
               {deleting ? (
                 <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />

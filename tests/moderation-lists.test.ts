@@ -26,7 +26,7 @@ import {
 import { notificationRoutes } from '../src/routes/notifications';
 import { postRoutes } from '../src/routes/posts';
 import { reportRoutes } from '../src/routes/reports';
-import { userRoutes } from '../src/routes/users';
+import { buildViewerRelationSql, userRoutes } from '../src/routes/users';
 import type { AppEnv } from '../src/types';
 
 function createTestApp() {
@@ -823,6 +823,439 @@ describe('Moderation Lists API & Dynamic Safety Filtering', () => {
     // Cleanup extra pool lists
     for (const lid of extraListIds) {
       await deleteModerationListCascade(db, lid);
+    }
+  });
+
+  it('reflects moderation-list block/mute provenance on GET /api/users/:id and /card, zeros blocked hover-card postsCount, exempts official accounts, and hits covering indexes', async () => {
+    const spammerCookie = await seedUserWithSession(
+      db,
+      spammerId,
+      '测试广告号',
+    );
+    const subPostId = `${prefix}_sub_post_rel`;
+    const spamPostId = `${prefix}_spam_post_rel`;
+    await seedPost(db, subPostId, subscriberId, '订阅者发帖用于反向屏蔽测试');
+    await seedPost(db, spamPostId, spammerId, '广告号发帖用于脱敏归零测试');
+
+    // Curator creates two moderation lists: one for block, one for mute
+    const blockListRes = await req('/api/moderation-lists', {
+      method: 'POST',
+      cookie: curatorCookie,
+      body: { name: '强拦截治理名单', recommendedMode: 'block' },
+    });
+    assert.equal(blockListRes.status, 201);
+    const blockListId = (
+      (await blockListRes.json()) as { list: { id: string } }
+    ).list.id;
+
+    const muteListRes = await req('/api/moderation-lists', {
+      method: 'POST',
+      cookie: curatorCookie,
+      body: { name: '静音过滤治理名单', recommendedMode: 'mute' },
+    });
+    assert.equal(muteListRes.status, 201);
+    const muteListId = ((await muteListRes.json()) as { list: { id: string } })
+      .list.id;
+
+    try {
+      // Add spammer and official trends account to blockList; add bystander to muteList
+      await req(`/api/moderation-lists/${blockListId}/members`, {
+        method: 'POST',
+        cookie: curatorCookie,
+        body: { userId: spammerId },
+      });
+      await req(`/api/moderation-lists/${blockListId}/members`, {
+        method: 'POST',
+        cookie: curatorCookie,
+        body: { userId: OFFICIAL_TRENDS_USER_ID },
+      });
+      await req(`/api/moderation-lists/${muteListId}/members`, {
+        method: 'POST',
+        cookie: curatorCookie,
+        body: { userId: bystanderId },
+      });
+
+      // Subscriber subscribes to blockList in 'block' mode and muteList in 'mute' mode
+      const subBlockRes = await req(
+        `/api/moderation-lists/${blockListId}/subscription`,
+        {
+          method: 'PUT',
+          cookie: subscriberCookie,
+          body: { actionMode: 'block' },
+        },
+      );
+      assert.equal(subBlockRes.status, 200);
+      const subMuteRes = await req(
+        `/api/moderation-lists/${muteListId}/subscription`,
+        {
+          method: 'PUT',
+          cookie: subscriberCookie,
+          body: { actionMode: 'mute' },
+        },
+      );
+      assert.equal(subMuteRes.status, 200);
+
+      // 1. Forward block via moderation list: subscriber visits spammer profile & hover card
+      const [spamProfileRes, spamCardRes] = await Promise.all([
+        req(`/api/users/${spammerId}`, { cookie: subscriberCookie }),
+        req(`/api/users/${spammerId}/card`, { cookie: subscriberCookie }),
+      ]);
+      assert.equal(spamProfileRes.status, 200);
+      assert.equal(spamCardRes.status, 200);
+
+      const spamProfile = (
+        (await spamProfileRes.json()) as {
+          user: {
+            isBlockedByMe: boolean;
+            isDirectlyBlockedByMe: boolean;
+            blockedByModerationLists: Array<{ id: string; name: string }>;
+            hasBlockedMe: boolean;
+            isMutedByMe: boolean;
+            isDirectlyMutedByMe: boolean;
+            mutedByModerationLists: Array<{ id: string; name: string }>;
+            postsCount: number;
+            canMessage: boolean;
+            canSubscribeToPosts: boolean;
+          };
+        }
+      ).user;
+      assert.equal(spamProfile.isBlockedByMe, true);
+      assert.equal(spamProfile.isDirectlyBlockedByMe, false);
+      assert.deepEqual(spamProfile.blockedByModerationLists, [
+        { id: blockListId, name: '强拦截治理名单' },
+      ]);
+      assert.equal(spamProfile.hasBlockedMe, false);
+      assert.equal(spamProfile.postsCount, 0);
+      assert.equal(spamProfile.canMessage, false);
+      assert.equal(spamProfile.canSubscribeToPosts, false);
+
+      const spamCard = (
+        (await spamCardRes.json()) as {
+          user: {
+            isBlockedByMe: boolean;
+            hasBlockedMe: boolean;
+            postsCount: number;
+          };
+        }
+      ).user;
+      assert.equal(spamCard.isBlockedByMe, true);
+      assert.equal(spamCard.hasBlockedMe, false);
+      assert.equal(spamCard.postsCount, 0);
+
+      // 2. Reverse block via moderation list: spammer visits subscriber profile & hover card
+      const [revProfileRes, revCardRes] = await Promise.all([
+        req(`/api/users/${subscriberId}`, { cookie: spammerCookie }),
+        req(`/api/users/${subscriberId}/card`, { cookie: spammerCookie }),
+      ]);
+      assert.equal(revProfileRes.status, 200);
+      assert.equal(revCardRes.status, 200);
+
+      const revProfile = (
+        (await revProfileRes.json()) as {
+          user: {
+            isBlockedByMe: boolean;
+            hasBlockedMe: boolean;
+            postsCount: number;
+            canMessage: boolean;
+          };
+        }
+      ).user;
+      assert.equal(revProfile.isBlockedByMe, false);
+      assert.equal(revProfile.hasBlockedMe, true);
+      assert.equal(revProfile.postsCount, 0);
+      assert.equal(revProfile.canMessage, false);
+
+      const revCard = (
+        (await revCardRes.json()) as {
+          user: {
+            isBlockedByMe: boolean;
+            hasBlockedMe: boolean;
+            postsCount: number;
+          };
+        }
+      ).user;
+      assert.equal(revCard.isBlockedByMe, false);
+      assert.equal(revCard.hasBlockedMe, true);
+      assert.equal(revCard.postsCount, 0);
+
+      // 3. Mute-mode moderation list provenance: subscriber visits bystander profile
+      const bystanderProfileRes = await req(`/api/users/${bystanderId}`, {
+        cookie: subscriberCookie,
+      });
+      assert.equal(bystanderProfileRes.status, 200);
+      const bystanderProfile = (
+        (await bystanderProfileRes.json()) as {
+          user: {
+            isBlockedByMe: boolean;
+            isMutedByMe: boolean;
+            isDirectlyMutedByMe: boolean;
+            mutedByModerationLists: Array<{ id: string; name: string }>;
+          };
+        }
+      ).user;
+      assert.equal(bystanderProfile.isBlockedByMe, false);
+      assert.equal(bystanderProfile.isMutedByMe, true);
+      assert.equal(bystanderProfile.isDirectlyMutedByMe, false);
+      assert.deepEqual(bystanderProfile.mutedByModerationLists, [
+        { id: muteListId, name: '静音过滤治理名单' },
+      ]);
+
+      // 4. Official account exemption: official account in block-mode list is NOT blocked
+      const [officialProfileRes, officialCardRes] = await Promise.all([
+        req(`/api/users/${OFFICIAL_TRENDS_USER_ID}`, {
+          cookie: subscriberCookie,
+        }),
+        req(`/api/users/${OFFICIAL_TRENDS_USER_ID}/card`, {
+          cookie: subscriberCookie,
+        }),
+      ]);
+      assert.equal(officialProfileRes.status, 200);
+      assert.equal(officialCardRes.status, 200);
+      const officialProfile = (
+        (await officialProfileRes.json()) as {
+          user: {
+            isBlockedByMe: boolean;
+            isDirectlyBlockedByMe: boolean;
+            blockedByModerationLists: Array<{ id: string; name: string }>;
+          };
+        }
+      ).user;
+      assert.equal(officialProfile.isBlockedByMe, false);
+      assert.equal(officialProfile.isDirectlyBlockedByMe, false);
+      assert.deepEqual(officialProfile.blockedByModerationLists, []);
+
+      const officialCard = (
+        (await officialCardRes.json()) as {
+          user: { isBlockedByMe: boolean; hasBlockedMe: boolean };
+        }
+      ).user;
+      assert.equal(officialCard.isBlockedByMe, false);
+      assert.equal(officialCard.hasBlockedMe, false);
+
+      // 5. Combined personal block + moderation list block, then personal unblock preserves mod list block
+      await db
+        .prepare(
+          'INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(subscriberId, spammerId, new Date().toISOString())
+        .run();
+      const combinedRes = await req(`/api/users/${spammerId}`, {
+        cookie: subscriberCookie,
+      });
+      const combinedProfile = (
+        (await combinedRes.json()) as {
+          user: {
+            isBlockedByMe: boolean;
+            isDirectlyBlockedByMe: boolean;
+            blockedByModerationLists: Array<{ id: string; name: string }>;
+          };
+        }
+      ).user;
+      assert.equal(combinedProfile.isBlockedByMe, true);
+      assert.equal(combinedProfile.isDirectlyBlockedByMe, true);
+      assert.deepEqual(combinedProfile.blockedByModerationLists, [
+        { id: blockListId, name: '强拦截治理名单' },
+      ]);
+
+      await db
+        .prepare(
+          'DELETE FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?',
+        )
+        .bind(subscriberId, spammerId)
+        .run();
+
+      // 6. EXPLAIN QUERY PLAN verifies covering index usage on moderation_list_subscriptions and moderation_list_members
+      const nowIso = new Date().toISOString();
+      const [planWithMute, planWithoutMute] = await Promise.all([
+        db
+          .prepare(`EXPLAIN QUERY PLAN ${buildViewerRelationSql(true)}`)
+          .bind(
+            subscriberId,
+            spammerId,
+            spammerId,
+            subscriberId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            spammerId,
+            spammerId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            spammerId,
+            nowIso,
+          )
+          .all<{ detail: string }>(),
+        db
+          .prepare(`EXPLAIN QUERY PLAN ${buildViewerRelationSql(false)}`)
+          .bind(
+            subscriberId,
+            spammerId,
+            spammerId,
+            subscriberId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            spammerId,
+            spammerId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            subscriberId,
+            spammerId,
+            subscriberId,
+            spammerId,
+          )
+          .all<{ detail: string }>(),
+      ]);
+
+      for (const [label, res] of [
+        ['includeMute=true', planWithMute],
+        ['includeMute=false', planWithoutMute],
+      ] as const) {
+        const details = (res.results ?? []).map((r) => r.detail);
+        assert.equal(
+          details.some((d) => d.includes('SCAN moderation_list_subscriptions')),
+          false,
+          `${label} must not full-scan moderation_list_subscriptions:\n${details.join('\n')}`,
+        );
+        assert.equal(
+          details.some((d) => d.includes('SCAN moderation_list_members')),
+          false,
+          `${label} must not full-scan moderation_list_members:\n${details.join('\n')}`,
+        );
+        assert.equal(
+          details.some((d) =>
+            d.includes('idx_moderation_list_subscriptions_sub_mode_list'),
+          ),
+          true,
+          `${label} must use idx_moderation_list_subscriptions_sub_mode_list:\n${details.join('\n')}`,
+        );
+      }
+    } finally {
+      await deleteModerationListCascade(db, blockListId);
+      await deleteModerationListCascade(db, muteListId);
+      await db
+        .prepare('DELETE FROM posts WHERE id IN (?, ?)')
+        .bind(subPostId, spamPostId)
+        .run();
+    }
+  });
+
+  it('supports batch membership check GET /api/moderation-lists/:id/members/check beyond the first 50 paginated members', async () => {
+    const listRes = await req('/api/moderation-lists', {
+      method: 'POST',
+      cookie: curatorCookie,
+      body: { name: '超50人分页校验名单', recommendedMode: 'mute' },
+    });
+    assert.equal(listRes.status, 201);
+    const listId = ((await listRes.json()) as { list: { id: string } }).list.id;
+
+    const seededIds: string[] = [];
+    const nonMemberId = `${prefix}_non_member_check`;
+    try {
+      const baseTime = Date.now();
+      const userStmts = [];
+      const memberStmts = [];
+      for (let i = 0; i < 55; i += 1) {
+        const uid = `${prefix}_pg_${String(i).padStart(2, '0')}`;
+        seededIds.push(uid);
+        const ts = new Date(baseTime - i * 1000).toISOString();
+        userStmts.push(
+          db
+            .prepare(
+              `INSERT OR REPLACE INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(uid, `${uid}@test.local`, `分页成员_${i}`, uid, ts, ts),
+        );
+        memberStmts.push(
+          db
+            .prepare(
+              `INSERT INTO moderation_list_members (list_id, member_user_id, added_at)
+               VALUES (?, ?, ?)`,
+            )
+            .bind(listId, uid, ts),
+        );
+      }
+      await db.batch(userStmts);
+      await db.batch(memberStmts);
+
+      // Page 1 returns 50 with hasMore=true; Page 2 returns 5 with hasMore=false
+      const page1Res = await req(
+        `/api/moderation-lists/${listId}/members?limit=50&offset=0`,
+      );
+      assert.equal(page1Res.status, 200);
+      const page1 = (await page1Res.json()) as {
+        members: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.equal(page1.total, 55);
+      assert.equal(page1.members.length, 50);
+      assert.equal(page1.hasMore, true);
+
+      const page2Res = await req(
+        `/api/moderation-lists/${listId}/members?limit=50&offset=50`,
+      );
+      assert.equal(page2Res.status, 200);
+      const page2 = (await page2Res.json()) as {
+        members: Array<{ id: string }>;
+        total: number;
+        hasMore: boolean;
+      };
+      assert.equal(page2.total, 55);
+      assert.equal(page2.members.length, 5);
+      assert.equal(page2.hasMore, false);
+
+      // Member #54 is NOT in page 1, but /members/check accurately identifies it as a member
+      const member54 = seededIds[54];
+      assert.equal(
+        page1.members.some((m) => m.id === member54),
+        false,
+      );
+
+      const checkRes = await req(
+        `/api/moderation-lists/${listId}/members/check?userIds=${encodeURIComponent(
+          `${member54},${nonMemberId},${seededIds[0]}`,
+        )}`,
+      );
+      assert.equal(checkRes.status, 200);
+      const checkJson = (await checkRes.json()) as {
+        listId: string;
+        memberIds: string[];
+      };
+      assert.equal(checkJson.listId, listId);
+      assert.deepEqual(
+        new Set(checkJson.memberIds),
+        new Set([seededIds[0], member54]),
+      );
+
+      // Empty userIds returns []
+      const emptyCheckRes = await req(
+        `/api/moderation-lists/${listId}/members/check`,
+      );
+      assert.equal(emptyCheckRes.status, 200);
+      const emptyCheckJson = (await emptyCheckRes.json()) as {
+        memberIds: string[];
+      };
+      assert.deepEqual(emptyCheckJson.memberIds, []);
+    } finally {
+      await deleteModerationListCascade(db, listId);
+      if (seededIds.length > 0) {
+        const placeholders = seededIds.map(() => '?').join(', ');
+        await db
+          .prepare(`DELETE FROM users WHERE id IN (${placeholders})`)
+          .bind(...seededIds)
+          .run();
+      }
     }
   });
 });

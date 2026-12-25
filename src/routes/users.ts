@@ -51,6 +51,7 @@ import {
   buildAuthorVisibilityFilter,
   buildBidirectionalBlockFilter,
   buildCommentMutedWordsFilter,
+  buildNotOfficialUserSql,
   buildPostMutedWordsFilter,
   getActiveMutedWords,
   hasBlockBetween,
@@ -537,12 +538,20 @@ interface ViewerRelationRow {
   notify_on_post?: number;
   has_requested_follow: number;
   follows_you: number;
-  is_blocked_by_me: number;
+  is_directly_blocked_by_me: number;
+  is_blocked_by_mod_list: number;
   has_blocked_me: number;
-  is_muted_by_me?: number;
+  is_directly_muted_by_me?: number;
+  is_muted_by_mod_list?: number;
   mute_notifications?: number | null;
   mute_expires_at?: string | null;
   private_note?: string | null;
+}
+
+interface ModerationListRelationSourceRow {
+  id: string;
+  name: string;
+  action_mode: string;
 }
 
 const MAX_USER_PRIVATE_NOTE_LENGTH = 500;
@@ -660,6 +669,98 @@ function buildUserPostsCountStatement(
     .bind(targetId, targetId);
 }
 
+export function buildViewerRelationSql(includeMute: boolean): string {
+  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+  if (includeMute) {
+    return `SELECT
+       CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+       COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
+       COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
+       EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
+       EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
+       EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_directly_blocked_by_me,
+       EXISTS(
+         SELECT 1
+         FROM moderation_list_subscriptions mls
+         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+         WHERE mls.subscriber_id = ?
+           AND mls.action_mode = 'block'
+           AND mlm.member_user_id = ?
+           AND ${notOfficialMember}
+       ) AS is_blocked_by_mod_list,
+       CASE
+         WHEN EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?)
+           OR EXISTS(
+             SELECT 1
+             FROM moderation_list_subscriptions mls
+             JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+             WHERE mls.subscriber_id = ?
+               AND mls.action_mode = 'block'
+               AND mlm.member_user_id = ?
+               AND ${notOfficialMember}
+           )
+         THEN 1 ELSE 0
+       END AS has_blocked_me,
+       CASE WHEN um.muted_id IS NOT NULL THEN 1 ELSE 0 END AS is_directly_muted_by_me,
+       EXISTS(
+         SELECT 1
+         FROM moderation_list_subscriptions mls
+         JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+         WHERE mls.subscriber_id = ?
+           AND mls.action_mode = 'mute'
+           AND mlm.member_user_id = ?
+       ) AS is_muted_by_mod_list,
+       um.mute_notifications AS mute_notifications,
+       um.expires_at AS mute_expires_at,
+       (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
+     FROM (SELECT 1) AS _rel
+     LEFT JOIN user_follows uf_rel
+       ON uf_rel.follower_id = ?
+      AND uf_rel.following_id = ?
+     LEFT JOIN user_mutes um
+       ON um.muter_id = ?
+      AND um.muted_id = ?
+      AND (um.expires_at IS NULL OR um.expires_at > ?)
+     LIMIT 1`;
+  }
+
+  return `SELECT
+     CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
+     COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
+     COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
+     EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
+     EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
+     EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_directly_blocked_by_me,
+     EXISTS(
+       SELECT 1
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mls.action_mode = 'block'
+         AND mlm.member_user_id = ?
+         AND ${notOfficialMember}
+     ) AS is_blocked_by_mod_list,
+     CASE
+       WHEN EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?)
+         OR EXISTS(
+           SELECT 1
+           FROM moderation_list_subscriptions mls
+           JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+           WHERE mls.subscriber_id = ?
+             AND mls.action_mode = 'block'
+             AND mlm.member_user_id = ?
+             AND ${notOfficialMember}
+         )
+       THEN 1 ELSE 0
+     END AS has_blocked_me,
+     (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
+   FROM (SELECT 1) AS _rel
+   LEFT JOIN user_follows uf_rel
+     ON uf_rel.follower_id = ?
+    AND uf_rel.following_id = ?
+   LIMIT 1`;
+}
+
 function buildViewerRelationStatement(
   db: D1Database,
   viewerId: string,
@@ -669,29 +770,7 @@ function buildViewerRelationStatement(
   if (options.includeMute) {
     const nowIso = options.nowIso ?? new Date().toISOString();
     return db
-      .prepare(
-        `SELECT
-           CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
-           COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
-           COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
-           EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
-           EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
-           EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
-           EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me,
-           CASE WHEN um.muted_id IS NOT NULL THEN 1 ELSE 0 END AS is_muted_by_me,
-           um.mute_notifications AS mute_notifications,
-           um.expires_at AS mute_expires_at,
-           (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
-         FROM (SELECT 1) AS _rel
-         LEFT JOIN user_follows uf_rel
-           ON uf_rel.follower_id = ?
-          AND uf_rel.following_id = ?
-         LEFT JOIN user_mutes um
-           ON um.muter_id = ?
-          AND um.muted_id = ?
-          AND (um.expires_at IS NULL OR um.expires_at > ?)
-         LIMIT 1`,
-      )
+      .prepare(buildViewerRelationSql(true))
       .bind(
         viewerId,
         targetId,
@@ -699,8 +778,14 @@ function buildViewerRelationStatement(
         viewerId,
         viewerId,
         targetId,
+        viewerId,
+        targetId,
         targetId,
         viewerId,
+        targetId,
+        viewerId,
+        viewerId,
+        targetId,
         viewerId,
         targetId,
         viewerId,
@@ -712,22 +797,7 @@ function buildViewerRelationStatement(
   }
 
   return db
-    .prepare(
-      `SELECT
-         CASE WHEN uf_rel.following_id IS NOT NULL THEN 1 ELSE 0 END AS is_following,
-         COALESCE(uf_rel.hide_reposts, 0) AS hide_reposts,
-         COALESCE(uf_rel.notify_on_post, 0) AS notify_on_post,
-         EXISTS(SELECT 1 FROM follow_requests WHERE requester_id = ? AND target_id = ?) AS has_requested_follow,
-         EXISTS(SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?) AS follows_you,
-         EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS is_blocked_by_me,
-         EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id = ? AND blocked_id = ?) AS has_blocked_me,
-         (SELECT note FROM user_private_notes WHERE author_id = ? AND target_user_id = ? LIMIT 1) AS private_note
-       FROM (SELECT 1) AS _rel
-       LEFT JOIN user_follows uf_rel
-         ON uf_rel.follower_id = ?
-        AND uf_rel.following_id = ?
-       LIMIT 1`,
-    )
+    .prepare(buildViewerRelationSql(false))
     .bind(
       viewerId,
       targetId,
@@ -735,6 +805,10 @@ function buildViewerRelationStatement(
       viewerId,
       viewerId,
       targetId,
+      viewerId,
+      targetId,
+      targetId,
+      viewerId,
       targetId,
       viewerId,
       viewerId,
@@ -2505,10 +2579,12 @@ userRoutes.get('/:id/card', async (c) => {
       : [];
 
   const isOfficial = Boolean(row.is_official);
-  const isBlockedByMe = Boolean(relationRow?.is_blocked_by_me);
+  const isDirectlyBlockedByMe = Boolean(relationRow?.is_directly_blocked_by_me);
+  const isBlockedByModList = Boolean(relationRow?.is_blocked_by_mod_list);
+  const isBlockedByMe = isDirectlyBlockedByMe || isBlockedByModList;
   const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
   const hasBlock = isBlockedByMe || hasBlockedMe;
-  const isFollowing = Boolean(relationRow?.is_following);
+  const isFollowing = !hasBlock && Boolean(relationRow?.is_following);
   const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
   const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
   const hasRequestedFollow =
@@ -2532,7 +2608,7 @@ userRoutes.get('/:id/card', async (c) => {
         }
       : {}),
     isPrivate: Boolean(row.is_private),
-    postsCount: Number(postsRow?.cnt ?? 0),
+    postsCount: hasBlock ? 0 : Number(postsRow?.cnt ?? 0),
     followingCount: Number(row.following_count ?? 0),
     followersCount: Number(row.followers_count ?? 0),
     isFollowing,
@@ -2751,7 +2827,9 @@ WHERE ${profileVisFilter.clause}`,
   const postSubscriptionPolicy = normalizePostSubscriptionPolicy(
     row.post_subscription_policy,
   );
-  const isBlockedByMe = Boolean(relationRow?.is_blocked_by_me);
+  const isDirectlyBlockedByMe = Boolean(relationRow?.is_directly_blocked_by_me);
+  const isBlockedByModList = Boolean(relationRow?.is_blocked_by_mod_list);
+  const isBlockedByMe = isDirectlyBlockedByMe || isBlockedByModList;
   const hasBlockedMe = Boolean(relationRow?.has_blocked_me);
   const hasBlock = isBlockedByMe || hasBlockedMe;
   const isFollowing = Boolean(relationRow?.is_following);
@@ -2768,8 +2846,38 @@ WHERE ${profileVisFilter.clause}`,
     : null;
   const followsYou = !isSelf && !hasBlock && Boolean(relationRow?.follows_you);
   const isMutualFollow = !isSelf && !hasBlock && isFollowing && followsYou;
-  const hasRequestedFollow = Boolean(relationRow?.has_requested_follow);
-  const isMutedByMe = Boolean(relationRow?.is_muted_by_me);
+  const hasRequestedFollow =
+    !isSelf && !hasBlock && Boolean(relationRow?.has_requested_follow);
+  const isDirectlyMutedByMe = Boolean(relationRow?.is_directly_muted_by_me);
+  const isMutedByModList = Boolean(relationRow?.is_muted_by_mod_list);
+  const isMutedByMe = isDirectlyMutedByMe || isMutedByModList;
+
+  const blockedByModerationLists: Array<{ id: string; name: string }> = [];
+  const mutedByModerationLists: Array<{ id: string; name: string }> = [];
+  if (
+    checkFollowRel &&
+    sessionUser &&
+    (isBlockedByModList || isMutedByModList)
+  ) {
+    const modListRows = await c.env.DB.prepare(
+      `SELECT ml.id, ml.name, mls.action_mode
+       FROM moderation_list_subscriptions mls
+       JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id
+       JOIN moderation_lists ml ON ml.id = mls.list_id
+       WHERE mls.subscriber_id = ?
+         AND mlm.member_user_id = ?
+       ORDER BY mls.updated_at DESC, ml.name ASC`,
+    )
+      .bind(sessionUser.id, targetId)
+      .all<ModerationListRelationSourceRow>();
+    for (const src of modListRows.results ?? []) {
+      if (src.action_mode === 'block' && !isOfficial) {
+        blockedByModerationLists.push({ id: src.id, name: src.name });
+      } else if (src.action_mode === 'mute') {
+        mutedByModerationLists.push({ id: src.id, name: src.name });
+      }
+    }
+  }
   const { knownFollowersCount, knownFollowers } = mapKnownFollowersSummary(
     knownFollowersRows,
     checkFollowRel && !hasBlock,
@@ -2838,12 +2946,20 @@ WHERE ${profileVisFilter.clause}`,
     knownFollowersCount,
     knownFollowers,
     isBlockedByMe,
+    isDirectlyBlockedByMe,
+    blockedByModerationLists,
     hasBlockedMe,
     isMutedByMe,
+    isDirectlyMutedByMe,
+    mutedByModerationLists,
     ...(isMutedByMe
       ? {
-          muteNotifications: Boolean(relationRow?.mute_notifications),
-          muteExpiresAt: relationRow?.mute_expires_at ?? null,
+          muteNotifications: isDirectlyMutedByMe
+            ? Boolean(relationRow?.mute_notifications)
+            : false,
+          muteExpiresAt: isDirectlyMutedByMe
+            ? (relationRow?.mute_expires_at ?? null)
+            : null,
         }
       : {}),
     ...(dmPermission

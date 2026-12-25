@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -66,6 +67,9 @@ export function ModerationListsTabPanel({
     React.useState<ModerationListLimits>(DEFAULT_LIMITS);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] =
+    React.useState<ModerationListItem | null>(null);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
   // Create / Edit form state
   const [formOpen, setFormOpen] = React.useState(false);
@@ -83,14 +87,20 @@ export function ModerationListsTabPanel({
   );
   const [members, setMembers] = React.useState<ModerationListMemberItem[]>([]);
   const [membersTotal, setMembersTotal] = React.useState(0);
+  const [membersHasMore, setMembersHasMore] = React.useState(false);
   const [membersLoading, setMembersLoading] = React.useState(false);
+  const [membersLoadingMore, setMembersLoadingMore] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [searchResults, setSearchResults] = React.useState<
     MentionCandidateItem[]
   >([]);
+  const [checkedSearchMemberIds, setCheckedSearchMemberIds] = React.useState<
+    Set<string>
+  >(() => new Set());
   const [searching, setSearching] = React.useState(false);
   const [memberBusyId, setMemberBusyId] = React.useState<string | null>(null);
   const searchSeqRef = React.useRef(0);
+  const membersSeqRef = React.useRef(0);
 
   const loadMyLists = React.useCallback(async () => {
     setLoading(true);
@@ -115,36 +125,67 @@ export function ModerationListsTabPanel({
       setFormOpen(false);
       setEditingListId(null);
       setManagingListId(null);
+      setDeleteTarget(null);
+      setDeleteError(null);
       setSearchQuery('');
       setSearchResults([]);
+      setCheckedSearchMemberIds(new Set());
     }
   }, [active, loadMyLists]);
 
-  const loadMembers = React.useCallback(async (listId: string) => {
-    setMembersLoading(true);
-    try {
-      const res = await api.listModerationListMembers(listId, {
-        limit: 50,
-        offset: 0,
-      });
-      setMembers(res.members);
-      setMembersTotal(res.total);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '加载名单成员失败');
-    } finally {
-      setMembersLoading(false);
-    }
-  }, []);
+  const loadMembers = React.useCallback(
+    async (listId: string, options?: { append?: boolean; offset?: number }) => {
+      const append = Boolean(options?.append);
+      const offset = options?.offset ?? 0;
+      const seq = ++membersSeqRef.current;
+      if (append) {
+        setMembersLoadingMore(true);
+      } else {
+        setMembersLoading(true);
+      }
+      try {
+        const res = await api.listModerationListMembers(listId, {
+          limit: 50,
+          offset,
+        });
+        if (membersSeqRef.current !== seq) return;
+        setMembers((prev) => {
+          if (!append) return res.members;
+          const seen = new Set(prev.map((m) => m.id));
+          return [...prev, ...res.members.filter((m) => !seen.has(m.id))];
+        });
+        setMembersTotal(res.total);
+        setMembersHasMore(res.hasMore);
+      } catch (err) {
+        if (membersSeqRef.current !== seq) return;
+        setError(err instanceof ApiError ? err.message : '加载名单成员失败');
+      } finally {
+        if (membersSeqRef.current === seq) {
+          setMembersLoading(false);
+          setMembersLoadingMore(false);
+        }
+      }
+    },
+    [],
+  );
 
   React.useEffect(() => {
     if (!managingListId) {
+      membersSeqRef.current += 1;
       setMembers([]);
       setMembersTotal(0);
+      setMembersHasMore(false);
+      setMembersLoading(false);
+      setMembersLoadingMore(false);
       setSearchQuery('');
       setSearchResults([]);
+      setCheckedSearchMemberIds(new Set());
       return;
     }
-    void loadMembers(managingListId);
+    setSearchQuery('');
+    setSearchResults([]);
+    setCheckedSearchMemberIds(new Set());
+    void loadMembers(managingListId, { append: false, offset: 0 });
   }, [managingListId, loadMembers]);
 
   React.useEffect(() => {
@@ -153,27 +194,44 @@ export function ModerationListsTabPanel({
     if (!trimmed) {
       searchSeqRef.current += 1;
       setSearchResults([]);
+      setCheckedSearchMemberIds(new Set());
       setSearching(false);
       return;
     }
     const seq = ++searchSeqRef.current;
+    const activeListId = managingListId;
     setSearching(true);
     const timer = window.setTimeout(() => {
-      void api
-        .searchMentionCandidates(trimmed, 8)
-        .then((res) => {
+      void (async () => {
+        try {
+          const res = await api.searchMentionCandidates(trimmed, 8);
           if (searchSeqRef.current !== seq) return;
           setSearchResults(res.users);
-        })
-        .catch(() => {
+          if (res.users.length === 0) {
+            setCheckedSearchMemberIds(new Set());
+            return;
+          }
+          try {
+            const checkRes = await api.checkModerationListMembers(
+              activeListId,
+              res.users.map((u) => u.id),
+            );
+            if (searchSeqRef.current !== seq) return;
+            setCheckedSearchMemberIds(new Set(checkRes.memberIds));
+          } catch {
+            if (searchSeqRef.current !== seq) return;
+            setCheckedSearchMemberIds(new Set());
+          }
+        } catch {
           if (searchSeqRef.current !== seq) return;
           setSearchResults([]);
-        })
-        .finally(() => {
+          setCheckedSearchMemberIds(new Set());
+        } finally {
           if (searchSeqRef.current === seq) {
             setSearching(false);
           }
-        });
+        }
+      })();
     }, 220);
     return () => window.clearTimeout(timer);
   }, [managingListId, searchQuery]);
@@ -248,6 +306,7 @@ export function ModerationListsTabPanel({
     if (busyId) return;
     setBusyId(`del:${list.id}`);
     setError(null);
+    setDeleteError(null);
     try {
       await api.deleteModerationList(list.id);
       const nextOwned = ownedLists.filter((item) => item.id !== list.id);
@@ -258,6 +317,7 @@ export function ModerationListsTabPanel({
       if (managingListId === list.id) {
         setManagingListId(null);
       }
+      setDeleteTarget(null);
       emitSafetySync({
         userId: '',
         action: 'moderation_list_unsubscribe',
@@ -265,7 +325,9 @@ export function ModerationListsTabPanel({
       });
       onChanged?.(`已删除治理名单「${list.name}」`);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '删除治理名单失败');
+      setDeleteError(
+        err instanceof ApiError ? err.message : '删除治理名单失败',
+      );
     } finally {
       setBusyId(null);
     }
@@ -358,11 +420,20 @@ export function ModerationListsTabPanel({
         candidate.id,
       );
       if (!res.alreadyMember) {
-        setMembers((prev) => [
-          res.member,
-          ...prev.filter((m) => m.id !== res.member.id),
-        ]);
+        setMembers((prev) => {
+          const next = [
+            res.member,
+            ...prev.filter((m) => m.id !== res.member.id),
+          ];
+          setMembersHasMore(next.length < res.membersCount);
+          return next;
+        });
       }
+      setCheckedSearchMemberIds((prev) => {
+        const next = new Set(prev);
+        next.add(candidate.id);
+        return next;
+      });
       setMembersTotal(res.membersCount);
       setOwnedLists((prev) =>
         prev.map((item) =>
@@ -393,7 +464,17 @@ export function ModerationListsTabPanel({
         managingListId,
         member.id,
       );
-      setMembers((prev) => prev.filter((m) => m.id !== member.id));
+      setMembers((prev) => {
+        const next = prev.filter((m) => m.id !== member.id);
+        setMembersHasMore(next.length < res.membersCount);
+        return next;
+      });
+      setCheckedSearchMemberIds((prev) => {
+        if (!prev.has(member.id)) return prev;
+        const next = new Set(prev);
+        next.delete(member.id);
+        return next;
+      });
       setMembersTotal(res.membersCount);
       setOwnedLists((prev) =>
         prev.map((item) =>
@@ -487,7 +568,7 @@ export function ModerationListsTabPanel({
                       disabled={isBusy}
                       data-testid={`moderation-sub-unsubscribe-${item.id}`}
                       onClick={() => void handleUnsubscribe(item)}
-                      className="h-7 shrink-0 px-2 text-xs text-danger hover:bg-danger-soft"
+                      className="h-7 shrink-0 px-2 text-xs text-danger-fg hover:bg-danger-bg"
                     >
                       退订
                     </Button>
@@ -505,7 +586,7 @@ export function ModerationListsTabPanel({
                         className={cn(
                           'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition',
                           activeMode === 'mute'
-                            ? 'bg-accent-soft text-accent-text shadow-xs'
+                            ? 'bg-accent-soft text-accent-text shadow-sm'
                             : 'text-ink-secondary hover:text-ink-primary',
                         )}
                       >
@@ -522,7 +603,7 @@ export function ModerationListsTabPanel({
                         className={cn(
                           'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition',
                           activeMode === 'block'
-                            ? 'bg-danger-soft text-danger shadow-xs'
+                            ? 'bg-danger-bg text-danger-fg shadow-sm'
                             : 'text-ink-secondary hover:text-ink-primary',
                         )}
                       >
@@ -642,7 +723,7 @@ export function ModerationListsTabPanel({
                   className={cn(
                     'rounded-md border px-2 py-0.5 text-[11px] font-medium transition',
                     recommendedMode === 'block'
-                      ? 'border-danger bg-danger-soft text-danger'
+                      ? 'border-danger-border bg-danger-bg text-danger-fg'
                       : 'border-line-subtle bg-surface text-ink-secondary',
                   )}
                 >
@@ -766,8 +847,11 @@ export function ModerationListsTabPanel({
                       size="sm"
                       disabled={busyId === `del:${item.id}`}
                       data-testid={`moderation-owned-delete-btn-${item.id}`}
-                      onClick={() => void handleDeleteList(item)}
-                      className="h-7 px-2 text-[11px] text-danger hover:bg-danger-soft"
+                      onClick={() => {
+                        setDeleteError(null);
+                        setDeleteTarget(item);
+                      }}
+                      className="h-7 px-2 text-[11px] text-danger-fg hover:bg-danger-bg"
                     >
                       <Trash2 className="h-3 w-3" />
                       删除
@@ -803,7 +887,9 @@ export function ModerationListsTabPanel({
                           ) : (
                             <ul className="space-y-1">
                               {searchResults.map((candidate) => {
-                                const alreadyIn = memberIds.has(candidate.id);
+                                const alreadyIn =
+                                  memberIds.has(candidate.id) ||
+                                  checkedSearchMemberIds.has(candidate.id);
                                 return (
                                   <li
                                     key={candidate.id}
@@ -901,7 +987,7 @@ export function ModerationListsTabPanel({
                                   onClick={() =>
                                     void handleRemoveMember(member)
                                   }
-                                  className="h-6 px-2 text-[11px] text-danger hover:bg-danger-soft"
+                                  className="h-6 px-2 text-[11px] text-danger-fg hover:bg-danger-bg"
                                 >
                                   <UserMinus className="h-3 w-3" />
                                   移除
@@ -910,6 +996,31 @@ export function ModerationListsTabPanel({
                             ))}
                           </ul>
                         )}
+                        {!membersLoading &&
+                          membersHasMore &&
+                          managingListId && (
+                            <div className="pt-1 text-center">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={membersLoadingMore}
+                                data-testid="moderation-members-load-more-btn"
+                                onClick={() =>
+                                  void loadMembers(managingListId, {
+                                    append: true,
+                                    offset: members.length,
+                                  })
+                                }
+                                className="h-7 px-3 text-[11px]"
+                              >
+                                {membersLoadingMore && (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                )}
+                                加载更多成员 ({members.length}/{membersTotal})
+                              </Button>
+                            </div>
+                          )}
                       </div>
                     </div>
                   )}
@@ -919,6 +1030,33 @@ export function ModerationListsTabPanel({
           </ul>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+        title="确认删除治理名单"
+        description={
+          deleteTarget
+            ? `删除「${deleteTarget.name}」后将永久移除名单内的 ${deleteTarget.membersCount} 名成员记录，并同步取消 ${deleteTarget.subscribersCount} 位订阅者的订阅关系，此操作不可撤销。`
+            : ''
+        }
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={Boolean(deleteTarget && busyId === `del:${deleteTarget.id}`)}
+        error={deleteError}
+        testId="moderation-list-delete-confirm-dialog"
+        onConfirm={() => {
+          if (deleteTarget) {
+            return handleDeleteList(deleteTarget);
+          }
+        }}
+      />
     </div>
   );
 }
