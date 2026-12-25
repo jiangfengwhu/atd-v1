@@ -4,6 +4,11 @@ import {
   normalizeLanguageCode,
   parsePreferredLanguagesJson,
 } from '../../shared/languages';
+import type {
+  ProfileLink,
+  ProfileLinkVerificationResult,
+  ProfileLinkVerificationSummary,
+} from '../../shared/profile-links';
 import {
   buildDeleteUserAccountStatements,
   hashEmailOtpCode,
@@ -1371,18 +1376,72 @@ authRoutes.patch('/profile', async (c) => {
 
   let nextLinks = user.links;
   let linkVerification:
-    | Awaited<ReturnType<typeof verifyProfileLinksRelMe>>
+    | {
+        verificationResults: ProfileLinkVerificationResult[];
+        summary: ProfileLinkVerificationSummary;
+      }
     | undefined;
+  const linksToVerify: ProfileLink[] = [];
   if (hasLinks) {
     const sanitizedLinks = sanitizeProfileLinks(body.links);
     if (!sanitizedLinks.ok) {
       return c.json({ error: sanitizedLinks.error }, 400);
     }
-    linkVerification = await verifyProfileLinksRelMe(sanitizedLinks.links, {
-      profileUrl: buildUserProfileUrl(c, user.id),
-      existingLinks: user.links,
-    });
-    nextLinks = linkVerification.links;
+
+    const existingByUrl = new Map<string, ProfileLink>();
+    for (const existing of user.links) {
+      existingByUrl.set(existing.url.toLowerCase(), existing);
+    }
+
+    const mergedLinks: ProfileLink[] = [];
+    const verificationResults: ProfileLinkVerificationResult[] = [];
+    let verifiedCount = 0;
+
+    for (const link of sanitizedLinks.links) {
+      const existing = existingByUrl.get(link.url.toLowerCase());
+      if (existing) {
+        if (existing.verifiedAt) {
+          mergedLinks.push({
+            label: link.label,
+            url: link.url,
+            verifiedAt: existing.verifiedAt,
+          });
+          verificationResults.push({
+            url: link.url,
+            verified: true,
+            verifiedAt: existing.verifiedAt,
+            checked: false,
+          });
+          verifiedCount += 1;
+        } else {
+          mergedLinks.push({ label: link.label, url: link.url });
+          verificationResults.push({
+            url: link.url,
+            verified: false,
+            checked: false,
+          });
+        }
+      } else {
+        const pendingLink: ProfileLink = { label: link.label, url: link.url };
+        mergedLinks.push(pendingLink);
+        linksToVerify.push(pendingLink);
+        verificationResults.push({
+          url: link.url,
+          verified: false,
+          checked: false,
+        });
+      }
+    }
+
+    nextLinks = mergedLinks;
+    linkVerification = {
+      verificationResults,
+      summary: {
+        total: mergedLinks.length,
+        verified: verifiedCount,
+        unverified: mergedLinks.length - verifiedCount,
+      },
+    };
   }
 
   const nowIso = new Date().toISOString();
@@ -1417,6 +1476,73 @@ authRoutes.patch('/profile', async (c) => {
   }
 
   await c.env.DB.batch(statements);
+
+  if (linksToVerify.length > 0) {
+    const profileUrl = buildUserProfileUrl(c, user.id);
+    const db = c.env.DB;
+    const userId = user.id;
+    runInBackground(
+      c,
+      async () => {
+        const verifiedBatch = await verifyProfileLinksRelMe(linksToVerify, {
+          profileUrl,
+        });
+        const verifiedAtByUrl = new Map<string, string>();
+        for (const item of verifiedBatch.links) {
+          if (item.verifiedAt) {
+            verifiedAtByUrl.set(item.url.toLowerCase(), item.verifiedAt);
+          }
+        }
+        if (verifiedAtByUrl.size === 0) {
+          return;
+        }
+
+        // Re-read the latest persisted links_json and merge verifiedAt only for
+        // matching URLs that still exist, retrying once if a concurrent save
+        // updated links_json between our SELECT and UPDATE.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const row = await db
+            .prepare('SELECT links_json FROM user_profiles WHERE user_id = ?')
+            .bind(userId)
+            .first<{ links_json: string | null }>();
+          if (!row || typeof row.links_json !== 'string') {
+            return;
+          }
+
+          const latestLinks = parseProfileLinksJson(row.links_json);
+          let changed = false;
+          const updatedLinks = latestLinks.map((item) => {
+            if (item.verifiedAt) return item;
+            const verifiedAt = verifiedAtByUrl.get(item.url.toLowerCase());
+            if (!verifiedAt) return item;
+            changed = true;
+            return { ...item, verifiedAt };
+          });
+
+          if (!changed) {
+            return;
+          }
+
+          const updateResult = await db
+            .prepare(
+              'UPDATE user_profiles SET links_json = ?, updated_at = ? WHERE user_id = ? AND links_json = ?',
+            )
+            .bind(
+              JSON.stringify(updatedLinks),
+              new Date().toISOString(),
+              userId,
+              row.links_json,
+            )
+            .run();
+
+          if ((updateResult.meta?.changes ?? 0) > 0) {
+            return;
+          }
+        }
+      },
+      'profile-link-verify',
+    );
+  }
 
   return c.json({
     ok: true,

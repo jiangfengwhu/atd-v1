@@ -22,6 +22,8 @@ export interface VerifyProfileLinkOptions {
   profileUrl: string;
   timeoutMs?: number;
   now?: Date;
+  verifiedHosts?: Set<string>;
+  pendingDnsChecks?: Map<string, Promise<void>>;
 }
 
 export interface VerifyProfileLinksOptions {
@@ -120,6 +122,20 @@ export function htmlContainsRelMeBacklink(
 }
 
 /**
+ * Strips complete HTML comments and excludes any trailing unclosed `<!--`
+ * prefix during streaming so a commented-out `rel="me"` tag split across
+ * chunks cannot trigger a false-positive early stop.
+ */
+function stripCommentsForStreamingPrefix(html: string): string {
+  const withoutCompleteComments = html.replace(HTML_COMMENT_PATTERN, '');
+  const unclosedCommentIdx = withoutCompleteComments.indexOf('<!--');
+  if (unclosedCommentIdx !== -1) {
+    return withoutCompleteComments.slice(0, unclosedCommentIdx);
+  }
+  return withoutCompleteComments;
+}
+
+/**
  * Verifies a single external profile link by fetching its HTML with SSRF
  * protection (host/IP checks, DoH public DNS checks, manual redirect checks up
  * to 3 hops, 3s timeout, and 256 KiB cap) and checking for a `rel="me"` link
@@ -138,11 +154,22 @@ export async function verifyProfileLinkRelMe(
     return { verified: false, failureCode: 'blocked_or_unsupported_url' };
   }
 
+  let matchedDuringStream = false;
   const fetchResult = await fetchSafeExternalHtml(targetUrl, {
     timeoutMs: options.timeoutMs ?? PROFILE_LINK_VERIFY_TIMEOUT_MS,
     maxRedirects: MAX_PROFILE_LINK_VERIFY_REDIRECTS,
     maxBytes: PROFILE_LINK_VERIFY_MAX_BYTES,
     userAgent: 'DevCommunityRelMeVerifier/1.0',
+    verifiedHosts: options.verifiedHosts,
+    pendingDnsChecks: options.pendingDnsChecks,
+    stopWhen: (html, finalUrl) => {
+      const safePrefix = stripCommentsForStreamingPrefix(html);
+      if (htmlContainsRelMeBacklink(safePrefix, finalUrl, normalizedExpected)) {
+        matchedDuringStream = true;
+        return true;
+      }
+      return false;
+    },
   });
 
   if (!fetchResult.ok) {
@@ -158,6 +185,7 @@ export async function verifyProfileLinkRelMe(
   }
 
   if (
+    matchedDuringStream ||
     htmlContainsRelMeBacklink(
       fetchResult.html,
       fetchResult.finalUrl,
@@ -204,6 +232,9 @@ export async function verifyProfileLinksRelMe(
     }
   }
 
+  const verifiedHosts = new Set<string>();
+  const pendingDnsChecks = new Map<string, Promise<void>>();
+
   const outcomes = await Promise.all(
     links.map(
       async (
@@ -243,6 +274,8 @@ export async function verifyProfileLinksRelMe(
           profileUrl: options.profileUrl,
           timeoutMs: options.timeoutMs,
           now: options.now,
+          verifiedHosts,
+          pendingDnsChecks,
         });
 
         if (result.verified && result.verifiedAt) {

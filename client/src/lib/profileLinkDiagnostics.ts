@@ -252,6 +252,7 @@ export function getFailedAddedOrModifiedLinks(
 
   return (verificationResults ?? []).filter((item) => {
     if (item.verified) return false;
+    if (!item.checked && !item.failureCode) return false;
     const key = getNormalizedProfileLinkKey(item.url) ?? item.url.toLowerCase();
     return addedOrModifiedKeys.has(key);
   });

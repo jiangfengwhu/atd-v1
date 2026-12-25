@@ -81,7 +81,9 @@ export interface FetchSafeExternalHtmlOptions {
   userAgent: string;
   accept?: string;
   allowedContentTypes?: string[];
-  stopWhen?: (html: string) => boolean;
+  stopWhen?: (html: string, finalUrl: string) => boolean;
+  verifiedHosts?: Set<string>;
+  pendingDnsChecks?: Map<string, Promise<void>>;
 }
 
 export type FetchSafeExternalHtmlResult =
@@ -375,6 +377,31 @@ export async function queryDohRecords(
   return Array.isArray(payload.Answer) ? payload.Answer : [];
 }
 
+async function awaitWithSignal<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    throw signal.reason ?? new Error('External DNS check aborted');
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason ?? new Error('External DNS check aborted'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 /**
  * Resolves `A` and `AAAA` records via trusted DoH for non-IP hostnames and
  * rejects the target with `BlockedExternalHostError` if any CNAME target or
@@ -386,6 +413,7 @@ export async function assertPublicDnsHost(
   rawHostname: string,
   signal: AbortSignal,
   verifiedHosts?: Set<string>,
+  pendingDnsChecks?: Map<string, Promise<void>>,
 ): Promise<void> {
   const hostname = normalizeHostname(rawHostname);
   if (!hostname || isBlockedSsrfHost(hostname, { blockAllIpv6: true })) {
@@ -401,38 +429,73 @@ export async function assertPublicDnsHost(
     return;
   }
 
-  const [aRecords, aaaaRecords] = await Promise.all([
-    queryDohRecords(hostname, 'A', signal),
-    queryDohRecords(hostname, 'AAAA', signal),
-  ]);
+  const existingCheck = pendingDnsChecks?.get(hostname);
+  if (existingCheck) {
+    try {
+      await awaitWithSignal(existingCheck, signal);
+      return;
+    } catch (err) {
+      if (
+        signal.aborted ||
+        err instanceof BlockedExternalHostError ||
+        err instanceof DnsResolutionError
+      ) {
+        throw err;
+      }
+      // If the in-flight check was aborted by another caller's signal while
+      // this caller is still active, fall through and run a fresh check.
+    }
+  }
 
-  const allRecords = [...aRecords, ...aaaaRecords];
-  const resolvedIps: string[] = [];
+  const runCheck = async (): Promise<void> => {
+    const [aRecords, aaaaRecords] = await Promise.all([
+      queryDohRecords(hostname, 'A', signal),
+      queryDohRecords(hostname, 'AAAA', signal),
+    ]);
 
-  for (const record of allRecords) {
-    if (typeof record.data !== 'string') continue;
-    if (record.type === 5) {
-      if (isBlockedSsrfHost(record.data, { blockAllIpv6: true })) {
+    const allRecords = [...aRecords, ...aaaaRecords];
+    const resolvedIps: string[] = [];
+
+    for (const record of allRecords) {
+      if (typeof record.data !== 'string') continue;
+      if (record.type === 5) {
+        if (isBlockedSsrfHost(record.data, { blockAllIpv6: true })) {
+          throw new BlockedExternalHostError();
+        }
+        continue;
+      }
+      if (record.type === 1 || record.type === 28) {
+        resolvedIps.push(record.data);
+      }
+    }
+
+    if (resolvedIps.length === 0) {
+      throw new DnsResolutionError('No A or AAAA records returned by DoH');
+    }
+
+    for (const ip of resolvedIps) {
+      if (isBlockedResolvedIp(ip)) {
         throw new BlockedExternalHostError();
       }
-      continue;
     }
-    if (record.type === 1 || record.type === 28) {
-      resolvedIps.push(record.data);
-    }
+
+    verifiedHosts?.add(hostname);
+  };
+
+  if (!pendingDnsChecks) {
+    await runCheck();
+    return;
   }
 
-  if (resolvedIps.length === 0) {
-    throw new DnsResolutionError('No A or AAAA records returned by DoH');
-  }
-
-  for (const ip of resolvedIps) {
-    if (isBlockedResolvedIp(ip)) {
-      throw new BlockedExternalHostError();
+  const checkPromise = runCheck();
+  pendingDnsChecks.set(hostname, checkPromise);
+  try {
+    await checkPromise;
+  } finally {
+    if (pendingDnsChecks.get(hostname) === checkPromise) {
+      pendingDnsChecks.delete(hostname);
     }
   }
-
-  verifiedHosts?.add(hostname);
 }
 
 async function readHtmlWithLimit(
@@ -440,7 +503,8 @@ async function readHtmlWithLimit(
   maxBytes: number,
   signal: AbortSignal,
   onReaderChange: (reader: { cancel: () => Promise<void> } | null) => void,
-  stopWhen?: (html: string) => boolean,
+  finalUrl: string,
+  stopWhen?: (html: string, finalUrl: string) => boolean,
 ): Promise<string> {
   const reader = res.body?.getReader();
   if (!reader) {
@@ -473,7 +537,7 @@ async function readHtmlWithLimit(
         value.byteLength > remaining ? value.subarray(0, remaining) : value;
       totalBytes += chunk.byteLength;
       html += decoder.decode(chunk, { stream: true });
-      if (stopWhen?.(html)) break;
+      if (stopWhen?.(html, finalUrl)) break;
       if (totalBytes >= maxBytes) break;
     }
 
@@ -536,7 +600,8 @@ export async function fetchSafeExternalHtml(
     let currentParsed = initialParsed;
     let currentUrl = initialParsed.toString();
     const visitedUrls = new Set<string>([currentUrl]);
-    const verifiedHosts = new Set<string>();
+    const verifiedHosts = options.verifiedHosts ?? new Set<string>();
+    const pendingDnsChecks = options.pendingDnsChecks;
 
     let res: Response | null = null;
     for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -544,7 +609,12 @@ export async function fetchSafeExternalHtml(
         return { ok: false, reason: 'blocked_or_unsupported_url' };
       }
 
-      await assertPublicDnsHost(currentParsed.hostname, signal, verifiedHosts);
+      await assertPublicDnsHost(
+        currentParsed.hostname,
+        signal,
+        verifiedHosts,
+        pendingDnsChecks,
+      );
 
       const hopRes = await fetch(currentUrl, {
         method: 'GET',
@@ -619,6 +689,7 @@ export async function fetchSafeExternalHtml(
       (reader) => {
         readerState.activeReader = reader;
       },
+      finalUrl,
       options.stopWhen,
     );
 
