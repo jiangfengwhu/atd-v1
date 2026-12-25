@@ -1,5 +1,5 @@
 import type { PostLanguageCode } from '@shared/languages';
-import { Check, Loader2, Lock, RefreshCw, UserCheck } from 'lucide-react';
+import { Bell, Check, Loader2, Lock, RefreshCw, UserCheck } from 'lucide-react';
 import * as React from 'react';
 import { AccessibilityPreferencesCard } from '@/components/AccessibilityPreferencesCard';
 import { AvatarBadge } from '@/components/AvatarBadge';
@@ -10,6 +10,7 @@ import {
   ApiError,
   api,
   type FollowRequestItem,
+  type PostSubscriptionPolicy,
   type UserProfile,
 } from '@/lib/api';
 import {
@@ -18,10 +19,33 @@ import {
 } from '@/lib/postVisibility';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
+const POST_SUBSCRIPTION_POLICY_OPTIONS: Array<{
+  value: PostSubscriptionPolicy;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'everyone',
+    label: '所有人',
+    description: '任何已关注你的用户均可开启发帖提醒',
+  },
+  {
+    value: 'followers',
+    label: '仅关注者',
+    description: '仅已获批准的关注者可开启发帖提醒（默认）',
+  },
+  {
+    value: 'none',
+    label: '不允许任何人',
+    description: '关闭发帖订阅，他人无法开启且历史订阅不再触发通知',
+  },
+];
+
 export interface PrivacyAccountSectionProps {
   active: boolean;
   user: UserProfile | null;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
+  onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
   onAccessibilityUpdated?: (requireAltText: boolean) => void;
   onLanguagePreferencesUpdated?: (prefs: {
     preferredLanguages: PostLanguageCode[];
@@ -36,6 +60,7 @@ export function PrivacyAccountSection({
   active,
   user,
   onPrivacyUpdated,
+  onPostSubscriptionPolicyUpdated,
   onAccessibilityUpdated,
   onLanguagePreferencesUpdated,
   onFollowRequestsCountChange,
@@ -43,6 +68,15 @@ export function PrivacyAccountSection({
   onNotify,
 }: PrivacyAccountSectionProps) {
   const [isPrivate, setIsPrivate] = React.useState(Boolean(user?.isPrivate));
+  const [postSubscriptionPolicy, setPostSubscriptionPolicy] =
+    React.useState<PostSubscriptionPolicy>(
+      user?.postSubscriptionPolicy ?? 'followers',
+    );
+  const [subscriptionPolicySaving, setSubscriptionPolicySaving] =
+    React.useState(false);
+  const [subscriptionPolicyError, setSubscriptionPolicyError] = React.useState<
+    string | null
+  >(null);
   const [privacySaving, setPrivacySaving] = React.useState(false);
   const [privacyError, setPrivacyError] = React.useState<string | null>(null);
   const [disableConfirmOpen, setDisableConfirmOpen] = React.useState(false);
@@ -91,12 +125,20 @@ export function PrivacyAccountSection({
       return;
     }
     setIsPrivate(Boolean(user.isPrivate));
+    setPostSubscriptionPolicy(user.postSubscriptionPolicy ?? 'followers');
+    setSubscriptionPolicyError(null);
     setDefaultVisibilityState(getDefaultPostVisibility(user.id));
     setVisibilityHintDismissed(false);
     setDisableConfirmOpen(false);
     setPrivacyError(null);
     void loadFollowRequests();
-  }, [active, user?.id, user?.isPrivate, loadFollowRequests]);
+  }, [
+    active,
+    user?.id,
+    user?.isPrivate,
+    user?.postSubscriptionPolicy,
+    loadFollowRequests,
+  ]);
 
   if (!user) return null;
 
@@ -138,6 +180,37 @@ export function PrivacyAccountSection({
       );
     } finally {
       setPrivacySaving(false);
+    }
+  };
+
+  const handleSelectPostSubscriptionPolicy = async (
+    nextPolicy: PostSubscriptionPolicy,
+  ) => {
+    if (subscriptionPolicySaving || postSubscriptionPolicy === nextPolicy) {
+      return;
+    }
+    const prevPolicy = postSubscriptionPolicy;
+    setSubscriptionPolicySaving(true);
+    setSubscriptionPolicyError(null);
+    setPostSubscriptionPolicy(nextPolicy);
+    try {
+      const res = await api.updateAccountPrivacy({
+        postSubscriptionPolicy: nextPolicy,
+      });
+      setPostSubscriptionPolicy(res.postSubscriptionPolicy);
+      onPostSubscriptionPolicyUpdated?.(res.postSubscriptionPolicy);
+      const label =
+        POST_SUBSCRIPTION_POLICY_OPTIONS.find(
+          (opt) => opt.value === res.postSubscriptionPolicy,
+        )?.label ?? res.postSubscriptionPolicy;
+      onNotify?.(`发帖订阅权限已更新为「${label}」`, 'success');
+    } catch (err) {
+      setPostSubscriptionPolicy(prevPolicy);
+      setSubscriptionPolicyError(
+        err instanceof ApiError ? err.message : '更新发帖订阅权限失败',
+      );
+    } finally {
+      setSubscriptionPolicySaving(false);
     }
   };
 
@@ -434,6 +507,74 @@ export function PrivacyAccountSection({
             })}
           </div>
         )}
+      </div>
+
+      <div
+        data-testid="post-subscription-policy-card"
+        className="space-y-3 rounded-2xl border border-line-subtle bg-surface p-4"
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent-text">
+              <Bell className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-ink-primary">
+                发帖订阅权限
+              </h3>
+              <p className="text-xs text-ink-muted">
+                控制谁可以在你的个人主页开启发帖铃铛提醒，修改即时生效
+              </p>
+            </div>
+          </div>
+          {subscriptionPolicySaving && (
+            <Loader2 className="mt-1 h-4 w-4 shrink-0 animate-spin text-ink-muted" />
+          )}
+        </div>
+
+        {subscriptionPolicyError && (
+          <Banner variant="danger">{subscriptionPolicyError}</Banner>
+        )}
+
+        <fieldset
+          aria-label="发帖订阅权限"
+          data-testid="post-subscription-policy-group"
+          className="m-0 grid grid-cols-3 gap-1.5 rounded-xl border border-line-subtle bg-surface-subtle p-1"
+        >
+          {POST_SUBSCRIPTION_POLICY_OPTIONS.map((option) => {
+            const selected = postSubscriptionPolicy === option.value;
+            return (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={selected}
+                disabled={subscriptionPolicySaving}
+                data-testid={`post-subscription-policy-${option.value}`}
+                onClick={() =>
+                  void handleSelectPostSubscriptionPolicy(option.value)
+                }
+                className={cn(
+                  'rounded-lg px-2.5 py-2 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50',
+                  selected
+                    ? option.value === 'none'
+                      ? 'bg-danger text-white shadow-sm'
+                      : 'bg-accent text-accent-foreground shadow-sm'
+                    : 'text-ink-secondary hover:bg-surface/70 hover:text-ink-primary',
+                )}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </fieldset>
+
+        <p className="text-xs leading-relaxed text-ink-muted">
+          {
+            POST_SUBSCRIPTION_POLICY_OPTIONS.find(
+              (opt) => opt.value === postSubscriptionPolicy,
+            )?.description
+          }
+        </p>
       </div>
 
       <AccessibilityPreferencesCard

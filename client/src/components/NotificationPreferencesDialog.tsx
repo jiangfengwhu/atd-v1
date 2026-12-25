@@ -1,5 +1,7 @@
 import {
   AtSign,
+  Bell,
+  BellOff,
   Clock,
   Heart,
   Loader2,
@@ -14,6 +16,8 @@ import {
   Users,
 } from 'lucide-react';
 import * as React from 'react';
+import { AvatarBadge } from '@/components/AvatarBadge';
+import { OfficialBadge } from '@/components/OfficialBadge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -30,7 +34,7 @@ import {
   api,
   type NotificationFilterAction,
   type NotificationPreferences,
-  type NotificationType,
+  type PostSubscribedAccountItem,
 } from '@/lib/api';
 import {
   type BooleanNotificationPreferenceKey,
@@ -47,6 +51,7 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
   repost: true,
   quote: true,
   follow: true,
+  newPost: true,
   onlyFromFollowing: false,
   forNotFollowing: 'accept',
   forNotFollowers: 'accept',
@@ -96,11 +101,17 @@ const SOURCE_POLICY_ITEMS: Array<{
 ];
 
 const PREFERENCE_TYPE_ITEMS: Array<{
-  key: Exclude<NotificationType, 'follow_request'>;
+  key: Exclude<BooleanNotificationPreferenceKey, 'onlyFromFollowing'>;
   label: string;
   description: string;
   icon: typeof AtSign;
 }> = [
+  {
+    key: 'newPost',
+    label: '关注账号新帖',
+    description: '已开启铃铛订阅的关注账号发布新动态时提醒',
+    icon: Bell,
+  },
   {
     key: 'mention',
     label: '@提及',
@@ -193,18 +204,21 @@ function PreferenceSwitch({
 export interface NotificationPreferencesPanelProps {
   active: boolean;
   onClose?: () => void;
+  onOpenUser?: (userId: string) => void;
   onToast?: ShowToastFn;
 }
 
 export interface NotificationPreferencesDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onOpenUser?: (userId: string) => void;
   onToast?: ShowToastFn;
 }
 
 export function NotificationPreferencesPanel({
   active,
   onClose,
+  onOpenUser,
   onToast,
 }: NotificationPreferencesPanelProps) {
   const [preferences, setPreferences] =
@@ -215,6 +229,17 @@ export function NotificationPreferencesPanel({
     null,
   );
   const [saveError, setSaveError] = React.useState<string | null>(null);
+  const [subscribedAccounts, setSubscribedAccounts] = React.useState<
+    PostSubscribedAccountItem[]
+  >([]);
+  const [subscribedTotal, setSubscribedTotal] = React.useState(0);
+  const [loadingSubscriptions, setLoadingSubscriptions] = React.useState(false);
+  const [subscriptionsError, setSubscriptionsError] = React.useState<
+    string | null
+  >(null);
+  const [unsubscribingUserId, setUnsubscribingUserId] = React.useState<
+    string | null
+  >(null);
 
   const isMountedRef = React.useRef(true);
   const loadRequestIdRef = React.useRef(0);
@@ -281,14 +306,62 @@ export function NotificationPreferencesPanel({
     }
   }, []);
 
+  const loadSubscribedAccounts = React.useCallback(async () => {
+    setLoadingSubscriptions(true);
+    setSubscriptionsError(null);
+    try {
+      const res = await api.listPostSubscriptions(50, 0);
+      if (!isMountedRef.current) return;
+      setSubscribedAccounts(res.accounts);
+      setSubscribedTotal(res.total);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setSubscriptionsError(
+        err instanceof ApiError
+          ? err.message
+          : '加载已订阅账号列表失败，请稍后重试',
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setLoadingSubscriptions(false);
+      }
+    }
+  }, []);
+
   React.useEffect(() => {
     if (active) {
       void loadPreferences();
+      void loadSubscribedAccounts();
     } else {
       loadRequestIdRef.current += 1;
       setSaveError(null);
     }
-  }, [active, loadPreferences]);
+  }, [active, loadPreferences, loadSubscribedAccounts]);
+
+  const handleUnsubscribeAccount = async (
+    account: PostSubscribedAccountItem,
+  ) => {
+    if (unsubscribingUserId) return;
+    setUnsubscribingUserId(account.id);
+    try {
+      await api.updatePostSubscription(account.id, false);
+      if (!isMountedRef.current) return;
+      setSubscribedAccounts((prev) =>
+        prev.filter((item) => item.id !== account.id),
+      );
+      setSubscribedTotal((prev) => Math.max(0, prev - 1));
+      onToastRef.current?.(`已取消订阅 ${account.nickname} 的发帖提醒`, 'info');
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const message =
+        err instanceof ApiError ? err.message : '取消订阅失败，请稍后重试';
+      onToastRef.current?.(message, 'error');
+    } finally {
+      if (isMountedRef.current) {
+        setUnsubscribingUserId(null);
+      }
+    }
+  };
 
   const handleTogglePreference = (key: BooleanNotificationPreferenceKey) => {
     if (loadingPreferences || savingKeys[key]) return;
@@ -473,6 +546,113 @@ export function NotificationPreferencesPanel({
             </div>
           </div>
 
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs font-semibold text-ink-muted">
+                已开启发帖订阅的账号（{subscribedTotal}）
+              </p>
+              <button
+                type="button"
+                data-testid="post-subscriptions-refresh-btn"
+                disabled={loadingSubscriptions}
+                onClick={() => void loadSubscribedAccounts()}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-surface-muted hover:text-ink-primary disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={cn(
+                    'h-3 w-3',
+                    loadingSubscriptions && 'animate-spin',
+                  )}
+                />
+                刷新
+              </button>
+            </div>
+            <div className="rounded-2xl border border-line-subtle bg-surface">
+              {loadingSubscriptions ? (
+                <div className="flex items-center justify-center py-6">
+                  <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
+                </div>
+              ) : subscriptionsError ? (
+                <div className="p-3">
+                  <Banner variant="danger">{subscriptionsError}</Banner>
+                </div>
+              ) : subscribedAccounts.length === 0 ? (
+                <div
+                  data-testid="post-subscriptions-empty"
+                  className="px-4 py-5 text-center text-xs text-ink-muted"
+                >
+                  暂未开启任何账号的发帖提醒，可在已关注账号的个人主页点击铃铛订阅。
+                </div>
+              ) : (
+                <ul
+                  data-testid="post-subscriptions-list"
+                  className="divide-y divide-line-subtle"
+                >
+                  {subscribedAccounts.map((account) => {
+                    const isUnsubscribing = unsubscribingUserId === account.id;
+                    return (
+                      <li
+                        key={account.id}
+                        data-testid={`post-subscription-item-${account.id}`}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenUser?.(account.id)}
+                          disabled={!onOpenUser}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left disabled:cursor-default"
+                        >
+                          <AvatarBadge
+                            nickname={account.nickname}
+                            seed={account.avatarSeed}
+                            avatarUrl={account.avatarUrl}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-sm font-medium text-ink-primary">
+                                {account.nickname}
+                              </span>
+                              {account.isOfficial && (
+                                <OfficialBadge label={account.officialBadge} />
+                              )}
+                              {account.isSubscriptionDisabled && (
+                                <span className="shrink-0 rounded-full bg-surface-muted px-2 py-0.5 text-[10px] font-medium text-ink-muted">
+                                  作者已关闭订阅
+                                </span>
+                              )}
+                            </div>
+                            {account.bio && (
+                              <p className="truncate text-xs text-ink-muted">
+                                {account.bio}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid={`post-subscription-unsubscribe-${account.id}`}
+                          disabled={Boolean(unsubscribingUserId)}
+                          onClick={() => void handleUnsubscribeAccount(account)}
+                          className="h-8 shrink-0 rounded-full px-3 text-xs"
+                        >
+                          {isUnsubscribing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <BellOff className="h-3.5 w-3.5" />
+                          )}
+                          取消订阅
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </div>
+
           <div className="flex items-center justify-between pt-1 text-xs text-ink-muted">
             <span>
               {hasSavingKeys ? '正在保存设置...' : '修改将自动保存并即时生效'}
@@ -498,6 +678,7 @@ export function NotificationPreferencesPanel({
 export function NotificationPreferencesDialog({
   open,
   onOpenChange,
+  onOpenUser,
   onToast,
 }: NotificationPreferencesDialogProps) {
   return (
@@ -517,6 +698,7 @@ export function NotificationPreferencesDialog({
           <NotificationPreferencesPanel
             active={open}
             onClose={() => onOpenChange(false)}
+            onOpenUser={onOpenUser}
             onToast={onToast}
           />
         </SettingsDialogBody>

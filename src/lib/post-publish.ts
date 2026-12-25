@@ -19,6 +19,7 @@ import {
 import type { ResolvedMention } from './mentions';
 import { createOrUpdateNotification } from './notifications';
 import { type SanitizedPollInput, sanitizePollInput } from './polls';
+import { fanOutNewPostNotifications } from './post-subscriptions';
 import { buildTopicHeatDeltaStatement, TOPIC_HEAT_WEIGHTS } from './post-tags';
 import {
   canViewPostVisibility,
@@ -643,9 +644,11 @@ export async function dispatchPostPublishSideEffects(
         item.mentionRecipients.length > 0 || item.quotedAuthorId !== null,
     );
 
-  if (preparedNotifications.length > 0) {
+  const leadPostForSubscribers = notifications[0] ?? null;
+
+  if (preparedNotifications.length > 0 || leadPostForSubscribers !== null) {
     const runNotifications = async () => {
-      const tasks: Array<Promise<void>> = [];
+      const tasks: Array<Promise<unknown>> = [];
       for (const item of preparedNotifications) {
         const contentPreview = projectProtectedContent({
           content: item.content,
@@ -676,6 +679,16 @@ export async function dispatchPostPublishSideEffects(
             }),
           );
         }
+      }
+      if (leadPostForSubscribers) {
+        tasks.push(
+          fanOutNewPostNotifications(env, {
+            authorId,
+            postId: leadPostForSubscribers.postId,
+            content: leadPostForSubscribers.content,
+            contentWarning: leadPostForSubscribers.contentWarning,
+          }),
+        );
       }
       await Promise.all(tasks);
     };
