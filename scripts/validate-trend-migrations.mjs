@@ -49,11 +49,13 @@ export const SUPPORTED_POST_LANGUAGES = new Set([
   'vi',
 ]);
 export const MAX_POST_IMAGES = 4;
+export const MAX_TREND_HEADLINE_LENGTH = 80;
 export const MIN_COVER_WIDTH = 1200;
 export const DEFAULT_LIVE_COVER_TIMEOUT_MS = 10_000;
 export const DEFAULT_LIVE_COVER_CONCURRENCY = 4;
 export const DEFAULT_LIVE_COVER_RETRIES = 2;
-export const DEFAULT_PROD_REFERER = 'https://atd.jiangfengwhu.workers.dev/';
+export const DEFAULT_PROD_REFERER =
+  'https://atd-v1-community.809740942.workers.dev/';
 
 const LIVE_COVER_RANGE_BYTES = 65_535;
 const LIVE_COVER_FALLBACK_MAX_BYTES = 2 * 1024 * 1024;
@@ -679,6 +681,21 @@ function validateTagsParity(file, postId, tagsJson, postTagsSet) {
 function validateEditorialStructure(file, postId, content) {
   const errors = [];
   const text = typeof content === 'string' ? content : '';
+
+  const firstNonEmptyLine =
+    text
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? '';
+  if (firstNonEmptyLine.length > MAX_TREND_HEADLINE_LENGTH) {
+    errors.push({
+      rule: 'editorial-structure',
+      file,
+      postId,
+      message: `Post "${postId}" in ${file} has a first-line headline of ${firstNonEmptyLine.length} characters, exceeding MAX_TREND_HEADLINE_LENGTH (${MAX_TREND_HEADLINE_LENGTH}).`,
+    });
+  }
 
   const missingMarkers = REQUIRED_EDITORIAL_MARKERS.filter(
     (marker) => !text.includes(marker),
@@ -1686,7 +1703,7 @@ export async function probeLiveCoverUrl(url, options = {}) {
     maxRetries = DEFAULT_LIVE_COVER_RETRIES,
     retryDelayMs = 300,
     minWidth = MIN_COVER_WIDTH,
-    prodReferer = DEFAULT_PROD_REFERER,
+    prodReferer = process.env.PROD_REFERER?.trim() || DEFAULT_PROD_REFERER,
     checkReferer = true,
   } = options;
 
@@ -1939,7 +1956,7 @@ export async function validateLiveTrendCovers(options = {}) {
     maxRetries = DEFAULT_LIVE_COVER_RETRIES,
     retryDelayMs = 300,
     minWidth = MIN_COVER_WIDTH,
-    prodReferer = DEFAULT_PROD_REFERER,
+    prodReferer = process.env.PROD_REFERER?.trim() || DEFAULT_PROD_REFERER,
     checkReferer = true,
   } = options;
 

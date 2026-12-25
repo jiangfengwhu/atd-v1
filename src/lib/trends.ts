@@ -4,6 +4,7 @@ import type {
 } from '@cloudflare/workers-types';
 import {
   decodeHtmlEntities,
+  fetchSafeExternalHtml,
   isBlockedSsrfHost,
   iterateMetaTags,
 } from './external-fetch';
@@ -645,48 +646,10 @@ export function extractCoverImageFromHtml(
   return '';
 }
 
-async function readResponseTextUpToBytes(
-  res: Response,
-  maxBytes: number,
-): Promise<string> {
-  if (!res.body) {
-    const text = await res.text();
-    return text.slice(0, maxBytes);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let totalBytes = 0;
-  let html = '';
-
-  try {
-    while (totalBytes < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (!value || value.byteLength === 0) continue;
-
-      const remaining = maxBytes - totalBytes;
-      const chunk =
-        value.byteLength > remaining ? value.subarray(0, remaining) : value;
-      totalBytes += chunk.byteLength;
-      html += decoder.decode(chunk, { stream: totalBytes < maxBytes });
-
-      if (/<\/head>/i.test(html)) {
-        break;
-      }
-    }
-    html += decoder.decode();
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-
-  return html;
-}
-
 /**
- * Fetch an article page with timeout, redirect validation, anti-SSRF checks,
+ * Fetch an article page with timeout, redirect validation, anti-SSRF DoH checks,
  * and response byte-size limits, then extract its HD og:image / twitter:image URL.
- * Never throws: returns '' on any network error, timeout, or invalid response.
+ * Never throws: returns '' on any network error, timeout, DNS failure, or invalid response.
  */
 export async function fetchArticleCoverImage(
   articleUrl: string,
@@ -697,7 +660,6 @@ export async function fetchArticleCoverImage(
     signal?: AbortSignal;
   },
 ): Promise<string> {
-  const fetchImpl = options?.fetchImpl ?? fetch;
   const timeoutMs = Math.max(
     50,
     options?.timeoutMs ?? TREND_COVER_FETCH_TIMEOUT_MS,
@@ -709,80 +671,38 @@ export async function fetchArticleCoverImage(
   const externalSignal = options?.signal;
   if (externalSignal?.aborted) return '';
 
-  let currentUrl = sanitizePublicHttpsUrl(
+  const safeInitialUrl = sanitizePublicHttpsUrl(
     articleUrl,
     MAX_TREND_NEWS_URL_LENGTH,
   );
-  if (!currentUrl) return '';
-
-  const controller = new AbortController();
-  const onExternalAbort = () => controller.abort();
-  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const { signal } = controller;
+  if (!safeInitialUrl) return '';
 
   try {
-    for (let hop = 0; hop <= TREND_COVER_MAX_REDIRECTS; hop += 1) {
-      const res = await fetchImpl(currentUrl, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          'User-Agent': TREND_USER_AGENT,
-          Accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
-        },
-        signal,
-      });
+    const result = await fetchSafeExternalHtml(safeInitialUrl, {
+      fetchImpl: options?.fetchImpl,
+      timeoutMs,
+      maxRedirects: TREND_COVER_MAX_REDIRECTS,
+      maxBytes: maxHtmlBytes,
+      userAgent: TREND_USER_AGENT,
+      accept: 'text/html, application/xhtml+xml;q=0.9, */*;q=0.1',
+      allowedContentTypes: ['text/html', 'application/xhtml+xml', 'text/plain'],
+      allowEmptyContentType: true,
+      httpsOnly: true,
+      signal: externalSignal,
+      stopWhen: (html) => /<\/head>/i.test(html),
+    });
 
-      if (
-        res.status >= 300 &&
-        res.status < 400 &&
-        res.headers.get('location')
-      ) {
-        const nextUrl = sanitizePublicHttpsUrl(
-          res.headers.get('location') ?? '',
-          MAX_TREND_NEWS_URL_LENGTH,
-          currentUrl,
-        );
-        await res.body?.cancel().catch(() => {});
-        if (!nextUrl) return '';
-        currentUrl = nextUrl;
-        continue;
-      }
+    if (!result.ok) return '';
 
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        return '';
-      }
+    const safeFinalUrl = sanitizePublicHttpsUrl(
+      result.finalUrl,
+      MAX_TREND_NEWS_URL_LENGTH,
+    );
+    if (!safeFinalUrl) return '';
 
-      // If the fetch implementation followed a redirect internally, re-validate final URL
-      const finalUrl = res.url
-        ? sanitizePublicHttpsUrl(res.url, MAX_TREND_NEWS_URL_LENGTH)
-        : currentUrl;
-      if (!finalUrl) {
-        await res.body?.cancel().catch(() => {});
-        return '';
-      }
-
-      const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-      if (
-        contentType &&
-        !contentType.includes('text/html') &&
-        !contentType.includes('application/xhtml+xml') &&
-        !contentType.includes('text/plain')
-      ) {
-        await res.body?.cancel().catch(() => {});
-        return '';
-      }
-
-      const html = await readResponseTextUpToBytes(res, maxHtmlBytes);
-      return extractCoverImageFromHtml(html, finalUrl);
-    }
-    return '';
+    return extractCoverImageFromHtml(result.html, safeFinalUrl);
   } catch {
     return '';
-  } finally {
-    clearTimeout(timer);
-    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 

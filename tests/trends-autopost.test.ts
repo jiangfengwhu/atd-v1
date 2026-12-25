@@ -124,6 +124,60 @@ function makeSampleRssXml(trafficBoost = false): string {
 </rss>`;
 }
 
+function withDohMock(
+  handler: typeof fetch,
+  dohOverrides?: Record<
+    string,
+    {
+      A?: Array<{ type: number; data: string }>;
+      AAAA?: Array<{ type: number; data: string }>;
+      status?: number;
+      httpStatus?: number;
+    }
+  >,
+): typeof fetch {
+  return async (input, init) => {
+    const urlStr =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const parsed = new URL(urlStr);
+    if (
+      parsed.hostname === 'cloudflare-dns.com' &&
+      parsed.pathname === '/dns-query'
+    ) {
+      if (init?.signal?.aborted) {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        throw err;
+      }
+      const name = (parsed.searchParams.get('name') || '').toLowerCase();
+      const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+      const override = dohOverrides?.[name];
+      if (override?.httpStatus && override.httpStatus !== 200) {
+        return new Response('DoH error', { status: override.httpStatus });
+      }
+      const records = override
+        ? type === 'A'
+          ? (override.A ?? [])
+          : (override.AAAA ?? [])
+        : type === 'A'
+          ? [{ type: 1, data: '93.184.216.34' }]
+          : [];
+      return new Response(
+        JSON.stringify({ Status: override?.status ?? 0, Answer: records }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/dns-json' },
+        },
+      );
+    }
+    return handler(input, init);
+  };
+}
+
 describe('Google Trends RSS cron & auto-post loop', () => {
   let disposeProxy: () => Promise<void>;
   let db: D1Database;
@@ -1160,13 +1214,13 @@ describe('Google Trends RSS cron & auto-post loop', () => {
 
     // Redirect to private IP must be blocked
     let hopCount = 0;
-    const redirectToPrivateFetch: typeof fetch = async () => {
+    const redirectToPrivateFetch = withDohMock(async () => {
       hopCount += 1;
       return new Response(null, {
         status: 302,
         headers: { location: 'https://127.0.0.1/internal' },
       });
-    };
+    });
     assert.equal(
       await fetchArticleCoverImage('https://news.example.com/redirect-ssrf', {
         fetchImpl: redirectToPrivateFetch,
@@ -1179,8 +1233,76 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       'Must stop before following redirect to private IP',
     );
 
+    // Redirect downgrade to HTTP must be blocked (httpsOnly: true)
+    let downgradedHttpFetched = false;
+    const downgradeFetch = withDohMock(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://news.example.com/downgrade') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://news.example.com/plain' },
+        });
+      }
+      downgradedHttpFetched = true;
+      return new Response(
+        '<html><head><meta property="og:image" content="https://cdn.example.com/plain.jpg"></head></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } },
+      );
+    });
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/downgrade', {
+        fetchImpl: downgradeFetch,
+      }),
+      '',
+    );
+    assert.equal(
+      downgradedHttpFetched,
+      false,
+      'Must reject redirect downgrade to http://',
+    );
+
+    // DNS rebinding to private IP and CNAME to internal host must be blocked before fetching article
+    let rebindArticleFetched = false;
+    let cnameArticleFetched = false;
+    const dohSsrfFetch = withDohMock(
+      async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.includes('rebind.example.com')) rebindArticleFetched = true;
+        if (url.includes('cname-ssrf.example.com')) cnameArticleFetched = true;
+        return new Response(
+          '<html><head><meta property="og:image" content="https://cdn.example.com/should-not-leak.jpg"></head></html>',
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      },
+      {
+        'rebind.example.com': {
+          A: [{ type: 1, data: '10.0.0.5' }],
+        },
+        'cname-ssrf.example.com': {
+          A: [
+            { type: 5, data: 'metadata.google.internal' },
+            { type: 1, data: '93.184.216.34' },
+          ],
+        },
+      },
+    );
+    assert.equal(
+      await fetchArticleCoverImage('https://rebind.example.com/article', {
+        fetchImpl: dohSsrfFetch,
+      }),
+      '',
+    );
+    assert.equal(rebindArticleFetched, false);
+    assert.equal(
+      await fetchArticleCoverImage('https://cname-ssrf.example.com/article', {
+        fetchImpl: dohSsrfFetch,
+      }),
+      '',
+    );
+    assert.equal(cnameArticleFetched, false);
+
     // Redirect to valid public HTTPS URL should succeed
-    const validRedirectFetch: typeof fetch = async (input) => {
+    const validRedirectFetch = withDohMock(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === 'https://news.example.com/old') {
         return new Response(null, {
@@ -1195,7 +1317,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
           headers: { 'content-type': 'text/html; charset=utf-8' },
         },
       );
-    };
+    });
     assert.equal(
       await fetchArticleCoverImage('https://news.example.com/old', {
         fetchImpl: validRedirectFetch,
@@ -1203,15 +1325,34 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       'https://news.example.com/covers/hd.jpg',
     );
 
+    // Empty Content-Type HTML response is still allowed (allowEmptyContentType: true)
+    const emptyContentTypeFetch = withDohMock(
+      async () =>
+        new Response(
+          new TextEncoder().encode(
+            '<html><head><meta property="og:image" content="https://cdn.example.com/no-ct.jpg"></head></html>',
+          ),
+          { status: 200 },
+        ),
+    );
+    assert.equal(
+      await fetchArticleCoverImage('https://news.example.com/no-ct', {
+        fetchImpl: emptyContentTypeFetch,
+      }),
+      'https://cdn.example.com/no-ct.jpg',
+    );
+
     // Timeout returns empty string without throwing
-    const slowFetch: typeof fetch = async (_input, init) =>
-      new Promise((_resolve, reject) => {
-        init?.signal?.addEventListener('abort', () => {
-          const err = new Error('Aborted');
-          err.name = 'AbortError';
-          reject(err);
-        });
-      });
+    const slowFetch = withDohMock(
+      async (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('Aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        }),
+    );
     assert.equal(
       await fetchArticleCoverImage('https://news.example.com/slow', {
         fetchImpl: slowFetch,
@@ -1221,9 +1362,9 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     );
 
     // Network exception returns empty string without throwing
-    const errorFetch: typeof fetch = async () => {
+    const errorFetch = withDohMock(async () => {
       throw new Error('ECONNRESET');
-    };
+    });
     assert.equal(
       await fetchArticleCoverImage('https://news.example.com/error', {
         fetchImpl: errorFetch,
@@ -1233,11 +1374,13 @@ describe('Google Trends RSS cron & auto-post loop', () => {
 
     // Max HTML bytes limit: meta tag placed beyond maxHtmlBytes must not be read
     const oversizedHtml = `<html><head>${' '.repeat(2048)}<meta property="og:image" content="https://cdn.example.com/too-late.jpg"></head></html>`;
-    const bigFetch: typeof fetch = async () =>
-      new Response(oversizedHtml, {
-        status: 200,
-        headers: { 'content-type': 'text/html' },
-      });
+    const bigFetch = withDohMock(
+      async () =>
+        new Response(oversizedHtml, {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+    );
     assert.equal(
       await fetchArticleCoverImage('https://news.example.com/big', {
         fetchImpl: bigFetch,
@@ -1287,7 +1430,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
 </rss>`;
 
     // Run 1: cf-ai-gateway returns HD og:image; pg-vector fails with 500 -> falls back to RSS picture
-    const mockFetchRun1: typeof fetch = async (input) => {
+    const mockFetchRun1 = withDohMock(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === 'https://news.example.com/cf-ai-gateway') {
         return new Response(
@@ -1296,7 +1439,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         );
       }
       return new Response('Internal Server Error', { status: 500 });
-    };
+    });
 
     const run1 = await runTrendsSync(db, {
       triggerSource: 'manual',
@@ -1350,7 +1493,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     // Run 2: pg-vector now returns HD twitter:image -> upgrades empty cover to HD;
     // cf-ai-gateway already has HD image -> must NOT be overwritten even if upstream changes.
     let cfFetchedOnRun2 = false;
-    const mockFetchRun2: typeof fetch = async (input) => {
+    const mockFetchRun2 = withDohMock(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url === 'https://news.example.com/cf-ai-gateway') {
         cfFetchedOnRun2 = true;
@@ -1366,7 +1509,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         );
       }
       return new Response('Not Found', { status: 404 });
-    };
+    });
 
     const run2 = await runTrendsSync(db, {
       triggerSource: 'manual',
@@ -1588,7 +1731,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       let peakConcurrency = 0;
       const abortedUrls: string[] = [];
 
-      const fetchImpl: typeof fetch = async (input, init) => {
+      const fetchImpl = withDohMock(async (input, init) => {
         const url = typeof input === 'string' ? input : input.toString();
         const cfg = behaviors[url] ?? { delayMs: 10, status: 404 };
         inflight += 1;
@@ -1627,7 +1770,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
         } finally {
           inflight -= 1;
         }
-      };
+      });
 
       return {
         fetchImpl,
@@ -1858,7 +2001,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     let inflight = 0;
     let peakConcurrency = 0;
     const fetchedUrlsRun1: string[] = [];
-    const slowFetchRun1: typeof fetch = async (input, init) => {
+    const slowFetchRun1 = withDohMock(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       fetchedUrlsRun1.push(url);
       inflight += 1;
@@ -1888,7 +2031,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       } finally {
         inflight -= 1;
       }
-    };
+    });
 
     // Run 1: 12 candidates, maxPostsPerRun = 10 -> 10 published (all slow 3-link fetches), 2 observed (0 cover fetches)
     const spy1 = createSpyDb(db);
@@ -1987,7 +2130,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
       filterMode: 'tech_only',
       now: new Date('2026-12-22T19:00:00.000Z'),
       rssXmlOverride: rssXml,
-      fetchImpl: async (input) => {
+      fetchImpl: withDohMock(async (input) => {
         const url = typeof input === 'string' ? input : input.toString();
         const topicMatch = url.match(/\/(perf-\d+)\//);
         if (topicMatch) fetchedTopicsRun2.add(topicMatch[1]);
@@ -1999,7 +2142,7 @@ describe('Google Trends RSS cron & auto-post loop', () => {
           );
         }
         return new Response('Not Found', { status: 404 });
-      },
+      }),
     });
     const stats2 = spy2.getStats();
 
@@ -2067,26 +2210,28 @@ describe('Google Trends RSS cron & auto-post loop', () => {
     const rssXml = `<?xml version="1.0" encoding="UTF-8"?><rss version="2.0" xmlns:ht="https://trends.google.com/trending/rss"><channel>${itemsXml}</channel></rss>`;
 
     let abortCount = 0;
-    const hangingFetch: typeof fetch = async (_input, init) =>
-      new Promise((_resolve, reject) => {
-        if (init?.signal?.aborted) {
-          abortCount += 1;
-          const err = new Error('Aborted');
-          err.name = 'AbortError';
-          reject(err);
-          return;
-        }
-        init?.signal?.addEventListener(
-          'abort',
-          () => {
+    const hangingFetch = withDohMock(
+      async (_input, init) =>
+        new Promise((_resolve, reject) => {
+          if (init?.signal?.aborted) {
             abortCount += 1;
             const err = new Error('Aborted');
             err.name = 'AbortError';
             reject(err);
-          },
-          { once: true },
-        );
-      });
+            return;
+          }
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              abortCount += 1;
+              const err = new Error('Aborted');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+        }),
+    );
 
     const t0 = performance.now();
     const res = await runTrendsSync(db, {

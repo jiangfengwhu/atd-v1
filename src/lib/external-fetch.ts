@@ -84,6 +84,10 @@ export interface FetchSafeExternalHtmlOptions {
   stopWhen?: (html: string, finalUrl: string) => boolean;
   verifiedHosts?: Set<string>;
   pendingDnsChecks?: Map<string, Promise<void>>;
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+  httpsOnly?: boolean;
+  allowEmptyContentType?: boolean;
 }
 
 export type FetchSafeExternalHtmlResult =
@@ -121,8 +125,15 @@ export function isStandardHttpPort(parsed: URL): boolean {
  * Validates that a URL uses http/https, has no credentials, targets port 80/443,
  * and has a public non-blocked hostname (blocking private/reserved IPv4 & all IPv6).
  */
-export function isAllowedPublicHttpUrl(parsed: URL): boolean {
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+export function isAllowedPublicHttpUrl(
+  parsed: URL,
+  options?: { httpsOnly?: boolean },
+): boolean {
+  if (options?.httpsOnly) {
+    if (parsed.protocol !== 'https:') return false;
+  } else if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
   if (parsed.username || parsed.password) return false;
   if (!isStandardHttpPort(parsed)) return false;
   return !isBlockedSsrfHost(parsed.hostname, { blockAllIpv6: true });
@@ -340,12 +351,13 @@ export async function queryDohRecords(
   hostname: string,
   recordType: 'A' | 'AAAA',
   signal: AbortSignal,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<DohAnswerRecord[]> {
   const dohUrl = new URL(DOH_ENDPOINT);
   dohUrl.searchParams.set('name', hostname);
   dohUrl.searchParams.set('type', recordType);
 
-  const res = await fetch(dohUrl.toString(), {
+  const res = await fetchImpl(dohUrl.toString(), {
     method: 'GET',
     redirect: 'manual',
     signal,
@@ -414,6 +426,7 @@ export async function assertPublicDnsHost(
   signal: AbortSignal,
   verifiedHosts?: Set<string>,
   pendingDnsChecks?: Map<string, Promise<void>>,
+  fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
   const hostname = normalizeHostname(rawHostname);
   if (!hostname || isBlockedSsrfHost(hostname, { blockAllIpv6: true })) {
@@ -449,8 +462,8 @@ export async function assertPublicDnsHost(
 
   const runCheck = async (): Promise<void> => {
     const [aRecords, aaaaRecords] = await Promise.all([
-      queryDohRecords(hostname, 'A', signal),
-      queryDohRecords(hostname, 'AAAA', signal),
+      queryDohRecords(hostname, 'A', signal, fetchImpl),
+      queryDohRecords(hostname, 'AAAA', signal, fetchImpl),
     ]);
 
     const allRecords = [...aRecords, ...aaaaRecords];
@@ -567,9 +580,17 @@ export async function fetchSafeExternalHtml(
   initialUrl: string | URL,
   options: FetchSafeExternalHtmlOptions,
 ): Promise<FetchSafeExternalHtmlResult> {
+  const httpsOnly = options.httpsOnly ?? false;
+  const allowEmptyContentType = options.allowEmptyContentType ?? false;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const externalSignal = options.signal;
+
   const initialParsed = parseUrlOrNull(initialUrl);
-  if (!initialParsed || !isAllowedPublicHttpUrl(initialParsed)) {
+  if (!initialParsed || !isAllowedPublicHttpUrl(initialParsed, { httpsOnly })) {
     return { ok: false, reason: 'blocked_or_unsupported_url' };
+  }
+  if (externalSignal?.aborted) {
+    return { ok: false, reason: 'timeout' };
   }
 
   const maxRedirects = options.maxRedirects ?? DEFAULT_MAX_EXTERNAL_REDIRECTS;
@@ -591,6 +612,12 @@ export async function fetchSafeExternalHtml(
       void readerState.responseBody.cancel().catch(() => {});
     }
   };
+  const onExternalAbort = () => {
+    controller.abort(
+      externalSignal?.reason ?? new Error('External HTML fetch aborted'),
+    );
+  };
+  externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
   signal.addEventListener('abort', cancelActiveStream, { once: true });
   const timeoutId = setTimeout(() => {
     controller.abort(new Error('External HTML fetch timed out'));
@@ -605,7 +632,7 @@ export async function fetchSafeExternalHtml(
 
     let res: Response | null = null;
     for (let hop = 0; hop <= maxRedirects; hop++) {
-      if (!isAllowedPublicHttpUrl(currentParsed)) {
+      if (!isAllowedPublicHttpUrl(currentParsed, { httpsOnly })) {
         return { ok: false, reason: 'blocked_or_unsupported_url' };
       }
 
@@ -614,9 +641,10 @@ export async function fetchSafeExternalHtml(
         signal,
         verifiedHosts,
         pendingDnsChecks,
+        fetchImpl,
       );
 
-      const hopRes = await fetch(currentUrl, {
+      const hopRes = await fetchImpl(currentUrl, {
         method: 'GET',
         redirect: 'manual',
         signal,
@@ -627,7 +655,10 @@ export async function fetchSafeExternalHtml(
       // Defense-in-depth: validate response URL if populated by runtime/mock
       if (hopRes.url) {
         const resUrlParsed = parseUrlOrNull(hopRes.url);
-        if (!resUrlParsed || !isAllowedPublicHttpUrl(resUrlParsed)) {
+        if (
+          !resUrlParsed ||
+          !isAllowedPublicHttpUrl(resUrlParsed, { httpsOnly })
+        ) {
           await hopRes.body?.cancel().catch(() => {});
           return { ok: false, reason: 'blocked_or_unsupported_url' };
         }
@@ -643,7 +674,7 @@ export async function fetchSafeExternalHtml(
 
         const nextParsed = parseUrlOrNull(location, currentUrl);
         if (!nextParsed) return { ok: false, reason: 'redirect_error' };
-        if (!isAllowedPublicHttpUrl(nextParsed)) {
+        if (!isAllowedPublicHttpUrl(nextParsed, { httpsOnly })) {
           return { ok: false, reason: 'blocked_or_unsupported_url' };
         }
 
@@ -666,7 +697,7 @@ export async function fetchSafeExternalHtml(
 
     const finalUrl = res.url || currentUrl;
     const finalParsed = parseUrlOrNull(finalUrl);
-    if (!finalParsed || !isAllowedPublicHttpUrl(finalParsed)) {
+    if (!finalParsed || !isAllowedPublicHttpUrl(finalParsed, { httpsOnly })) {
       await res.body?.cancel().catch(() => {});
       return { ok: false, reason: 'blocked_or_unsupported_url' };
     }
@@ -676,8 +707,13 @@ export async function fetchSafeExternalHtml(
       return { ok: false, reason: 'http_error', httpStatus: res.status };
     }
 
-    const contentType = (res.headers.get('content-type') || '').toLowerCase();
-    if (!allowedContentTypes.some((ct) => contentType.includes(ct))) {
+    const contentType = (res.headers.get('content-type') || '')
+      .trim()
+      .toLowerCase();
+    const contentTypeAllowed =
+      (allowEmptyContentType && contentType === '') ||
+      allowedContentTypes.some((ct) => contentType.includes(ct));
+    if (!contentTypeAllowed) {
       await res.body?.cancel().catch(() => {});
       return { ok: false, reason: 'non_html' };
     }
@@ -705,6 +741,7 @@ export async function fetchSafeExternalHtml(
     return { ok: false, reason: 'network_error' };
   } finally {
     clearTimeout(timeoutId);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
     signal.removeEventListener('abort', cancelActiveStream);
     cancelActiveStream();
   }

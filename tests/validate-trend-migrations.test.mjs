@@ -6,8 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_PROD_REFERER,
   extractExplicitWidthParam,
   isLowQualityCoverUrl,
+  MAX_TREND_HEADLINE_LENGTH,
   normalizeUrl,
   parseCliArgs,
   parseImageDimensions,
@@ -1562,6 +1564,181 @@ UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = use
       goodRes.ok,
       true,
       `Expected valid post-0065 taxonomy fixture to pass, got: ${JSON.stringify(goodRes.errors)}`,
+    );
+  });
+
+  test('DEFAULT_PROD_REFERER points to current workers.dev host and supports PROD_REFERER env & explicit overrides', async () => {
+    assert.equal(
+      DEFAULT_PROD_REFERER,
+      'https://atd-v1-community.809740942.workers.dev/',
+    );
+    assert.equal(MAX_TREND_HEADLINE_LENGTH, 80);
+
+    // Build minimal valid 1200x630 PNG header bytes
+    const png1200 = Buffer.alloc(24);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(
+      png1200,
+      0,
+    );
+    png1200.writeUInt32BE(13, 8);
+    png1200.write('IHDR', 12, 'ascii');
+    png1200.writeUInt32BE(1200, 16);
+    png1200.writeUInt32BE(630, 20);
+
+    const observedReferers = [];
+    const mockFetch = async (_url, init = {}) => {
+      const headers = init.headers ?? {};
+      const ref = headers.Referer ?? headers.referer;
+      if (ref !== undefined) {
+        observedReferers.push(ref);
+      }
+      return new Response(png1200, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      });
+    };
+
+    const prevProdReferer = process.env.PROD_REFERER;
+    try {
+      delete process.env.PROD_REFERER;
+      const defaultRes = await probeLiveCoverUrl(
+        'https://cdn.example.com/default-ref.png',
+        { fetchImpl: mockFetch, retryDelayMs: 0 },
+      );
+      assert.equal(defaultRes.ok, true);
+      assert.equal(observedReferers.at(-1), DEFAULT_PROD_REFERER);
+
+      process.env.PROD_REFERER = 'https://custom-env.example.com/';
+      const envRes = await probeLiveCoverUrl(
+        'https://cdn.example.com/env-ref.png',
+        { fetchImpl: mockFetch, retryDelayMs: 0 },
+      );
+      assert.equal(envRes.ok, true);
+      assert.equal(observedReferers.at(-1), 'https://custom-env.example.com/');
+
+      const explicitRes = await probeLiveCoverUrl(
+        'https://cdn.example.com/explicit-ref.png',
+        {
+          fetchImpl: mockFetch,
+          retryDelayMs: 0,
+          prodReferer: 'https://explicit-opt.example.com/',
+        },
+      );
+      assert.equal(explicitRes.ok, true);
+      assert.equal(
+        observedReferers.at(-1),
+        'https://explicit-opt.example.com/',
+      );
+    } finally {
+      if (prevProdReferer === undefined) {
+        delete process.env.PROD_REFERER;
+      } else {
+        process.env.PROD_REFERER = prevProdReferer;
+      }
+    }
+  });
+
+  test('enforces MAX_TREND_HEADLINE_LENGTH (80 chars) on first non-empty line for batches > 0064 while exempting <= 0064', () => {
+    const schemaWithLangAndVisibility = `
+${BASE_SCHEMA_SQL}
+ALTER TABLE posts ADD COLUMN language TEXT DEFAULT 'zh';
+ALTER TABLE posts ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public';
+`;
+
+    const headline80 = '测'.repeat(80);
+    const headline81 = '测'.repeat(81);
+    const headline83Legacy = '旧'.repeat(83);
+
+    const makeSeedPostSql = (postId, topicId, headline, refUrl, imageUrl) => `
+INSERT OR IGNORE INTO posts (
+  id, author_id, content, image_url, images_json, tags_json, visibility, language, likes_count, comments_count, created_at, updated_at
+) VALUES (
+  '${postId}',
+  'official_trends',
+  char(10) || '${headline}' || char(10) || char(10) || '深度观察：聚焦核心技术演进。' || char(10) || char(10) || '讨论引导：你怎么看？' || char(10) || char(10) || '参考出处：' || char(10) || '- Example: ${refUrl}',
+  '${imageUrl}',
+  '[{"url":"${imageUrl}","alt":"测试封面图"}]',
+  '["AIAgent"]',
+  'public',
+  'zh',
+  0,
+  0,
+  '2026-12-25T00:00:00.000Z',
+  '2026-12-25T00:00:00.000Z'
+);
+INSERT OR IGNORE INTO post_tags (post_id, tag, created_at)
+VALUES ('${postId}', 'AIAgent', '2026-12-25T00:00:00.000Z');
+INSERT OR IGNORE INTO trend_topics (id, post_id, news_items_json)
+VALUES ('${topicId}', '${postId}', '[{"title":"News","url":"${refUrl}","source":"Example"}]');
+DELETE FROM topic_stats;
+INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+SELECT pt.tag, COUNT(DISTINCT pt.post_id), COUNT(DISTINCT pt.post_id) * 10, MAX(p.updated_at)
+FROM post_tags pt
+JOIN posts p ON p.id = pt.post_id
+GROUP BY pt.tag;
+UPDATE users SET posts_count = (SELECT COUNT(*) FROM posts WHERE author_id = users.id) WHERE id = 'official_trends';
+`;
+
+    // 80-char headline in batch > 0064 AND 83-char headline in legacy batch 0064 both pass
+    const passDir = createFixtureDir({
+      '0001_schema.sql': schemaWithLangAndVisibility,
+      '0064_seed_trends_legacy.sql': makeSeedPostSql(
+        'post_legacy_83',
+        'tt_legacy_83',
+        headline83Legacy,
+        'https://example.com/legacy-83',
+        'https://cdn.example.com/legacy-83.jpg',
+      ),
+      '0067_seed_trends_ok_80.sql': makeSeedPostSql(
+        'post_ok_80',
+        'tt_ok_80',
+        headline80,
+        'https://example.com/ok-80',
+        'https://cdn.example.com/ok-80.jpg',
+      ),
+    });
+    const passRes = validateTrendMigrations({
+      migrationsDir: passDir,
+      legacyBaselineFiles: null,
+    });
+    assert.equal(
+      passRes.ok,
+      true,
+      `Expected 80-char headline (> 0064) and 83-char legacy headline (<= 0064) to pass, got: ${JSON.stringify(passRes.errors)}`,
+    );
+
+    // 81-char headline in batch > 0064 must fail with editorial-structure error
+    const failDir = createFixtureDir({
+      '0001_schema.sql': schemaWithLangAndVisibility,
+      '0064_seed_trends_legacy.sql': makeSeedPostSql(
+        'post_legacy_83',
+        'tt_legacy_83',
+        headline83Legacy,
+        'https://example.com/legacy-83',
+        'https://cdn.example.com/legacy-83.jpg',
+      ),
+      '0067_seed_trends_bad_81.sql': makeSeedPostSql(
+        'post_bad_81',
+        'tt_bad_81',
+        headline81,
+        'https://example.com/bad-81',
+        'https://cdn.example.com/bad-81.jpg',
+      ),
+    });
+    const failRes = validateTrendMigrations({
+      migrationsDir: failDir,
+      legacyBaselineFiles: null,
+    });
+    assert.equal(failRes.ok, false);
+    assert.ok(
+      failRes.errors.some(
+        (e) =>
+          e.rule === 'editorial-structure' &&
+          e.postId === 'post_bad_81' &&
+          e.message.includes('81') &&
+          e.message.includes('80'),
+      ),
+      `Expected editorial-structure headline length error for 81-char title, got: ${JSON.stringify(failRes.errors)}`,
     );
   });
 });
