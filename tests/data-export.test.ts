@@ -1,13 +1,24 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+  D1Result,
+} from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
 import { escapeCsvCell, serializeCsv, UTF8_BOM } from '../src/lib/csv';
-import type { PersonalDataArchive } from '../src/lib/data-export';
+import {
+  buildCategoryCsv,
+  buildFullUserArchive,
+  EXPORT_CSV_CATEGORIES,
+  EXPORT_MAX_CONCURRENCY,
+  type PersonalDataArchive,
+  resolveExportConfig,
+} from '../src/lib/data-export';
 import { exportRoutes } from '../src/routes/exports';
 import type { AppEnv, Bindings } from '../src/types';
 
@@ -739,5 +750,626 @@ describe('Personal Data Export Center API integration', () => {
     );
     assert.equal(r3.status, 429);
     assert.ok(Number(r3.headers.get('retry-after')) > 0);
+  });
+});
+
+interface TracedQuery {
+  sql: string;
+  params: unknown[];
+}
+
+interface ExportD1Metrics {
+  roundTrips: number;
+  batchCalls: number;
+  singleCalls: number;
+  statementsExecuted: number;
+  inFlight: number;
+  maxInFlight: number;
+  queries: TracedQuery[];
+}
+
+function createExportD1Metrics(): ExportD1Metrics {
+  return {
+    roundTrips: 0,
+    batchCalls: 0,
+    singleCalls: 0,
+    statementsExecuted: 0,
+    inFlight: 0,
+    maxInFlight: 0,
+    queries: [],
+  };
+}
+
+function createTracingD1(
+  rawDb: D1Database,
+  metrics: ExportD1Metrics,
+  delayMs = 0,
+): D1Database {
+  async function trackInFlight<T>(fn: () => Promise<T>): Promise<T> {
+    metrics.inFlight += 1;
+    if (metrics.inFlight > metrics.maxInFlight) {
+      metrics.maxInFlight = metrics.inFlight;
+    }
+    try {
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      return await fn();
+    } finally {
+      metrics.inFlight -= 1;
+    }
+  }
+
+  function wrapStmt(
+    stmt: D1PreparedStatement,
+    sql: string,
+    params: unknown[] = [],
+  ): D1PreparedStatement {
+    return new Proxy(stmt, {
+      get(target, prop, receiver) {
+        if (prop === 'bind') {
+          return (...values: unknown[]) =>
+            wrapStmt(target.bind(...values), sql, values);
+        }
+        if (
+          prop === 'first' ||
+          prop === 'all' ||
+          prop === 'run' ||
+          prop === 'raw'
+        ) {
+          return (...args: unknown[]) => {
+            metrics.roundTrips += 1;
+            metrics.singleCalls += 1;
+            metrics.statementsExecuted += 1;
+            metrics.queries.push({ sql, params });
+            return trackInFlight(() =>
+              (target[prop] as (...a: unknown[]) => Promise<unknown>)(...args),
+            );
+          };
+        }
+        if (prop === '__rawStmt') return target;
+        if (prop === '__sql') return sql;
+        if (prop === '__params') return params;
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === 'function' ? val.bind(target) : val;
+      },
+    });
+  }
+
+  return new Proxy(rawDb, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => wrapStmt(target.prepare(sql), sql, []);
+      }
+      if (prop === 'batch') {
+        return <T = unknown>(
+          statements: D1PreparedStatement[],
+        ): Promise<D1Result<T>[]> => {
+          metrics.roundTrips += 1;
+          metrics.batchCalls += 1;
+          metrics.statementsExecuted += statements.length;
+          const rawStatements = statements.map((s) => {
+            const wrapped = s as unknown as {
+              __rawStmt?: D1PreparedStatement;
+              __sql?: string;
+              __params?: unknown[];
+            };
+            metrics.queries.push({
+              sql: wrapped.__sql ?? '',
+              params: wrapped.__params ?? [],
+            });
+            return wrapped.__rawStmt ?? s;
+          });
+          return trackInFlight(() => target.batch<T>(rawStatements));
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+}
+
+describe('Data export keyset pagination, controlled concurrency, and edit history index', () => {
+  let proxy: Awaited<ReturnType<typeof getPlatformProxy<{ DB: D1Database }>>>;
+  let db: D1Database;
+  const runId = crypto.randomUUID().slice(0, 8);
+
+  const emptyUserId = `expks_empty_${runId}`;
+  const keysetUserId = `expks_multi_${runId}`;
+  const peerPrefix = `expks_peer_${runId}_`;
+  const fixedNow = new Date('2026-12-25T12:00:00.000Z');
+  const futureIso = '2027-01-01T00:00:00.000Z';
+
+  // 7 records per category with intentional timestamp ties across page boundaries (batchSize=3):
+  // indices 0..3 share tsA, indices 4..6 share tsB (tsA > tsB).
+  const tsA = '2026-12-25T10:00:00.000Z';
+  const tsB = '2026-12-25T09:00:00.000Z';
+
+  async function explainPlan(
+    sql: string,
+    params: unknown[],
+  ): Promise<string[]> {
+    const res = await db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .bind(...params)
+      .all<{ detail: string }>();
+    return (res.results ?? []).map((row) => String(row.detail));
+  }
+
+  before(async () => {
+    proxy = await getPlatformProxy<{ DB: D1Database }>({
+      configPath: path.resolve(process.cwd(), 'wrangler.toml'),
+      persist: { path: path.resolve(process.cwd(), '.wrangler/state/v3') },
+    });
+    db = proxy.env.DB;
+
+    await seedUserWithSession(db, emptyUserId, `EmptyUser_${runId}`);
+    await seedUserWithSession(db, keysetUserId, `KeysetUser_${runId}`, 'bio');
+
+    const stmts: D1PreparedStatement[] = [];
+    const peerIds: string[] = [];
+    const peerPostIds: string[] = [];
+    const listIds: string[] = [];
+
+    for (let i = 0; i < 7; i += 1) {
+      const idx = String(i).padStart(2, '0');
+      const ts = i < 4 ? tsA : tsB;
+      const peerId = `${peerPrefix}${idx}`;
+      const peerPostId = `expks_ppost_${runId}_${idx}`;
+      const ownPostId = `expks_post_${runId}_${idx}`;
+      const commentId = `expks_cm_${runId}_${idx}`;
+      const replyId = `expks_rep_${runId}_${idx}`;
+      const editId = `expks_edit_${runId}_${idx}`;
+      const listId = `expks_list_${runId}_${idx}`;
+      const mutedWordId = `expks_mw_${runId}_${idx}`;
+
+      peerIds.push(peerId);
+      peerPostIds.push(peerPostId);
+      listIds.push(listId);
+
+      stmts.push(
+        db
+          .prepare(
+            `INSERT OR REPLACE INTO users (id, email, nickname, avatar_seed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(peerId, `${peerId}@test.local`, `Peer_${idx}`, peerId, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, ?, '', '["ks"]', ?, ?)`,
+          )
+          .bind(ownPostId, keysetUserId, `Own post ${idx}`, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO posts (id, author_id, content, image_url, tags_json, created_at, updated_at)
+             VALUES (?, ?, ?, '', '[]', ?, ?)`,
+          )
+          .bind(peerPostId, peerId, `Peer post ${idx}`, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO post_edit_history (id, post_id, editor_id, previous_content, previous_image_url, previous_images_json, previous_tags_json, edited_at)
+             VALUES (?, ?, ?, ?, '', '[]', '["ks"]', ?)`,
+          )
+          .bind(editId, ownPostId, keysetUserId, `Prev content ${idx}`, ts),
+        db
+          .prepare(
+            `INSERT INTO comments (id, post_id, author_id, content, created_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          )
+          .bind(commentId, peerPostId, keysetUserId, `Comment ${idx}`, ts),
+        db
+          .prepare(
+            `INSERT INTO comment_replies (id, comment_id, post_id, author_id, reply_to_user_id, content, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            replyId,
+            commentId,
+            peerPostId,
+            keysetUserId,
+            peerId,
+            `Reply ${idx}`,
+            ts,
+          ),
+        db
+          .prepare(
+            `INSERT INTO post_bookmarks (post_id, user_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(peerPostId, keysetUserId, ts),
+        db
+          .prepare(
+            `INSERT INTO post_likes (post_id, user_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(peerPostId, keysetUserId, ts),
+        db
+          .prepare(
+            `INSERT INTO post_reposts (post_id, user_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(peerPostId, keysetUserId, ts),
+        db
+          .prepare(
+            `INSERT INTO user_follows (follower_id, following_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(keysetUserId, peerId, ts),
+        db
+          .prepare(
+            `INSERT INTO user_follows (follower_id, following_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(peerId, keysetUserId, ts),
+        db
+          .prepare(
+            `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(listId, keysetUserId, `List ${idx}`, `Desc ${idx}`, ts, ts),
+        db
+          .prepare(
+            `INSERT INTO user_blocks (blocker_id, blocked_id, created_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(keysetUserId, peerId, ts),
+        db
+          .prepare(
+            `INSERT INTO user_mutes (muter_id, muted_id, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, 1, ?, ?)`,
+          )
+          .bind(keysetUserId, peerId, futureIso, ts),
+        db
+          .prepare(
+            `INSERT INTO user_muted_words (id, user_id, keyword, target, actor_scope, mute_notifications, expires_at, created_at)
+             VALUES (?, ?, ?, 'both', 'all', 1, ?, ?)`,
+          )
+          .bind(mutedWordId, keysetUserId, `kw_${idx}`, futureIso, ts),
+      );
+    }
+
+    // Seed 7 list members spanning 2 lists with identical added_at ties to exercise the 3-column cursor
+    // (added_at DESC, list_id DESC, member_user_id DESC) across page boundaries.
+    for (let i = 0; i < 7; i += 1) {
+      const targetList = i < 4 ? listIds[0] : listIds[1];
+      const ts = i < 5 ? tsA : tsB;
+      stmts.push(
+        db
+          .prepare(
+            `INSERT INTO user_list_members (list_id, member_user_id, added_at)
+             VALUES (?, ?, ?)`,
+          )
+          .bind(targetList, peerIds[i], ts),
+      );
+    }
+
+    for (let i = 0; i < stmts.length; i += 50) {
+      await db.batch(stmts.slice(i, i + 50));
+    }
+  });
+
+  after(async () => {
+    try {
+      await db.batch([
+        db
+          .prepare(`DELETE FROM user_muted_words WHERE user_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM user_mutes WHERE muter_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(
+            `DELETE FROM user_blocks WHERE blocker_id LIKE ? OR blocked_id LIKE ?`,
+          )
+          .bind(`expks_%_${runId}%`, `expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM user_list_members WHERE list_id LIKE ?`)
+          .bind(`expks_list_${runId}_%`),
+        db
+          .prepare(`DELETE FROM user_lists WHERE owner_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(
+            `DELETE FROM user_follows WHERE follower_id LIKE ? OR following_id LIKE ?`,
+          )
+          .bind(`expks_%_${runId}%`, `expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM post_reposts WHERE user_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM post_likes WHERE user_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM post_bookmarks WHERE user_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM comment_replies WHERE id LIKE ?`)
+          .bind(`expks_rep_${runId}_%`),
+        db
+          .prepare(`DELETE FROM comments WHERE id LIKE ?`)
+          .bind(`expks_cm_${runId}_%`),
+        db
+          .prepare(`DELETE FROM post_edit_history WHERE id LIKE ?`)
+          .bind(`expks_edit_${runId}_%`),
+        db
+          .prepare(`DELETE FROM posts WHERE id LIKE ?`)
+          .bind(`expks_%_${runId}_%`),
+        db
+          .prepare(`DELETE FROM sessions WHERE user_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM user_profiles WHERE user_id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+        db
+          .prepare(`DELETE FROM users WHERE id LIKE ?`)
+          .bind(`expks_%_${runId}%`),
+      ]);
+    } finally {
+      await proxy.dispose();
+    }
+  });
+
+  it('creates idx_post_edit_history_editor_edited_id and EXPLAIN QUERY PLAN hits it without SCAN or TEMP B-TREE', async () => {
+    const idxRes = await db
+      .prepare(
+        `SELECT name, sql
+         FROM sqlite_master
+         WHERE type = 'index'
+           AND tbl_name = 'post_edit_history'
+           AND name IN ('idx_post_edit_history_editor_edited_id', 'idx_post_edit_history_post_edited')
+         ORDER BY name ASC`,
+      )
+      .all<{ name: string; sql: string }>();
+
+    const names = (idxRes.results ?? []).map((r) => r.name);
+    assert.deepEqual(names, [
+      'idx_post_edit_history_editor_edited_id',
+      'idx_post_edit_history_post_edited',
+    ]);
+
+    const editorIdx = (idxRes.results ?? []).find(
+      (r) => r.name === 'idx_post_edit_history_editor_edited_id',
+    );
+    assert.ok(editorIdx?.sql);
+    assert.match(
+      editorIdx.sql,
+      /ON\s+post_edit_history\s*\(\s*editor_id\s*,\s*edited_at\s+DESC\s*,\s*id\s+DESC\s*\)/i,
+    );
+
+    // Capture actual first-page and continuation SQL from buildFullUserArchive
+    const metrics = createExportD1Metrics();
+    const tracedDb = createTracingD1(db, metrics);
+    const config = resolveExportConfig({});
+    await buildFullUserArchive(tracedDb, keysetUserId, config, fixedNow, {
+      batchSize: 3,
+    });
+
+    const editHistoryQueries = metrics.queries.filter((q) =>
+      q.sql.includes('FROM post_edit_history'),
+    );
+    assert.ok(
+      editHistoryQueries.length >= 2,
+      `Expected >= 2 post_edit_history pages, got ${editHistoryQueries.length}`,
+    );
+
+    for (const q of editHistoryQueries) {
+      assert.doesNotMatch(q.sql, /\bOFFSET\b/i);
+      const plan = await explainPlan(q.sql, q.params);
+      const planText = plan.join('\n');
+      assert.match(
+        planText,
+        /USING INDEX idx_post_edit_history_editor_edited_id/,
+        `Expected index hit, got:\n${planText}`,
+      );
+      assert.doesNotMatch(
+        planText,
+        /\bSCAN post_edit_history\b/i,
+        `Unexpected full table scan:\n${planText}`,
+      );
+      assert.doesNotMatch(
+        planText,
+        /USE TEMP B-TREE FOR ORDER BY/i,
+        `Unexpected TEMP B-TREE:\n${planText}`,
+      );
+    }
+  });
+
+  it('completes empty account full archive in <= 3 D1 round-trips (2 batches) with zero OFFSET queries', async () => {
+    const metrics = createExportD1Metrics();
+    const tracedDb = createTracingD1(db, metrics);
+    const config = resolveExportConfig({});
+
+    const archive = await buildFullUserArchive(
+      tracedDb,
+      emptyUserId,
+      config,
+      fixedNow,
+    );
+
+    assert.equal(archive.summary.totalRecords, 0);
+    assert.equal(archive.truncated, false);
+    assert.deepEqual(archive.summary.truncatedCategories, []);
+    assert.ok(
+      metrics.roundTrips <= 3,
+      `Expected <= 3 D1 round-trips for empty account, got ${metrics.roundTrips}`,
+    );
+    assert.equal(metrics.roundTrips, 2);
+    assert.equal(metrics.batchCalls, 2);
+    assert.equal(metrics.singleCalls, 0);
+    for (const q of metrics.queries) {
+      assert.doesNotMatch(q.sql, /\bOFFSET\b/i);
+    }
+
+    // Also verify lists CSV on empty account batches user_lists + user_list_members into 1 round-trip
+    const listsCsvMetrics = createExportD1Metrics();
+    const listsCsvDb = createTracingD1(db, listsCsvMetrics);
+    const listsCsv = await buildCategoryCsv(
+      listsCsvDb,
+      emptyUserId,
+      'lists',
+      config,
+      fixedNow,
+    );
+    assert.equal(listsCsv.recordCount, 0);
+    assert.equal(listsCsv.truncated, false);
+    assert.equal(listsCsvMetrics.roundTrips, 1);
+    assert.equal(listsCsvMetrics.batchCalls, 1);
+  });
+
+  it('matches single-page OFFSET reference field-for-field across all 14 categories with same-timestamp ties and truncation boundaries', async () => {
+    const fullConfig = resolveExportConfig({
+      EXPORT_MAX_RECORDS_PER_CATEGORY: '5000',
+    });
+
+    // Reference: single-page fetch (batchSize=1000 covers all 7 rows in 1 query per category)
+    const referenceArchive = await buildFullUserArchive(
+      db,
+      keysetUserId,
+      fullConfig,
+      fixedNow,
+      { batchSize: 1000 },
+    );
+
+    // Keyset multi-page fetch (batchSize=3 splits right across identical timestamp groups)
+    const keysetMetrics = createExportD1Metrics();
+    const keysetArchive = await buildFullUserArchive(
+      createTracingD1(db, keysetMetrics),
+      keysetUserId,
+      fullConfig,
+      fixedNow,
+      { batchSize: 3 },
+    );
+
+    assert.deepEqual(keysetArchive, referenceArchive);
+    assert.equal(keysetArchive.truncated, false);
+    assert.equal(keysetArchive.summary.posts, 7);
+    assert.equal(keysetArchive.summary.postEditHistory, 7);
+    assert.equal(keysetArchive.summary.comments, 7);
+    assert.equal(keysetArchive.summary.commentReplies, 7);
+    assert.equal(keysetArchive.summary.bookmarks, 7);
+    assert.equal(keysetArchive.summary.likes, 7);
+    assert.equal(keysetArchive.summary.reposts, 7);
+    assert.equal(keysetArchive.summary.follows, 7);
+    assert.equal(keysetArchive.summary.followers, 7);
+    assert.equal(keysetArchive.summary.lists, 7);
+    assert.equal(keysetArchive.summary.listMembers, 7);
+    assert.equal(keysetArchive.summary.blocks, 7);
+    assert.equal(keysetArchive.summary.mutes, 7);
+    assert.equal(keysetArchive.summary.mutedWords, 7);
+    for (const q of keysetMetrics.queries) {
+      assert.doesNotMatch(q.sql, /\bOFFSET\b/i);
+    }
+
+    // Boundary 1: maxRecords === exact record count (7) -> truncated MUST be false
+    const exactCapArchive = await buildFullUserArchive(
+      db,
+      keysetUserId,
+      resolveExportConfig({ EXPORT_MAX_RECORDS_PER_CATEGORY: '7' }),
+      fixedNow,
+      { batchSize: 3 },
+    );
+    assert.equal(exactCapArchive.truncated, false);
+    assert.deepEqual(exactCapArchive.summary.truncatedCategories, []);
+    assert.equal(exactCapArchive.summary.totalRecords, 14 * 7);
+
+    // Boundary 2: maxRecords === 6 (multiple of batchSize=3, < 7) -> all 14 categories truncated
+    const multCapArchive = await buildFullUserArchive(
+      db,
+      keysetUserId,
+      resolveExportConfig({ EXPORT_MAX_RECORDS_PER_CATEGORY: '6' }),
+      fixedNow,
+      { batchSize: 3 },
+    );
+    assert.equal(multCapArchive.truncated, true);
+    assert.equal(multCapArchive.summary.truncatedCategories.length, 14);
+    assert.equal(multCapArchive.summary.posts, 6);
+    assert.deepEqual(
+      multCapArchive.content.posts,
+      referenceArchive.content.posts.slice(0, 6),
+    );
+    assert.deepEqual(
+      multCapArchive.content.postEditHistory,
+      referenceArchive.content.postEditHistory.slice(0, 6),
+    );
+
+    // Boundary 3: maxRecords === 5 (non-multiple of batchSize=3, < 7) -> truncated
+    const oddCapArchive = await buildFullUserArchive(
+      db,
+      keysetUserId,
+      resolveExportConfig({ EXPORT_MAX_RECORDS_PER_CATEGORY: '5' }),
+      fixedNow,
+      { batchSize: 3 },
+    );
+    assert.equal(oddCapArchive.truncated, true);
+    assert.equal(oddCapArchive.summary.posts, 5);
+    assert.deepEqual(
+      oddCapArchive.content.posts,
+      referenceArchive.content.posts.slice(0, 5),
+    );
+
+    // Boundary 4: maxRecords === 2 (< batchSize=3) -> completes in 2 batched round-trips with truncated=true
+    const page1CapMetrics = createExportD1Metrics();
+    const page1CapArchive = await buildFullUserArchive(
+      createTracingD1(db, page1CapMetrics),
+      keysetUserId,
+      resolveExportConfig({ EXPORT_MAX_RECORDS_PER_CATEGORY: '2' }),
+      fixedNow,
+      { batchSize: 3 },
+    );
+    assert.equal(page1CapArchive.truncated, true);
+    assert.equal(page1CapArchive.summary.posts, 2);
+    assert.equal(page1CapMetrics.roundTrips, 2);
+    assert.equal(page1CapMetrics.singleCalls, 0);
+  });
+
+  it('enforces bounded concurrency cap on continuation pages and uses keyset pagination across all 5 CSV categories', async () => {
+    const metrics = createExportD1Metrics();
+    const tracedDb = createTracingD1(db, metrics, 5);
+    const config = resolveExportConfig({
+      EXPORT_MAX_RECORDS_PER_CATEGORY: '5000',
+    });
+
+    const archive = await buildFullUserArchive(
+      tracedDb,
+      keysetUserId,
+      config,
+      fixedNow,
+      { batchSize: 2, maxConcurrency: EXPORT_MAX_CONCURRENCY },
+    );
+
+    assert.equal(archive.summary.totalRecords, 14 * 7);
+    assert.ok(
+      metrics.maxInFlight <= EXPORT_MAX_CONCURRENCY,
+      `Expected peak concurrency <= ${EXPORT_MAX_CONCURRENCY}, got ${metrics.maxInFlight}`,
+    );
+    assert.ok(
+      metrics.maxInFlight >= 2,
+      `Expected concurrent continuation scheduling (>= 2 in-flight), got ${metrics.maxInFlight}`,
+    );
+    for (const q of metrics.queries) {
+      assert.doesNotMatch(q.sql, /\bOFFSET\b/i);
+    }
+
+    // Verify all 5 CSV categories execute without OFFSET
+    for (const category of EXPORT_CSV_CATEGORIES) {
+      const csvMetrics = createExportD1Metrics();
+      const csvRes = await buildCategoryCsv(
+        createTracingD1(db, csvMetrics),
+        keysetUserId,
+        category,
+        config,
+        fixedNow,
+      );
+      assert.ok(csvRes.recordCount >= 7);
+      assert.equal(csvRes.truncated, false);
+      for (const q of csvMetrics.queries) {
+        assert.doesNotMatch(
+          q.sql,
+          /\bOFFSET\b/i,
+          `Unexpected OFFSET in CSV category ${category}: ${q.sql}`,
+        );
+      }
+    }
   });
 });

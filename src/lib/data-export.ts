@@ -1,4 +1,7 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type {
+  D1Database,
+  D1PreparedStatement,
+} from '@cloudflare/workers-types';
 import { serializeCsv } from './csv';
 import { type DmPolicy, normalizeDmPolicy } from './dm-privacy';
 import {
@@ -8,6 +11,7 @@ import {
 
 export const EXPORT_SCHEMA_VERSION = '1.0';
 export const EXPORT_BATCH_SIZE = 200;
+export const EXPORT_MAX_CONCURRENCY = 4;
 export const DEFAULT_MAX_RECORDS_PER_CATEGORY = 5000;
 export const DEFAULT_FULL_JSON_COOLDOWN_SECONDS = 24 * 60 * 60;
 export const DEFAULT_CSV_WINDOW_SECONDS = 60;
@@ -328,39 +332,93 @@ function safeParseImagesArray(
   }
 }
 
+export interface KeysetQuerySpec<TRow, TItem, TCursor> {
+  preparePage: (limit: number, cursor: TCursor | null) => D1PreparedStatement;
+  getCursor: (row: TRow) => TCursor;
+  mapRow: (row: TRow) => TItem;
+}
+
+export interface ArchiveBuildOptions {
+  batchSize?: number;
+  maxConcurrency?: number;
+}
+
 /**
- * Fetches all rows for a deterministic paginated query in batches of
+ * Runs async tasks with a bounded concurrency cap while preserving result order.
+ */
+export async function runWithConcurrency<T>(
+  tasks: Array<() => Promise<T>>,
+  maxConcurrency = EXPORT_MAX_CONCURRENCY,
+): Promise<T[]> {
+  if (tasks.length === 0) return [];
+  const concurrency = Math.max(1, Math.min(maxConcurrency, tasks.length));
+  const results = new Array<T>(tasks.length);
+  let nextIndex = 0;
+
+  async function worker() {
+    while (true) {
+      const current = nextIndex;
+      if (current >= tasks.length) return;
+      nextIndex += 1;
+      results[current] = await tasks[current]();
+    }
+  }
+
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return results;
+}
+
+/**
+ * Fetches all rows for a deterministic keyset-paginated query in batches of
  * `batchSize`, stopping cleanly at `maxRecords` and reporting whether more
  * records exist beyond the cap.
+ *
+ * When `initialRows` is supplied (from a batched first-page query), page 1 is
+ * consumed without issuing an additional D1 round-trip.
  */
-async function queryAllBatched<TRow>(
-  fetchBatch: (limit: number, offset: number) => Promise<TRow[]>,
+export async function queryAllByKeyset<TRow, TItem, TCursor>(
+  spec: KeysetQuerySpec<TRow, TItem, TCursor>,
   maxRecords: number,
   batchSize = EXPORT_BATCH_SIZE,
-): Promise<BatchedQueryResult<TRow>> {
-  const items: TRow[] = [];
-  let offset = 0;
+  initialRows?: TRow[],
+): Promise<BatchedQueryResult<TItem>> {
+  const items: TItem[] = [];
+  let cursor: TCursor | null = null;
+  let pendingInitialRows = initialRows;
 
   while (items.length < maxRecords) {
     const remaining = maxRecords - items.length;
     const pageLimit = Math.min(batchSize, remaining);
-    // Request one extra row to detect truncation or continuation accurately.
-    const rows = await fetchBatch(pageLimit + 1, offset);
+
+    let rows: TRow[];
+    if (pendingInitialRows !== undefined) {
+      rows = pendingInitialRows;
+      pendingInitialRows = undefined;
+    } else {
+      // Request one extra row to detect truncation or continuation accurately.
+      const res = await spec.preparePage(pageLimit + 1, cursor).all<TRow>();
+      rows = res.results ?? [];
+    }
 
     if (rows.length === 0) {
       return { items, truncated: false };
     }
 
     if (rows.length > pageLimit) {
-      items.push(...rows.slice(0, pageLimit));
-      offset += pageLimit;
+      const pageRows = rows.slice(0, pageLimit);
+      for (const row of pageRows) {
+        items.push(spec.mapRow(row));
+      }
       if (items.length >= maxRecords) {
         return { items, truncated: true };
       }
+      cursor = spec.getCursor(pageRows[pageRows.length - 1]);
       continue;
     }
 
-    items.push(...rows);
+    for (const row of rows) {
+      items.push(spec.mapRow(row));
+    }
     return { items, truncated: false };
   }
 
@@ -516,15 +574,148 @@ export async function getExportStatus(
   };
 }
 
-async function fetchFollowsBatched(
+type Cursor2 = readonly [string, string];
+type Cursor3 = readonly [string, string, string];
+
+interface FollowExportRow {
+  user_id: string;
+  nickname: string;
+  bio: string;
+  avatar_url: string;
+  followed_at: string;
+}
+
+interface BlockExportRow {
+  user_id: string;
+  nickname: string;
+  blocked_at: string;
+}
+
+interface MuteExportRow {
+  user_id: string;
+  nickname: string;
+  mute_notifications: number;
+  expires_at: string | null;
+  muted_at: string;
+}
+
+interface MutedWordExportRow {
+  id: string;
+  keyword: string;
+  target: string;
+  actor_scope: string;
+  mute_notifications: number;
+  expires_at: string | null;
+  created_at: string;
+}
+
+interface ListExportRow {
+  id: string;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface ListMemberExportRow {
+  list_id: string;
+  member_user_id: string;
+  member_nickname: string;
+  added_at: string;
+}
+
+interface PostExportRow {
+  id: string;
+  content: string;
+  image_url: string;
+  images_json: string;
+  tags_json: string;
+  content_warning: string;
+  is_sensitive: number;
+  reply_policy: string;
+  quoted_post_id: string | null;
+  likes_count: number;
+  comments_count: number;
+  created_at: string;
+  updated_at: string;
+  edited_at: string | null;
+}
+
+interface EditHistoryExportRow {
+  id: string;
+  post_id: string;
+  previous_content: string;
+  previous_image_url: string;
+  previous_images_json: string;
+  previous_tags_json: string;
+  edited_at: string;
+}
+
+interface CommentExportRow {
+  id: string;
+  post_id: string;
+  content: string;
+  created_at: string;
+}
+
+interface CommentReplyExportRow {
+  id: string;
+  comment_id: string;
+  post_id: string;
+  reply_to_user_id: string | null;
+  content: string;
+  created_at: string;
+}
+
+interface BookmarkExportRow {
+  post_id: string;
+  bookmarked_at: string;
+  post_author_id: string | null;
+  post_author_nickname: string | null;
+  post_created_at: string | null;
+}
+
+interface LikeExportRow {
+  post_id: string;
+  liked_at: string;
+}
+
+interface RepostExportRow {
+  post_id: string;
+  reposted_at: string;
+}
+
+function createFollowsSpec(
   db: D1Database,
   userId: string,
-  maxRecords: number,
-) {
-  return queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT u.id AS user_id,
+): KeysetQuerySpec<
+  FollowExportRow,
+  PersonalDataArchive['social']['follows'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT u.id AS user_id,
+                    u.nickname,
+                    COALESCE(up.bio, '') AS bio,
+                    COALESCE(up.avatar_url, '') AS avatar_url,
+                    uf.created_at AS followed_at
+             FROM user_follows uf
+             JOIN users u ON u.id = uf.following_id
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             WHERE uf.follower_id = ?
+               AND (uf.created_at, uf.following_id) < (?, ?)
+             ORDER BY uf.created_at DESC, uf.following_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT u.id AS user_id,
                   u.nickname,
                   COALESCE(up.bio, '') AS bio,
                   COALESCE(up.avatar_url, '') AS avatar_url,
@@ -534,35 +725,52 @@ async function fetchFollowsBatched(
            LEFT JOIN user_profiles up ON up.user_id = u.id
            WHERE uf.follower_id = ?
            ORDER BY uf.created_at DESC, uf.following_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        user_id: string;
-        nickname: string;
-        bio: string;
-        avatar_url: string;
-        followed_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.followed_at, r.user_id],
+    mapRow: (r) => ({
       userId: r.user_id,
       nickname: r.nickname,
       bio: r.bio ?? '',
       avatarUrl: r.avatar_url ?? '',
       followedAt: r.followed_at,
-    }));
-  }, maxRecords);
+    }),
+  };
 }
 
-async function fetchFollowersBatched(
+function createFollowersSpec(
   db: D1Database,
   userId: string,
-  maxRecords: number,
-) {
-  return queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT u.id AS user_id,
+): KeysetQuerySpec<
+  FollowExportRow,
+  PersonalDataArchive['social']['followers'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT u.id AS user_id,
+                    u.nickname,
+                    COALESCE(up.bio, '') AS bio,
+                    COALESCE(up.avatar_url, '') AS avatar_url,
+                    uf.created_at AS followed_at
+             FROM user_follows uf
+             JOIN users u ON u.id = uf.follower_id
+             LEFT JOIN user_profiles up ON up.user_id = u.id
+             WHERE uf.following_id = ?
+               AND (uf.created_at, uf.follower_id) < (?, ?)
+             ORDER BY uf.created_at DESC, uf.follower_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT u.id AS user_id,
                   u.nickname,
                   COALESCE(up.bio, '') AS bio,
                   COALESCE(up.avatar_url, '') AS avatar_url,
@@ -572,67 +780,100 @@ async function fetchFollowersBatched(
            LEFT JOIN user_profiles up ON up.user_id = u.id
            WHERE uf.following_id = ?
            ORDER BY uf.created_at DESC, uf.follower_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        user_id: string;
-        nickname: string;
-        bio: string;
-        avatar_url: string;
-        followed_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.followed_at, r.user_id],
+    mapRow: (r) => ({
       userId: r.user_id,
       nickname: r.nickname,
       bio: r.bio ?? '',
       avatarUrl: r.avatar_url ?? '',
       followedAt: r.followed_at,
-    }));
-  }, maxRecords);
+    }),
+  };
 }
 
-async function fetchBlocksBatched(
+function createBlocksSpec(
   db: D1Database,
   userId: string,
-  maxRecords: number,
-) {
-  return queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT u.id AS user_id,
+): KeysetQuerySpec<
+  BlockExportRow,
+  PersonalDataArchive['safety']['blocks'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT u.id AS user_id,
+                    u.nickname,
+                    ub.created_at AS blocked_at
+             FROM user_blocks ub
+             JOIN users u ON u.id = ub.blocked_id
+             WHERE ub.blocker_id = ?
+               AND (ub.created_at, ub.blocked_id) < (?, ?)
+             ORDER BY ub.created_at DESC, ub.blocked_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT u.id AS user_id,
                   u.nickname,
                   ub.created_at AS blocked_at
            FROM user_blocks ub
            JOIN users u ON u.id = ub.blocked_id
            WHERE ub.blocker_id = ?
            ORDER BY ub.created_at DESC, ub.blocked_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        user_id: string;
-        nickname: string;
-        blocked_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.blocked_at, r.user_id],
+    mapRow: (r) => ({
       userId: r.user_id,
       nickname: r.nickname,
       blockedAt: r.blocked_at,
-    }));
-  }, maxRecords);
+    }),
+  };
 }
 
-async function fetchMutesBatched(
+function createMutesSpec(
   db: D1Database,
   userId: string,
   nowIso: string,
-  maxRecords: number,
-) {
-  return queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT u.id AS user_id,
+): KeysetQuerySpec<
+  MuteExportRow,
+  PersonalDataArchive['safety']['mutes'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT u.id AS user_id,
+                    u.nickname,
+                    um.mute_notifications,
+                    um.expires_at,
+                    um.created_at AS muted_at
+             FROM user_mutes um
+             JOIN users u ON u.id = um.muted_id
+             WHERE um.muter_id = ?
+               AND (um.expires_at IS NULL OR um.expires_at > ?)
+               AND (um.created_at, um.muted_id) < (?, ?)
+             ORDER BY um.created_at DESC, um.muted_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, nowIso, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT u.id AS user_id,
                   u.nickname,
                   um.mute_notifications,
                   um.expires_at,
@@ -642,53 +883,58 @@ async function fetchMutesBatched(
            WHERE um.muter_id = ?
              AND (um.expires_at IS NULL OR um.expires_at > ?)
            ORDER BY um.created_at DESC, um.muted_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, nowIso, limit, offset)
-      .all<{
-        user_id: string;
-        nickname: string;
-        mute_notifications: number;
-        expires_at: string | null;
-        muted_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
+           LIMIT ?`,
+        )
+        .bind(userId, nowIso, limit);
+    },
+    getCursor: (r) => [r.muted_at, r.user_id],
+    mapRow: (r) => ({
       userId: r.user_id,
       nickname: r.nickname,
       muteNotifications: r.mute_notifications !== 0,
       expiresAt: r.expires_at ?? null,
       mutedAt: r.muted_at,
-    }));
-  }, maxRecords);
+    }),
+  };
 }
 
-async function fetchMutedWordsBatched(
+function createMutedWordsSpec(
   db: D1Database,
   userId: string,
   nowIso: string,
-  maxRecords: number,
-) {
-  return queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+): KeysetQuerySpec<
+  MutedWordExportRow,
+  PersonalDataArchive['safety']['mutedWords'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
+             FROM user_muted_words
+             WHERE user_id = ?
+               AND (expires_at IS NULL OR expires_at > ?)
+               AND (created_at, id) < (?, ?)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, nowIso, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT id, keyword, target, actor_scope, mute_notifications, expires_at, created_at
            FROM user_muted_words
            WHERE user_id = ?
              AND (expires_at IS NULL OR expires_at > ?)
            ORDER BY created_at DESC, id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, nowIso, limit, offset)
-      .all<{
-        id: string;
-        keyword: string;
-        target: string;
-        actor_scope: string;
-        mute_notifications: number;
-        expires_at: string | null;
-        created_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
+           LIMIT ?`,
+        )
+        .bind(userId, nowIso, limit);
+    },
+    getCursor: (r) => [r.created_at, r.id],
+    mapRow: (r) => ({
       id: r.id,
       keyword: r.keyword,
       target: r.target,
@@ -696,33 +942,44 @@ async function fetchMutedWordsBatched(
       muteNotifications: r.mute_notifications !== 0,
       expiresAt: r.expires_at ?? null,
       createdAt: r.created_at,
-    }));
-  }, maxRecords);
+    }),
+  };
 }
 
-async function fetchListsAndMembersBatched(
+function createListsSpec(
   db: D1Database,
   userId: string,
-  maxRecords: number,
-) {
-  const listsRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT id, name, description, created_at, updated_at
+): KeysetQuerySpec<
+  ListExportRow,
+  PersonalDataArchive['social']['lists'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT id, name, description, created_at, updated_at
+             FROM user_lists
+             WHERE owner_id = ?
+               AND (created_at, id) < (?, ?)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT id, name, description, created_at, updated_at
            FROM user_lists
            WHERE owner_id = ?
            ORDER BY created_at DESC, id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        id: string;
-        name: string;
-        description: string;
-        created_at: string;
-        updated_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.created_at, r.id],
+    mapRow: (r) => ({
       id: r.id,
       name: r.name,
       description: r.description ?? '',
@@ -733,13 +990,36 @@ async function fetchListsAndMembersBatched(
         nickname: string;
         addedAt: string;
       }>,
-    }));
-  }, maxRecords);
+    }),
+  };
+}
 
-  const membersRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT ulm.list_id,
+function createListMembersSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<ListMemberExportRow, ListMemberExportRow, Cursor3> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT ulm.list_id,
+                    ulm.member_user_id,
+                    u.nickname AS member_nickname,
+                    ulm.added_at
+             FROM user_list_members ulm
+             JOIN user_lists ul ON ul.id = ulm.list_id
+             JOIN users u ON u.id = ulm.member_user_id
+             WHERE ul.owner_id = ?
+               AND (ulm.added_at, ulm.list_id, ulm.member_user_id) < (?, ?, ?)
+             ORDER BY ulm.added_at DESC, ulm.list_id DESC, ulm.member_user_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], cursor[2], limit);
+      }
+      return db
+        .prepare(
+          `SELECT ulm.list_id,
                   ulm.member_user_id,
                   u.nickname AS member_nickname,
                   ulm.added_at
@@ -748,20 +1028,345 @@ async function fetchListsAndMembersBatched(
            JOIN users u ON u.id = ulm.member_user_id
            WHERE ul.owner_id = ?
            ORDER BY ulm.added_at DESC, ulm.list_id DESC, ulm.member_user_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        list_id: string;
-        member_user_id: string;
-        member_nickname: string;
-        added_at: string;
-      }>();
-    return res.results ?? [];
-  }, maxRecords);
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.added_at, r.list_id, r.member_user_id],
+    mapRow: (r) => r,
+  };
+}
 
-  const listMap = new Map(listsRes.items.map((l) => [l.id, l]));
-  for (const m of membersRes.items) {
+function createPostsSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  PostExportRow,
+  PersonalDataArchive['content']['posts'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT id, content, image_url, images_json, tags_json,
+                    content_warning, is_sensitive, reply_policy, quoted_post_id,
+                    likes_count, comments_count, created_at, updated_at, edited_at
+             FROM posts
+             WHERE author_id = ?
+               AND (created_at, id) < (?, ?)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT id, content, image_url, images_json, tags_json,
+                  content_warning, is_sensitive, reply_policy, quoted_post_id,
+                  likes_count, comments_count, created_at, updated_at, edited_at
+           FROM posts
+           WHERE author_id = ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.created_at, r.id],
+    mapRow: (r) => ({
+      id: r.id,
+      content: r.content,
+      tags: safeParseStringArray(r.tags_json),
+      imageUrl: r.image_url ?? '',
+      images: safeParseImagesArray(r.images_json),
+      contentWarning: r.content_warning ?? '',
+      isSensitive: r.is_sensitive !== 0,
+      replyPolicy: r.reply_policy ?? 'everyone',
+      quotedPostId: r.quoted_post_id ?? null,
+      likesCount: r.likes_count ?? 0,
+      commentsCount: r.comments_count ?? 0,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      editedAt: r.edited_at ?? null,
+    }),
+  };
+}
+
+function createEditHistorySpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  EditHistoryExportRow,
+  PersonalDataArchive['content']['postEditHistory'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT id, post_id, previous_content, previous_image_url,
+                    previous_images_json, previous_tags_json, edited_at
+             FROM post_edit_history
+             WHERE editor_id = ?
+               AND (edited_at, id) < (?, ?)
+             ORDER BY edited_at DESC, id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT id, post_id, previous_content, previous_image_url,
+                  previous_images_json, previous_tags_json, edited_at
+           FROM post_edit_history
+           WHERE editor_id = ?
+           ORDER BY edited_at DESC, id DESC
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.edited_at, r.id],
+    mapRow: (r) => ({
+      id: r.id,
+      postId: r.post_id,
+      previousContent: r.previous_content,
+      previousImageUrl: r.previous_image_url ?? '',
+      previousImages: safeParseImagesArray(r.previous_images_json),
+      previousTags: safeParseStringArray(r.previous_tags_json),
+      editedAt: r.edited_at,
+    }),
+  };
+}
+
+function createCommentsSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  CommentExportRow,
+  PersonalDataArchive['content']['comments'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT id, post_id, content, created_at
+             FROM comments
+             WHERE author_id = ?
+               AND (created_at, id) < (?, ?)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT id, post_id, content, created_at
+           FROM comments
+           WHERE author_id = ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.created_at, r.id],
+    mapRow: (r) => ({
+      id: r.id,
+      postId: r.post_id,
+      content: r.content,
+      createdAt: r.created_at,
+    }),
+  };
+}
+
+function createCommentRepliesSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  CommentReplyExportRow,
+  PersonalDataArchive['content']['commentReplies'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT id, comment_id, post_id, reply_to_user_id, content, created_at
+             FROM comment_replies
+             WHERE author_id = ?
+               AND (created_at, id) < (?, ?)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT id, comment_id, post_id, reply_to_user_id, content, created_at
+           FROM comment_replies
+           WHERE author_id = ?
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.created_at, r.id],
+    mapRow: (r) => ({
+      id: r.id,
+      commentId: r.comment_id,
+      postId: r.post_id,
+      replyToUserId: r.reply_to_user_id ?? null,
+      content: r.content,
+      createdAt: r.created_at,
+    }),
+  };
+}
+
+function createBookmarksSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  BookmarkExportRow,
+  PersonalDataArchive['content']['bookmarks'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT pb.post_id,
+                    pb.created_at AS bookmarked_at,
+                    p.author_id AS post_author_id,
+                    u.nickname AS post_author_nickname,
+                    p.created_at AS post_created_at
+             FROM post_bookmarks pb
+             LEFT JOIN posts p ON p.id = pb.post_id
+             LEFT JOIN users u ON u.id = p.author_id
+             WHERE pb.user_id = ?
+               AND (pb.created_at, pb.post_id) < (?, ?)
+             ORDER BY pb.created_at DESC, pb.post_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT pb.post_id,
+                  pb.created_at AS bookmarked_at,
+                  p.author_id AS post_author_id,
+                  u.nickname AS post_author_nickname,
+                  p.created_at AS post_created_at
+           FROM post_bookmarks pb
+           LEFT JOIN posts p ON p.id = pb.post_id
+           LEFT JOIN users u ON u.id = p.author_id
+           WHERE pb.user_id = ?
+           ORDER BY pb.created_at DESC, pb.post_id DESC
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.bookmarked_at, r.post_id],
+    mapRow: (r) => ({
+      postId: r.post_id,
+      bookmarkedAt: r.bookmarked_at,
+      postAuthorId: r.post_author_id ?? null,
+      postAuthorNickname: r.post_author_nickname ?? null,
+      postCreatedAt: r.post_created_at ?? null,
+    }),
+  };
+}
+
+function createLikesSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  LikeExportRow,
+  PersonalDataArchive['content']['likes'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT post_id, created_at AS liked_at
+             FROM post_likes
+             WHERE user_id = ?
+               AND (created_at, post_id) < (?, ?)
+             ORDER BY created_at DESC, post_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT post_id, created_at AS liked_at
+           FROM post_likes
+           WHERE user_id = ?
+           ORDER BY created_at DESC, post_id DESC
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.liked_at, r.post_id],
+    mapRow: (r) => ({
+      postId: r.post_id,
+      likedAt: r.liked_at,
+    }),
+  };
+}
+
+function createRepostsSpec(
+  db: D1Database,
+  userId: string,
+): KeysetQuerySpec<
+  RepostExportRow,
+  PersonalDataArchive['content']['reposts'][number],
+  Cursor2
+> {
+  return {
+    preparePage: (limit, cursor) => {
+      if (cursor) {
+        return db
+          .prepare(
+            `SELECT post_id, created_at AS reposted_at
+             FROM post_reposts
+             WHERE user_id = ?
+               AND (created_at, post_id) < (?, ?)
+             ORDER BY created_at DESC, post_id DESC
+             LIMIT ?`,
+          )
+          .bind(userId, cursor[0], cursor[1], limit);
+      }
+      return db
+        .prepare(
+          `SELECT post_id, created_at AS reposted_at
+           FROM post_reposts
+           WHERE user_id = ?
+           ORDER BY created_at DESC, post_id DESC
+           LIMIT ?`,
+        )
+        .bind(userId, limit);
+    },
+    getCursor: (r) => [r.reposted_at, r.post_id],
+    mapRow: (r) => ({
+      postId: r.post_id,
+      repostedAt: r.reposted_at,
+    }),
+  };
+}
+
+function attachMembersToLists(
+  lists: PersonalDataArchive['social']['lists'],
+  members: ListMemberExportRow[],
+) {
+  const listMap = new Map(lists.map((l) => [l.id, l]));
+  for (const m of members) {
     const target = listMap.get(m.list_id);
     if (target) {
       target.members.push({
@@ -771,12 +1376,104 @@ async function fetchListsAndMembersBatched(
       });
     }
   }
+}
+
+async function fetchFollowsBatched(
+  db: D1Database,
+  userId: string,
+  maxRecords: number,
+  batchSize = EXPORT_BATCH_SIZE,
+) {
+  return queryAllByKeyset(createFollowsSpec(db, userId), maxRecords, batchSize);
+}
+
+async function fetchBlocksBatched(
+  db: D1Database,
+  userId: string,
+  maxRecords: number,
+  batchSize = EXPORT_BATCH_SIZE,
+) {
+  return queryAllByKeyset(createBlocksSpec(db, userId), maxRecords, batchSize);
+}
+
+async function fetchMutesBatched(
+  db: D1Database,
+  userId: string,
+  nowIso: string,
+  maxRecords: number,
+  batchSize = EXPORT_BATCH_SIZE,
+) {
+  return queryAllByKeyset(
+    createMutesSpec(db, userId, nowIso),
+    maxRecords,
+    batchSize,
+  );
+}
+
+async function fetchMutedWordsBatched(
+  db: D1Database,
+  userId: string,
+  nowIso: string,
+  maxRecords: number,
+  batchSize = EXPORT_BATCH_SIZE,
+) {
+  return queryAllByKeyset(
+    createMutedWordsSpec(db, userId, nowIso),
+    maxRecords,
+    batchSize,
+  );
+}
+
+async function fetchListsAndMembersBatched(
+  db: D1Database,
+  userId: string,
+  maxRecords: number,
+  batchSize = EXPORT_BATCH_SIZE,
+  maxConcurrency = EXPORT_MAX_CONCURRENCY,
+) {
+  const listsSpec = createListsSpec(db, userId);
+  const membersSpec = createListMembersSpec(db, userId);
+  const firstPageLimit = Math.min(batchSize, maxRecords);
+
+  const [listsFirstBatch, membersFirstBatch] = await db.batch([
+    listsSpec.preparePage(firstPageLimit + 1, null),
+    membersSpec.preparePage(firstPageLimit + 1, null),
+  ]);
+
+  const listsInitialRows = (listsFirstBatch?.results ?? []) as ListExportRow[];
+  const membersInitialRows = (membersFirstBatch?.results ??
+    []) as ListMemberExportRow[];
+
+  const [listsRes, membersRes] = await runWithConcurrency<
+    | BatchedQueryResult<PersonalDataArchive['social']['lists'][number]>
+    | BatchedQueryResult<ListMemberExportRow>
+  >(
+    [
+      () =>
+        queryAllByKeyset(listsSpec, maxRecords, batchSize, listsInitialRows),
+      () =>
+        queryAllByKeyset(
+          membersSpec,
+          maxRecords,
+          batchSize,
+          membersInitialRows,
+        ),
+    ],
+    maxConcurrency,
+  );
+
+  const typedListsRes = listsRes as BatchedQueryResult<
+    PersonalDataArchive['social']['lists'][number]
+  >;
+  const typedMembersRes = membersRes as BatchedQueryResult<ListMemberExportRow>;
+
+  attachMembersToLists(typedListsRes.items, typedMembersRes.items);
 
   return {
-    lists: listsRes.items,
-    listsTruncated: listsRes.truncated,
-    membersCount: membersRes.items.length,
-    membersTruncated: membersRes.truncated,
+    lists: typedListsRes.items,
+    listsTruncated: typedListsRes.truncated,
+    membersCount: typedMembersRes.items.length,
+    membersTruncated: typedMembersRes.truncated,
   };
 }
 
@@ -785,11 +1482,18 @@ export async function buildFullUserArchive(
   userId: string,
   config: ExportRuntimeConfig,
   now = new Date(),
+  options?: ArchiveBuildOptions,
 ): Promise<PersonalDataArchive> {
   const nowIso = now.toISOString();
   const maxRecords = config.maxRecordsPerCategory;
+  const batchSize = Math.max(1, options?.batchSize ?? EXPORT_BATCH_SIZE);
+  const maxConcurrency = Math.max(
+    1,
+    options?.maxConcurrency ?? EXPORT_MAX_CONCURRENCY,
+  );
 
-  const [profileRow, notifPrefRow] = await Promise.all([
+  // Round-trip 1: fetch account profile and notification preferences in a single D1 batch.
+  const [profileBatchRes, notifPrefBatchRes] = await db.batch([
     db
       .prepare(
         `SELECT u.id, u.email, u.nickname, u.avatar_seed, u.created_at, u.updated_at,
@@ -805,21 +1509,7 @@ export async function buildFullUserArchive(
          WHERE u.id = ?
          LIMIT 1`,
       )
-      .bind(userId)
-      .first<{
-        id: string;
-        email: string;
-        nickname: string;
-        avatar_seed: string;
-        created_at: string;
-        updated_at: string;
-        avatar_url: string;
-        bio: string;
-        dm_policy: string;
-        pinned_post_id: string | null;
-        is_official: number;
-        official_badge: string;
-      }>(),
+      .bind(userId),
     db
       .prepare(
         `SELECT allow_like, allow_comment, allow_mention, allow_repost,
@@ -828,229 +1518,203 @@ export async function buildFullUserArchive(
          WHERE user_id = ?
          LIMIT 1`,
       )
-      .bind(userId)
-      .first<{
-        allow_like: number;
-        allow_comment: number;
-        allow_mention: number;
-        allow_repost: number;
-        allow_quote: number;
-        allow_follow: number;
-        only_from_following: number;
-        updated_at: string;
-      }>(),
+      .bind(userId),
   ]);
+
+  const profileRow = (profileBatchRes?.results?.[0] ?? null) as {
+    id: string;
+    email: string;
+    nickname: string;
+    avatar_seed: string;
+    created_at: string;
+    updated_at: string;
+    avatar_url: string;
+    bio: string;
+    dm_policy: string;
+    pinned_post_id: string | null;
+    is_official: number;
+    official_badge: string;
+  } | null;
+
+  const notifPrefRow = (notifPrefBatchRes?.results?.[0] ?? null) as {
+    allow_like: number;
+    allow_comment: number;
+    allow_mention: number;
+    allow_repost: number;
+    allow_quote: number;
+    allow_follow: number;
+    only_from_following: number;
+    updated_at: string;
+  } | null;
 
   if (!profileRow) {
     throw new Error('User not found');
   }
 
-  const postsRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT id, content, image_url, images_json, tags_json,
-                  content_warning, is_sensitive, reply_policy, quoted_post_id,
-                  likes_count, comments_count, created_at, updated_at, edited_at
-           FROM posts
-           WHERE author_id = ?
-           ORDER BY created_at DESC, id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        id: string;
-        content: string;
-        image_url: string;
-        images_json: string;
-        tags_json: string;
-        content_warning: string;
-        is_sensitive: number;
-        reply_policy: string;
-        quoted_post_id: string | null;
-        likes_count: number;
-        comments_count: number;
-        created_at: string;
-        updated_at: string;
-        edited_at: string | null;
-      }>();
-    return (res.results ?? []).map((r) => ({
-      id: r.id,
-      content: r.content,
-      tags: safeParseStringArray(r.tags_json),
-      imageUrl: r.image_url ?? '',
-      images: safeParseImagesArray(r.images_json),
-      contentWarning: r.content_warning ?? '',
-      isSensitive: r.is_sensitive !== 0,
-      replyPolicy: r.reply_policy ?? 'everyone',
-      quotedPostId: r.quoted_post_id ?? null,
-      likesCount: r.likes_count ?? 0,
-      commentsCount: r.comments_count ?? 0,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-      editedAt: r.edited_at ?? null,
-    }));
-  }, maxRecords);
+  const postsSpec = createPostsSpec(db, userId);
+  const editHistorySpec = createEditHistorySpec(db, userId);
+  const commentsSpec = createCommentsSpec(db, userId);
+  const repliesSpec = createCommentRepliesSpec(db, userId);
+  const bookmarksSpec = createBookmarksSpec(db, userId);
+  const likesSpec = createLikesSpec(db, userId);
+  const repostsSpec = createRepostsSpec(db, userId);
+  const followsSpec = createFollowsSpec(db, userId);
+  const followersSpec = createFollowersSpec(db, userId);
+  const listsSpec = createListsSpec(db, userId);
+  const listMembersSpec = createListMembersSpec(db, userId);
+  const blocksSpec = createBlocksSpec(db, userId);
+  const mutesSpec = createMutesSpec(db, userId, nowIso);
+  const mutedWordsSpec = createMutedWordsSpec(db, userId, nowIso);
 
-  const editHistoryRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT id, post_id, previous_content, previous_image_url,
-                  previous_images_json, previous_tags_json, edited_at
-           FROM post_edit_history
-           WHERE editor_id = ?
-           ORDER BY edited_at DESC, id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        id: string;
-        post_id: string;
-        previous_content: string;
-        previous_image_url: string;
-        previous_images_json: string;
-        previous_tags_json: string;
-        edited_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
-      id: r.id,
-      postId: r.post_id,
-      previousContent: r.previous_content,
-      previousImageUrl: r.previous_image_url ?? '',
-      previousImages: safeParseImagesArray(r.previous_images_json),
-      previousTags: safeParseStringArray(r.previous_tags_json),
-      editedAt: r.edited_at,
-    }));
-  }, maxRecords);
+  // Round-trip 2: batch the first page of all 14 independent categories together.
+  const firstPageLimit = Math.min(batchSize, maxRecords);
+  const firstPageQueryLimit = firstPageLimit + 1;
+  const firstPageBatch = await db.batch([
+    postsSpec.preparePage(firstPageQueryLimit, null),
+    editHistorySpec.preparePage(firstPageQueryLimit, null),
+    commentsSpec.preparePage(firstPageQueryLimit, null),
+    repliesSpec.preparePage(firstPageQueryLimit, null),
+    bookmarksSpec.preparePage(firstPageQueryLimit, null),
+    likesSpec.preparePage(firstPageQueryLimit, null),
+    repostsSpec.preparePage(firstPageQueryLimit, null),
+    followsSpec.preparePage(firstPageQueryLimit, null),
+    followersSpec.preparePage(firstPageQueryLimit, null),
+    listsSpec.preparePage(firstPageQueryLimit, null),
+    listMembersSpec.preparePage(firstPageQueryLimit, null),
+    blocksSpec.preparePage(firstPageQueryLimit, null),
+    mutesSpec.preparePage(firstPageQueryLimit, null),
+    mutedWordsSpec.preparePage(firstPageQueryLimit, null),
+  ]);
 
-  const commentsRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT id, post_id, content, created_at
-           FROM comments
-           WHERE author_id = ?
-           ORDER BY created_at DESC, id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        id: string;
-        post_id: string;
-        content: string;
-        created_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
-      id: r.id,
-      postId: r.post_id,
-      content: r.content,
-      createdAt: r.created_at,
-    }));
-  }, maxRecords);
+  let postsRes!: BatchedQueryResult<
+    PersonalDataArchive['content']['posts'][number]
+  >;
+  let editHistoryRes!: BatchedQueryResult<
+    PersonalDataArchive['content']['postEditHistory'][number]
+  >;
+  let commentsRes!: BatchedQueryResult<
+    PersonalDataArchive['content']['comments'][number]
+  >;
+  let repliesRes!: BatchedQueryResult<
+    PersonalDataArchive['content']['commentReplies'][number]
+  >;
+  let bookmarksRes!: BatchedQueryResult<
+    PersonalDataArchive['content']['bookmarks'][number]
+  >;
+  let likesRes!: BatchedQueryResult<
+    PersonalDataArchive['content']['likes'][number]
+  >;
+  let repostsRes!: BatchedQueryResult<
+    PersonalDataArchive['content']['reposts'][number]
+  >;
+  let followsRes!: BatchedQueryResult<
+    PersonalDataArchive['social']['follows'][number]
+  >;
+  let followersRes!: BatchedQueryResult<
+    PersonalDataArchive['social']['followers'][number]
+  >;
+  let listsRes!: BatchedQueryResult<
+    PersonalDataArchive['social']['lists'][number]
+  >;
+  let listMembersRes!: BatchedQueryResult<ListMemberExportRow>;
+  let blocksRes!: BatchedQueryResult<
+    PersonalDataArchive['safety']['blocks'][number]
+  >;
+  let mutesRes!: BatchedQueryResult<
+    PersonalDataArchive['safety']['mutes'][number]
+  >;
+  let mutedWordsRes!: BatchedQueryResult<
+    PersonalDataArchive['safety']['mutedWords'][number]
+  >;
 
-  const repliesRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT id, comment_id, post_id, reply_to_user_id, content, created_at
-           FROM comment_replies
-           WHERE author_id = ?
-           ORDER BY created_at DESC, id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        id: string;
-        comment_id: string;
-        post_id: string;
-        reply_to_user_id: string | null;
-        content: string;
-        created_at: string;
-      }>();
-    return (res.results ?? []).map((r) => ({
-      id: r.id,
-      commentId: r.comment_id,
-      postId: r.post_id,
-      replyToUserId: r.reply_to_user_id ?? null,
-      content: r.content,
-      createdAt: r.created_at,
-    }));
-  }, maxRecords);
+  const continuationTasks: Array<() => Promise<void>> = [];
 
-  const bookmarksRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT pb.post_id,
-                  pb.created_at AS bookmarked_at,
-                  p.author_id AS post_author_id,
-                  u.nickname AS post_author_nickname,
-                  p.created_at AS post_created_at
-           FROM post_bookmarks pb
-           LEFT JOIN posts p ON p.id = pb.post_id
-           LEFT JOIN users u ON u.id = p.author_id
-           WHERE pb.user_id = ?
-           ORDER BY pb.created_at DESC, pb.post_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{
-        post_id: string;
-        bookmarked_at: string;
-        post_author_id: string | null;
-        post_author_nickname: string | null;
-        post_created_at: string | null;
-      }>();
-    return (res.results ?? []).map((r) => ({
-      postId: r.post_id,
-      bookmarkedAt: r.bookmarked_at,
-      postAuthorId: r.post_author_id ?? null,
-      postAuthorNickname: r.post_author_nickname ?? null,
-      postCreatedAt: r.post_created_at ?? null,
-    }));
-  }, maxRecords);
+  function scheduleCategory<TRow, TItem, TCursor>(
+    spec: KeysetQuerySpec<TRow, TItem, TCursor>,
+    batchIndex: number,
+    assign: (result: BatchedQueryResult<TItem>) => void,
+  ) {
+    const initialRows = (firstPageBatch[batchIndex]?.results ?? []) as TRow[];
+    const needsContinuation =
+      initialRows.length > firstPageLimit && firstPageLimit < maxRecords;
 
-  const likesRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT post_id, created_at AS liked_at
-           FROM post_likes
-           WHERE user_id = ?
-           ORDER BY created_at DESC, post_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{ post_id: string; liked_at: string }>();
-    return (res.results ?? []).map((r) => ({
-      postId: r.post_id,
-      likedAt: r.liked_at,
-    }));
-  }, maxRecords);
+    if (!needsContinuation) {
+      if (initialRows.length === 0) {
+        assign({ items: [], truncated: false });
+      } else if (initialRows.length > firstPageLimit) {
+        assign({
+          items: initialRows.slice(0, firstPageLimit).map(spec.mapRow),
+          truncated: true,
+        });
+      } else {
+        assign({
+          items: initialRows.map(spec.mapRow),
+          truncated: false,
+        });
+      }
+      return;
+    }
 
-  const repostsRes = await queryAllBatched(async (limit, offset) => {
-    const res = await db
-      .prepare(
-        `SELECT post_id, created_at AS reposted_at
-           FROM post_reposts
-           WHERE user_id = ?
-           ORDER BY created_at DESC, post_id DESC
-           LIMIT ? OFFSET ?`,
-      )
-      .bind(userId, limit, offset)
-      .all<{ post_id: string; reposted_at: string }>();
-    return (res.results ?? []).map((r) => ({
-      postId: r.post_id,
-      repostedAt: r.reposted_at,
-    }));
-  }, maxRecords);
+    continuationTasks.push(async () => {
+      assign(await queryAllByKeyset(spec, maxRecords, batchSize, initialRows));
+    });
+  }
 
-  const followsRes = await fetchFollowsBatched(db, userId, maxRecords);
-  const followersRes = await fetchFollowersBatched(db, userId, maxRecords);
-  const listsBundle = await fetchListsAndMembersBatched(db, userId, maxRecords);
-  const blocksRes = await fetchBlocksBatched(db, userId, maxRecords);
-  const mutesRes = await fetchMutesBatched(db, userId, nowIso, maxRecords);
-  const mutedWordsRes = await fetchMutedWordsBatched(
-    db,
-    userId,
-    nowIso,
-    maxRecords,
-  );
+  scheduleCategory(postsSpec, 0, (r) => {
+    postsRes = r;
+  });
+  scheduleCategory(editHistorySpec, 1, (r) => {
+    editHistoryRes = r;
+  });
+  scheduleCategory(commentsSpec, 2, (r) => {
+    commentsRes = r;
+  });
+  scheduleCategory(repliesSpec, 3, (r) => {
+    repliesRes = r;
+  });
+  scheduleCategory(bookmarksSpec, 4, (r) => {
+    bookmarksRes = r;
+  });
+  scheduleCategory(likesSpec, 5, (r) => {
+    likesRes = r;
+  });
+  scheduleCategory(repostsSpec, 6, (r) => {
+    repostsRes = r;
+  });
+  scheduleCategory(followsSpec, 7, (r) => {
+    followsRes = r;
+  });
+  scheduleCategory(followersSpec, 8, (r) => {
+    followersRes = r;
+  });
+  scheduleCategory(listsSpec, 9, (r) => {
+    listsRes = r;
+  });
+  scheduleCategory(listMembersSpec, 10, (r) => {
+    listMembersRes = r;
+  });
+  scheduleCategory(blocksSpec, 11, (r) => {
+    blocksRes = r;
+  });
+  scheduleCategory(mutesSpec, 12, (r) => {
+    mutesRes = r;
+  });
+  scheduleCategory(mutedWordsSpec, 13, (r) => {
+    mutedWordsRes = r;
+  });
+
+  if (continuationTasks.length > 0) {
+    await runWithConcurrency(continuationTasks, maxConcurrency);
+  }
+
+  attachMembersToLists(listsRes.items, listMembersRes.items);
+
+  const listsBundle = {
+    lists: listsRes.items,
+    listsTruncated: listsRes.truncated,
+    membersCount: listMembersRes.items.length,
+    membersTruncated: listMembersRes.truncated,
+  };
 
   const truncatedCategories: string[] = [];
   if (postsRes.truncated) truncatedCategories.push('posts');
