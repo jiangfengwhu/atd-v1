@@ -1,3 +1,4 @@
+import { extractHashtagsFromContent } from '@shared/hashtags';
 import {
   formatLanguageLabel,
   formatLanguageShortLabel,
@@ -90,7 +91,6 @@ import {
   type TrendingTopicItem,
   type UserProfile,
 } from '@/lib/api';
-import { extractHashtagsFromContent } from '@/lib/hashtags';
 import { getPerfHook } from '@/lib/perfHook';
 import {
   loadRelatedPostsParallel,

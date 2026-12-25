@@ -28,14 +28,9 @@ import {
 } from '@shared/urls';
 import { reportClientError } from '@/lib/errorReporter';
 import {
-  extractHashtagsFromContent as clientExtractHashtags,
-  splitContentByHashtags,
-} from '@/lib/hashtags';
-import {
   buildMentionLookup,
   extractMentionTokens as clientExtractMentionTokens,
   OFFICIAL_MENTION_ALIASES,
-  splitContentByMentions,
   splitEditorTextByMentions,
 } from '@/lib/mentions';
 import { parsePostContent } from '@/lib/postTextParser';
@@ -87,19 +82,26 @@ test('mentions: frontend, backend, and shared modules expose identical rules and
     new Map(),
   );
   assert.equal(editorSegments.filter((s) => s.type === 'mention').length, 1);
-  const mentionSegments = splitContentByMentions('Thanks @官方!', [
-    {
-      userId: 'official_feedback',
-      nickname: '官方反馈',
-      matchedText: '官方',
-      isOfficial: true,
-    },
-  ]);
-  assert.equal(mentionSegments.filter((s) => s.type === 'mention').length, 1);
+
+  const officialMention = {
+    userId: 'official_feedback',
+    nickname: '官方反馈',
+    matchedText: '官方',
+    isOfficial: true,
+  };
+  const lookup = buildMentionLookup([officialMention]);
+  assert.equal(lookup.get('官方'), officialMention);
+  assert.equal(lookup.get('官方反馈'), officialMention);
+  assert.equal(lookup.get('official'), officialMention);
+
+  const parsedOfficial = parsePostContent('Thanks @官方!', [officialMention]);
+  assert.equal(
+    parsedOfficial.nodes.filter((node) => node.type === 'mention').length,
+    1,
+  );
 });
 
-test('hashtags: frontend, backend, and shared modules expose identical rules and outputs', () => {
-  assert.equal(clientExtractHashtags, sharedExtractHashtags);
+test('hashtags: backend and shared modules expose identical rules and outputs', () => {
   assert.equal(backendMaxHashtagLength, MAX_HASHTAG_LENGTH);
 
   const longTag = 'a'.repeat(30);
@@ -107,19 +109,14 @@ test('hashtags: frontend, backend, and shared modules expose identical rules and
   const expected = ['React', '前端开发', 'a'.repeat(MAX_HASHTAG_LENGTH)];
 
   assert.deepEqual(sharedExtractHashtags(sample), expected);
-  assert.deepEqual(clientExtractHashtags(sample), expected);
 
   const manyTags = Array.from({ length: 12 }, (_, i) => `#tag_${i}`).join(' ');
   assert.equal(sharedExtractHashtags(manyTags).length, MAX_HASHTAGS_PER_POST);
-  assert.deepEqual(
-    clientExtractHashtags(manyTags),
-    sharedExtractHashtags(manyTags),
-  );
 
-  const segments = splitContentByHashtags(`Hello #${longTag} world`);
-  const tagSegment = segments.find((s) => s.type === 'tag');
-  assert.ok(tagSegment);
-  assert.equal(tagSegment.value, 'a'.repeat(MAX_HASHTAG_LENGTH));
+  const parsedLongTag = parsePostContent(`Hello #${longTag} world`);
+  const tagNode = parsedLongTag.nodes.find((node) => node.type === 'tag');
+  assert.ok(tagNode);
+  assert.equal(tagNode.value, 'a'.repeat(MAX_HASHTAG_LENGTH));
 
   // Reject pure numeric, symbol-only, and bracket-prefixed noise tags while preserving valid tech tags
   assert.equal(sharedIsValidHashtag('106'), false);
@@ -140,7 +137,6 @@ test('hashtags: frontend, backend, and shared modules expose identical rules and
     'TypeScript',
   ];
   assert.deepEqual(sharedExtractHashtags(noisyContent), expectedClean);
-  assert.deepEqual(clientExtractHashtags(noisyContent), expectedClean);
 
   // mergePostTags and sanitizeTags also strip pure numeric and symbol-only extra tags
   assert.deepEqual(
@@ -272,7 +268,7 @@ test('urls: shared/urls and client urlParser expose identical safe URL parsing a
   ]);
 });
 
-test('postTextParser: single-pass parsePostContent matches legacy 3-stage split, inline tags, and primaryPreviewUrl', () => {
+test('postTextParser: single-pass parsePostContent parses URLs, hashtags, mentions, inline tags, and primaryPreviewUrl', () => {
   const mentions = [
     {
       userId: 'u-alice',
@@ -306,46 +302,6 @@ test('postTextParser: single-pass parsePostContent matches legacy 3-stage split,
     const parsed = parsePostContent(sample, mentions);
     assert.equal(parseCalls, 1);
 
-    // Compare against legacy 3-stage pipeline (coalescing adjacent plain tokens)
-    const lookup = buildMentionLookup(mentions);
-    const legacyTokens: Array<
-      | { type: 'url'; value: string }
-      | { type: 'tag'; value: string; raw: string }
-      | { type: 'mention'; raw: string; userId: string }
-      | { type: 'plain'; value: string }
-    > = [];
-    const pushPlain = (val: string) => {
-      const last = legacyTokens[legacyTokens.length - 1];
-      if (last && last.type === 'plain') {
-        last.value += val;
-      } else {
-        legacyTokens.push({ type: 'plain', value: val });
-      }
-    };
-    for (const part of sharedSplitTextByUrls(sample)) {
-      if (part.type === 'url') {
-        legacyTokens.push({ type: 'url', value: part.value });
-        continue;
-      }
-      for (const seg of splitContentByHashtags(part.value)) {
-        if (seg.type === 'tag') {
-          legacyTokens.push({ type: 'tag', value: seg.value, raw: seg.raw });
-          continue;
-        }
-        for (const mSeg of splitContentByMentions(seg.value, lookup)) {
-          if (mSeg.type === 'mention') {
-            legacyTokens.push({
-              type: 'mention',
-              raw: mSeg.raw,
-              userId: mSeg.mention.userId,
-            });
-          } else {
-            pushPlain(mSeg.value);
-          }
-        }
-      }
-    }
-
     const actualTokens = parsed.nodes.map((node) => {
       if (node.type === 'mention') {
         return {
@@ -363,7 +319,24 @@ test('postTextParser: single-pass parsePostContent matches legacy 3-stage split,
       return { type: 'plain' as const, value: node.value };
     });
 
-    assert.deepEqual(actualTokens, legacyTokens);
+    assert.deepEqual(actualTokens, [
+      { type: 'plain', value: '🚀 欢迎 ' },
+      { type: 'mention', raw: '@Alice', userId: 'u-alice' },
+      { type: 'plain', value: ' 和 ' },
+      { type: 'mention', raw: '@官方', userId: 'official_feedback' },
+      { type: 'plain', value: ' 体验 ' },
+      { type: 'tag', value: 'Cloudflare', raw: '#Cloudflare' },
+      { type: 'plain', value: ' 与 ' },
+      { type: 'tag', value: 'AI安全', raw: '#AI安全' },
+      {
+        type: 'plain',
+        value: '！忽略 #106、@unknown 与 dev@example.com，详情见 ',
+      },
+      { type: 'url', value: 'https://en.wikipedia.org/wiki/Foo_(bar)' },
+      { type: 'plain', value: ')，备用链接 ' },
+      { type: 'url', value: 'https://example.com/second' },
+      { type: 'plain', value: '。' },
+    ]);
     assert.deepEqual(
       Array.from(parsed.inlineTags),
       sharedExtractHashtags(sample),

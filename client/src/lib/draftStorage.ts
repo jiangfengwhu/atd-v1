@@ -1,11 +1,13 @@
-import { MAX_HASHTAG_LENGTH } from '@shared/hashtags';
+import {
+  extractHashtagsFromContent,
+  MAX_HASHTAG_LENGTH,
+} from '@shared/hashtags';
 import type {
   CreatePollPayload,
   PostVisibility,
   QuotePolicy,
   ReplyPolicy,
 } from '@/lib/api';
-import { extractHashtagsFromContent } from '@/lib/hashtags';
 
 export const MAX_DRAFT_CONTENT_LENGTH = 5000;
 export const MAX_DRAFT_CONTENT_WARNING_LENGTH = 100;
