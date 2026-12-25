@@ -163,8 +163,61 @@ describe('api.uploadImage (XMLHttpRequest progress, abort, timeout, error handli
 
     const res = await promise;
     assert.deepEqual(progressEvents, [25, 75, 100]);
-    assert.equal(res.url, '/api/uploads/asset_123');
-    assert.equal(res.id, 'asset_123');
+    assert.deepEqual(res, {
+      ok: true,
+      id: 'asset_123',
+      url: '/api/uploads/asset_123',
+      mimeType: 'image/png',
+      sizeBytes: 2048,
+    });
+  });
+
+  it('rejects malformed 200 upload responses with ApiError(kind=server)', async () => {
+    const cases: Array<{ label: string; responseText: string }> = [
+      { label: 'empty body', responseText: '' },
+      { label: 'invalid JSON / HTML', responseText: '<html>ok</html>' },
+      {
+        label: 'missing url field',
+        responseText: JSON.stringify({
+          ok: true,
+          id: 'asset_missing_url',
+          mimeType: 'image/png',
+          sizeBytes: 1024,
+        }),
+      },
+      {
+        label: 'invalid field type',
+        responseText: JSON.stringify({
+          ok: true,
+          id: 'asset_bad_size',
+          url: '/api/uploads/asset_bad_size',
+          mimeType: 'image/png',
+          sizeBytes: '1024',
+        }),
+      },
+    ];
+
+    for (const [index, testCase] of cases.entries()) {
+      const promise = api.uploadImage(makeFile(`malformed-${index}.png`));
+      const xhr = xhrInstances[xhrInstances.length - 1];
+      xhr.status = 200;
+      xhr.responseText = testCase.responseText;
+      xhr.onload?.();
+
+      await assert.rejects(
+        () => promise,
+        (err: unknown) => {
+          assert.ok(
+            err instanceof ApiError,
+            `expected ApiError for ${testCase.label}`,
+          );
+          assert.equal(err.kind, 'server');
+          assert.equal(err.status, 200);
+          assert.equal(err.message, '上传响应格式无效');
+          return true;
+        },
+      );
+    }
   });
 
   it('aborts in-flight XHR immediately when AbortSignal fires and rejects with kind=aborted', async () => {

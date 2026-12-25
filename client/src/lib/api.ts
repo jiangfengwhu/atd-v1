@@ -1206,6 +1206,26 @@ export interface UploadedImageResponse {
   sizeBytes: number;
 }
 
+function isUploadedImageResponse(
+  value: unknown,
+): value is UploadedImageResponse {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  return (
+    'ok' in value &&
+    value.ok === true &&
+    'id' in value &&
+    typeof value.id === 'string' &&
+    'url' in value &&
+    typeof value.url === 'string' &&
+    'mimeType' in value &&
+    typeof value.mimeType === 'string' &&
+    'sizeBytes' in value &&
+    typeof value.sizeBytes === 'number'
+  );
+}
+
 export function uploadImageWithXhr(
   file: File,
   options?: UploadImageOptions,
@@ -1314,7 +1334,11 @@ export function uploadImageWithXhr(
       }
 
       if (xhr.status >= 200 && xhr.status < 300) {
-        settleResolve(data as unknown as UploadedImageResponse);
+        if (!isUploadedImageResponse(data)) {
+          settleReject(new ApiError(xhr.status, '上传响应格式无效', 'server'));
+          return;
+        }
+        settleResolve(data);
         return;
       }
 
@@ -1421,17 +1445,13 @@ export const api = {
       },
     ),
 
-  updateProfile: (
-    payload:
-      | string
-      | {
-          nickname?: string;
-          bio?: string;
-          avatarUrl?: string;
-          bannerUrl?: string;
-          links?: ProfileLink[];
-        },
-  ) =>
+  updateProfile: (payload: {
+    nickname?: string;
+    bio?: string;
+    avatarUrl?: string;
+    bannerUrl?: string;
+    links?: ProfileLink[];
+  }) =>
     requestJson<{
       ok: true;
       user: UserProfile;
@@ -1439,9 +1459,7 @@ export const api = {
       summary?: ProfileLinkVerificationSummary;
     }>('/api/auth/profile', {
       method: 'PATCH',
-      body: JSON.stringify(
-        typeof payload === 'string' ? { nickname: payload } : payload,
-      ),
+      body: JSON.stringify(payload),
     }),
 
   verifyProfileLinks: () =>
