@@ -3,14 +3,17 @@ import type {
   ScheduledController,
 } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
+import { runPostCleanupBatch } from './post-cleanup';
 import { runScheduledPostsBatch } from './scheduled-posts';
 import { runTrendsSync } from './trends';
 
 export const SCHEDULED_POSTS_CRON = '*/5 * * * *';
+export const POST_CLEANUP_CRON = '0 * * * *';
 
 export interface ScheduledCronDeps {
   runTrends?: typeof runTrendsSync;
   runScheduledPosts?: typeof runScheduledPostsBatch;
+  runPostCleanup?: typeof runPostCleanupBatch;
 }
 
 export function dispatchScheduledCron(
@@ -31,6 +34,19 @@ export function dispatchScheduledCron(
         executionCtx: ctx as ExecutionContext,
       }).catch((err) => {
         console.error('Scheduled posts batch publish failed:', err);
+      }),
+    );
+    return;
+  }
+
+  if (controller.cron === POST_CLEANUP_CRON) {
+    const runCleanup = deps?.runPostCleanup ?? runPostCleanupBatch;
+    ctx.waitUntil(
+      runCleanup(env, {
+        now: scheduledNow,
+        executionCtx: ctx as ExecutionContext,
+      }).catch((err) => {
+        console.error('Scheduled post cleanup batch failed:', err);
       }),
     );
     return;

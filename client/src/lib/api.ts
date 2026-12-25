@@ -3,6 +3,12 @@ import type {
   FeaturedTagSuggestionItem,
 } from '@shared/featured-tags';
 import type { PostLanguageCode } from '@shared/languages';
+import type {
+  PostCleanupPolicy,
+  PostCleanupPolicyInput,
+  PostCleanupPolicyRules,
+  PostCleanupPreviewResult,
+} from '@shared/post-cleanup';
 import type { CloudPostDraftDto, PostDraftInput } from '@shared/post-drafts';
 import type {
   ProfileLink,
@@ -21,6 +27,10 @@ export type {
   CloudPostDraftDto,
   FeaturedTagItem,
   FeaturedTagSuggestionItem,
+  PostCleanupPolicy,
+  PostCleanupPolicyInput,
+  PostCleanupPolicyRules,
+  PostCleanupPreviewResult,
   ProfileLinkVerificationResult,
   ProfileLinkVerificationSummary,
   ProfileLinkVerifyFailureCode,
@@ -1673,6 +1683,30 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+
+  getPostCleanupPolicy: () =>
+    requestJson<{
+      ok: true;
+      policy: PostCleanupPolicy;
+    }>('/api/users/me/post-cleanup-policy'),
+
+  updatePostCleanupPolicy: (payload: PostCleanupPolicyInput) =>
+    requestJson<{
+      ok: true;
+      policy: PostCleanupPolicy;
+    }>('/api/users/me/post-cleanup-policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  previewPostCleanupPolicy: (payload: PostCleanupPolicyRules) =>
+    requestJson<{ ok: true } & PostCleanupPreviewResult>(
+      '/api/users/me/post-cleanup-policy/preview',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
 
   updateAccessibilityPreferences: (payload: { requireAltText: boolean }) =>
     requestJson<{
