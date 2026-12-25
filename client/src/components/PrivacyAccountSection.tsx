@@ -1,6 +1,7 @@
 import { Bell, Check, Loader2, Lock, RefreshCw, UserCheck } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { PostAutoCleanupCard } from '@/components/PostAutoCleanupCard';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -575,6 +576,12 @@ export function PrivacyAccountSection({
           }
         </p>
       </div>
+
+      <PostAutoCleanupCard
+        active={active}
+        userId={user.id}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

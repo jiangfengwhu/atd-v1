@@ -31,6 +31,12 @@ import {
 } from '../lib/notifications';
 import { isOfficialUserId } from '../lib/official';
 import {
+  getUserPostCleanupPolicy,
+  previewPostCleanup,
+  upsertUserPostCleanupPolicy,
+  validatePostCleanupPolicyPayload,
+} from '../lib/post-cleanup';
+import {
   appendPostSearchConditions,
   resolvePostSearchAuthors,
 } from '../lib/post-search-filter';
@@ -2088,6 +2094,71 @@ userRoutes.put('/me/privacy', async (c) => {
     approvedCount: newlyApprovedRequesterIds.length,
     pendingFollowRequestsCount: Number(pendingRow?.cnt ?? 0),
     followersCount: Number(followersRow?.cnt ?? 0),
+  });
+});
+
+userRoutes.get('/me/post-cleanup-policy', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const policy = await getUserPostCleanupPolicy(c.env.DB, sessionUser.id);
+  return c.json({
+    ok: true,
+    policy,
+  });
+});
+
+userRoutes.put('/me/post-cleanup-policy', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<unknown>().catch(() => null);
+  const validated = validatePostCleanupPolicyPayload(body, {
+    requireEnabled: true,
+  });
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const policy = await upsertUserPostCleanupPolicy(
+    c.env.DB,
+    sessionUser.id,
+    validated.value,
+  );
+  return c.json({
+    ok: true,
+    policy,
+  });
+});
+
+userRoutes.post('/me/post-cleanup-policy/preview', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<unknown>().catch(() => null);
+  const validated = validatePostCleanupPolicyPayload(body, {
+    requireEnabled: false,
+  });
+  if (!validated.ok) {
+    return c.json({ error: validated.error }, 400);
+  }
+
+  const preview = await previewPostCleanup(
+    c.env.DB,
+    sessionUser.id,
+    validated.value,
+  );
+  return c.json({
+    ok: true,
+    matchedCount: preview.matchedCount,
+    oldestMatchedAt: preview.oldestMatchedAt,
+    cutoffIso: preview.cutoffIso,
   });
 });
 
