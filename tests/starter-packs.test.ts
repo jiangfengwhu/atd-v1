@@ -14,6 +14,83 @@ import {
 } from '../src/routes/starter-packs';
 import type { AppEnv } from '../src/types';
 
+interface CapturedQuery {
+  sql: string;
+  params: unknown[];
+  rowCount: number;
+}
+
+function createQueryCapturingDb(db: D1Database): {
+  db: D1Database;
+  queries: CapturedQuery[];
+} {
+  const queries: CapturedQuery[] = [];
+  const wrapped = new Proxy(db, {
+    get(target, prop, receiver) {
+      if (prop === 'prepare') {
+        return (sql: string) => {
+          const stmt = target.prepare(sql);
+          let boundParams: unknown[] = [];
+          const wrapStmt = (rawStmt: ReturnType<D1Database['prepare']>) =>
+            new Proxy(rawStmt, {
+              get(stmtTarget, stmtProp, stmtReceiver) {
+                if (stmtProp === 'bind') {
+                  return (...params: unknown[]) => {
+                    boundParams = params;
+                    return wrapStmt(stmtTarget.bind(...params));
+                  };
+                }
+                if (stmtProp === 'all') {
+                  return async <T = Record<string, unknown>>() => {
+                    const res = await stmtTarget.all<T>();
+                    queries.push({
+                      sql,
+                      params: boundParams,
+                      rowCount: (res.results ?? []).length,
+                    });
+                    return res;
+                  };
+                }
+                if (stmtProp === 'first') {
+                  return async <T = unknown>(colName?: string) => {
+                    const res =
+                      colName !== undefined
+                        ? await stmtTarget.first<T>(colName)
+                        : await stmtTarget.first<T>();
+                    queries.push({
+                      sql,
+                      params: boundParams,
+                      rowCount: res === null ? 0 : 1,
+                    });
+                    return res;
+                  };
+                }
+                const val = Reflect.get(stmtTarget, stmtProp, stmtReceiver);
+                return typeof val === 'function' ? val.bind(stmtTarget) : val;
+              },
+            });
+          return wrapStmt(stmt);
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === 'function' ? val.bind(target) : val;
+    },
+  });
+  return { db: wrapped, queries };
+}
+
+async function explainQueryPlan(
+  db: D1Database,
+  sql: string,
+  params: unknown[],
+): Promise<string[]> {
+  const res = await db
+    .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+    .bind(...params)
+    .all<{ detail: string }>();
+  return (res.results ?? []).map((r) => String(r.detail));
+}
+
 function createTestApp() {
   const app = new Hono<AppEnv>();
   app.route('/api/starter-packs', starterPackRoutes);
@@ -148,7 +225,7 @@ describe('User Starter Packs API (/api/starter-packs)', () => {
 
   function req(
     urlPath: string,
-    init?: RequestInit & { cookie?: string },
+    init?: RequestInit & { cookie?: string; customDb?: D1Database },
   ): Promise<Response> {
     const headers = new Headers(init?.headers);
     if (init?.cookie) {
@@ -157,11 +234,11 @@ describe('User Starter Packs API (/api/starter-packs)', () => {
     if (init?.body && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
-    const { cookie: _c, ...rest } = init ?? {};
+    const { cookie: _c, customDb, ...rest } = init ?? {};
     return Promise.resolve(
       app.fetch(
         new Request(`http://localhost${urlPath}`, { ...rest, headers }),
-        { DB: db } as AppEnv['Bindings'],
+        { DB: customDb ?? db } as AppEnv['Bindings'],
       ),
     );
   }
@@ -611,5 +688,467 @@ describe('User Starter Packs API (/api/starter-packs)', () => {
       body: JSON.stringify({ memberUserIds: tooManyIds }),
     });
     assert.equal(overMembersRes.status, 400);
+  });
+
+  it('uses CROSS JOIN and SQL-level ROW_NUMBER() Top-5 truncation in GET /api/starter-packs with indexed EXPLAIN QUERY PLAN (anonymous & authenticated)', async () => {
+    const ownerId = uid('qp_owner');
+    const viewerId = uid('qp_viewer');
+    const memberIds = Array.from({ length: 12 }, (_, idx) =>
+      uid(`qp_member_${String(idx).padStart(2, '0')}`),
+    );
+
+    await Promise.all([
+      seedUser(db, {
+        id: ownerId,
+        email: `${ownerId}@example.com`,
+        nickname: '计划验证作者',
+      }),
+      seedUser(db, {
+        id: viewerId,
+        email: `${viewerId}@example.com`,
+        nickname: '计划验证访客',
+      }),
+      ...memberIds.map((id, idx) =>
+        seedUser(db, {
+          id,
+          email: `${id}@example.com`,
+          nickname: `计划成员_${idx}`,
+        }),
+      ),
+    ]);
+
+    const viewerCookie = await createSessionCookie(db, viewerId);
+    const nowIso = new Date().toISOString();
+    const packIds = Array.from(
+      { length: 4 },
+      (_, i) => `${runPrefix}_qpp_${i}`,
+    );
+
+    const seedStmts = [];
+    for (let p = 0; p < packIds.length; p += 1) {
+      const ts = new Date(Date.now() + p * 1000).toISOString();
+      seedStmts.push(
+        db
+          .prepare(
+            'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+          )
+          .bind(packIds[p], ownerId, `性能包 ${p + 1}`, '', ts, ts),
+      );
+      for (let m = 0; m < memberIds.length; m += 1) {
+        const addedAt = new Date(Date.now() + m * 100).toISOString();
+        seedStmts.push(
+          db
+            .prepare(
+              'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+            )
+            .bind(packIds[p], memberIds[m], addedAt),
+        );
+      }
+    }
+    await db.batch(seedStmts);
+
+    // 1. Unauthenticated request: capture executed SQL & check EXPLAIN QUERY PLAN + cache headers
+    const anonCapture = createQueryCapturingDb(db);
+    const anonRes = await req(`/api/starter-packs?userId=${ownerId}`, {
+      customDb: anonCapture.db,
+    });
+    assert.equal(anonRes.status, 200);
+    assert.equal(anonRes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      anonRes.headers.get('cache-control'),
+      'public, max-age=30, stale-while-revalidate=60',
+    );
+    const anonJson = (await anonRes.json()) as {
+      packs: Array<{
+        id: string;
+        membersCount: number;
+        previewMembers: Array<{ id: string }>;
+      }>;
+      total: number;
+      maxPacksPerUser: number;
+    };
+    assert.equal(anonJson.total, packIds.length);
+    assert.equal(anonJson.maxPacksPerUser, MAX_STARTER_PACKS_PER_USER);
+    for (const pack of anonJson.packs) {
+      assert.equal(pack.membersCount, memberIds.length);
+      assert.equal(pack.previewMembers.length, 5);
+    }
+
+    const anonMainQuery = anonCapture.queries.find((q) =>
+      q.sql.includes('FROM starter_packs sp'),
+    );
+    const anonPreviewQuery = anonCapture.queries.find((q) =>
+      q.sql.includes('WITH ranked_members AS'),
+    );
+    assert.ok(anonMainQuery, 'expected main starter_packs query');
+    assert.ok(anonPreviewQuery, 'expected CTE preview query');
+    assert.equal(
+      anonPreviewQuery.rowCount,
+      packIds.length * 5,
+      'SQL layer must truncate preview rows to at most 5 per pack',
+    );
+
+    const anonMainPlan = await explainQueryPlan(
+      db,
+      anonMainQuery.sql,
+      anonMainQuery.params,
+    );
+    const anonMainPlanText = anonMainPlan.join('\n');
+    assert.ok(
+      !anonMainPlanText.includes('idx_users_status'),
+      `main query must not invert to idx_users_status:\n${anonMainPlanText}`,
+    );
+
+    const anonPreviewPlan = await explainQueryPlan(
+      db,
+      anonPreviewQuery.sql,
+      anonPreviewQuery.params,
+    );
+    const anonPreviewPlanText = anonPreviewPlan.join('\n');
+    assert.ok(
+      anonPreviewPlanText.includes('idx_starter_pack_members_pack_added'),
+      `anonymous preview query must drive from idx_starter_pack_members_pack_added:\n${anonPreviewPlanText}`,
+    );
+    assert.ok(
+      !anonPreviewPlanText.includes('idx_users_status'),
+      `anonymous preview query must not scan idx_users_status:\n${anonPreviewPlanText}`,
+    );
+    assert.ok(
+      anonPreviewPlanText.includes(
+        'SEARCH u USING INDEX sqlite_autoindex_users_1',
+      ),
+      `anonymous preview query must look up users by PK:\n${anonPreviewPlanText}`,
+    );
+
+    // 2. Authenticated request: capture executed SQL & check EXPLAIN QUERY PLAN + cache headers
+    const authCapture = createQueryCapturingDb(db);
+    const authRes = await req(`/api/starter-packs?userId=${ownerId}`, {
+      cookie: viewerCookie,
+      customDb: authCapture.db,
+    });
+    assert.equal(authRes.status, 200);
+    assert.equal(authRes.headers.get('vary'), 'Cookie');
+    assert.equal(authRes.headers.get('cache-control'), 'private, no-store');
+
+    const authPreviewQuery = authCapture.queries.find((q) =>
+      q.sql.includes('WITH ranked_members AS'),
+    );
+    assert.ok(authPreviewQuery, 'expected authenticated CTE preview query');
+    assert.equal(authPreviewQuery.rowCount, packIds.length * 5);
+
+    const authPreviewPlan = await explainQueryPlan(
+      db,
+      authPreviewQuery.sql,
+      authPreviewQuery.params,
+    );
+    const authPreviewPlanText = authPreviewPlan.join('\n');
+    assert.ok(
+      authPreviewPlanText.includes('idx_starter_pack_members_pack_added'),
+      `authenticated preview query must drive from idx_starter_pack_members_pack_added:\n${authPreviewPlanText}`,
+    );
+    assert.ok(
+      !authPreviewPlanText.includes('idx_users_status'),
+      `authenticated preview query must not scan idx_users_status:\n${authPreviewPlanText}`,
+    );
+    assert.ok(
+      !authPreviewPlanText.includes('MULTI-INDEX OR'),
+      `authenticated preview query must split user_blocks OR into two NOT EXISTS:\n${authPreviewPlanText}`,
+    );
+    const blockCoveringLookups = authPreviewPlan.filter(
+      (line) =>
+        line.includes('SEARCH ub USING COVERING INDEX') &&
+        (line.includes('sqlite_autoindex_user_blocks_1') ||
+          line.includes('idx_user_blocks_blocked')),
+    );
+    assert.equal(
+      blockCoveringLookups.length,
+      2,
+      `authenticated preview query must execute 2 covering-index lookups on user_blocks:\n${authPreviewPlanText}`,
+    );
+
+    // 3. Compare returned row count & timing between legacy query and optimized query
+    const placeholders = packIds.map(() => '?').join(', ');
+    const legacySql = `SELECT spm.pack_id, u.id, u.nickname, u.avatar_seed,
+                              COALESCE(up.avatar_url, '') AS avatar_url
+                       FROM starter_pack_members spm
+                       JOIN users u ON u.id = spm.member_user_id AND u.status = 'active'
+                       LEFT JOIN user_profiles up ON up.user_id = u.id
+                       WHERE spm.pack_id IN (${placeholders})
+                         AND NOT EXISTS (
+                           SELECT 1 FROM user_blocks ub
+                           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+                              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+                         )
+                       ORDER BY spm.added_at ASC, u.id ASC`;
+    const legacyStart = performance.now();
+    const legacyRes = await db
+      .prepare(legacySql)
+      .bind(...packIds, viewerId, viewerId)
+      .all();
+    const legacyMs = performance.now() - legacyStart;
+    const legacyRows = (legacyRes.results ?? []).length;
+
+    const optStart = performance.now();
+    const optRes = await db
+      .prepare(authPreviewQuery.sql)
+      .bind(...authPreviewQuery.params)
+      .all();
+    const optMs = performance.now() - optStart;
+    const optRows = (optRes.results ?? []).length;
+
+    console.info(
+      `[starter-packs preview benchmark] packs=${packIds.length} membersPerPack=${memberIds.length} legacyRows=${legacyRows} (${legacyMs.toFixed(2)}ms) vs optimizedRows=${optRows} (${optMs.toFixed(2)}ms) now=${nowIso}`,
+    );
+    assert.equal(legacyRows, packIds.length * memberIds.length);
+    assert.equal(optRows, packIds.length * 5);
+    assert.ok(optRows < legacyRows);
+  });
+
+  it('handles >5 members, inactive members, bidirectional block backfill, empty visible previews, and deterministic u.id ASC tie-breaking', async () => {
+    const ownerId = uid('edge_owner');
+    const viewerId = uid('edge_viewer');
+
+    // Pack 1 members: 8 total
+    // pos 0: active (m1)
+    // pos 1: inactive/suspended (m2) -> excluded for everyone & excluded from membersCount
+    // pos 2: blocked by viewer (m3) -> excluded for viewer, visible to anonymous
+    // pos 3: blocked viewer (m4) -> excluded for viewer, visible to anonymous
+    // pos 4: active (m5)
+    // pos 5: active (m6)
+    // pos 6: active (m7)
+    // pos 7: active (m8)
+    const m1 = uid('edge_m1');
+    const m2Inactive = uid('edge_m2_inactive');
+    const m3BlockedByViewer = uid('edge_m3_blk_by_v');
+    const m4BlockedViewer = uid('edge_m4_blk_v');
+    const m5 = uid('edge_m5');
+    const m6 = uid('edge_m6');
+    const m7 = uid('edge_m7');
+    const m8 = uid('edge_m8');
+
+    // Pack 2 members: 6 active members with IDENTICAL added_at to verify deterministic u.id ASC tie-breaking
+    const tieIds = ['f', 'b', 'd', 'a', 'e', 'c'].map((ch) =>
+      uid(`edge_tie_${ch}`),
+    );
+    const sortedTieIds = [...tieIds].sort();
+
+    // Pack 3 members: only inactive + blocked members -> viewer sees previewMembers: []
+    const onlyBlockedId = uid('edge_only_blk');
+    const onlyInactiveId = uid('edge_only_inact');
+
+    await Promise.all([
+      seedUser(db, {
+        id: ownerId,
+        email: `${ownerId}@example.com`,
+        nickname: '边界测试作者',
+      }),
+      seedUser(db, {
+        id: viewerId,
+        email: `${viewerId}@example.com`,
+        nickname: '边界测试访客',
+      }),
+      seedUser(db, { id: m1, email: `${m1}@example.com`, nickname: '成员1' }),
+      seedUser(db, {
+        id: m2Inactive,
+        email: `${m2Inactive}@example.com`,
+        nickname: '停用成员2',
+        status: 'suspended',
+      }),
+      seedUser(db, {
+        id: m3BlockedByViewer,
+        email: `${m3BlockedByViewer}@example.com`,
+        nickname: '被访客拉黑3',
+      }),
+      seedUser(db, {
+        id: m4BlockedViewer,
+        email: `${m4BlockedViewer}@example.com`,
+        nickname: '拉黑访客4',
+      }),
+      seedUser(db, { id: m5, email: `${m5}@example.com`, nickname: '成员5' }),
+      seedUser(db, { id: m6, email: `${m6}@example.com`, nickname: '成员6' }),
+      seedUser(db, { id: m7, email: `${m7}@example.com`, nickname: '成员7' }),
+      seedUser(db, { id: m8, email: `${m8}@example.com`, nickname: '成员8' }),
+      ...tieIds.map((id) =>
+        seedUser(db, {
+          id,
+          email: `${id}@example.com`,
+          nickname: `同刻_${id}`,
+        }),
+      ),
+      seedUser(db, {
+        id: onlyBlockedId,
+        email: `${onlyBlockedId}@example.com`,
+        nickname: '全拉黑成员',
+      }),
+      seedUser(db, {
+        id: onlyInactiveId,
+        email: `${onlyInactiveId}@example.com`,
+        nickname: '全停用成员',
+        status: 'suspended',
+      }),
+    ]);
+
+    const nowIso = new Date().toISOString();
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(viewerId, m3BlockedByViewer, nowIso),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(m4BlockedViewer, viewerId, nowIso),
+      db
+        .prepare(
+          'INSERT INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(viewerId, onlyBlockedId, nowIso),
+    ]);
+
+    const pack1Id = `${runPrefix}_edge_p1`;
+    const pack2Id = `${runPrefix}_edge_p2`;
+    const pack3Id = `${runPrefix}_edge_p3`;
+    const baseMs = Date.now();
+    const sameAddedAt = new Date(baseMs).toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          pack1Id,
+          ownerId,
+          '顺延补齐测试包',
+          '',
+          new Date(baseMs + 3000).toISOString(),
+          new Date(baseMs + 3000).toISOString(),
+        ),
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          pack2Id,
+          ownerId,
+          '同时间戳稳定排序包',
+          '',
+          new Date(baseMs + 2000).toISOString(),
+          new Date(baseMs + 2000).toISOString(),
+        ),
+      db
+        .prepare(
+          'INSERT INTO starter_packs (id, owner_id, title, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+        )
+        .bind(
+          pack3Id,
+          ownerId,
+          '空可见预览包',
+          '',
+          new Date(baseMs + 1000).toISOString(),
+          new Date(baseMs + 1000).toISOString(),
+        ),
+      ...[
+        m1,
+        m2Inactive,
+        m3BlockedByViewer,
+        m4BlockedViewer,
+        m5,
+        m6,
+        m7,
+        m8,
+      ].map((memberId, idx) =>
+        db
+          .prepare(
+            'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+          )
+          .bind(pack1Id, memberId, new Date(baseMs + idx * 100).toISOString()),
+      ),
+      ...tieIds.map((memberId) =>
+        db
+          .prepare(
+            'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+          )
+          .bind(pack2Id, memberId, sameAddedAt),
+      ),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(pack3Id, onlyBlockedId, sameAddedAt),
+      db
+        .prepare(
+          'INSERT INTO starter_pack_members (pack_id, member_user_id, added_at) VALUES (?, ?, ?)',
+        )
+        .bind(pack3Id, onlyInactiveId, sameAddedAt),
+    ]);
+
+    const viewerCookie = await createSessionCookie(db, viewerId);
+
+    // Authenticated viewer: blocked members excluded BEFORE ROW_NUMBER(), backfilling m7 and m8
+    const authRes = await req(`/api/starter-packs?userId=${ownerId}`, {
+      cookie: viewerCookie,
+    });
+    assert.equal(authRes.status, 200);
+    const authJson = (await authRes.json()) as {
+      packs: Array<{
+        id: string;
+        membersCount: number;
+        previewMembers: Array<{ id: string }>;
+      }>;
+    };
+    const authById = new Map(authJson.packs.map((p) => [p.id, p]));
+
+    const authP1 = authById.get(pack1Id);
+    assert.ok(authP1);
+    assert.equal(
+      authP1.membersCount,
+      7,
+      'membersCount counts active members (excluding suspended m2) unchanged from baseline semantics',
+    );
+    assert.deepEqual(
+      authP1.previewMembers.map((m) => m.id),
+      [m1, m5, m6, m7, m8],
+      'bidirectional blocks & inactive members must be filtered before Top-5 ranking so m7 and m8 backfill',
+    );
+
+    const authP2 = authById.get(pack2Id);
+    assert.ok(authP2);
+    assert.equal(authP2.membersCount, 6);
+    assert.deepEqual(
+      authP2.previewMembers.map((m) => m.id),
+      sortedTieIds.slice(0, 5),
+      'identical added_at must deterministically sort by u.id ASC',
+    );
+
+    const authP3 = authById.get(pack3Id);
+    assert.ok(authP3);
+    assert.equal(authP3.membersCount, 1);
+    assert.deepEqual(
+      authP3.previewMembers,
+      [],
+      'pack with all members blocked or inactive returns empty previewMembers',
+    );
+
+    // Anonymous guest: sees m3 & m4 (no viewer blocks), still excludes suspended m2
+    const anonRes = await req(`/api/starter-packs?userId=${ownerId}`);
+    assert.equal(anonRes.status, 200);
+    const anonJson = (await anonRes.json()) as {
+      packs: Array<{
+        id: string;
+        membersCount: number;
+        previewMembers: Array<{ id: string }>;
+      }>;
+    };
+    const anonById = new Map(anonJson.packs.map((p) => [p.id, p]));
+    const anonP1 = anonById.get(pack1Id);
+    assert.ok(anonP1);
+    assert.equal(anonP1.membersCount, 7);
+    assert.deepEqual(
+      anonP1.previewMembers.map((m) => m.id),
+      [m1, m3BlockedByViewer, m4BlockedViewer, m5, m6],
+    );
   });
 });
