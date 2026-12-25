@@ -13,6 +13,7 @@ import {
   ExternalLink,
   EyeOff,
   FileText,
+  Hash,
   Heart,
   Image as ImageIcon,
   ImageOff,
@@ -23,16 +24,25 @@ import {
   MessageCircle,
   MessageSquare,
   RefreshCw,
+  RotateCcw,
+  Search,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   UserCheck,
   UserPlus,
+  X,
 } from 'lucide-react';
 import * as React from 'react';
 import { AddToListDialog } from '@/components/AddToListDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ProtectedSummaryText } from '@/components/ContentProtectionPrimitives';
+import {
+  FEATURED_TAGS_UPDATED_EVENT,
+  FeaturedTagsManager,
+  type FeaturedTagsUpdatedEventDetail,
+} from '@/components/FeaturedTagsManager';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import {
   MuteOptionsDialog,
@@ -89,6 +99,13 @@ import {
   type PostCardAuthorAndSafetyCallbacks,
 } from '@/lib/postCardActions';
 import { resolveProfileMediaTile } from '@/lib/profile-media';
+import {
+  buildProfileActivityLoadKey,
+  buildProfileActivitySearchParams,
+  hasActiveProfileFilters,
+  isSearchableProfileTab,
+  toggleSelectedFeaturedTag,
+} from '@/lib/profile-search';
 import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
@@ -157,6 +174,7 @@ function ActivityLoadMoreFooter({
 interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
   value: 'posts' | 'likes' | 'bookmarks';
   emptyText: string;
+  emptyAction?: React.ReactNode;
   posts: PostItem[];
   currentUserId: string | null;
   onOpen: (postId: string) => void;
@@ -189,6 +207,7 @@ interface ProfilePostListTabProps extends PostCardAuthorAndSafetyCallbacks {
 function ProfilePostListTab({
   value,
   emptyText,
+  emptyAction,
   posts,
   currentUserId,
   onOpen,
@@ -230,8 +249,12 @@ function ProfilePostListTab({
   return (
     <Tabs.Content value={value}>
       {posts.length === 0 ? (
-        <div className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted">
-          {emptyText}
+        <div
+          data-testid={`profile-${value}-empty`}
+          className="rounded-3xl border border-dashed border-line-strong bg-surface/70 px-6 py-14 text-center text-sm text-ink-muted"
+        >
+          <p>{emptyText}</p>
+          {emptyAction && <div className="mt-3">{emptyAction}</div>}
         </div>
       ) : (
         <div className="space-y-4">
@@ -266,6 +289,8 @@ function ProfilePostListTab({
 interface ProfileMediaGridTabProps {
   userId: string;
   posts: PostItem[];
+  emptyText?: string;
+  emptyAction?: React.ReactNode;
   onOpenPost: (postId: string) => void;
   pagination: ActivityPaginationState;
 }
@@ -273,6 +298,8 @@ interface ProfileMediaGridTabProps {
 function ProfileMediaGridTab({
   userId,
   posts,
+  emptyText = '还没有发布过含图动态',
+  emptyAction,
   onOpenPost,
   pagination,
 }: ProfileMediaGridTabProps) {
@@ -318,9 +345,10 @@ function ProfileMediaGridTab({
       {posts.length === 0 ? (
         <div
           data-testid="profile-media-empty"
-          className="rounded-3xl border border-dashed border-line-strong bg-surface/70 py-14 text-center text-sm text-ink-muted"
+          className="rounded-3xl border border-dashed border-line-strong bg-surface/70 px-6 py-14 text-center text-sm text-ink-muted"
         >
-          还没有发布过含图动态
+          <p>{emptyText}</p>
+          {emptyAction && <div className="mt-3">{emptyAction}</div>}
         </div>
       ) : (
         <div className="space-y-4">
@@ -657,6 +685,85 @@ export function ProfileView({
   const [noteDraft, setNoteDraft] = React.useState('');
   const [noteSaving, setNoteSaving] = React.useState(false);
   const [noteError, setNoteError] = React.useState<string | null>(null);
+  const [searchInput, setSearchInput] = React.useState('');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = React.useState('');
+  const [selectedFeaturedTag, setSelectedFeaturedTag] = React.useState<
+    string | null
+  >(null);
+  const [featuredTagsDialogOpen, setFeaturedTagsDialogOpen] =
+    React.useState(false);
+
+  React.useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [searchInput]);
+
+  React.useEffect(() => {
+    const handleFeaturedTagsUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<FeaturedTagsUpdatedEventDetail>)
+        .detail;
+      if (!detail || !Array.isArray(detail.featuredTags)) return;
+      setProfile((prev) => {
+        if (!prev?.isSelf) return prev;
+        if (detail.userId && detail.userId !== prev.id) return prev;
+        return {
+          ...prev,
+          featuredTags: detail.featuredTags,
+        };
+      });
+    };
+    window.addEventListener(
+      FEATURED_TAGS_UPDATED_EVENT,
+      handleFeaturedTagsUpdated,
+    );
+    return () => {
+      window.removeEventListener(
+        FEATURED_TAGS_UPDATED_EVENT,
+        handleFeaturedTagsUpdated,
+      );
+    };
+  }, []);
+
+  const activeSearchFilters = React.useMemo(
+    () => ({
+      query: debouncedSearchQuery,
+      tag: selectedFeaturedTag,
+    }),
+    [debouncedSearchQuery, selectedFeaturedTag],
+  );
+  const activeSearchFiltersRef = React.useRef(activeSearchFilters);
+  activeSearchFiltersRef.current = activeSearchFilters;
+
+  const isFilteringActive = hasActiveProfileFilters({
+    query: debouncedSearchQuery,
+    tag: selectedFeaturedTag,
+  });
+
+  const handleResetProfileSearch = React.useCallback(() => {
+    setSearchInput('');
+    setDebouncedSearchQuery('');
+    setSelectedFeaturedTag(null);
+  }, []);
+
+  const handleToggleFeaturedTag = React.useCallback(
+    (tag: string) => {
+      const nextTag = toggleSelectedFeaturedTag(selectedFeaturedTag, tag);
+      setSelectedFeaturedTag(nextTag);
+      if (nextTag && !isSearchableProfileTab(effectiveTab)) {
+        setActiveTab('posts');
+      }
+    },
+    [effectiveTab, selectedFeaturedTag],
+  );
 
   const profileId = profile?.id ?? null;
   const profilePrivateNote = profile?.privateNote ?? '';
@@ -721,6 +828,10 @@ export function ProfileView({
         effectiveTab,
         limit,
         offset,
+        buildProfileActivitySearchParams(
+          effectiveTab,
+          activeSearchFiltersRef.current,
+        ),
       );
       return {
         items: res.items,
@@ -754,6 +865,10 @@ export function ProfileView({
           effectiveTab,
           limit,
           offset,
+          buildProfileActivitySearchParams(
+            effectiveTab,
+            activeSearchFiltersRef.current,
+          ),
         );
         return {
           items: res.items,
@@ -788,6 +903,7 @@ export function ProfileView({
           likesCount: 0,
           commentsCount: 0,
           repliesCount: 0,
+          featuredTags: [],
         };
       }
       if (event.action === 'unblock') {
@@ -884,10 +1000,24 @@ export function ProfileView({
   }, [userId, refreshKey]);
 
   const loadActivity = React.useCallback(
-    async (tab: ApiActivityTab) => {
+    async (
+      tab: ApiActivityTab,
+      filters?: { query: string; tag: string | null },
+    ) => {
+      const effectiveFilters = filters ?? activeSearchFiltersRef.current;
+      const apiFilters = buildProfileActivitySearchParams(
+        tab,
+        effectiveFilters,
+      );
       await activity.loadInitial(async (offset, limit, isCurrent) => {
         try {
-          const res = await api.getUserActivity(userId, tab, limit, offset);
+          const res = await api.getUserActivity(
+            userId,
+            tab,
+            limit,
+            offset,
+            apiFilters,
+          );
           return {
             items: res.items,
             total: res.total,
@@ -906,6 +1036,10 @@ export function ProfileView({
     if (prevUserIdRef.current !== userId) {
       prevUserIdRef.current = userId;
       setActiveTab('posts');
+      setSearchInput('');
+      setDebouncedSearchQuery('');
+      setSelectedFeaturedTag(null);
+      setFeaturedTagsDialogOpen(false);
     }
   }, [userId]);
 
@@ -929,15 +1063,26 @@ export function ProfileView({
     if (effectiveTab === 'starter-packs') {
       return;
     }
-    const nextKey = `${userId}:${effectiveTab}:${refreshKey}`;
+    const nextKey = buildProfileActivityLoadKey({
+      userId,
+      tab: effectiveTab,
+      refreshKey,
+      query: debouncedSearchQuery,
+      tag: selectedFeaturedTag,
+    });
     if (lastLoadedActivityKeyRef.current === nextKey) return;
     lastLoadedActivityKeyRef.current = nextKey;
-    void loadActivity(effectiveTab);
+    void loadActivity(effectiveTab, {
+      query: debouncedSearchQuery,
+      tag: selectedFeaturedTag,
+    });
   }, [
     hidden,
     userId,
     effectiveTab,
     refreshKey,
+    debouncedSearchQuery,
+    selectedFeaturedTag,
     loadedProfileKey,
     expectedProfileKey,
     isProfileBlocked,
@@ -2566,6 +2711,179 @@ export function ProfileView({
           onValueChange={(v) => setActiveTab(v as ActivityTab)}
           className="space-y-4"
         >
+          {/* Featured Tags Bar & In-Page Search */}
+          <div className="space-y-3">
+            {((profile.featuredTags && profile.featuredTags.length > 0) ||
+              profile.isSelf) && (
+              <section
+                data-testid="profile-featured-tags-bar"
+                aria-label="精选话题"
+                className="rounded-2xl border border-line-subtle bg-surface px-4 py-3 shadow-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-secondary">
+                    <Hash
+                      className="h-3.5 w-3.5 text-accent-text"
+                      aria-hidden="true"
+                    />
+                    <span>精选话题</span>
+                  </div>
+                  {profile.isSelf && (
+                    <button
+                      type="button"
+                      data-testid="profile-featured-tags-manage-btn"
+                      onClick={() => setFeaturedTagsDialogOpen(true)}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-accent-text transition hover:bg-accent-soft/70"
+                    >
+                      <SlidersHorizontal className="h-3 w-3" />
+                      {profile.featuredTags && profile.featuredTags.length > 0
+                        ? '管理'
+                        : '添加精选话题'}
+                    </button>
+                  )}
+                </div>
+
+                {profile.featuredTags && profile.featuredTags.length > 0 ? (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    {profile.featuredTags.map((item) => {
+                      const isSelected =
+                        selectedFeaturedTag !== null &&
+                        selectedFeaturedTag.toLowerCase() ===
+                          item.tag.toLowerCase();
+                      return (
+                        <button
+                          key={item.tag}
+                          type="button"
+                          data-testid={`profile-featured-tag-${item.tag}`}
+                          aria-pressed={isSelected}
+                          onClick={() => handleToggleFeaturedTag(item.tag)}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition',
+                            isSelected
+                              ? 'border-accent bg-accent text-accent-foreground shadow-sm'
+                              : 'border-line-subtle bg-surface-subtle text-ink-secondary hover:border-accent/45 hover:bg-accent-soft/60 hover:text-accent-text',
+                          )}
+                        >
+                          <span>#{item.tag}</span>
+                          <span
+                            className={cn(
+                              'rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums',
+                              isSelected
+                                ? 'bg-white/20 text-accent-foreground'
+                                : 'bg-surface text-ink-muted',
+                            )}
+                          >
+                            {item.postsCount}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-xs text-ink-muted">
+                    置顶展示你最常分享的主题标签，帮助访客一键浏览对应历史动态。
+                  </p>
+                )}
+              </section>
+            )}
+
+            <div
+              data-testid="profile-search-bar"
+              className="flex flex-col gap-2 rounded-2xl border border-line-subtle bg-surface p-3 shadow-sm sm:flex-row sm:items-center"
+            >
+              <div className="relative flex-1">
+                <Search
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  data-testid="profile-search-input"
+                  value={searchInput}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSearchInput(nextVal);
+                    if (
+                      nextVal.trim() &&
+                      !isSearchableProfileTab(effectiveTab)
+                    ) {
+                      setActiveTab('posts');
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const trimmed = searchInput.trim();
+                      setDebouncedSearchQuery(trimmed);
+                      if (trimmed && !isSearchableProfileTab(effectiveTab)) {
+                        setActiveTab('posts');
+                      }
+                    }
+                  }}
+                  placeholder={`在 ${profile.nickname} 的发帖与媒体中搜索关键词或 #话题...`}
+                  aria-label={`在 ${profile.nickname} 的主页内搜索`}
+                  className="h-9 w-full rounded-xl border border-line-subtle bg-surface-subtle pl-9 pr-8 text-xs text-ink-primary placeholder:text-ink-muted transition focus:border-accent focus:bg-surface focus:outline-none focus:ring-2 focus:ring-accent/20"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    data-testid="profile-search-clear-input-btn"
+                    aria-label="清空搜索词"
+                    onClick={() => {
+                      setSearchInput('');
+                      setDebouncedSearchQuery('');
+                    }}
+                    className="absolute right-2 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-muted hover:text-ink-primary"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {isFilteringActive && (
+                <div
+                  data-testid="profile-search-active-summary"
+                  className="flex flex-wrap items-center justify-between gap-2 sm:justify-end"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary">
+                    {selectedFeaturedTag && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 font-medium text-accent-text">
+                        #{selectedFeaturedTag}
+                      </span>
+                    )}
+                    {debouncedSearchQuery && (
+                      <span className="max-w-[160px] truncate rounded-full bg-surface-muted px-2.5 py-0.5 font-medium text-ink-primary">
+                        “{debouncedSearchQuery}”
+                      </span>
+                    )}
+                    {isSearchableProfileTab(effectiveTab) &&
+                      !activity.loading && (
+                        <span className="text-[11px] text-ink-muted tabular-nums">
+                          共 {activity.total} 条
+                        </span>
+                      )}
+                    {!isSearchableProfileTab(effectiveTab) && (
+                      <span className="text-[11px] text-ink-muted">
+                        筛选仅作用于发帖与媒体
+                      </span>
+                    )}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="profile-search-reset-btn"
+                    onClick={handleResetProfileSearch}
+                    className="h-8 gap-1 rounded-xl px-2.5 text-xs"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    重置筛选
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+
           <Tabs.List className="inline-flex flex-wrap gap-1.5 rounded-2xl border border-line-subtle bg-surface p-1.5 shadow-sm">
             {[
               {
@@ -2687,7 +3005,26 @@ export function ProfileView({
             <>
               <ProfilePostListTab
                 value="posts"
-                emptyText="还没有发布过图文动态"
+                emptyText={
+                  isFilteringActive
+                    ? '没有找到符合当前筛选条件的动态'
+                    : '还没有发布过图文动态'
+                }
+                emptyAction={
+                  isFilteringActive ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="profile-search-empty-reset-btn"
+                      onClick={handleResetProfileSearch}
+                      className="gap-1.5"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      重置筛选
+                    </Button>
+                  ) : undefined
+                }
                 posts={activity.items as PostItem[]}
                 pagination={activityPagination}
                 {...sharedPostCardProps}
@@ -2697,6 +3034,26 @@ export function ProfileView({
               <ProfileMediaGridTab
                 userId={profile.id}
                 posts={activity.items as PostItem[]}
+                emptyText={
+                  isFilteringActive
+                    ? '没有找到符合当前筛选条件的含图动态'
+                    : '还没有发布过含图动态'
+                }
+                emptyAction={
+                  isFilteringActive ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="profile-media-search-empty-reset-btn"
+                      onClick={handleResetProfileSearch}
+                      className="gap-1.5"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      重置筛选
+                    </Button>
+                  ) : undefined
+                }
                 onOpenPost={onOpenPost}
                 pagination={activityPagination}
               />
@@ -3146,11 +3503,46 @@ export function ProfileView({
                   likesCount: 0,
                   commentsCount: 0,
                   repliesCount: 0,
+                  featuredTags: [],
                 }
               : prev,
           );
         }}
       />
+
+      {profile.isSelf && (
+        <Dialog
+          open={featuredTagsDialogOpen}
+          onOpenChange={setFeaturedTagsDialogOpen}
+        >
+          <DialogContent
+            data-testid="profile-featured-tags-dialog"
+            className="max-h-[85vh] overflow-y-auto sm:max-w-lg"
+          >
+            <DialogHeader>
+              <DialogTitle>管理个人主页精选话题</DialogTitle>
+              <DialogDescription>
+                添加你希望置顶展示的话题标签，访客点击即可在主页内快速筛选对应动态。
+              </DialogDescription>
+            </DialogHeader>
+            <div className="mt-3">
+              <FeaturedTagsManager
+                active={featuredTagsDialogOpen}
+                userId={profile.id}
+                initialTags={profile.featuredTags}
+                onChanged={(nextTags) => {
+                  setProfile((prev) =>
+                    prev && prev.id === profile.id
+                      ? { ...prev, featuredTags: nextTags }
+                      : prev,
+                  );
+                }}
+                onToast={onToast}
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
 
       {!profile.isSelf && (
         <AddToListDialog

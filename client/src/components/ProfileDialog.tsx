@@ -24,6 +24,7 @@ import {
 import * as React from 'react';
 import type { AccountSecurityTab } from '@/components/AccountSecurityDialog';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { FeaturedTagsManager } from '@/components/FeaturedTagsManager';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -670,6 +671,11 @@ export function ProfileSettingsPanel({
             </div>
           )}
         </div>
+
+        <FeaturedTagsManager
+          active={active && Boolean(user)}
+          userId={user?.id}
+        />
 
         {error && (
           <p className="text-xs text-danger-fg" role="alert">

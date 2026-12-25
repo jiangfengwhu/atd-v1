@@ -4,6 +4,12 @@ import type {
 } from '@cloudflare/workers-types';
 import { Hono } from 'hono';
 import {
+  type FeaturedTagItem,
+  type FeaturedTagSuggestionItem,
+  MAX_FEATURED_TAGS,
+  normalizeFeaturedTagInput,
+} from '../../shared/featured-tags';
+import {
   sanitizePostLanguage,
   sanitizePreferredLanguages,
 } from '../../shared/languages';
@@ -1980,6 +1986,311 @@ userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
   });
 });
 
+interface FeaturedTagRow {
+  tag: string;
+  position: number;
+  created_at: string;
+  posts_count: number;
+}
+
+function serializeFeaturedTagRow(row: FeaturedTagRow): FeaturedTagItem {
+  return {
+    tag: row.tag,
+    postsCount: Number(row.posts_count ?? 0),
+    position: Number(row.position ?? 0),
+    createdAt: row.created_at,
+  };
+}
+
+function buildUserFeaturedTagsStatement(
+  db: D1Database,
+  targetId: string,
+  visFilter: { clause: string; params: string[] },
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT uft.tag,
+              uft.position,
+              uft.created_at,
+              (
+                SELECT COUNT(DISTINCT p.id)
+                FROM post_tags pt
+                JOIN posts p ON p.id = pt.post_id
+                WHERE p.author_id = uft.user_id
+                  AND pt.tag = uft.tag
+                  AND ${visFilter.clause}
+              ) AS posts_count
+       FROM user_featured_tags uft
+       WHERE uft.user_id = ?
+       ORDER BY uft.position ASC, uft.created_at ASC, uft.tag ASC`,
+    )
+    .bind(...visFilter.params, targetId);
+}
+
+async function listUserFeaturedTags(
+  db: D1Database,
+  targetId: string,
+  viewerId: string | null,
+): Promise<FeaturedTagItem[]> {
+  const visFilter = buildViewerPostVisibilityCondition(viewerId);
+  const res = await buildUserFeaturedTagsStatement(
+    db,
+    targetId,
+    visFilter,
+  ).all<FeaturedTagRow>();
+  return (res.results ?? []).map(serializeFeaturedTagRow);
+}
+
+userRoutes.get('/me/featured-tags', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const featuredTags = await listUserFeaturedTags(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({
+    featuredTags,
+    maxLimit: MAX_FEATURED_TAGS,
+  });
+});
+
+userRoutes.get('/me/featured-tags/suggestions', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const limitRaw = c.req.query('limit');
+  const limit = limitRaw !== undefined ? Number(limitRaw) : 12;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 30) {
+    return c.json({ error: '查询参数无效' }, 400);
+  }
+
+  const res = await c.env.DB.prepare(
+    `SELECT pt.tag,
+            COUNT(DISTINCT p.id) AS posts_count,
+            MAX(pt.post_created_at) AS last_used_at
+     FROM post_tags pt
+     JOIN posts p ON p.id = pt.post_id
+     WHERE p.author_id = ?
+       AND NOT EXISTS (
+         SELECT 1 FROM user_featured_tags uft
+         WHERE uft.user_id = p.author_id
+           AND LOWER(uft.tag) = LOWER(pt.tag)
+       )
+     GROUP BY pt.tag
+     ORDER BY posts_count DESC, last_used_at DESC, pt.tag ASC
+     LIMIT ?`,
+  )
+    .bind(sessionUser.id, limit)
+    .all<{ tag: string; posts_count: number }>();
+
+  const suggestions: FeaturedTagSuggestionItem[] = (res.results ?? []).map(
+    (row) => ({
+      tag: row.tag,
+      postsCount: Number(row.posts_count ?? 0),
+    }),
+  );
+
+  c.header('Vary', 'Cookie');
+  c.header('Cache-Control', 'private, no-store');
+  return c.json({ suggestions });
+});
+
+userRoutes.post('/me/featured-tags', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{ tag?: string }>()
+    .catch(() => ({}) as { tag?: string });
+  const normalized = normalizeFeaturedTagInput(
+    typeof body.tag === 'string' ? body.tag : '',
+  );
+  if (!normalized.ok) {
+    return c.json({ error: normalized.error ?? '话题名称无效' }, 400);
+  }
+
+  const [existingRes, canonicalRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT tag, position
+       FROM user_featured_tags
+       WHERE user_id = ?
+       ORDER BY position ASC, created_at ASC, tag ASC`,
+    ).bind(sessionUser.id),
+    c.env.DB.prepare(
+      `SELECT pt.tag
+       FROM post_tags pt
+       JOIN posts p ON p.id = pt.post_id
+       WHERE p.author_id = ?
+         AND LOWER(pt.tag) = LOWER(?)
+       GROUP BY pt.tag
+       ORDER BY COUNT(*) DESC, MAX(pt.post_created_at) DESC
+       LIMIT 1`,
+    ).bind(sessionUser.id, normalized.tag),
+  ]);
+
+  const existingRows = (existingRes.results ?? []) as Array<{
+    tag: string;
+    position: number;
+  }>;
+  const lowerTarget = normalized.tag.toLowerCase();
+  if (existingRows.some((row) => row.tag.toLowerCase() === lowerTarget)) {
+    return c.json({ error: '该话题已在精选列表中' }, 409);
+  }
+  if (existingRows.length >= MAX_FEATURED_TAGS) {
+    return c.json(
+      { error: `最多只能添加 ${MAX_FEATURED_TAGS} 个精选话题` },
+      400,
+    );
+  }
+
+  const canonicalTagRow = canonicalRes.results?.[0] as
+    | { tag: string }
+    | undefined;
+  const finalTag = canonicalTagRow?.tag || normalized.tag;
+  const nextPosition =
+    existingRows.reduce((maxPos, row) => Math.max(maxPos, row.position), -1) +
+    1;
+  const nowIso = new Date().toISOString();
+
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO user_featured_tags (user_id, tag, position, created_at)
+       VALUES (?, ?, ?, ?)`,
+    )
+      .bind(sessionUser.id, finalTag, nextPosition, nowIso)
+      .run();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('UNIQUE') || msg.includes('PRIMARY KEY')) {
+      return c.json({ error: '该话题已在精选列表中' }, 409);
+    }
+    throw err;
+  }
+
+  const featuredTags = await listUserFeaturedTags(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  const created =
+    featuredTags.find(
+      (item) => item.tag.toLowerCase() === finalTag.toLowerCase(),
+    ) ?? null;
+
+  return c.json(
+    {
+      ok: true,
+      featuredTag: created,
+      featuredTags,
+    },
+    201,
+  );
+});
+
+userRoutes.put('/me/featured-tags/order', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req
+    .json<{ tags?: unknown }>()
+    .catch(() => ({}) as { tags?: unknown });
+  if (!Array.isArray(body.tags)) {
+    return c.json({ error: '排序参数无效' }, 400);
+  }
+
+  const existingRes = await c.env.DB.prepare(
+    `SELECT tag
+     FROM user_featured_tags
+     WHERE user_id = ?
+     ORDER BY position ASC, created_at ASC, tag ASC`,
+  )
+    .bind(sessionUser.id)
+    .all<{ tag: string }>();
+  const existingTags = (existingRes.results ?? []).map((r) => r.tag);
+  const existingByLower = new Map(
+    existingTags.map((tag) => [tag.toLowerCase(), tag]),
+  );
+
+  const ordered: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of body.tags) {
+    if (typeof raw !== 'string') continue;
+    const key = raw.trim().replace(/^#+/, '').toLowerCase();
+    const matched = existingByLower.get(key);
+    if (matched && !seen.has(key)) {
+      seen.add(key);
+      ordered.push(matched);
+    }
+  }
+  for (const tag of existingTags) {
+    const key = tag.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      ordered.push(tag);
+    }
+  }
+
+  if (ordered.length > 0) {
+    const updateStmts = ordered.map((tag, idx) =>
+      c.env.DB.prepare(
+        `UPDATE user_featured_tags
+         SET position = ?
+         WHERE user_id = ? AND tag = ?`,
+      ).bind(idx, sessionUser.id, tag),
+    );
+    await c.env.DB.batch(updateStmts);
+  }
+
+  const featuredTags = await listUserFeaturedTags(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  return c.json({ ok: true, featuredTags });
+});
+
+userRoutes.delete('/me/featured-tags/:tag', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const rawTag = (c.req.param('tag') || '').trim().replace(/^#+/, '').trim();
+  if (!rawTag) {
+    return c.json({ error: '话题名称无效' }, 400);
+  }
+
+  const delRes = await c.env.DB.prepare(
+    `DELETE FROM user_featured_tags
+     WHERE user_id = ? AND LOWER(tag) = LOWER(?)`,
+  )
+    .bind(sessionUser.id, rawTag)
+    .run();
+
+  if (!delRes.meta.changes || delRes.meta.changes === 0) {
+    return c.json({ error: '精选话题不存在' }, 404);
+  }
+
+  const featuredTags = await listUserFeaturedTags(
+    c.env.DB,
+    sessionUser.id,
+    sessionUser.id,
+  );
+  return c.json({ ok: true, featuredTags });
+});
+
 userRoutes.get('/:id/card', async (c) => {
   const sessionUser = await getSessionUser(c);
   const rawId = c.req.param('id');
@@ -2199,6 +2510,11 @@ WHERE ${profileVisFilter.clause}`,
     ).bind(targetId),
   );
 
+  const featuredTagsIdx = statements.length;
+  statements.push(
+    buildUserFeaturedTagsStatement(c.env.DB, targetId, profileVisFilter),
+  );
+
   let bookmarksIdx = -1;
   let pendingFollowRequestsIdx = -1;
   if (isSelf) {
@@ -2262,6 +2578,8 @@ WHERE ${profileVisFilter.clause}`,
   const starterPacksRow = batchResults[starterPacksIdx]?.results?.[0] as
     | { cnt: number }
     | undefined;
+  const featuredTagRows = (batchResults[featuredTagsIdx]?.results ??
+    []) as FeaturedTagRow[];
   const bookmarksRow =
     bookmarksIdx >= 0
       ? (batchResults[bookmarksIdx]?.results?.[0] as
@@ -2343,6 +2661,7 @@ WHERE ${profileVisFilter.clause}`,
     commentsCount: hasBlock ? 0 : Number(commentsRow?.cnt ?? 0),
     repliesCount: hasBlock ? 0 : Number(repliesRow?.cnt ?? 0),
     starterPacksCount: hasBlock ? 0 : Number(starterPacksRow?.cnt ?? 0),
+    featuredTags: hasBlock ? [] : featuredTagRows.map(serializeFeaturedTagRow),
     isFollowing,
     hideReposts,
     isPrivate: Boolean(row.is_private),
@@ -3377,6 +3696,87 @@ userRoutes.get('/:id/activity', async (c) => {
   }
 
   if (tab === 'posts') {
+    const qRaw = (c.req.query('q') || '').trim();
+    const tagRaw = (c.req.query('tag') || '').trim();
+    const parsedSearch = parsePostSearchQuery({ q: qRaw, tag: tagRaw });
+    if (!parsedSearch.ok) {
+      return c.json({ error: parsedSearch.error }, 400);
+    }
+
+    // Scope strictly to the target profile user: ignore any cross-author `from:`
+    // or `in:bookmarks` operators that would attempt to widen or alter author scope.
+    const profileParsedSearch = {
+      ...parsedSearch,
+      authors: [] as string[],
+      requireCurrentUser: false,
+      inBookmarks: false,
+    };
+    const hasProfileSearchFilters = Boolean(
+      profileParsedSearch.explicitTag ||
+        profileParsedSearch.keywords.length > 0 ||
+        profileParsedSearch.inlineTags.length > 0 ||
+        profileParsedSearch.sinceIso !== null ||
+        profileParsedSearch.untilIso !== null ||
+        profileParsedSearch.languages.length > 0,
+    );
+
+    const mutedWords =
+      viewerHasActiveMutedWords && sessionUser
+        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
+        : null;
+
+    if (hasProfileSearchFilters) {
+      const conditions: string[] = ['p.author_id = ?', visFilter.clause];
+      const filterParams: (string | number)[] = [targetId, ...visFilter.params];
+
+      appendPostSearchConditions(conditions, filterParams, {
+        parsedSearch: profileParsedSearch,
+        resolvedAuthorIds: null,
+        currentUserId: null,
+        explicitTagMode: 'exists',
+      });
+
+      if (mutedWords) {
+        conditions.push(...mutedWords.clauses);
+        filterParams.push(...mutedWords.params);
+      }
+
+      const whereClause = `WHERE ${conditions.join(' AND ')}`;
+      const listSql = buildPostSelectQuery({
+        includeViewerState: Boolean(sessionUser),
+        whereClause,
+        orderByClause: 'ORDER BY p.created_at DESC, p.id DESC',
+        limitClause: 'LIMIT ? OFFSET ?',
+      });
+      const listStmt = sessionUser
+        ? c.env.DB.prepare(listSql).bind(
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            sessionUser.id,
+            ...filterParams,
+            limit,
+            offset,
+          )
+        : c.env.DB.prepare(listSql).bind(...filterParams, limit, offset);
+
+      const result = await runUserActivityPostsBatch(
+        c.env.DB,
+        targetId,
+        c.env.DB.prepare(
+          `SELECT COUNT(*) AS total
+           FROM posts p
+           ${whereClause}`,
+        ).bind(...filterParams),
+        listStmt,
+        sessionUser?.id,
+      );
+      if (!result) {
+        return c.json({ error: '用户不存在' }, 404);
+      }
+      return c.json({ tab, items: result.items, total: result.total });
+    }
+
     let canSeeFollowers = false;
     if (sessionUser) {
       if (sessionUser.id === targetId) {
@@ -3391,10 +3791,6 @@ userRoutes.get('/:id/activity', async (c) => {
       }
     }
 
-    const mutedWords =
-      viewerHasActiveMutedWords && sessionUser
-        ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
-        : null;
     const usePublicOrMentioned = Boolean(sessionUser && !canSeeFollowers);
     const postsEventsCte = canSeeFollowers
       ? PROFILE_POSTS_EVENTS_CTE
@@ -3474,6 +3870,28 @@ ${buildPostSelectQuery({
   }
 
   if (tab === 'media') {
+    const qRaw = (c.req.query('q') || '').trim();
+    const tagRaw = (c.req.query('tag') || '').trim();
+    const parsedSearch = parsePostSearchQuery({ q: qRaw, tag: tagRaw });
+    if (!parsedSearch.ok) {
+      return c.json({ error: parsedSearch.error }, 400);
+    }
+
+    const profileParsedSearch = {
+      ...parsedSearch,
+      authors: [] as string[],
+      requireCurrentUser: false,
+      inBookmarks: false,
+    };
+    const hasProfileSearchFilters = Boolean(
+      profileParsedSearch.explicitTag ||
+        profileParsedSearch.keywords.length > 0 ||
+        profileParsedSearch.inlineTags.length > 0 ||
+        profileParsedSearch.sinceIso !== null ||
+        profileParsedSearch.untilIso !== null ||
+        profileParsedSearch.languages.length > 0,
+    );
+
     const mutedWords =
       viewerHasActiveMutedWords && sessionUser
         ? buildPostMutedWordsFilter('p', sessionUser.id, nowIso)
@@ -3487,6 +3905,14 @@ ${buildPostSelectQuery({
       targetId,
       ...visFilter.params,
     ];
+    if (hasProfileSearchFilters) {
+      appendPostSearchConditions(mediaWhereConditions, mediaFilterParams, {
+        parsedSearch: profileParsedSearch,
+        resolvedAuthorIds: null,
+        currentUserId: null,
+        explicitTagMode: 'exists',
+      });
+    }
     if (mutedWords) {
       mediaWhereConditions.push(...mutedWords.clauses);
       mediaFilterParams.push(...mutedWords.params);
