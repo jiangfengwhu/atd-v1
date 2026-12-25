@@ -615,4 +615,198 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
       unverified: 1,
     });
   });
+
+  it('stops reading and cancels the stream immediately once a valid rel="me" backlink appears in an early chunk', async () => {
+    let chunksPulled = 0;
+    let streamCancelled = false;
+    const encoder = new TextEncoder();
+
+    installMockFetch((url) => {
+      if (url === 'https://early-stop.example.com/') {
+        const body = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              chunksPulled += 1;
+              if (chunksPulled === 1) {
+                controller.enqueue(
+                  encoder.encode(
+                    `<!doctype html><html><head><link rel="me" href="${profileUrl}"></head><body>`,
+                  ),
+                );
+                return;
+              }
+              // Subsequent huge chunks should never be read after early stop
+              controller.enqueue(encoder.encode('x'.repeat(32 * 1024)));
+            },
+            cancel() {
+              streamCancelled = true;
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const res = await verifyProfileLinkRelMe(
+      'https://early-stop.example.com/',
+      {
+        profileUrl,
+        now: fixedNow,
+      },
+    );
+    assert.deepEqual(res, {
+      verified: true,
+      verifiedAt: fixedNow.toISOString(),
+    });
+    assert.equal(chunksPulled, 1);
+    assert.equal(streamCancelled, true);
+  });
+
+  it('handles rel="me" tags split across UTF-8 chunks, avoids false early-stop inside unclosed comments, and resolves relative href against redirected finalUrl', async () => {
+    const encoder = new TextEncoder();
+
+    installMockFetch((url) => {
+      if (url === 'https://split-tag.example.com/') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode('<html><body><a rel="m'));
+            controller.enqueue(
+              encoder.encode(`e" href="${profileUrl}">Alice</a></body></html>`),
+            );
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url === 'https://split-comment.example.com/') {
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `<html><body><!-- <a rel="me" href="${profileUrl}">commented</a>`,
+              ),
+            );
+            controller.enqueue(
+              encoder.encode(' --> <p>No real backlink</p></body></html>'),
+            );
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      if (url === 'https://redirect-rel.example.com/start') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://community.example.com/about' },
+        });
+      }
+      if (url === 'https://community.example.com/about') {
+        let pulled = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled += 1;
+            if (pulled === 1) {
+              controller.enqueue(
+                encoder.encode(
+                  '<html><head><link rel="me" href="/users/alice"></head><body>',
+                ),
+              );
+              return;
+            }
+            controller.enqueue(encoder.encode('y'.repeat(16 * 1024)));
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const splitTagRes = await verifyProfileLinkRelMe(
+      'https://split-tag.example.com/',
+      { profileUrl, now: fixedNow },
+    );
+    assert.deepEqual(splitTagRes, {
+      verified: true,
+      verifiedAt: fixedNow.toISOString(),
+    });
+
+    const splitCommentRes = await verifyProfileLinkRelMe(
+      'https://split-comment.example.com/',
+      { profileUrl, now: fixedNow },
+    );
+    assert.deepEqual(splitCommentRes, {
+      verified: false,
+      failureCode: 'missing_rel_me',
+    });
+
+    const redirectRelRes = await verifyProfileLinkRelMe(
+      'https://redirect-rel.example.com/start',
+      { profileUrl, now: fixedNow },
+    );
+    assert.deepEqual(redirectRelRes, {
+      verified: true,
+      verifiedAt: fixedNow.toISOString(),
+    });
+  });
+
+  it('shares DNS verification results and deduplicates concurrent DoH queries within a verifyProfileLinksRelMe batch', async () => {
+    const dohCountByHost = new Map<string, number>();
+
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      const urlStr = getRequestUrl(input);
+      const parsed = new URL(urlStr);
+
+      if (
+        parsed.hostname === 'cloudflare-dns.com' &&
+        parsed.pathname === '/dns-query'
+      ) {
+        const name = (parsed.searchParams.get('name') || '').toLowerCase();
+        const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+        dohCountByHost.set(name, (dohCountByHost.get(name) ?? 0) + 1);
+        // Add a small async delay so concurrent links hit pendingDnsChecks
+        await new Promise((r) => setTimeout(r, 15));
+        return type === 'A'
+          ? createDohJsonResponse([{ type: 1, data: '93.184.216.34' }])
+          : createDohJsonResponse([]);
+      }
+
+      return new Response(`<a rel="me" href="${profileUrl}">ok</a>`, {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }) as typeof fetch;
+
+    const batch = await verifyProfileLinksRelMe(
+      [
+        { label: 'One', url: 'https://shared.example.com/one' },
+        { label: 'Two', url: 'https://shared.example.com/two' },
+        { label: 'Three', url: 'https://shared.example.com/three' },
+        { label: 'Other', url: 'https://other.example.com/profile' },
+      ],
+      {
+        profileUrl,
+        forceReverify: true,
+        now: fixedNow,
+      },
+    );
+
+    assert.deepEqual(batch.summary, { total: 4, verified: 4, unverified: 0 });
+    // shared.example.com only performs 1 A + 1 AAAA DoH lookup instead of 6
+    assert.equal(dohCountByHost.get('shared.example.com'), 2);
+    assert.equal(dohCountByHost.get('other.example.com'), 2);
+  });
 });

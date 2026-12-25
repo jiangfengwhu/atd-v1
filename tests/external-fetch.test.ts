@@ -735,4 +735,69 @@ describe('src/lib/external-fetch fetchSafeExternalHtml pipeline', () => {
       assert.equal(flushRes.html, 'a\uFFFD');
     }
   });
+
+  it('passes redirected finalUrl to stopWhen and shares verifiedHosts/pendingDnsChecks across concurrent fetches', async () => {
+    let dohQueries = 0;
+    let observedFinalUrl = '';
+
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      const urlStr = getRequestUrl(input);
+      const parsed = new URL(urlStr);
+
+      if (
+        parsed.hostname === 'cloudflare-dns.com' &&
+        parsed.pathname === '/dns-query'
+      ) {
+        dohQueries += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+        return type === 'A'
+          ? createDohJsonResponse([{ type: 1, data: '93.184.216.34' }])
+          : createDohJsonResponse([]);
+      }
+
+      if (urlStr === 'https://dup.example.com/start') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://dup.example.com/final' },
+        });
+      }
+
+      return new Response('<html><head><title>OK</title></head></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }) as typeof fetch;
+
+    const verifiedHosts = new Set<string>();
+    const pendingDnsChecks = new Map<string, Promise<void>>();
+
+    const [res1, res2] = await Promise.all([
+      fetchSafeExternalHtml('https://dup.example.com/start', {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        verifiedHosts,
+        pendingDnsChecks,
+        stopWhen: (html, finalUrl) => {
+          observedFinalUrl = finalUrl;
+          return html.includes('</head>');
+        },
+      }),
+      fetchSafeExternalHtml('https://dup.example.com/other', {
+        timeoutMs: 1000,
+        maxBytes: 4096,
+        userAgent: 'TestBot/1.0',
+        verifiedHosts,
+        pendingDnsChecks,
+      }),
+    ]);
+
+    assert.equal(res1.ok, true);
+    assert.equal(res2.ok, true);
+    assert.equal(observedFinalUrl, 'https://dup.example.com/final');
+    assert.equal(dohQueries, 2);
+    assert.equal(pendingDnsChecks.size, 0);
+    assert.equal(verifiedHosts.has('dup.example.com'), true);
+  });
 });

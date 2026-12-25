@@ -167,7 +167,12 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
 
   async function req(
     pathname: string,
-    options: { method?: string; token?: string; body?: unknown } = {},
+    options: {
+      method?: string;
+      token?: string;
+      body?: unknown;
+      waitUntilPromises?: Promise<unknown>[];
+    } = {},
   ): Promise<Response> {
     const headers: Record<string, string> = {};
     if (options.token) {
@@ -176,6 +181,14 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
+    const executionCtx = options.waitUntilPromises
+      ? ({
+          waitUntil(promise: Promise<unknown>) {
+            options.waitUntilPromises?.push(promise);
+          },
+          passThroughOnException() {},
+        } as unknown as ExecutionContext)
+      : undefined;
     return app.fetch(
       new Request(`http://localhost${pathname}`, {
         method: options.method ?? 'GET',
@@ -184,6 +197,7 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
           options.body !== undefined ? JSON.stringify(options.body) : undefined,
       }),
       { DB: db },
+      executionCtx,
     );
   }
 
@@ -396,7 +410,7 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
     assert.equal(res.status, 403);
   });
 
-  it('verifies rel="me" links on PATCH /profile, ignores forged verifiedAt, preserves verifiedAt on label rename, and supports POST /profile/links/verify with cooldown', async () => {
+  it('verifies rel="me" links asynchronously on PATCH /profile, ignores forged verifiedAt, preserves verifiedAt on label rename, and supports POST /profile/links/verify with cooldown', async () => {
     const originalFetch = globalThis.fetch;
     resetProfileLinkVerifyCooldownForTests();
 
@@ -448,10 +462,13 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
     }) as typeof fetch;
 
     try {
-      // 1. Save links with forged verifiedAt on unverified blog; github verifies, blog does not
+      // 1. Save links with forged verifiedAt on unverified blog; PATCH returns
+      // immediately in unverified state (checked: false) and schedules waitUntil
+      const waitUntilPromises: Promise<unknown>[] = [];
       const saveRes = await req('/api/auth/profile', {
         method: 'PATCH',
         token: aliceToken,
+        waitUntilPromises,
         body: {
           links: [
             { label: 'GitHub', url: 'https://github.example.com/alice' },
@@ -479,30 +496,42 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
         summary: { total: number; verified: number; unverified: number };
       };
       assert.equal(saveData.user.links.length, 2);
-      assert.ok(saveData.user.links[0].verifiedAt);
+      assert.equal(saveData.user.links[0].verifiedAt, undefined);
       assert.equal(saveData.user.links[1].verifiedAt, undefined);
       assert.equal('failureCode' in saveData.user.links[1], false);
       assert.deepEqual(saveData.summary, {
         total: 2,
-        verified: 1,
-        unverified: 1,
+        verified: 0,
+        unverified: 2,
       });
       assert.equal(saveData.verificationResults.length, 2);
-      assert.equal(saveData.verificationResults[0].verified, true);
-      assert.equal(saveData.verificationResults[0].checked, true);
+      assert.equal(saveData.verificationResults[0].verified, false);
+      assert.equal(saveData.verificationResults[0].checked, false);
       assert.equal(saveData.verificationResults[1].verified, false);
-      assert.equal(saveData.verificationResults[1].checked, true);
-      assert.equal(
-        saveData.verificationResults[1].failureCode,
-        'missing_rel_me',
-      );
-      const initialGithubVerifiedAt = saveData.user.links[0].verifiedAt;
+      assert.equal(saveData.verificationResults[1].checked, false);
+      assert.equal(waitUntilPromises.length, 1);
+
+      // Await background verification and confirm verifiedAt is written back
+      await Promise.all(waitUntilPromises);
       assert.equal(githubFetchCalls, 1);
 
-      // 2. Rename label without changing URL -> preserves existing verifiedAt without re-fetching
+      const afterBgMeRes = await req('/api/auth/me', { token: aliceToken });
+      assert.equal(afterBgMeRes.status, 200);
+      const afterBgMeData = (await afterBgMeRes.json()) as {
+        user: {
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      assert.ok(afterBgMeData.user.links[0].verifiedAt);
+      assert.equal(afterBgMeData.user.links[1].verifiedAt, undefined);
+      const initialGithubVerifiedAt = afterBgMeData.user.links[0].verifiedAt;
+
+      // 2. Rename label without changing URL -> preserves existing verifiedAt without re-fetching or scheduling waitUntil
+      const renameWaitUntil: Promise<unknown>[] = [];
       const renameRes = await req('/api/auth/profile', {
         method: 'PATCH',
         token: aliceToken,
+        waitUntilPromises: renameWaitUntil,
         body: {
           links: [
             { label: 'My GitHub', url: 'https://github.example.com/alice' },
@@ -528,6 +557,7 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
       );
       assert.equal(renameData.verificationResults[0].checked, false);
       assert.equal(renameData.verificationResults[1].checked, false);
+      assert.equal(renameWaitUntil.length, 0);
       assert.equal(githubFetchCalls, 1);
 
       // 3. Unauthenticated & official account checks on POST /profile/links/verify
@@ -595,6 +625,200 @@ describe('Profile banner & structured links API (PATCH /api/auth/profile, /api/a
     } finally {
       globalThis.fetch = originalFetch;
       resetProfileLinkVerifyCooldownForTests();
+    }
+  });
+
+  it('returns immediately on PATCH /profile without blocking on slow external links and avoids overwriting concurrent edits', async () => {
+    const originalFetch = globalThis.fetch;
+    const expectedProfileUrl = `http://localhost/users/${aliceId}`;
+
+    let resolveSlowFetch: ((res: Response) => void) | null = null;
+    let slowFetchStarted = false;
+
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      const urlStr =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url;
+      const parsed = new URL(urlStr);
+
+      if (
+        parsed.hostname === 'cloudflare-dns.com' &&
+        parsed.pathname === '/dns-query'
+      ) {
+        const type = parsed.searchParams.get('type') === 'AAAA' ? 'AAAA' : 'A';
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: type === 'A' ? [{ type: 1, data: '93.184.216.34' }] : [],
+          }),
+          { status: 200, headers: { 'content-type': 'application/dns-json' } },
+        );
+      }
+
+      if (urlStr === 'https://slow-a.example.com/') {
+        slowFetchStarted = true;
+        return new Promise<Response>((resolve) => {
+          resolveSlowFetch = resolve;
+        });
+      }
+
+      if (urlStr === 'https://fast-b.example.com/') {
+        return new Response(
+          `<html><head><link rel="me" href="${expectedProfileUrl}"></head></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        );
+      }
+
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      // Clear existing links first
+      const clearRes = await req('/api/auth/profile', {
+        method: 'PATCH',
+        token: aliceToken,
+        body: { links: [], bio: 'initial bio' },
+      });
+      assert.equal(clearRes.status, 200);
+
+      // 1. Save slow link A: PATCH must resolve BEFORE slow-a.example.com responds
+      const firstWaitUntil: Promise<unknown>[] = [];
+      const firstSaveRes = await req('/api/auth/profile', {
+        method: 'PATCH',
+        token: aliceToken,
+        waitUntilPromises: firstWaitUntil,
+        body: {
+          bio: 'bio during save 1',
+          links: [{ label: 'Slow A', url: 'https://slow-a.example.com/' }],
+        },
+      });
+      assert.equal(firstSaveRes.status, 200);
+      const firstSaveData = (await firstSaveRes.json()) as {
+        user: {
+          bio: string;
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+        verificationResults: Array<{
+          url: string;
+          verified: boolean;
+          checked: boolean;
+        }>;
+      };
+      assert.equal(firstSaveData.user.bio, 'bio during save 1');
+      assert.deepEqual(firstSaveData.user.links, [
+        { label: 'Slow A', url: 'https://slow-a.example.com/' },
+      ]);
+      assert.deepEqual(firstSaveData.verificationResults, [
+        {
+          url: 'https://slow-a.example.com/',
+          verified: false,
+          checked: false,
+        },
+      ]);
+      assert.equal(firstWaitUntil.length, 1);
+
+      // Wait a microtask tick so background fetch starts and blocks on our deferred promise
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(slowFetchStarted, true);
+      assert.ok(resolveSlowFetch !== null);
+
+      // 2. While first background verification is still in flight, user performs a second save
+      // replacing Slow A with Fast B and updating bio
+      const secondWaitUntil: Promise<unknown>[] = [];
+      const secondSaveRes = await req('/api/auth/profile', {
+        method: 'PATCH',
+        token: aliceToken,
+        waitUntilPromises: secondWaitUntil,
+        body: {
+          bio: 'bio during save 2',
+          links: [{ label: 'Fast B', url: 'https://fast-b.example.com/' }],
+        },
+      });
+      assert.equal(secondSaveRes.status, 200);
+      await Promise.all(secondWaitUntil);
+
+      // 3. Now release the stale first background verification (which succeeds for Slow A)
+      (resolveSlowFetch as (res: Response) => void)(
+        new Response(
+          `<html><head><link rel="me" href="${expectedProfileUrl}"></head></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        ),
+      );
+      await Promise.all(firstWaitUntil);
+
+      // Verify Slow A did NOT overwrite Fast B or bio
+      const meAfterReplace = await req('/api/auth/me', { token: aliceToken });
+      assert.equal(meAfterReplace.status, 200);
+      const meAfterReplaceData = (await meAfterReplace.json()) as {
+        user: {
+          bio: string;
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      assert.equal(meAfterReplaceData.user.bio, 'bio during save 2');
+      assert.equal(meAfterReplaceData.user.links.length, 1);
+      assert.equal(
+        meAfterReplaceData.user.links[0].url,
+        'https://fast-b.example.com/',
+      );
+      assert.ok(meAfterReplaceData.user.links[0].verifiedAt);
+
+      // 4. Also verify concurrent label rename + bio edit is preserved when same URL finishes verifying
+      resolveSlowFetch = null;
+      slowFetchStarted = false;
+      const thirdWaitUntil: Promise<unknown>[] = [];
+      const thirdSaveRes = await req('/api/auth/profile', {
+        method: 'PATCH',
+        token: aliceToken,
+        waitUntilPromises: thirdWaitUntil,
+        body: {
+          links: [{ label: 'Slow A v1', url: 'https://slow-a.example.com/' }],
+        },
+      });
+      assert.equal(thirdSaveRes.status, 200);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.ok(resolveSlowFetch !== null);
+
+      const renameWhileVerifying = await req('/api/auth/profile', {
+        method: 'PATCH',
+        token: aliceToken,
+        body: {
+          bio: 'bio after rename',
+          links: [
+            { label: 'Slow A Renamed', url: 'https://slow-a.example.com/' },
+          ],
+        },
+      });
+      assert.equal(renameWhileVerifying.status, 200);
+
+      (resolveSlowFetch as (res: Response) => void)(
+        new Response(
+          `<html><head><link rel="me" href="${expectedProfileUrl}"></head></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } },
+        ),
+      );
+      await Promise.all(thirdWaitUntil);
+
+      const meAfterRename = await req('/api/auth/me', { token: aliceToken });
+      const meAfterRenameData = (await meAfterRename.json()) as {
+        user: {
+          bio: string;
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      assert.equal(meAfterRenameData.user.bio, 'bio after rename');
+      assert.equal(meAfterRenameData.user.links.length, 1);
+      assert.equal(meAfterRenameData.user.links[0].label, 'Slow A Renamed');
+      assert.equal(
+        meAfterRenameData.user.links[0].url,
+        'https://slow-a.example.com/',
+      );
+      assert.ok(meAfterRenameData.user.links[0].verifiedAt);
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 });

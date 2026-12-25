@@ -202,6 +202,21 @@ describe('profileLinkDiagnostics draft preservation and post-save detection', ()
       },
     ]);
     assert.equal(allPassed.length, 0);
+
+    // Case 4: Added new link pending async verification (checked: false, no failureCode) -> should not report failure
+    const pendingAsync = getFailedAddedOrModifiedLinks(prevSaved, nextSaved, [
+      {
+        url: 'https://old.example.com/',
+        verified: false,
+        checked: false,
+      },
+      {
+        url: 'https://blocked.example.com/',
+        verified: false,
+        checked: false,
+      },
+    ]);
+    assert.equal(pendingAsync.length, 0);
   });
 
   it('merges diagnostics map and clears resolved entries while syncing saved link keys', () => {
