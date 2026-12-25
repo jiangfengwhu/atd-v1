@@ -132,8 +132,16 @@ test.describe('自定义 3:1 主页封面裁剪、结构化外链与 SEO 卡片 
       });
     }
 
-    // Save profile
+    // Save profile — since the 3 newly added example links cannot pass rel="me" verification,
+    // the dialog stays open to show diagnostics and provides an explicit close button.
     await page.getByRole('button', { name: '保存资料' }).click();
+    await expect(
+      page.getByTestId('profile-dialog-verify-notice'),
+    ).toBeVisible();
+    await expect(
+      page.getByTestId('profile-dialog-link-diagnostic-0'),
+    ).toBeVisible();
+    await page.getByTestId('profile-dialog-close-after-save').click();
     await expect(page.getByText('个人资料设置')).toHaveCount(0);
 
     // Verify ProfileView renders custom banner and ordered external links
@@ -205,5 +213,288 @@ test.describe('自定义 3:1 主页封面裁剪、结构化外链与 SEO 卡片 
     await page.getByRole('button', { name: '保存资料' }).click();
     await expect(page.getByText('个人资料设置')).toHaveCount(0);
     await expect(bannerContainer.locator('img')).toHaveCount(0);
+  });
+
+  test('草稿编辑期间重新验证不丢稿、设置页不误弹已保存提示、展示结构化外链诊断并在全量通过或未改外链时自动关闭', async ({
+    page,
+  }) => {
+    const email = makeEmail('diagnostics');
+    const auth = await loginUser(page.request, email, '诊断测试员');
+    const userId = auth.user.id;
+
+    // Pre-save one unverified link via API
+    const seedRes = await page.request.patch('/api/auth/profile', {
+      data: {
+        links: [{ label: '个人博客', url: 'https://blog.example.com/' }],
+      },
+    });
+    expect(seedRes.status()).toBe(200);
+
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    // Intercept verify endpoint with deterministic structured diagnostics
+    let verifyMode: 'http_403' | 'verified' = 'http_403';
+    await page.route('**/api/auth/profile/links/verify', async (route) => {
+      const meRes = await page.request.get('/api/auth/me');
+      const meBody = (await meRes.json()) as {
+        user: {
+          id: string;
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      const verifiedAt = '2026-07-01T12:00:00.000Z';
+      const updatedLinks = meBody.user.links.map((item) =>
+        verifyMode === 'verified' ? { ...item, verifiedAt } : item,
+      );
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          user: { ...meBody.user, links: updatedLinks },
+          verificationResults: updatedLinks.map((item) =>
+            verifyMode === 'verified'
+              ? {
+                  url: item.url,
+                  verified: true,
+                  verifiedAt,
+                  checked: true,
+                }
+              : {
+                  url: item.url,
+                  verified: false,
+                  checked: true,
+                  failureCode: 'http_error',
+                  httpStatus: 403,
+                },
+          ),
+          summary: {
+            total: updatedLinks.length,
+            verified: verifyMode === 'verified' ? updatedLinks.length : 0,
+            unverified: verifyMode === 'verified' ? 0 : updatedLinks.length,
+          },
+        }),
+      });
+    });
+
+    // 1. SettingsPage: edit nickname, bio, and add an unsaved draft link, then click 重新验证
+    await page.goto('/settings/profile');
+    await expect(page.locator('#profile-nickname')).toHaveValue('诊断测试员');
+
+    await page.locator('#profile-nickname').fill('草稿中的新昵称');
+    await page.locator('#profile-bio').fill('这是一段尚未保存的个人简介草稿');
+    await page.getByTestId('profile-dialog-add-link').click();
+    await page.getByLabel('外部链接 2 名称').fill('草稿作品集');
+    await page
+      .getByLabel('外部链接 2 地址')
+      .fill('https://draft-portfolio.example.com');
+
+    await page.getByTestId('profile-dialog-verify-links').click();
+
+    // Verify structured HTTP 403 diagnostic is rendered and summary does not hardcode rel="me"
+    await expect(
+      page.getByTestId('profile-dialog-link-status-0'),
+    ).toContainText('目标站点拒绝访问（HTTP 403）');
+    await expect(
+      page.getByTestId('profile-dialog-link-diagnostic-0'),
+    ).toContainText('拦截了验证请求');
+    await expect(
+      page.getByTestId('profile-dialog-verify-notice'),
+    ).toContainText('0/1 条通过');
+
+    // Verify all unsaved drafts are 100% preserved
+    await expect(page.locator('#profile-nickname')).toHaveValue(
+      '草稿中的新昵称',
+    );
+    await expect(page.locator('#profile-bio')).toHaveValue(
+      '这是一段尚未保存的个人简介草稿',
+    );
+    await expect(page.getByLabel('外部链接 2 名称')).toHaveValue('草稿作品集');
+    await expect(page.getByLabel('外部链接 2 地址')).toHaveValue(
+      'https://draft-portfolio.example.com',
+    );
+    await expect(
+      page.getByTestId('profile-dialog-link-status-1'),
+    ).toContainText('保存后自动校验');
+
+    // SettingsPage must NOT falsely show '个人资料已保存' toast on re-verify
+    await expect(page.getByText('个人资料已保存')).toHaveCount(0);
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/profile-draft-preserved-reverify.png',
+      });
+    }
+
+    // Re-verify again with verified=true -> badge turns green while draft still stays intact
+    verifyMode = 'verified';
+    await page.getByTestId('profile-dialog-verify-links').click();
+    await expect(
+      page.getByTestId('profile-dialog-link-status-0'),
+    ).toContainText('已验证');
+    await expect(page.locator('#profile-nickname')).toHaveValue(
+      '草稿中的新昵称',
+    );
+    await expect(page.getByLabel('外部链接 2 名称')).toHaveValue('草稿作品集');
+
+    // 2. ProfileDialog: save with newly added failing link -> dialog stays open with diagnostics
+    await page.route('**/api/auth/profile', async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.continue();
+        return;
+      }
+      const payload = route.request().postDataJSON() as {
+        nickname?: string;
+        bio?: string;
+        links?: Array<{ label: string; url: string }>;
+      };
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        ok: true;
+        user: {
+          links: Array<{ label: string; url: string; verifiedAt?: string }>;
+        };
+      };
+      const links = body.user.links ?? [];
+      const hasFailingNew = links.some((l) =>
+        l.url.includes('forbidden-site.example.com'),
+      );
+      const hasPassingNew = links.some((l) =>
+        l.url.includes('verified-site.example.com'),
+      );
+
+      if (hasPassingNew) {
+        const verifiedAt = '2026-07-01T12:30:00.000Z';
+        const verifiedLinks = links.map((l) =>
+          l.url.includes('verified-site.example.com')
+            ? { ...l, verifiedAt }
+            : l,
+        );
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            user: { ...body.user, links: verifiedLinks },
+            verificationResults: verifiedLinks.map((l) => ({
+              url: l.url,
+              verified: Boolean(l.verifiedAt),
+              ...(l.verifiedAt ? { verifiedAt: l.verifiedAt } : {}),
+              checked: l.url.includes('verified-site.example.com'),
+            })),
+            summary: {
+              total: verifiedLinks.length,
+              verified: verifiedLinks.filter((l) => Boolean(l.verifiedAt))
+                .length,
+              unverified: verifiedLinks.filter((l) => !l.verifiedAt).length,
+            },
+          }),
+        });
+        return;
+      }
+
+      if (hasFailingNew) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            user: body.user,
+            verificationResults: links.map((l) =>
+              l.url.includes('forbidden-site.example.com')
+                ? {
+                    url: l.url,
+                    verified: false,
+                    checked: true,
+                    failureCode: 'http_error',
+                    httpStatus: 403,
+                  }
+                : {
+                    url: l.url,
+                    verified: Boolean(l.verifiedAt),
+                    checked: false,
+                  },
+            ),
+            summary: {
+              total: links.length,
+              verified: links.filter((l) => Boolean(l.verifiedAt)).length,
+              unverified: links.filter((l) => !l.verifiedAt).length,
+            },
+          }),
+        });
+        return;
+      }
+
+      // Default passthrough (e.g. nickname/bio only update)
+      await route.fulfill({
+        status: response.status(),
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ...body,
+          ...(payload.links
+            ? {
+                verificationResults: links.map((l) => ({
+                  url: l.url,
+                  verified: Boolean(l.verifiedAt),
+                  checked: false,
+                })),
+                summary: {
+                  total: links.length,
+                  verified: links.filter((l) => Boolean(l.verifiedAt)).length,
+                  unverified: links.filter((l) => !l.verifiedAt).length,
+                },
+              }
+            : {}),
+        }),
+      });
+    });
+
+    await page.goto(`/users/${userId}`);
+    await page.getByRole('button', { name: '编辑资料' }).click();
+    await expect(page.getByText('个人资料设置')).toBeVisible();
+
+    await page.getByTestId('profile-dialog-add-link').click();
+    await page.getByLabel('外部链接 2 名称').fill('防爬站点');
+    await page
+      .getByLabel('外部链接 2 地址')
+      .fill('https://forbidden-site.example.com');
+    await page.getByRole('button', { name: '保存资料' }).click();
+
+    // Dialog stays open, shows HTTP 403 diagnostic and explicit close button
+    await expect(page.getByText('个人资料设置')).toBeVisible();
+    await expect(
+      page.getByTestId('profile-dialog-verify-notice'),
+    ).toContainText('个人资料已保存');
+    await expect(
+      page.getByTestId('profile-dialog-link-status-1'),
+    ).toContainText('目标站点拒绝访问（HTTP 403）');
+    await expect(
+      page.getByTestId('profile-dialog-close-after-save'),
+    ).toBeVisible();
+
+    if (process.env.CAPTURE_SCREENSHOTS) {
+      await page.screenshot({
+        path: '/tmp/profile-link-diagnostics-dialog.png',
+      });
+    }
+
+    await page.getByTestId('profile-dialog-close-after-save').click();
+    await expect(page.getByText('个人资料设置')).toHaveCount(0);
+
+    // 3. Editing only bio (without adding/modifying links) auto-closes the dialog
+    await page.getByRole('button', { name: '编辑资料' }).click();
+    await page.locator('#profile-bio').fill('仅修改简介时应自动关闭弹窗');
+    await page.getByRole('button', { name: '保存资料' }).click();
+    await expect(page.getByText('个人资料设置')).toHaveCount(0);
+
+    // 4. Adding a verified link auto-closes the dialog
+    await page.getByRole('button', { name: '编辑资料' }).click();
+    await page.getByTestId('profile-dialog-add-link').click();
+    await page.getByLabel('外部链接 3 名称').fill('已认证主页');
+    await page
+      .getByLabel('外部链接 3 地址')
+      .fill('https://verified-site.example.com');
+    await page.getByRole('button', { name: '保存资料' }).click();
+    await expect(page.getByText('个人资料设置')).toHaveCount(0);
   });
 });

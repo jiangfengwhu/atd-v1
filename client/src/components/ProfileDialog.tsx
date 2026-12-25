@@ -5,6 +5,7 @@ import {
   sanitizeProfileLinks,
 } from '@shared/profile-links';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   Camera,
@@ -35,7 +36,25 @@ import {
   SettingsDialogContent,
 } from '@/components/ui/dialog';
 import { Input, Textarea } from '@/components/ui/input';
-import { ApiError, api, type UserProfile } from '@/lib/api';
+import {
+  ApiError,
+  api,
+  type ProfileLinkVerificationResult,
+  type UserProfile,
+} from '@/lib/api';
+import {
+  buildPostSaveUnverifiedNotice,
+  buildVerifySummaryNotice,
+  type EditableProfileLinkRow,
+  getFailedAddedOrModifiedLinks,
+  getNormalizedProfileLinkKey,
+  getProfileLinkFailureDiagnostic,
+  isEditableLinkRowUnchanged,
+  mergeVerificationDiagnosticsMap,
+  mergeVerifiedLinksIntoDraft,
+  type ProfileLinkNoticeState,
+  syncSavedLinksPreservingKeys,
+} from '@/lib/profileLinkDiagnostics';
 
 const ImageCropDialog = React.lazy(() =>
   import('@/components/ImageCropDialog').then((m) => ({
@@ -43,13 +62,7 @@ const ImageCropDialog = React.lazy(() =>
   })),
 );
 
-interface EditableLinkRow {
-  key: string;
-  label: string;
-  url: string;
-  savedUrl?: string;
-  verifiedAt?: string;
-}
+type EditableLinkRow = EditableProfileLinkRow;
 
 function formatVerifiedAtShort(iso: string): string {
   const date = new Date(iso);
@@ -77,6 +90,7 @@ export interface ProfileSettingsPanelProps {
   active: boolean;
   user: UserProfile | null;
   onUpdated: (user: UserProfile) => void;
+  onLinksVerified?: (user: UserProfile) => void;
   onCancel?: () => void;
   onSaved?: (user: UserProfile) => void;
 }
@@ -86,6 +100,7 @@ interface ProfileDialogProps {
   user: UserProfile | null;
   onOpenChange: (open: boolean) => void;
   onUpdated: (user: UserProfile) => void;
+  onLinksVerified?: (user: UserProfile) => void;
   onOpenAccountSecurity?: (tab?: AccountSecurityTab) => void;
 }
 
@@ -93,6 +108,7 @@ export function ProfileSettingsPanel({
   active,
   user,
   onUpdated,
+  onLinksVerified,
   onCancel,
   onSaved,
 }: ProfileSettingsPanelProps) {
@@ -117,32 +133,57 @@ export function ProfileSettingsPanel({
   const [uploadingBanner, setUploadingBanner] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [verifyingLinks, setVerifyingLinks] = React.useState(false);
-  const [verifyNotice, setVerifyNotice] = React.useState<string | null>(null);
+  const [verifyNotice, setVerifyNotice] =
+    React.useState<ProfileLinkNoticeState | null>(null);
+  const [diagnosticsByUrl, setDiagnosticsByUrl] = React.useState<
+    Record<string, ProfileLinkVerificationResult>
+  >({});
+  const [postSavePendingClose, setPostSavePendingClose] = React.useState(false);
   const [copiedRelMe, setCopiedRelMe] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const lastSyncedRef = React.useRef<{
+    active: boolean;
+    userId: string | null;
+  }>({
+    active: false,
+    userId: null,
+  });
 
   React.useEffect(() => {
-    if (active && user) {
-      setNickname(user.nickname);
-      setBio(user.bio ?? '');
-      setAvatarUrl(user.avatarUrl ?? '');
-      setBannerUrl(user.bannerUrl ?? '');
-      setBannerLoadFailed(false);
-      setLinks(
-        (user.links ?? []).map((item) => ({
-          key: createLinkRowKey(),
-          label: item.label,
-          url: item.url,
-          savedUrl: item.url,
-          verifiedAt: item.verifiedAt,
-        })),
-      );
-      setError(null);
-    }
     if (!active) {
+      lastSyncedRef.current = { active: false, userId: null };
       setVerifyNotice(null);
+      setDiagnosticsByUrl({});
+      setPostSavePendingClose(false);
       setCopiedRelMe(false);
+      return;
     }
+
+    if (!user) return;
+
+    const shouldReset =
+      !lastSyncedRef.current.active || lastSyncedRef.current.userId !== user.id;
+    if (!shouldReset) return;
+
+    lastSyncedRef.current = { active: true, userId: user.id };
+    setNickname(user.nickname);
+    setBio(user.bio ?? '');
+    setAvatarUrl(user.avatarUrl ?? '');
+    setBannerUrl(user.bannerUrl ?? '');
+    setBannerLoadFailed(false);
+    setLinks(
+      (user.links ?? []).map((item) => ({
+        key: createLinkRowKey(),
+        label: item.label,
+        url: item.url,
+        savedUrl: item.url,
+        verifiedAt: item.verifiedAt,
+      })),
+    );
+    setVerifyNotice(null);
+    setDiagnosticsByUrl({});
+    setPostSavePendingClose(false);
+    setError(null);
   }, [active, user]);
 
   React.useEffect(() => {
@@ -258,6 +299,7 @@ export function ProfileSettingsPanel({
       return;
     }
 
+    const prevSavedLinks = user?.links ?? [];
     setSaving(true);
     setError(null);
     try {
@@ -268,8 +310,42 @@ export function ProfileSettingsPanel({
         bannerUrl,
         links: sanitized.links,
       });
+      const savedLinks = res.user.links ?? [];
+      setLinks((prev) =>
+        syncSavedLinksPreservingKeys(prev, savedLinks, createLinkRowKey),
+      );
+      setDiagnosticsByUrl((prev) =>
+        mergeVerificationDiagnosticsMap(prev, res.verificationResults),
+      );
+
+      const failedNewOrModified = getFailedAddedOrModifiedLinks(
+        prevSavedLinks,
+        savedLinks,
+        res.verificationResults,
+      );
       onUpdated(res.user);
-      onSaved?.(res.user);
+
+      if (failedNewOrModified.length > 0) {
+        const verifiedCount =
+          res.summary?.verified ??
+          savedLinks.filter((item) => Boolean(item.verifiedAt)).length;
+        setVerifyNotice(
+          buildPostSaveUnverifiedNotice(
+            failedNewOrModified.length,
+            verifiedCount,
+            savedLinks.length,
+          ),
+        );
+        setPostSavePendingClose(true);
+      } else {
+        setPostSavePendingClose(false);
+        setVerifyNotice(
+          res.summary && res.summary.total > 0 && res.summary.unverified === 0
+            ? buildVerifySummaryNotice(res.summary)
+            : null,
+        );
+        onSaved?.(res.user);
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : '修改失败');
     } finally {
@@ -284,21 +360,14 @@ export function ProfileSettingsPanel({
     setVerifyNotice(null);
     try {
       const res = await api.verifyProfileLinks();
-      onUpdated(res.user);
-      setLinks(
-        (res.user.links ?? []).map((item) => ({
-          key: createLinkRowKey(),
-          label: item.label,
-          url: item.url,
-          savedUrl: item.url,
-          verifiedAt: item.verifiedAt,
-        })),
+      (onLinksVerified ?? onUpdated)(res.user);
+      setLinks((prev) =>
+        mergeVerifiedLinksIntoDraft(prev, res.user.links ?? []),
       );
-      setVerifyNotice(
-        res.summary.verified > 0
-          ? `已完成验证：${res.summary.verified}/${res.summary.total} 条外链已通过 rel="me" 归属校验`
-          : `已完成验证：暂未检测到指向本主页的 rel="me" 回链（0/${res.summary.total}）`,
+      setDiagnosticsByUrl((prev) =>
+        mergeVerificationDiagnosticsMap(prev, res.verificationResults),
       );
+      setVerifyNotice(buildVerifySummaryNotice(res.summary));
     } catch (err) {
       setError(
         err instanceof ApiError ? err.message : '外链验证失败，请稍后重试',
@@ -519,9 +588,13 @@ export function ProfileSettingsPanel({
           {verifyNotice && (
             <p
               data-testid="profile-dialog-verify-notice"
-              className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+              className={
+                verifyNotice.tone === 'success'
+                  ? 'rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-emerald-700 dark:text-emerald-300'
+                  : 'rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200'
+              }
             >
-              {verifyNotice}
+              {verifyNotice.message}
             </p>
           )}
 
@@ -533,14 +606,30 @@ export function ProfileSettingsPanel({
           ) : (
             <div className="space-y-2" data-testid="profile-dialog-links">
               {links.map((row, index) => {
-                const urlUnchanged =
-                  Boolean(row.savedUrl) &&
-                  row.url.trim().toLowerCase() === row.savedUrl?.toLowerCase();
+                const urlUnchanged = isEditableLinkRowUnchanged(row);
                 const isVerified = urlUnchanged && Boolean(row.verifiedAt);
+                const savedUrlKey = row.savedUrl
+                  ? (getNormalizedProfileLinkKey(row.savedUrl) ??
+                    row.savedUrl.toLowerCase())
+                  : null;
+                const rowDiagnosticResult =
+                  urlUnchanged && !isVerified && savedUrlKey
+                    ? diagnosticsByUrl[savedUrlKey]
+                    : undefined;
+                const diagnostic = rowDiagnosticResult?.failureCode
+                  ? getProfileLinkFailureDiagnostic(
+                      rowDiagnosticResult.failureCode,
+                      rowDiagnosticResult.httpStatus,
+                    )
+                  : null;
                 return (
                   <div
                     key={row.key}
-                    className="rounded-xl border border-line-subtle bg-surface-subtle p-2.5 space-y-2"
+                    className={
+                      diagnostic
+                        ? 'rounded-xl border border-amber-500/40 bg-surface-subtle p-2.5 space-y-2'
+                        : 'rounded-xl border border-line-subtle bg-surface-subtle p-2.5 space-y-2'
+                    }
                   >
                     <div className="flex items-center gap-2">
                       <Input
@@ -598,30 +687,48 @@ export function ProfileSettingsPanel({
                       aria-label={`外部链接 ${index + 1} 地址`}
                       className="h-8 text-xs"
                     />
-                    <div className="flex items-center justify-between text-[11px]">
-                      {isVerified && row.verifiedAt ? (
-                        <span
-                          data-testid={`profile-dialog-link-status-${index}`}
-                          title={`验证于 ${formatVerifiedAtShort(row.verifiedAt)}`}
-                          className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300"
+                    <div className="space-y-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        {isVerified && row.verifiedAt ? (
+                          <span
+                            data-testid={`profile-dialog-link-status-${index}`}
+                            title={`验证于 ${formatVerifiedAtShort(row.verifiedAt)}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300"
+                          >
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                            已验证
+                          </span>
+                        ) : urlUnchanged && diagnostic ? (
+                          <span
+                            data-testid={`profile-dialog-link-status-${index}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-medium text-amber-800 dark:text-amber-200"
+                          >
+                            <AlertCircle className="h-3 w-3 shrink-0" />
+                            {diagnostic.title}
+                          </span>
+                        ) : urlUnchanged ? (
+                          <span
+                            data-testid={`profile-dialog-link-status-${index}`}
+                            className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
+                          >
+                            未验证
+                          </span>
+                        ) : (
+                          <span
+                            data-testid={`profile-dialog-link-status-${index}`}
+                            className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
+                          >
+                            保存后自动校验
+                          </span>
+                        )}
+                      </div>
+                      {diagnostic && (
+                        <div
+                          data-testid={`profile-dialog-link-diagnostic-${index}`}
+                          className="rounded-lg border border-amber-500/25 bg-amber-500/5 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-900 dark:text-amber-100"
                         >
-                          <CheckCircle2 className="h-3 w-3 shrink-0" />
-                          已验证
-                        </span>
-                      ) : urlUnchanged ? (
-                        <span
-                          data-testid={`profile-dialog-link-status-${index}`}
-                          className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
-                        >
-                          未验证
-                        </span>
-                      ) : (
-                        <span
-                          data-testid={`profile-dialog-link-status-${index}`}
-                          className="inline-flex items-center rounded-full border border-line-subtle bg-surface px-2 py-0.5 text-ink-muted"
-                        >
-                          保存后自动校验
-                        </span>
+                          {diagnostic.suggestion}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -685,8 +792,17 @@ export function ProfileSettingsPanel({
 
         <div className="flex justify-end gap-2 pt-1">
           {onCancel && (
-            <Button type="button" variant="ghost" onClick={onCancel}>
-              取消
+            <Button
+              type="button"
+              variant={postSavePendingClose ? 'outline' : 'ghost'}
+              data-testid={
+                postSavePendingClose
+                  ? 'profile-dialog-close-after-save'
+                  : 'profile-dialog-cancel'
+              }
+              onClick={onCancel}
+            >
+              {postSavePendingClose ? '关闭' : '取消'}
             </Button>
           )}
           <Button type="submit" disabled={busy}>
@@ -720,6 +836,7 @@ export function ProfileDialog({
   user,
   onOpenChange,
   onUpdated,
+  onLinksVerified,
   onOpenAccountSecurity,
 }: ProfileDialogProps) {
   return (
@@ -757,6 +874,7 @@ export function ProfileDialog({
             active={open}
             user={user}
             onUpdated={onUpdated}
+            onLinksVerified={onLinksVerified ?? onUpdated}
             onCancel={() => onOpenChange(false)}
             onSaved={() => onOpenChange(false)}
           />

@@ -261,10 +261,54 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
       'https://too-many-0.example.com/',
       { profileUrl, now: fixedNow },
     );
-    assert.equal(tooManyRes.verified, false);
+    assert.deepEqual(tooManyRes, {
+      verified: false,
+      failureCode: 'redirect_error',
+    });
   });
 
-  it('blocks SSRF via DoH private IP resolution, CNAME to localhost, and redirect to private IP', async () => {
+  it('returns redirect_error on redirect loop and missing Location header', async () => {
+    installMockFetch((url) => {
+      if (url === 'https://loop-a.example.com/') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://loop-b.example.com/' },
+        });
+      }
+      if (url === 'https://loop-b.example.com/') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'https://loop-a.example.com/' },
+        });
+      }
+      if (url === 'https://no-location.example.com/') {
+        return new Response(null, { status: 302 });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const loopRes = await verifyProfileLinkRelMe(
+      'https://loop-a.example.com/',
+      {
+        profileUrl,
+      },
+    );
+    assert.deepEqual(loopRes, {
+      verified: false,
+      failureCode: 'redirect_error',
+    });
+
+    const noLocRes = await verifyProfileLinkRelMe(
+      'https://no-location.example.com/',
+      { profileUrl },
+    );
+    assert.deepEqual(noLocRes, {
+      verified: false,
+      failureCode: 'redirect_error',
+    });
+  });
+
+  it('blocks SSRF via DoH private IP resolution, CNAME to localhost, non-standard port, and redirect to private IP with blocked_or_unsupported_url', async () => {
     let upstreamCalled = false;
     installMockFetch(
       (url) => {
@@ -293,37 +337,89 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
       },
     );
 
+    const nonStandardPortRes = await verifyProfileLinkRelMe(
+      'https://alice.dev:8080/',
+      { profileUrl },
+    );
+    assert.deepEqual(nonStandardPortRes, {
+      verified: false,
+      failureCode: 'blocked_or_unsupported_url',
+    });
+
     const privateDnsRes = await verifyProfileLinkRelMe(
       'https://private-dns.example.com/',
       { profileUrl },
     );
-    assert.equal(privateDnsRes.verified, false);
+    assert.deepEqual(privateDnsRes, {
+      verified: false,
+      failureCode: 'blocked_or_unsupported_url',
+    });
+    assert.equal(JSON.stringify(privateDnsRes).includes('10.0.0.12'), false);
 
     const cnameRes = await verifyProfileLinkRelMe(
       'https://cname-local.example.com/',
       { profileUrl },
     );
-    assert.equal(cnameRes.verified, false);
+    assert.deepEqual(cnameRes, {
+      verified: false,
+      failureCode: 'blocked_or_unsupported_url',
+    });
 
     const redirectSsrfRes = await verifyProfileLinkRelMe(
       'https://redirect-ssrf.example.com/',
       { profileUrl },
     );
-    assert.equal(redirectSsrfRes.verified, false);
+    assert.deepEqual(redirectSsrfRes, {
+      verified: false,
+      failureCode: 'blocked_or_unsupported_url',
+    });
+    assert.equal(
+      JSON.stringify(redirectSsrfRes).includes('169.254.169.254'),
+      false,
+    );
     assert.equal(upstreamCalled, false);
   });
 
-  it('degrades cleanly on timeout, non-2xx status, non-HTML content-type, and oversized HTML > 256 KiB', async () => {
+  it('returns dns_error on DoH NXDOMAIN, DoH HTTP failure, or empty DNS records without leaking DoH details', async () => {
+    installMockFetch(() => new Response('ok', { status: 200 }), {
+      'nxdomain.example.com': { status: 3, A: [] },
+      'doh-down.example.com': { httpStatus: 503 },
+      'no-records.example.com': { A: [], AAAA: [] },
+    });
+
+    for (const host of [
+      'nxdomain.example.com',
+      'doh-down.example.com',
+      'no-records.example.com',
+    ]) {
+      const res = await verifyProfileLinkRelMe(`https://${host}/`, {
+        profileUrl,
+      });
+      assert.deepEqual(res, {
+        verified: false,
+        failureCode: 'dns_error',
+      });
+      assert.equal(JSON.stringify(res).toLowerCase().includes('doh'), false);
+    }
+  });
+
+  it('degrades cleanly with structured failureCode on timeout, HTTP 403/500, non-HTML, missing rel="me", and oversized HTML > 256 KiB', async () => {
     installMockFetch((url) => {
       if (url === 'https://stalled.example.com/') {
         const body = new ReadableStream<Uint8Array>({
           start() {
-            // Never resolves; relies on AbortSignal.timeout
+            // Never resolves; relies on AbortSignal timeout
           },
         });
         return new Response(body, {
           status: 200,
           headers: { 'content-type': 'text/html' },
+        });
+      }
+      if (url === 'https://forbidden.example.com/') {
+        return new Response('Access denied', {
+          status: 403,
+          headers: { 'content-type': 'text/plain' },
         });
       }
       if (url === 'https://server-error.example.com/') {
@@ -340,6 +436,12 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
             headers: { 'content-type': 'application/json' },
           },
         );
+      }
+      if (url === 'https://no-rel-me.example.com/') {
+        return new Response('<html><body>Hello world</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        });
       }
       if (url === 'https://oversized.example.com/') {
         const padding = 'a'.repeat(PROFILE_LINK_VERIFY_MAX_BYTES + 2048);
@@ -358,28 +460,60 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
       'https://stalled.example.com/',
       { profileUrl, timeoutMs: 120 },
     );
-    assert.equal(stalledRes.verified, false);
+    assert.deepEqual(stalledRes, {
+      verified: false,
+      failureCode: 'timeout',
+    });
+
+    const forbiddenRes = await verifyProfileLinkRelMe(
+      'https://forbidden.example.com/',
+      { profileUrl },
+    );
+    assert.deepEqual(forbiddenRes, {
+      verified: false,
+      failureCode: 'http_error',
+      httpStatus: 403,
+    });
 
     const errorRes = await verifyProfileLinkRelMe(
       'https://server-error.example.com/',
       { profileUrl },
     );
-    assert.equal(errorRes.verified, false);
+    assert.deepEqual(errorRes, {
+      verified: false,
+      failureCode: 'http_error',
+      httpStatus: 500,
+    });
 
     const jsonRes = await verifyProfileLinkRelMe(
       'https://json-only.example.com/',
       { profileUrl },
     );
-    assert.equal(jsonRes.verified, false);
+    assert.deepEqual(jsonRes, {
+      verified: false,
+      failureCode: 'non_html',
+    });
+
+    const missingRelMeRes = await verifyProfileLinkRelMe(
+      'https://no-rel-me.example.com/',
+      { profileUrl },
+    );
+    assert.deepEqual(missingRelMeRes, {
+      verified: false,
+      failureCode: 'missing_rel_me',
+    });
 
     const oversizedRes = await verifyProfileLinkRelMe(
       'https://oversized.example.com/',
       { profileUrl },
     );
-    assert.equal(oversizedRes.verified, false);
+    assert.deepEqual(oversizedRes, {
+      verified: false,
+      failureCode: 'missing_rel_me',
+    });
   });
 
-  it('preserves existing verifiedAt for unchanged URLs unless forceReverify is true', async () => {
+  it('preserves existing verifiedAt for unchanged URLs unless forceReverify is true and returns per-link verificationResults', async () => {
     let fetchCount = 0;
     installMockFetch((url) => {
       fetchCount += 1;
@@ -415,7 +549,7 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
     );
 
     assert.equal(fetchCount, 1);
-    assert.deepEqual(saved, [
+    assert.deepEqual(saved.links, [
       {
         label: 'Renamed Blog',
         url: 'https://old-site.example.com/',
@@ -427,14 +561,33 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
         verifiedAt: fixedNow.toISOString(),
       },
     ]);
+    assert.deepEqual(saved.verificationResults, [
+      {
+        url: 'https://old-site.example.com/',
+        verified: true,
+        verifiedAt: existingVerifiedAt,
+        checked: false,
+      },
+      {
+        url: 'https://new-site.example.com/',
+        verified: true,
+        verifiedAt: fixedNow.toISOString(),
+        checked: true,
+      },
+    ]);
+    assert.deepEqual(saved.summary, {
+      total: 2,
+      verified: 2,
+      unverified: 0,
+    });
 
-    const reverified = await verifyProfileLinksRelMe(saved, {
+    const reverified = await verifyProfileLinksRelMe(saved.links, {
       profileUrl,
       forceReverify: true,
       now: fixedNow,
     });
     assert.equal(fetchCount, 3);
-    assert.deepEqual(reverified, [
+    assert.deepEqual(reverified.links, [
       { label: 'Renamed Blog', url: 'https://old-site.example.com/' },
       {
         label: 'New Site',
@@ -442,5 +595,24 @@ describe('verifyProfileLinkRelMe network, redirect, SSRF, timeout, and size cap 
         verifiedAt: fixedNow.toISOString(),
       },
     ]);
+    assert.deepEqual(reverified.verificationResults, [
+      {
+        url: 'https://old-site.example.com/',
+        verified: false,
+        checked: true,
+        failureCode: 'missing_rel_me',
+      },
+      {
+        url: 'https://new-site.example.com/',
+        verified: true,
+        verifiedAt: fixedNow.toISOString(),
+        checked: true,
+      },
+    ]);
+    assert.deepEqual(reverified.summary, {
+      total: 2,
+      verified: 1,
+      unverified: 1,
+    });
   });
 });

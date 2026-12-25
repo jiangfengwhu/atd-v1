@@ -1,4 +1,9 @@
-import type { ProfileLink } from '../../shared/profile-links';
+import type {
+  ProfileLink,
+  ProfileLinkVerificationResult,
+  ProfileLinkVerificationSummary,
+  ProfileLinkVerifyFailureCode,
+} from '../../shared/profile-links';
 import {
   decodeHtmlEntities,
   isBlockedResolvedIp,
@@ -42,6 +47,21 @@ export interface VerifyProfileLinksOptions {
 export interface VerifySingleLinkResult {
   verified: boolean;
   verifiedAt?: string;
+  failureCode?: ProfileLinkVerifyFailureCode;
+  httpStatus?: number;
+}
+
+export interface VerifyProfileLinksBatchResult {
+  links: ProfileLink[];
+  verificationResults: ProfileLinkVerificationResult[];
+  summary: ProfileLinkVerificationSummary;
+}
+
+class VerifyFailureError extends Error {
+  constructor(readonly failureCode: ProfileLinkVerifyFailureCode) {
+    super(failureCode);
+    this.name = 'VerifyFailureError';
+  }
 }
 
 function normalizeHostname(rawHostname: string): string {
@@ -165,14 +185,17 @@ async function queryDohRecords(
 
   if (!res.ok) {
     await res.body?.cancel().catch(() => {});
-    throw new Error(`DoH ${recordType} query failed: ${res.status}`);
+    throw new VerifyFailureError('dns_error');
   }
 
-  const payload = (await res.json()) as DohResponsePayload;
+  let payload: DohResponsePayload;
+  try {
+    payload = (await res.json()) as DohResponsePayload;
+  } catch {
+    throw new VerifyFailureError('dns_error');
+  }
   if (payload.Status !== 0) {
-    throw new Error(
-      `DoH ${recordType} returned DNS status ${String(payload.Status)}`,
-    );
+    throw new VerifyFailureError('dns_error');
   }
 
   return Array.isArray(payload.Answer) ? payload.Answer : [];
@@ -185,7 +208,7 @@ async function assertPublicDnsHost(
 ): Promise<void> {
   const hostname = normalizeHostname(rawHostname);
   if (!hostname || isBlockedSsrfHost(hostname, { blockAllIpv6: true })) {
-    throw new Error('Blocked verification hostname');
+    throw new VerifyFailureError('blocked_or_unsupported_url');
   }
 
   if (isIpv4Literal(hostname)) {
@@ -208,7 +231,7 @@ async function assertPublicDnsHost(
     if (typeof record.data !== 'string') continue;
     if (record.type === 5) {
       if (isBlockedSsrfHost(record.data, { blockAllIpv6: true })) {
-        throw new Error('Blocked CNAME target');
+        throw new VerifyFailureError('blocked_or_unsupported_url');
       }
       continue;
     }
@@ -218,12 +241,12 @@ async function assertPublicDnsHost(
   }
 
   if (resolvedIps.length === 0) {
-    throw new Error('No A or AAAA records returned by DoH');
+    throw new VerifyFailureError('dns_error');
   }
 
   for (const ip of resolvedIps) {
     if (isBlockedResolvedIp(ip)) {
-      throw new Error('Blocked resolved IP');
+      throw new VerifyFailureError('blocked_or_unsupported_url');
     }
   }
 
@@ -285,7 +308,8 @@ async function readHtmlWithLimit(
  * pointing back to `options.profileUrl`.
  *
  * Never throws: any network, timeout, SSRF, or parsing failure degrades
- * gracefully to `{ verified: false }`.
+ * gracefully to `{ verified: false, failureCode, httpStatus? }` without
+ * leaking internal IP addresses or DoH error stacks.
  */
 export async function verifyProfileLinkRelMe(
   targetUrl: string,
@@ -293,18 +317,18 @@ export async function verifyProfileLinkRelMe(
 ): Promise<VerifySingleLinkResult> {
   const normalizedExpected = normalizeProfileComparisonUrl(options.profileUrl);
   if (!normalizedExpected) {
-    return { verified: false };
+    return { verified: false, failureCode: 'blocked_or_unsupported_url' };
   }
 
   let initialParsed: URL;
   try {
     initialParsed = new URL(targetUrl);
   } catch {
-    return { verified: false };
+    return { verified: false, failureCode: 'blocked_or_unsupported_url' };
   }
 
   if (!isAllowedProfileVerifyUrl(initialParsed)) {
-    return { verified: false };
+    return { verified: false, failureCode: 'blocked_or_unsupported_url' };
   }
 
   const timeoutMs = options.timeoutMs ?? PROFILE_LINK_VERIFY_TIMEOUT_MS;
@@ -339,7 +363,7 @@ export async function verifyProfileLinkRelMe(
     let res: Response | null = null;
     for (let hop = 0; hop <= MAX_PROFILE_LINK_VERIFY_REDIRECTS; hop++) {
       if (!isAllowedProfileVerifyUrl(currentParsed)) {
-        return { verified: false };
+        return { verified: false, failureCode: 'blocked_or_unsupported_url' };
       }
 
       await assertPublicDnsHost(currentParsed.hostname, signal, verifiedHosts);
@@ -359,7 +383,10 @@ export async function verifyProfileLinkRelMe(
         const resUrlParsed = new URL(hopRes.url);
         if (!isAllowedProfileVerifyUrl(resUrlParsed)) {
           await hopRes.body?.cancel().catch(() => {});
-          return { verified: false };
+          return {
+            verified: false,
+            failureCode: 'blocked_or_unsupported_url',
+          };
         }
       }
 
@@ -368,28 +395,31 @@ export async function verifyProfileLinkRelMe(
         readerState.responseBody = null;
 
         if (hop >= MAX_PROFILE_LINK_VERIFY_REDIRECTS) {
-          return { verified: false };
+          return { verified: false, failureCode: 'redirect_error' };
         }
 
         const location = hopRes.headers.get('location')?.trim();
         if (!location) {
-          return { verified: false };
+          return { verified: false, failureCode: 'redirect_error' };
         }
 
         let nextParsed: URL;
         try {
           nextParsed = new URL(location, currentUrl);
         } catch {
-          return { verified: false };
+          return { verified: false, failureCode: 'redirect_error' };
         }
 
         if (!isAllowedProfileVerifyUrl(nextParsed)) {
-          return { verified: false };
+          return {
+            verified: false,
+            failureCode: 'blocked_or_unsupported_url',
+          };
         }
 
         const nextUrl = nextParsed.toString();
         if (visitedUrls.has(nextUrl)) {
-          return { verified: false };
+          return { verified: false, failureCode: 'redirect_error' };
         }
 
         visitedUrls.add(nextUrl);
@@ -403,25 +433,33 @@ export async function verifyProfileLinkRelMe(
     }
 
     if (!res) {
-      return { verified: false };
+      return { verified: false, failureCode: 'redirect_error' };
     }
 
     const finalUrlStr = res.url || currentUrl;
     const finalParsed = new URL(finalUrlStr);
     if (!isAllowedProfileVerifyUrl(finalParsed)) {
       await res.body?.cancel().catch(() => {});
-      return { verified: false };
+      return { verified: false, failureCode: 'blocked_or_unsupported_url' };
+    }
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return {
+        verified: false,
+        failureCode: 'http_error',
+        httpStatus: res.status,
+      };
     }
 
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (
-      !res.ok ||
-      (!contentType.includes('text/html') &&
-        !contentType.includes('application/xhtml+xml') &&
-        !contentType.includes('xhtml'))
+      !contentType.includes('text/html') &&
+      !contentType.includes('application/xhtml+xml') &&
+      !contentType.includes('xhtml')
     ) {
       await res.body?.cancel().catch(() => {});
-      return { verified: false };
+      return { verified: false, failureCode: 'non_html' };
     }
 
     const html = await readHtmlWithLimit(
@@ -440,9 +478,15 @@ export async function verifyProfileLinkRelMe(
       };
     }
 
-    return { verified: false };
-  } catch {
-    return { verified: false };
+    return { verified: false, failureCode: 'missing_rel_me' };
+  } catch (err) {
+    if (signal.aborted) {
+      return { verified: false, failureCode: 'timeout' };
+    }
+    if (err instanceof VerifyFailureError) {
+      return { verified: false, failureCode: err.failureCode };
+    }
+    return { verified: false, failureCode: 'dns_error' };
   } finally {
     clearTimeout(timeoutId);
     signal.removeEventListener('abort', onAbort);
@@ -455,7 +499,8 @@ export async function verifyProfileLinkRelMe(
 }
 
 /**
- * Concurrently verifies a user's profile links.
+ * Concurrently verifies a user's profile links and returns both the clean
+ * persisted `ProfileLink[]` list and per-link structured verification results.
  *
  * When `forceReverify` is false (default, used on `PATCH /profile`), links whose
  * URL already existed in `existingLinks` keep their prior verification state
@@ -468,8 +513,14 @@ export async function verifyProfileLinkRelMe(
 export async function verifyProfileLinksRelMe(
   links: ProfileLink[],
   options: VerifyProfileLinksOptions,
-): Promise<ProfileLink[]> {
-  if (links.length === 0) return [];
+): Promise<VerifyProfileLinksBatchResult> {
+  if (links.length === 0) {
+    return {
+      links: [],
+      verificationResults: [],
+      summary: { total: 0, verified: 0, unverified: 0 },
+    };
+  }
 
   const existingByUrl = new Map<string, ProfileLink>();
   if (!options.forceReverify && options.existingLinks) {
@@ -478,30 +529,92 @@ export async function verifyProfileLinksRelMe(
     }
   }
 
-  return Promise.all(
-    links.map(async (link) => {
-      if (!options.forceReverify) {
-        const existing = existingByUrl.get(link.url.toLowerCase());
-        if (existing) {
-          return existing.verifiedAt
-            ? {
-                label: link.label,
-                url: link.url,
-                verifiedAt: existing.verifiedAt,
-              }
-            : { label: link.label, url: link.url };
+  const outcomes = await Promise.all(
+    links.map(
+      async (
+        link,
+      ): Promise<{
+        link: ProfileLink;
+        diagnostic: ProfileLinkVerificationResult;
+      }> => {
+        if (!options.forceReverify) {
+          const existing = existingByUrl.get(link.url.toLowerCase());
+          if (existing) {
+            const persisted: ProfileLink = existing.verifiedAt
+              ? {
+                  label: link.label,
+                  url: link.url,
+                  verifiedAt: existing.verifiedAt,
+                }
+              : { label: link.label, url: link.url };
+            const diagnostic: ProfileLinkVerificationResult =
+              existing.verifiedAt
+                ? {
+                    url: link.url,
+                    verified: true,
+                    verifiedAt: existing.verifiedAt,
+                    checked: false,
+                  }
+                : {
+                    url: link.url,
+                    verified: false,
+                    checked: false,
+                  };
+            return { link: persisted, diagnostic };
+          }
         }
-      }
 
-      const result = await verifyProfileLinkRelMe(link.url, {
-        profileUrl: options.profileUrl,
-        timeoutMs: options.timeoutMs,
-        now: options.now,
-      });
+        const result = await verifyProfileLinkRelMe(link.url, {
+          profileUrl: options.profileUrl,
+          timeoutMs: options.timeoutMs,
+          now: options.now,
+        });
 
-      return result.verified && result.verifiedAt
-        ? { label: link.label, url: link.url, verifiedAt: result.verifiedAt }
-        : { label: link.label, url: link.url };
-    }),
+        if (result.verified && result.verifiedAt) {
+          return {
+            link: {
+              label: link.label,
+              url: link.url,
+              verifiedAt: result.verifiedAt,
+            },
+            diagnostic: {
+              url: link.url,
+              verified: true,
+              verifiedAt: result.verifiedAt,
+              checked: true,
+            },
+          };
+        }
+
+        return {
+          link: { label: link.label, url: link.url },
+          diagnostic: {
+            url: link.url,
+            verified: false,
+            checked: true,
+            ...(result.failureCode ? { failureCode: result.failureCode } : {}),
+            ...(typeof result.httpStatus === 'number'
+              ? { httpStatus: result.httpStatus }
+              : {}),
+          },
+        };
+      },
+    ),
   );
+
+  const persistedLinks = outcomes.map((item) => item.link);
+  const verificationResults = outcomes.map((item) => item.diagnostic);
+  const verifiedCount = persistedLinks.filter((l) =>
+    Boolean(l.verifiedAt),
+  ).length;
+
+  return {
+    links: persistedLinks,
+    verificationResults,
+    summary: {
+      total: persistedLinks.length,
+      verified: verifiedCount,
+      unverified: persistedLinks.length - verifiedCount,
+    },
+  };
 }
