@@ -40,6 +40,7 @@ import {
   SettingsDialogBody,
   SettingsDialogContent,
 } from '@/components/ui/dialog';
+import type { ToastVariant } from '@/components/ui/toast';
 import {
   ApiError,
   api,
@@ -52,6 +53,10 @@ import {
   type PostSubscriptionPolicy,
   type UserProfile,
 } from '@/lib/api';
+import {
+  emitSafetySyncForCsvImport,
+  getEffectiveImportChanges,
+} from '@/lib/csvImportFeedback';
 import {
   downloadCategoryCsv,
   type ExportCsvCategory,
@@ -204,7 +209,7 @@ interface SafetyListsSharedProps {
   onOpenDataExport?: () => void;
   onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
   onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
-  onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  onChanged?: (message: string, tone?: ToastVariant) => void;
 }
 
 export interface SafetyListsPanelProps extends SafetyListsSharedProps {
@@ -1151,15 +1156,12 @@ export function SafetyListsPanel({
           }
         }}
         onImported={(res) => {
-          void loadLists();
-          if (res.category === 'muted_words') {
-            emitSafetySync({
-              userId: user?.id ?? '',
-              action: 'muted_word_update',
-            });
+          if (getEffectiveImportChanges(res.summary) > 0) {
+            void loadLists();
+            emitSafetySyncForCsvImport(res, user?.id ?? '');
           }
         }}
-        onToast={(msg) => onChanged?.(msg, 'success')}
+        onToast={(msg, variant = 'success') => onChanged?.(msg, variant)}
       />
     </div>
   );

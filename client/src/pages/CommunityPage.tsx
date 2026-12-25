@@ -125,6 +125,7 @@ import {
   applyThreadMuteStateToPosts,
   filterPostsExcludingRepostsByUser,
   filterPostsExcludingSafetyUser,
+  isBulkSafetyImportAction,
   isFollowRepostPreferenceAction,
   isModerationListSafetyAction,
   isMutedWordSafetyAction,
@@ -1062,7 +1063,8 @@ export function CommunityPage() {
 
     if (
       isMutedWordSafetyAction(event.action) ||
-      isModerationListSafetyAction(event.action)
+      isModerationListSafetyAction(event.action) ||
+      isBulkSafetyImportAction(event.action)
     ) {
       feedLoadedKeyRef.current = null;
       setBookmarksRefreshKey((k) => k + 1);

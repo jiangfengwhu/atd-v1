@@ -1,1 +1,1 @@
-export { type ShowToastFn, useToast } from './toast-context';
+export { type ShowToastFn, type ToastVariant, useToast } from './toast-context';

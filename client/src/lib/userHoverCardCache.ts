@@ -1,5 +1,8 @@
 import { api, type UserHoverCardProfile } from '@/lib/api';
-import { subscribeSafetySync } from '@/lib/safetySync';
+import {
+  isBulkSafetyImportAction,
+  subscribeSafetySync,
+} from '@/lib/safetySync';
 
 const ANONYMOUS_VIEWER_SCOPE = '__anonymous__';
 let currentViewerId: string | null = null;
@@ -131,5 +134,7 @@ export function closeOtherUserHoverCards(exceptKey: symbol): void {
 subscribeSafetySync((event) => {
   if (event.action === 'block' || event.action === 'unblock') {
     invalidateUserHoverCardCache(event.userId);
+  } else if (isBulkSafetyImportAction(event.action)) {
+    invalidateUserHoverCardCache();
   }
 });

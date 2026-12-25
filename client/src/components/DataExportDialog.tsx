@@ -25,7 +25,9 @@ import {
   SettingsDialogBody,
   SettingsDialogContent,
 } from '@/components/ui/dialog';
+import type { ToastVariant } from '@/components/ui/toast';
 import { ApiError } from '@/lib/api';
+import { emitSafetySyncForCsvImport } from '@/lib/csvImportFeedback';
 import {
   downloadCategoryCsv,
   downloadFullArchive,
@@ -40,13 +42,13 @@ import {
 
 export interface DataExportPanelProps {
   active: boolean;
-  onToast?: (message: string) => void;
+  onToast?: (message: string, variant?: ToastVariant) => void;
 }
 
 export interface DataExportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onToast?: (message: string) => void;
+  onToast?: (message: string, variant?: ToastVariant) => void;
 }
 
 const CSV_EXPORT_ITEMS: Array<{
@@ -427,6 +429,9 @@ export function DataExportPanel({ active, onToast }: DataExportPanelProps) {
           if (!nextOpen) {
             setImportTarget(null);
           }
+        }}
+        onImported={(res) => {
+          emitSafetySyncForCsvImport(res);
         }}
         onToast={onToast}
       />

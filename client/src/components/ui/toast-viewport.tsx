@@ -1,5 +1,11 @@
 import { cva } from 'class-variance-authority';
-import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+  X,
+} from 'lucide-react';
 import * as React from 'react';
 import { cn } from '@/lib/utils';
 import type { ActiveToast, ToastVariant } from './toast-context';
@@ -11,6 +17,7 @@ const toastVariants = cva(
       variant: {
         info: 'border-info-border/70 bg-info-bg/95 text-info-fg',
         success: 'border-success-border/70 bg-success-bg/95 text-success-fg',
+        warning: 'border-warning-border/80 bg-warning-bg/95 text-warning-fg',
         error: 'border-danger-border/80 bg-danger-bg/95 text-danger-fg',
       },
     },
@@ -23,6 +30,9 @@ const toastVariants = cva(
 function ToastIcon({ variant }: { variant: ToastVariant }) {
   if (variant === 'error') {
     return <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />;
+  }
+  if (variant === 'warning') {
+    return <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />;
   }
   if (variant === 'success') {
     return <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />;

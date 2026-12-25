@@ -122,6 +122,7 @@ import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
   filterPostsExcludingSafetyUser,
+  isBulkSafetyImportAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
@@ -1391,6 +1392,83 @@ function ProfileViewInner({
     },
   });
 
+  const follows = usePaginatedList<FollowUserItem>({
+    pageSize: 30,
+    getId: (u) => u.id,
+    defaultErrorMessage: '加载用户列表失败',
+    fetchPage: async (offset, limit) => {
+      if (!profile || !followsModalType) {
+        return { items: [], total: 0 };
+      }
+      const res =
+        followsModalType === 'known-followers'
+          ? await api.getKnownFollowers(profile.id, limit, offset)
+          : await api.getFollows(profile.id, followsModalType, limit, offset);
+      return {
+        items: res.users,
+        total: res.total,
+      };
+    },
+  });
+
+  React.useEffect(() => {
+    return () => {
+      if (cropSrc) URL.revokeObjectURL(cropSrc);
+    };
+  }, [cropSrc]);
+
+  const onProfileLoadedRef = React.useRef(onProfileLoaded);
+  onProfileLoadedRef.current = onProfileLoaded;
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      lastLoadedProfileKeyRef.current = null;
+      lastLoadedActivityKeyRef.current = null;
+    };
+  }, []);
+
+  const loadProfile = React.useCallback(async () => {
+    const seq = ++profileRequestSeqRef.current;
+    const targetKey = `${userId}:${refreshKey}`;
+    setLoadingProfile(true);
+    setProfileError(null);
+    setFailedProfileKey(null);
+    try {
+      const res = await api.getUserProfile(userId);
+      if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
+        return;
+      }
+      const isBlockedRelation = Boolean(
+        !res.user.isSelf && (res.user.isBlockedByMe || res.user.hasBlockedMe),
+      );
+      if (isBlockedRelation) {
+        lastLoadedActivityKeyRef.current = null;
+        activity.reset();
+      }
+      setProfile(res.user);
+      setLoadedProfileKey(targetKey);
+      onProfileLoadedRef.current?.(res.user, null);
+    } catch (err) {
+      if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
+        return;
+      }
+      const message =
+        err instanceof ApiError ? err.message : '加载个人主页失败';
+      lastLoadedActivityKeyRef.current = null;
+      activity.reset();
+      setProfile(null);
+      setFailedProfileKey(targetKey);
+      setProfileError(message);
+      onProfileLoadedRef.current?.(null, message);
+    } finally {
+      if (isMountedRef.current && profileRequestSeqRef.current === seq) {
+        setLoadingProfile(false);
+      }
+    }
+  }, [activity.reset, userId, refreshKey]);
+
   useSafetySync((event) => {
     if (isThreadMuteSafetyAction(event.action) && event.rootPostId) {
       const nextMuted = event.action === 'thread_mute';
@@ -1398,6 +1476,34 @@ function ProfileViewInner({
       activity.setItems((prev) =>
         applyThreadMuteStateToPosts(prev, targetRootId, nextMuted),
       );
+      return;
+    }
+
+    if (isBulkSafetyImportAction(event.action)) {
+      if (hidden) {
+        lastLoadedProfileKeyRef.current = null;
+        lastLoadedActivityKeyRef.current = null;
+        return;
+      }
+      void loadProfile();
+      if (!isProfileBlockedRef.current && effectiveTab !== 'starter-packs') {
+        void activity.refreshSilent(async (offset, limit) => {
+          const res = await api.getUserActivity(
+            userId,
+            effectiveTab,
+            limit,
+            offset,
+            buildProfileActivitySearchParams(
+              effectiveTab,
+              activeSearchFiltersRef.current,
+            ),
+          );
+          return {
+            items: res.items,
+            total: res.total,
+          };
+        });
+      }
       return;
     }
 
@@ -1490,82 +1596,6 @@ function ProfileViewInner({
       };
     });
   });
-  const follows = usePaginatedList<FollowUserItem>({
-    pageSize: 30,
-    getId: (u) => u.id,
-    defaultErrorMessage: '加载用户列表失败',
-    fetchPage: async (offset, limit) => {
-      if (!profile || !followsModalType) {
-        return { items: [], total: 0 };
-      }
-      const res =
-        followsModalType === 'known-followers'
-          ? await api.getKnownFollowers(profile.id, limit, offset)
-          : await api.getFollows(profile.id, followsModalType, limit, offset);
-      return {
-        items: res.users,
-        total: res.total,
-      };
-    },
-  });
-
-  React.useEffect(() => {
-    return () => {
-      if (cropSrc) URL.revokeObjectURL(cropSrc);
-    };
-  }, [cropSrc]);
-
-  const onProfileLoadedRef = React.useRef(onProfileLoaded);
-  onProfileLoadedRef.current = onProfileLoaded;
-
-  React.useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-      lastLoadedProfileKeyRef.current = null;
-      lastLoadedActivityKeyRef.current = null;
-    };
-  }, []);
-
-  const loadProfile = React.useCallback(async () => {
-    const seq = ++profileRequestSeqRef.current;
-    const targetKey = `${userId}:${refreshKey}`;
-    setLoadingProfile(true);
-    setProfileError(null);
-    setFailedProfileKey(null);
-    try {
-      const res = await api.getUserProfile(userId);
-      if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
-        return;
-      }
-      const isBlockedRelation = Boolean(
-        !res.user.isSelf && (res.user.isBlockedByMe || res.user.hasBlockedMe),
-      );
-      if (isBlockedRelation) {
-        lastLoadedActivityKeyRef.current = null;
-        activity.reset();
-      }
-      setProfile(res.user);
-      setLoadedProfileKey(targetKey);
-      onProfileLoadedRef.current?.(res.user, null);
-    } catch (err) {
-      if (!isMountedRef.current || profileRequestSeqRef.current !== seq) {
-        return;
-      }
-      const message =
-        err instanceof ApiError ? err.message : '加载个人主页失败';
-      lastLoadedActivityKeyRef.current = null;
-      activity.reset();
-      setProfile(null);
-      setFailedProfileKey(targetKey);
-      setProfileError(message);
-      onProfileLoadedRef.current?.(null, message);
-    } finally {
-      if (isMountedRef.current && profileRequestSeqRef.current === seq) {
-        setLoadingProfile(false);
-      }
-    }
-  }, [activity.reset, userId, refreshKey]);
 
   const loadActivity = React.useCallback(
     async (
