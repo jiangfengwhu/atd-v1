@@ -46,10 +46,13 @@ import {
 } from '@/lib/api';
 import {
   applyPendingReadPeers,
+  applyRealtimeDmToConversations,
   CONVERSATIONS_PAGE_SIZE,
+  canChangeConfirmDialogOpen,
   createConversationsFetchDeduper,
   executeUnblockAndRefreshThread,
   formatMessageDeletePreview,
+  getDmPrivacyPopoverMode,
   getNextDmRecallExpiryDelayMs,
   isScrollNearBottom,
   markConversationReadLocally,
@@ -58,6 +61,7 @@ import {
   resolveIncomingMessagesScrollState,
   shouldFetchDmPrivacy,
   shouldInsertSyntheticConversation,
+  shouldMarkRealtimeDmRead,
   shouldMarkThreadRead,
   shouldRefreshConversationsAfterThreadLoad,
 } from '@/lib/dm-state';
@@ -232,6 +236,9 @@ export function MessagesView({
     currentUser.dmPolicy ?? 'everyone',
   );
   const [privacyLoading, setPrivacyLoading] = React.useState(false);
+  const [privacyLoadError, setPrivacyLoadError] = React.useState<string | null>(
+    null,
+  );
   const [privacySaving, setPrivacySaving] = React.useState(false);
   const [privacyStatus, setPrivacyStatus] = React.useState<string | null>(null);
   const [privacyError, setPrivacyError] = React.useState<string | null>(null);
@@ -272,6 +279,7 @@ export function MessagesView({
     >(),
   );
   const privacyFetchedForUserRef = React.useRef<string | null>(null);
+  const privacyFetchSeqRef = React.useRef(0);
   const initialDmPolicyRef = React.useRef(currentUser.dmPolicy);
   initialDmPolicyRef.current = currentUser.dmPolicy;
   const threadSeqRef = React.useRef(0);
@@ -326,12 +334,54 @@ export function MessagesView({
 
   React.useEffect(() => {
     void currentUser.id;
+    privacyFetchSeqRef.current += 1;
     setDmPolicy(initialDmPolicyRef.current ?? 'everyone');
     privacyFetchedForUserRef.current = null;
     setPrivacyOpen(false);
     setPrivacyLoading(false);
+    setPrivacyLoadError(null);
     setPrivacyError(null);
     setPrivacyStatus(null);
+  }, [currentUser.id]);
+
+  const loadDmPrivacy = React.useCallback(async () => {
+    const seq = ++privacyFetchSeqRef.current;
+    const requestUserId = currentUser.id;
+    setPrivacyLoading(true);
+    setPrivacyLoadError(null);
+    setPrivacyError(null);
+    try {
+      const res = await api.getDmPrivacy();
+      if (
+        !isMountedRef.current ||
+        seq !== privacyFetchSeqRef.current ||
+        currentUserIdRef.current !== requestUserId
+      ) {
+        return;
+      }
+      setDmPolicy(res.dmPolicy);
+      privacyFetchedForUserRef.current = requestUserId;
+      setPrivacyLoadError(null);
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        seq !== privacyFetchSeqRef.current ||
+        currentUserIdRef.current !== requestUserId
+      ) {
+        return;
+      }
+      setPrivacyLoadError(
+        err instanceof ApiError ? err.message : '加载隐私设置失败，请稍后重试',
+      );
+    } finally {
+      if (
+        isMountedRef.current &&
+        seq === privacyFetchSeqRef.current &&
+        currentUserIdRef.current === requestUserId
+      ) {
+        setPrivacyLoading(false);
+      }
+    }
   }, [currentUser.id]);
 
   React.useEffect(() => {
@@ -344,25 +394,12 @@ export function MessagesView({
     ) {
       return;
     }
-    let active = true;
-    setPrivacyLoading(true);
-    api
-      .getDmPrivacy()
-      .then((res) => {
-        if (active) {
-          setDmPolicy(res.dmPolicy);
-          privacyFetchedForUserRef.current = currentUser.id;
-        }
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (active) setPrivacyLoading(false);
-      });
+    void loadDmPrivacy();
     return () => {
-      active = false;
+      privacyFetchSeqRef.current += 1;
       setPrivacyLoading(false);
     };
-  }, [privacyOpen, currentUser.id]);
+  }, [privacyOpen, currentUser.id, loadDmPrivacy]);
 
   const closePrivacyPopover = React.useCallback(() => {
     setPrivacyOpen(false);
@@ -386,7 +423,13 @@ export function MessagesView({
   });
 
   const handleSelectDmPolicy = async (nextPolicy: DmPolicy) => {
-    if (privacySaving || nextPolicy === dmPolicy) return;
+    if (
+      privacySaving ||
+      privacyLoading ||
+      privacyLoadError ||
+      nextPolicy === dmPolicy
+    )
+      return;
     const previousPolicy = dmPolicy;
     setDmPolicy(nextPolicy);
     setPrivacySaving(true);
@@ -637,9 +680,27 @@ export function MessagesView({
           conversations: conversationsRef.current,
           silent,
           isDocumentVisible,
+          scrollMetrics: silent ? scrollContainerRef.current : null,
         });
 
         if (shouldMarkRead) {
+          setMessages((prev) => {
+            let changed = false;
+            const next = prev.map((m) => {
+              if (
+                m.senderId === peerId &&
+                m.receiverId === currentUser.id &&
+                !m.isRead
+              ) {
+                changed = true;
+                return { ...m, isRead: true };
+              }
+              return m;
+            });
+            if (!changed) return prev;
+            messagesRef.current = next;
+            return next;
+          });
           deduper.markPeerReadWhileInFlight(peerId);
           const localRead = markConversationReadLocally(
             conversationsRef.current,
@@ -822,6 +883,103 @@ export function MessagesView({
     };
   }, [activePeerId, currentUser.id, messages, recallClockNowMs]);
 
+  const confirmActiveThreadRead = React.useCallback(
+    (options?: { forceNearBottom?: boolean }) => {
+      const peerId = activePeerIdRef.current;
+      if (!peerId || activePeerRef.current?.id !== peerId) {
+        return;
+      }
+      const isDocumentVisible =
+        typeof document === 'undefined'
+          ? true
+          : document.visibilityState !== 'hidden';
+      if (!isDocumentVisible) {
+        return;
+      }
+      const forceNearBottom = Boolean(options?.forceNearBottom);
+      const scrollMetrics = forceNearBottom ? null : scrollContainerRef.current;
+      const shouldMarkRead = shouldMarkThreadRead({
+        peerId,
+        activePeerId: peerId,
+        currentUserId: currentUser.id,
+        messages: messagesRef.current,
+        conversations: conversationsRef.current,
+        silent: true,
+        isDocumentVisible,
+        scrollMetrics,
+      });
+      if (!shouldMarkRead) {
+        return;
+      }
+
+      setMessages((prev) => {
+        let changed = false;
+        const next = prev.map((m) => {
+          if (
+            m.senderId === peerId &&
+            m.receiverId === currentUser.id &&
+            !m.isRead
+          ) {
+            changed = true;
+            return { ...m, isRead: true };
+          }
+          return m;
+        });
+        if (!changed) return prev;
+        messagesRef.current = next;
+        return next;
+      });
+
+      const deduper = conversationsDeduperRef.current;
+      deduper.markPeerReadWhileInFlight(peerId);
+      const localRead = markConversationReadLocally(
+        conversationsRef.current,
+        peerId,
+      );
+      if (localRead.found) {
+        if (localRead.unreadCleared) {
+          conversationsRef.current = localRead.conversations;
+          setConversations(localRead.conversations);
+        }
+        onUnreadUpdated(localRead.totalUnread);
+      }
+
+      const requestUserId = currentUser.id;
+      void api
+        .markConversationRead(peerId)
+        .then((readRes) => {
+          if (
+            !isMountedRef.current ||
+            currentUserIdRef.current !== requestUserId
+          ) {
+            return;
+          }
+          setConversations((prev) => {
+            const updated = markConversationReadLocally(prev, peerId);
+            if (!updated.unreadCleared) return prev;
+            conversationsRef.current = updated.conversations;
+            return updated.conversations;
+          });
+          onUnreadUpdated(readRes.totalUnread);
+        })
+        .catch(() => {});
+    },
+    [currentUser.id, onUnreadUpdated],
+  );
+
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') {
+        confirmActiveThreadRead();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [confirmActiveThreadRead]);
+
   React.useEffect(() => {
     return realtimeClient.subscribe((event) => {
       if (event.type === 'connected') {
@@ -839,6 +997,16 @@ export function MessagesView({
         const isViewingThread = activePeerId === peerId;
         const isLoadedThread =
           isViewingThread && activePeerRef.current?.id === peerId;
+        const isDocumentVisible =
+          typeof document === 'undefined'
+            ? true
+            : document.visibilityState !== 'hidden';
+        const shouldMarkRead = shouldMarkRealtimeDmRead({
+          isIncoming,
+          isLoadedThread,
+          isDocumentVisible,
+          scrollMetrics: scrollContainerRef.current,
+        });
 
         if (isLoadedThread) {
           const alreadyExists = messagesRef.current.some(
@@ -855,77 +1023,57 @@ export function MessagesView({
               scrollActionRef.current = resolved.scrollAction;
               return resolved.pendingNewMessagesCount;
             });
+            const messageToAppend = shouldMarkRead
+              ? { ...msg, isRead: true }
+              : msg;
             setMessages((prev) => {
               if (prev.some((m) => m.id === msg.id)) return prev;
-              const next = [...prev, msg];
+              const next = [...prev, messageToAppend];
               messagesRef.current = next;
               return next;
             });
             setTotalMessages((t) => t + 1);
           }
-          if (isIncoming) {
-            api.markConversationRead(peerId).catch(() => {});
+          if (shouldMarkRead) {
+            conversationsDeduperRef.current.markPeerReadWhileInFlight(peerId);
+            const requestUserId = currentUser.id;
+            void api
+              .markConversationRead(peerId)
+              .then((readRes) => {
+                if (
+                  !isMountedRef.current ||
+                  currentUserIdRef.current !== requestUserId
+                ) {
+                  return;
+                }
+                setConversations((prev) => {
+                  const updated = markConversationReadLocally(prev, peerId);
+                  if (!updated.unreadCleared) return prev;
+                  conversationsRef.current = updated.conversations;
+                  return updated.conversations;
+                });
+                onUnreadUpdated(readRes.totalUnread);
+              })
+              .catch(() => {});
           }
         }
 
-        let foundPeer = false;
-        setConversations((prev) => {
-          const idx = prev.findIndex((c) => c.peer.id === peerId);
-          if (idx === -1) {
-            if (isIncoming && event.sender) {
-              foundPeer = true;
-              const next = [
-                {
-                  peer: event.sender,
-                  lastMessage: {
-                    id: msg.id,
-                    senderId: msg.senderId,
-                    content: msg.content,
-                    imagesCount: msg.images?.length ?? 0,
-                    sharedPostId: msg.sharedPost?.id ?? null,
-                    recalledAt: msg.recalledAt ?? null,
-                    createdAt: msg.createdAt,
-                  },
-                  unreadCount: isLoadedThread ? 0 : 1,
-                },
-                ...prev,
-              ];
-              conversationsRef.current = next;
-              return next;
-            }
-            return prev;
-          }
-          foundPeer = true;
-          const existing = prev[idx];
-          const updatedItem: ConversationItem = {
-            ...existing,
-            lastMessage: {
-              id: msg.id,
-              senderId: msg.senderId,
-              content: msg.content,
-              imagesCount: msg.images?.length ?? 0,
-              sharedPostId: msg.sharedPost?.id ?? null,
-              recalledAt: msg.recalledAt ?? null,
-              createdAt: msg.createdAt,
-            },
-            unreadCount:
-              isIncoming && !isLoadedThread
-                ? existing.unreadCount + 1
-                : isLoadedThread
-                  ? 0
-                  : existing.unreadCount,
-          };
-          const rest = prev.filter((c) => c.peer.id !== peerId);
-          const next = [updatedItem, ...rest];
-          conversationsRef.current = next;
-          return next;
+        const convUpdate = applyRealtimeDmToConversations({
+          conversations: conversationsRef.current,
+          peerId,
+          message: msg,
+          sender: event.sender,
+          isIncoming,
+          shouldMarkRead,
         });
-
-        if (!foundPeer && !isIncoming) {
-          loadConversations(true);
+        if (convUpdate.foundPeer) {
+          conversationsRef.current = convUpdate.conversations;
+          setConversations(convUpdate.conversations);
+        } else if (!isIncoming) {
+          void loadConversations(true);
         }
 
-        if (!(isIncoming && isLoadedThread)) {
+        if (!shouldMarkRead) {
           onUnreadUpdated(event.totalUnread);
         }
       } else if (event.type === 'dm:read') {
@@ -1057,9 +1205,10 @@ export function MessagesView({
     (e: React.UIEvent<HTMLDivElement>) => {
       if (isScrollNearBottom(e.currentTarget)) {
         setPendingNewMessagesCount(0);
+        confirmActiveThreadRead();
       }
     },
-    [],
+    [confirmActiveThreadRead],
   );
 
   const handleScrollToBottom = React.useCallback(() => {
@@ -1075,7 +1224,8 @@ export function MessagesView({
       }
     }
     setPendingNewMessagesCount(0);
-  }, []);
+    confirmActiveThreadRead({ forceNearBottom: true });
+  }, [confirmActiveThreadRead]);
 
   const handleUnblockActivePeer = React.useCallback(async () => {
     const peer = activePeerRef.current;
@@ -1433,6 +1583,7 @@ export function MessagesView({
             aria-haspopup="dialog"
             onClick={() => {
               setPrivacyOpen((prev) => !prev);
+              setPrivacyLoadError(null);
               setPrivacyError(null);
               setPrivacyStatus(null);
             }}
@@ -1488,52 +1639,90 @@ export function MessagesView({
                 ) : null}
               </div>
 
-              {privacyLoading ? (
-                <div className="flex h-28 items-center justify-center">
-                  <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {DM_PRIVACY_OPTIONS.map((option) => {
-                    const selected = dmPolicy === option.value;
-                    return (
-                      <button
-                        key={option.value}
+              {(() => {
+                const privacyMode = getDmPrivacyPopoverMode({
+                  loading: privacyLoading,
+                  loadError: privacyLoadError,
+                });
+                if (privacyMode === 'loading') {
+                  return (
+                    <div className="flex h-28 items-center justify-center">
+                      <Loader2 className="h-4 w-4 animate-spin text-accent-text" />
+                    </div>
+                  );
+                }
+                if (privacyMode === 'error') {
+                  return (
+                    <Banner
+                      variant="danger"
+                      role="alert"
+                      data-testid="dm-privacy-load-error"
+                      className="flex flex-col items-center gap-2 px-3 py-4 text-center"
+                    >
+                      <AlertCircle className="h-4 w-4 text-danger-fg" />
+                      <p className="text-xs font-medium text-danger-fg">
+                        {privacyLoadError}
+                      </p>
+                      <Button
                         type="button"
-                        data-testid={`dm-privacy-option-${option.value}`}
-                        aria-pressed={selected}
-                        disabled={privacySaving}
-                        onClick={() => void handleSelectDmPolicy(option.value)}
-                        className={cn(
-                          'flex w-full items-start justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition',
-                          selected
-                            ? 'border-accent bg-accent-soft/60'
-                            : 'border-line-subtle bg-surface-subtle/50 hover:border-line-strong hover:bg-surface-muted/60',
-                        )}
+                        variant="outline"
+                        size="sm"
+                        disabled={privacyLoading}
+                        data-testid="dm-privacy-retry"
+                        onClick={() => void loadDmPrivacy()}
+                        className="h-7 gap-1 px-3 text-xs"
                       >
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-ink-primary">
-                            {option.label}
-                          </p>
-                          <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
-                            {option.description}
-                          </p>
-                        </div>
-                        <span
+                        <RefreshCw className="h-3 w-3" />
+                        重试
+                      </Button>
+                    </Banner>
+                  );
+                }
+                return (
+                  <div className="space-y-1.5">
+                    {DM_PRIVACY_OPTIONS.map((option) => {
+                      const selected = dmPolicy === option.value;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          data-testid={`dm-privacy-option-${option.value}`}
+                          aria-pressed={selected}
+                          disabled={privacySaving}
+                          onClick={() =>
+                            void handleSelectDmPolicy(option.value)
+                          }
                           className={cn(
-                            'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition',
+                            'flex w-full items-start justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition',
                             selected
-                              ? 'border-accent bg-accent text-accent-foreground'
-                              : 'border-line-strong bg-surface',
+                              ? 'border-accent bg-accent-soft/60'
+                              : 'border-line-subtle bg-surface-subtle/50 hover:border-line-strong hover:bg-surface-muted/60',
                           )}
                         >
-                          {selected && <Check className="h-2.5 w-2.5" />}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-ink-primary">
+                              {option.label}
+                            </p>
+                            <p className="mt-0.5 text-[11px] leading-relaxed text-ink-muted">
+                              {option.description}
+                            </p>
+                          </div>
+                          <span
+                            className={cn(
+                              'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition',
+                              selected
+                                ? 'border-accent bg-accent text-accent-foreground'
+                                : 'border-line-strong bg-surface',
+                            )}
+                          >
+                            {selected && <Check className="h-2.5 w-2.5" />}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
 
               {privacyError && (
                 <p className="mt-2 rounded-lg bg-danger-bg px-2.5 py-1.5 text-[11px] text-danger-fg">
@@ -2530,6 +2719,7 @@ export function MessagesView({
       <ConfirmDialog
         open={confirmBlockOpen}
         onOpenChange={(open) => {
+          if (!canChangeConfirmDialogOpen(open, blocking)) return;
           setConfirmBlockOpen(open);
           if (!open) setBlockError(null);
         }}

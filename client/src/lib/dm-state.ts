@@ -17,12 +17,24 @@ export function shouldMarkThreadRead(params: {
   conversations: readonly Pick<ConversationItem, 'peer' | 'unreadCount'>[];
   silent: boolean;
   isDocumentVisible?: boolean;
+  scrollMetrics?: ScrollMetrics | null;
+  nearBottomThreshold?: number;
 }): boolean {
   if (params.activePeerId !== params.peerId) {
     return false;
   }
-  if (params.silent && params.isDocumentVisible === false) {
-    return false;
+  if (params.silent) {
+    if (params.isDocumentVisible === false) {
+      return false;
+    }
+    if (
+      !isScrollNearBottom(
+        params.scrollMetrics ?? null,
+        params.nearBottomThreshold ?? NEAR_BOTTOM_THRESHOLD_PX,
+      )
+    ) {
+      return false;
+    }
   }
   const hasUnreadMessage = params.messages.some(
     (m) => m.receiverId === params.currentUserId && !m.isRead,
@@ -34,6 +46,95 @@ export function shouldMarkThreadRead(params: {
     (c) => c.peer.id === params.peerId,
   );
   return (conversation?.unreadCount ?? 0) > 0;
+}
+
+export function shouldMarkRealtimeDmRead(params: {
+  isIncoming: boolean;
+  isLoadedThread: boolean;
+  isDocumentVisible?: boolean;
+  scrollMetrics?: ScrollMetrics | null;
+  threshold?: number;
+}): boolean {
+  if (!params.isIncoming || !params.isLoadedThread) {
+    return false;
+  }
+  if (params.isDocumentVisible === false) {
+    return false;
+  }
+  return isScrollNearBottom(
+    params.scrollMetrics ?? null,
+    params.threshold ?? NEAR_BOTTOM_THRESHOLD_PX,
+  );
+}
+
+export interface ApplyRealtimeDmToConversationsParams {
+  conversations: readonly ConversationItem[];
+  peerId: string;
+  message: DirectMessageItem;
+  sender?: ConversationItem['peer'] | null;
+  isIncoming: boolean;
+  shouldMarkRead: boolean;
+}
+
+export interface ApplyRealtimeDmToConversationsResult {
+  conversations: ConversationItem[];
+  foundPeer: boolean;
+}
+
+export function applyRealtimeDmToConversations(
+  params: ApplyRealtimeDmToConversationsParams,
+): ApplyRealtimeDmToConversationsResult {
+  const { conversations, peerId, message, sender, isIncoming, shouldMarkRead } =
+    params;
+  const lastMessage: ConversationItem['lastMessage'] = {
+    id: message.id,
+    senderId: message.senderId,
+    content: message.content,
+    imagesCount: message.images?.length ?? 0,
+    sharedPostId: message.sharedPost?.id ?? null,
+    recalledAt: message.recalledAt ?? null,
+    createdAt: message.createdAt,
+  };
+
+  const idx = conversations.findIndex((c) => c.peer.id === peerId);
+  if (idx === -1) {
+    if (isIncoming && sender) {
+      return {
+        conversations: [
+          {
+            peer: sender,
+            lastMessage,
+            unreadCount: shouldMarkRead ? 0 : 1,
+          },
+          ...conversations,
+        ],
+        foundPeer: true,
+      };
+    }
+    return {
+      conversations: [...conversations],
+      foundPeer: false,
+    };
+  }
+
+  const existing = conversations[idx];
+  const isDuplicateMessage = existing.lastMessage.id === message.id;
+  const updatedItem: ConversationItem = {
+    ...existing,
+    lastMessage,
+    unreadCount: isIncoming
+      ? shouldMarkRead
+        ? 0
+        : isDuplicateMessage
+          ? existing.unreadCount
+          : existing.unreadCount + 1
+      : existing.unreadCount,
+  };
+  const rest = conversations.filter((c) => c.peer.id !== peerId);
+  return {
+    conversations: [updatedItem, ...rest],
+    foundPeer: true,
+  };
 }
 
 export interface LocalReadResult {
@@ -140,6 +241,24 @@ export function shouldFetchDmPrivacy(params: {
   fetchedForUserId: string | null;
 }): boolean {
   return params.privacyOpen && params.fetchedForUserId !== params.currentUserId;
+}
+
+export type DmPrivacyPopoverMode = 'loading' | 'error' | 'ready';
+
+export function getDmPrivacyPopoverMode(params: {
+  loading: boolean;
+  loadError: string | null;
+}): DmPrivacyPopoverMode {
+  if (params.loading) return 'loading';
+  if (params.loadError) return 'error';
+  return 'ready';
+}
+
+export function canChangeConfirmDialogOpen(
+  nextOpen: boolean,
+  submitting: boolean,
+): boolean {
+  return nextOpen || !submitting;
 }
 
 export interface ConversationsFetchEntry<T> {
