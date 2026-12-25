@@ -1,6 +1,5 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import {
-  AlertTriangle,
   Clock,
   Heart,
   Image as ImageIcon,
@@ -16,6 +15,7 @@ import {
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
+import { ContentWarningBanner } from '@/components/ContentWarningBanner';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
@@ -78,7 +78,11 @@ export function PostInteractionsDialog({
   const [quoteBusyIds, setQuoteBusyIds] = React.useState<Set<string>>(
     () => new Set(),
   );
+  const [expandedQuoteIds, setExpandedQuoteIds] = React.useState<Set<string>>(
+    () => new Set(),
+  );
   const loadedTabsRef = React.useRef<Set<PostInteractionTab>>(new Set());
+  const boundPostIdRef = React.useRef<string | null>(null);
 
   const likesList = usePaginatedList<PostInteractionUserItem>({
     pageSize: INTERACTIONS_PAGE_SIZE,
@@ -127,49 +131,77 @@ export function PostInteractionsDialog({
   const resetLikes = likesList.reset;
   const resetReposts = repostsList.reset;
   const resetQuotes = quotesList.reset;
+  const resetDialogState = React.useCallback(() => {
+    loadedTabsRef.current.clear();
+    resetLikes();
+    resetReposts();
+    resetQuotes();
+    setQuoteBusyIds(new Set());
+    setExpandedQuoteIds(new Set());
+  }, [resetLikes, resetReposts, resetQuotes]);
+
   React.useEffect(() => {
     if (!open || !postId) {
-      loadedTabsRef.current.clear();
-      resetLikes();
-      resetReposts();
-      resetQuotes();
-      setQuoteBusyIds(new Set());
+      boundPostIdRef.current = null;
+      resetDialogState();
+      return;
     }
-  }, [open, postId, resetLikes, resetReposts, resetQuotes]);
+    if (boundPostIdRef.current !== postId) {
+      boundPostIdRef.current = postId;
+      resetDialogState();
+    }
+  }, [open, postId, resetDialogState]);
+
+  // Clear tab's requested marker on initial load error so switching back or retrying reloads cleanly
+  React.useEffect(() => {
+    if (likesList.error) {
+      loadedTabsRef.current.delete('likes');
+    }
+  }, [likesList.error]);
+
+  React.useEffect(() => {
+    if (repostsList.error) {
+      loadedTabsRef.current.delete('reposts');
+    }
+  }, [repostsList.error]);
+
+  React.useEffect(() => {
+    if (quotesList.error) {
+      loadedTabsRef.current.delete('quotes');
+    }
+  }, [quotesList.error]);
 
   // Lazy-load the currently selected tab on demand
   const loadInitialLikes = likesList.loadInitial;
   const loadInitialReposts = repostsList.loadInitial;
   const loadInitialQuotes = quotesList.loadInitial;
+  const loadTabInitial = React.useCallback(
+    (tab: PostInteractionTab) => {
+      loadedTabsRef.current.add(tab);
+      if (tab === 'likes') {
+        void loadInitialLikes();
+      } else if (tab === 'reposts') {
+        void loadInitialReposts();
+      } else {
+        void loadInitialQuotes();
+      }
+    },
+    [loadInitialLikes, loadInitialReposts, loadInitialQuotes],
+  );
+
   React.useEffect(() => {
     if (!open || !postId) return;
     if (loadedTabsRef.current.has(activeTab)) return;
-    loadedTabsRef.current.add(activeTab);
-    if (activeTab === 'likes') {
-      void loadInitialLikes();
-    } else if (activeTab === 'reposts') {
-      void loadInitialReposts();
-    } else {
-      void loadInitialQuotes();
-    }
-  }, [
-    open,
-    postId,
-    activeTab,
-    loadInitialLikes,
-    loadInitialReposts,
-    loadInitialQuotes,
-  ]);
+    loadTabInitial(activeTab);
+  }, [open, postId, activeTab, loadTabInitial]);
 
   const syncUserFollowInLists = React.useCallback(
     (
       targetId: string,
-      patch: { isFollowing: boolean; hasRequestedFollow: boolean },
+      updater: (item: PostInteractionUserItem) => PostInteractionUserItem,
     ) => {
       const apply = (prev: PostInteractionUserItem[]) =>
-        prev.map((item) =>
-          item.id === targetId ? { ...item, ...patch } : item,
-        );
+        prev.map((item) => (item.id === targetId ? updater(item) : item));
       likesList.setItems(apply);
       repostsList.setItems(apply);
     },
@@ -194,27 +226,33 @@ export function PostInteractionsDialog({
 
       await toggleFollow({
         targetId,
+        prevFollowing,
+        prevRequested,
         onOptimistic: () => {
-          syncUserFollowInLists(targetId, {
+          syncUserFollowInLists(targetId, (item) => ({
+            ...item,
             isFollowing: nextFollowing,
             hasRequestedFollow: nextRequested,
-          });
+          }));
         },
         onSuccess: (res) => {
           const resRequested = Boolean(
             !res.following &&
               (res.requested || res.followRequestStatus === 'pending'),
           );
-          syncUserFollowInLists(targetId, {
+          syncUserFollowInLists(targetId, (item) => ({
+            ...item,
             isFollowing: res.following,
             hasRequestedFollow: resRequested,
-          });
+            isPrivate: item.isPrivate || resRequested,
+          }));
         },
         onRollback: () => {
-          syncUserFollowInLists(targetId, {
+          syncUserFollowInLists(targetId, (item) => ({
+            ...item,
             isFollowing: prevFollowing,
             hasRequestedFollow: prevRequested,
-          });
+          }));
         },
       });
     },
@@ -296,13 +334,13 @@ export function PostInteractionsDialog({
     [onOpenChange, onOpenPost],
   );
 
-  const likesCountDisplay = loadedTabsRef.current.has('likes')
+  const likesCountDisplay = likesList.hasLoaded
     ? likesList.total
     : (post?.likesCount ?? 0);
-  const repostsCountDisplay = loadedTabsRef.current.has('reposts')
+  const repostsCountDisplay = repostsList.hasLoaded
     ? repostsList.total
     : (post?.repostsCount ?? 0);
-  const quotesCountDisplay = loadedTabsRef.current.has('quotes')
+  const quotesCountDisplay = quotesList.hasLoaded
     ? quotesList.total
     : (post?.quotesCount ?? 0);
 
@@ -333,7 +371,7 @@ export function PostInteractionsDialog({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => void list.loadInitial()}
+            onClick={() => loadTabInitial(tabKey)}
             className="gap-1.5"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -476,7 +514,7 @@ export function PostInteractionsDialog({
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => void quotesList.loadInitial()}
+            onClick={() => loadTabInitial('quotes')}
             className="gap-1.5"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -508,6 +546,9 @@ export function PostInteractionsDialog({
                 : quote.imageUrl
                   ? 1
                   : 0;
+            const trimmedContentWarning = (quote.contentWarning ?? '').trim();
+            const hasContentWarning = trimmedContentWarning.length > 0;
+            const isQuoteExpanded = expandedQuoteIds.has(quote.id);
             return (
               <li
                 key={quote.id}
@@ -587,27 +628,43 @@ export function PostInteractionsDialog({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleNavigatePost(quote.id)}
-                  className="mt-2 block w-full text-left"
-                >
-                  {quote.contentWarning && (
-                    <div className="mb-1 inline-flex items-center gap-1 rounded-md bg-warning-bg px-2 py-0.5 text-[11px] font-medium text-warning-fg">
-                      <AlertTriangle className="h-3 w-3 shrink-0" />
-                      <span>{quote.contentWarning}</span>
-                    </div>
+                <div className="mt-2 space-y-2">
+                  {hasContentWarning && (
+                    <ContentWarningBanner
+                      warning={trimmedContentWarning}
+                      expanded={isQuoteExpanded}
+                      onToggle={() =>
+                        setExpandedQuoteIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(quote.id)) {
+                            next.delete(quote.id);
+                          } else {
+                            next.add(quote.id);
+                          }
+                          return next;
+                        })
+                      }
+                    />
                   )}
-                  <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-ink-primary">
-                    {quote.content || (imageCount > 0 ? '[图片动态]' : '')}
-                  </p>
-                  {imageCount > 0 && (
-                    <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-ink-muted">
-                      <ImageIcon className="h-3 w-3" />
-                      包含 {imageCount} 张图片
-                    </span>
+                  {(!hasContentWarning || isQuoteExpanded) && (
+                    <button
+                      type="button"
+                      data-testid={`interaction-quote-body-${quote.id}`}
+                      onClick={() => handleNavigatePost(quote.id)}
+                      className="block w-full text-left"
+                    >
+                      <p className="line-clamp-3 whitespace-pre-wrap break-words text-sm text-ink-primary">
+                        {quote.content || (imageCount > 0 ? '[图片动态]' : '')}
+                      </p>
+                      {imageCount > 0 && (
+                        <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-ink-muted">
+                          <ImageIcon className="h-3 w-3" />
+                          包含 {imageCount} 张图片
+                        </span>
+                      )}
+                    </button>
                   )}
-                </button>
+                </div>
               </li>
             );
           })}

@@ -408,4 +408,119 @@ describe('UserHoverCard client API, cache, and concurrency deduplication', () =>
     assert.equal(succeeded, true);
     assert.equal(getCachedUserHoverCard('u-follow-target'), undefined);
   });
+
+  it('executeFollowToggle emits private follow request/withdraw toasts only when prev state is provided', async () => {
+    const currentUser: UserProfile = {
+      id: 'viewer-toast',
+      email: 'viewer-toast@example.com',
+      nickname: '提示测试用户',
+      avatarSeed: 'seed-toast',
+      avatarUrl: '',
+      bio: '',
+      isOfficial: false,
+      isPrivate: false,
+      createdAt: '2026-06-15T12:00:00.000Z',
+    };
+    const toasts: Array<{ message: string; variant?: unknown }> = [];
+    const invalidatedIds: string[] = [];
+    const inFlight = new Set<string>();
+    const options = {
+      currentUser,
+      onToast: (message: string, variant?: unknown) => {
+        toasts.push({ message, variant });
+      },
+    };
+    const deps = {
+      invalidateHoverCardCache: (userId?: string) => {
+        if (userId) invalidatedIds.push(userId);
+      },
+    };
+
+    // 1. Backward compatible: omitting prevFollowing/prevRequested emits no toast (avoids duplicates in ProfileView)
+    await executeFollowToggle(
+      { targetId: 'u-priv-1' },
+      options,
+      inFlight,
+      undefined,
+      {
+        ...deps,
+        toggleFollowApi: async () => ({
+          ok: true,
+          following: false,
+          requested: true,
+          followRequestStatus: 'pending',
+          followersCount: 10,
+          followingCount: 1,
+        }),
+      },
+    );
+    assert.deepEqual(toasts, []);
+    assert.deepEqual(invalidatedIds, ['u-priv-1']);
+
+    // 2. Sending follow request to private account emits request toast
+    await executeFollowToggle(
+      { targetId: 'u-priv-2', prevFollowing: false, prevRequested: false },
+      options,
+      inFlight,
+      undefined,
+      {
+        ...deps,
+        toggleFollowApi: async () => ({
+          ok: true,
+          following: false,
+          requested: true,
+          followRequestStatus: 'pending',
+          followersCount: 10,
+          followingCount: 1,
+        }),
+      },
+    );
+    assert.deepEqual(toasts, [
+      { message: '已发送关注申请，等待对方审批', variant: undefined },
+    ]);
+    assert.deepEqual(invalidatedIds, ['u-priv-1', 'u-priv-2']);
+
+    // 3. Withdrawing pending follow request emits withdraw toast
+    await executeFollowToggle(
+      { targetId: 'u-priv-2', prevFollowing: false, prevRequested: true },
+      options,
+      inFlight,
+      undefined,
+      {
+        ...deps,
+        toggleFollowApi: async () => ({
+          ok: true,
+          following: false,
+          requested: false,
+          followRequestStatus: 'none',
+          followersCount: 10,
+          followingCount: 1,
+        }),
+      },
+    );
+    assert.deepEqual(toasts, [
+      { message: '已发送关注申请，等待对方审批', variant: undefined },
+      { message: '已撤回关注申请', variant: undefined },
+    ]);
+
+    // 4. Public account follow does not emit private request toast
+    await executeFollowToggle(
+      { targetId: 'u-pub-1', prevFollowing: false, prevRequested: false },
+      options,
+      inFlight,
+      undefined,
+      {
+        ...deps,
+        toggleFollowApi: async () => ({
+          ok: true,
+          following: true,
+          requested: false,
+          followRequestStatus: 'none',
+          followersCount: 11,
+          followingCount: 2,
+        }),
+      },
+    );
+    assert.equal(toasts.length, 2);
+  });
 });
