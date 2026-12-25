@@ -570,13 +570,15 @@ export function serializeNotification(row: NotificationRow) {
           : ('resolved' as const)
       : undefined;
 
-  const groupKey = buildNotificationGroupKey({
-    id: row.id,
-    type: row.type,
-    postId: row.post_id,
-    contentPreview: row.content_preview,
-    createdAt: row.created_at,
-  });
+  const groupKey = row.filtered_reason
+    ? `single:${row.id}`
+    : buildNotificationGroupKey({
+        id: row.id,
+        type: row.type,
+        postId: row.post_id,
+        contentPreview: row.content_preview,
+        createdAt: row.created_at,
+      });
 
   return {
     id: row.id,

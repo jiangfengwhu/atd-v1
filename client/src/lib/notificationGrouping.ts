@@ -25,6 +25,7 @@ export interface NotificationItemLike {
   contentPreview: string;
   createdAt: string;
   latestCreatedAt?: string;
+  filteredReason?: string | null;
   actor: NotificationActorLike;
   actors?: NotificationActorLike[];
   actorCount?: number;
@@ -41,9 +42,16 @@ const MAX_TRACKED_NOTIFICATION_IDS = 20;
 export function computeClientNotificationGroupKey(
   item: Pick<
     NotificationItemLike,
-    'id' | 'groupKey' | 'type' | 'post' | 'contentPreview' | 'createdAt'
+    | 'id'
+    | 'groupKey'
+    | 'type'
+    | 'post'
+    | 'contentPreview'
+    | 'createdAt'
+    | 'filteredReason'
   >,
 ): string {
+  if (item.filteredReason) return `single:${item.id}`;
   if (item.groupKey) return item.groupKey;
   if (
     (item.type === 'like' || item.type === 'repost' || item.type === 'quote') &&
