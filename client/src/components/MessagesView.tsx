@@ -46,10 +46,15 @@ import {
 } from '@/lib/api';
 import {
   applyPendingReadPeers,
+  CONVERSATIONS_PAGE_SIZE,
   createConversationsFetchDeduper,
   executeUnblockAndRefreshThread,
+  formatMessageDeletePreview,
+  getNextDmRecallExpiryDelayMs,
   isScrollNearBottom,
   markConversationReadLocally,
+  mergeConversationsByPeerId,
+  resolveConversationsRefresh,
   resolveIncomingMessagesScrollState,
   shouldFetchDmPrivacy,
   shouldInsertSyntheticConversation,
@@ -172,6 +177,10 @@ export function MessagesView({
   );
   const [loadingList, setLoadingList] = React.useState(true);
   const [listError, setListError] = React.useState<string | null>(null);
+  const [hasMoreConversations, setHasMoreConversations] = React.useState(false);
+  const [loadingMoreConversations, setLoadingMoreConversations] =
+    React.useState(false);
+  const [loadMoreError, setLoadMoreError] = React.useState<string | null>(null);
 
   const [activePeerId, setActivePeerId] = React.useState<string | null>(
     initialPeerId ?? null,
@@ -231,6 +240,15 @@ export function MessagesView({
   const [confirmBlockOpen, setConfirmBlockOpen] = React.useState(false);
   const [blocking, setBlocking] = React.useState(false);
   const [blockError, setBlockError] = React.useState<string | null>(null);
+  const [deleteTargetMsg, setDeleteTargetMsg] =
+    React.useState<DirectMessageItem | null>(null);
+  const [deletingMsg, setDeletingMsg] = React.useState(false);
+  const [deleteMsgError, setDeleteMsgError] = React.useState<string | null>(
+    null,
+  );
+  const [recallClockNowMs, setRecallClockNowMs] = React.useState(() =>
+    Date.now(),
+  );
   const [pendingNewMessagesCount, setPendingNewMessagesCount] =
     React.useState(0);
   const [reportTarget, setReportTarget] = React.useState<ReportTarget | null>(
@@ -258,6 +276,10 @@ export function MessagesView({
   initialDmPolicyRef.current = currentUser.dmPolicy;
   const threadSeqRef = React.useRef(0);
   const loadingOlderRef = React.useRef(false);
+  const hasMoreConversationsRef = React.useRef(false);
+  hasMoreConversationsRef.current = hasMoreConversations;
+  const loadingMoreConversationsRef = React.useRef(false);
+  const conversationsGenerationRef = React.useRef(0);
   const scrollActionRef = React.useRef<
     'bottom-instant' | 'bottom-smooth' | 'preserve' | 'none'
   >('none');
@@ -266,10 +288,20 @@ export function MessagesView({
 
   React.useEffect(() => {
     void currentUser.id;
+    conversationsGenerationRef.current += 1;
+    loadingMoreConversationsRef.current = false;
+    hasMoreConversationsRef.current = false;
     draftsByPeerRef.current = {};
     pendingImagesByPeerRef.current = {};
+    setHasMoreConversations(false);
+    setLoadingMoreConversations(false);
+    setLoadMoreError(null);
     setConversationSearch('');
     setOpenReactionPickerMsgId(null);
+    setDeleteTargetMsg(null);
+    setDeletingMsg(false);
+    setDeleteMsgError(null);
+    setRecallClockNowMs(Date.now());
   }, [currentUser.id]);
 
   React.useEffect(() => {
@@ -281,6 +313,7 @@ export function MessagesView({
     return () => {
       isMountedRef.current = false;
       conversationsDeduperRef.current.invalidate();
+      conversationsGenerationRef.current += 1;
       threadSeqRef.current += 1;
     };
   }, []);
@@ -377,6 +410,10 @@ export function MessagesView({
   const loadConversations = React.useCallback(
     async (silent = false) => {
       if (!silent) {
+        conversationsGenerationRef.current += 1;
+        loadingMoreConversationsRef.current = false;
+        setLoadingMoreConversations(false);
+        setLoadMoreError(null);
         setLoadingList(true);
         setListError(null);
       }
@@ -391,13 +428,22 @@ export function MessagesView({
         }
         if (isOwner) {
           const pendingReadPeers = deduper.consumePendingReadPeers();
+          const refreshed = resolveConversationsRefresh({
+            existing: conversationsRef.current,
+            incoming: res.conversations,
+            serverHasMore: Boolean(res.hasMore),
+            prevHasMore: hasMoreConversationsRef.current,
+            silent,
+          });
           const applied = applyPendingReadPeers(
-            res.conversations,
+            refreshed.conversations,
             res.totalUnread,
             pendingReadPeers,
           );
           conversationsRef.current = applied.conversations;
+          hasMoreConversationsRef.current = refreshed.hasMore;
           setConversations(applied.conversations);
+          setHasMoreConversations(refreshed.hasMore);
           setListError(null);
           onUnreadUpdated(applied.totalUnread);
         }
@@ -421,6 +467,60 @@ export function MessagesView({
     },
     [onUnreadUpdated],
   );
+
+  const handleLoadMoreConversations = React.useCallback(async () => {
+    if (
+      loadingList ||
+      loadingMoreConversationsRef.current ||
+      !hasMoreConversationsRef.current
+    ) {
+      return;
+    }
+
+    const generation = conversationsGenerationRef.current;
+    const offset = conversationsRef.current.length;
+    loadingMoreConversationsRef.current = true;
+    setLoadingMoreConversations(true);
+    setLoadMoreError(null);
+
+    try {
+      const res = await api.listConversations(CONVERSATIONS_PAGE_SIZE, offset);
+      if (
+        !isMountedRef.current ||
+        generation !== conversationsGenerationRef.current
+      ) {
+        return;
+      }
+      const merged = mergeConversationsByPeerId(
+        conversationsRef.current,
+        res.conversations,
+        'append',
+      );
+      const nextHasMore = Boolean(res.hasMore && res.conversations.length > 0);
+      conversationsRef.current = merged;
+      hasMoreConversationsRef.current = nextHasMore;
+      setConversations(merged);
+      setHasMoreConversations(nextHasMore);
+    } catch (err) {
+      if (
+        !isMountedRef.current ||
+        generation !== conversationsGenerationRef.current
+      ) {
+        return;
+      }
+      setLoadMoreError(
+        err instanceof ApiError ? err.message : '加载更多会话失败，请稍后重试',
+      );
+    } finally {
+      if (
+        isMountedRef.current &&
+        generation === conversationsGenerationRef.current
+      ) {
+        loadingMoreConversationsRef.current = false;
+        setLoadingMoreConversations(false);
+      }
+    }
+  }, [loadingList]);
 
   useSafetySync((event) => {
     if (event.action === 'block') {
@@ -680,6 +780,10 @@ export function MessagesView({
     setDmBlockedReason(null);
     setConfirmBlockOpen(false);
     setBlockError(null);
+    setDeleteTargetMsg(null);
+    setDeletingMsg(false);
+    setDeleteMsgError(null);
+    setRecallClockNowMs(Date.now());
     setPendingNewMessagesCount(0);
     setReportTarget(null);
     setOpenReactionPickerMsgId(null);
@@ -690,6 +794,33 @@ export function MessagesView({
     }
     loadThread(activePeerId, false);
   }, [activePeerId, loadThread]);
+
+  React.useEffect(() => {
+    if (!activePeerId) return;
+    const now = Date.now();
+    const delayMs = getNextDmRecallExpiryDelayMs({
+      messages,
+      currentUserId: currentUser.id,
+      nowMs: now,
+    });
+    if (delayMs === null) {
+      const staleDelay = getNextDmRecallExpiryDelayMs({
+        messages,
+        currentUserId: currentUser.id,
+        nowMs: recallClockNowMs,
+      });
+      if (staleDelay !== null) {
+        setRecallClockNowMs(now);
+      }
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setRecallClockNowMs(Date.now());
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [activePeerId, currentUser.id, messages, recallClockNowMs]);
 
   React.useEffect(() => {
     return realtimeClient.subscribe((event) => {
@@ -1087,8 +1218,10 @@ export function MessagesView({
   };
 
   const handleDeleteMessageForSelf = async (msg: DirectMessageItem) => {
-    if (busyActionMsgId === msg.id) return;
+    if (deletingMsg || busyActionMsgId === msg.id) return;
+    setDeletingMsg(true);
     setBusyActionMsgId(msg.id);
+    setDeleteMsgError(null);
     setThreadError(null);
     try {
       const res = await api.deleteMessageForSelf(msg.id);
@@ -1099,15 +1232,17 @@ export function MessagesView({
         return next;
       });
       setTotalMessages((t) => Math.max(0, t - 1));
+      setDeleteTargetMsg(null);
       onUnreadUpdated(res.totalUnread);
       void loadConversations(true);
     } catch (err) {
       if (!isMountedRef.current) return;
-      setThreadError(
+      setDeleteMsgError(
         err instanceof ApiError ? err.message : '删除消息失败，请稍后重试',
       );
     } finally {
       if (isMountedRef.current) {
+        setDeletingMsg(false);
         setBusyActionMsgId(null);
       }
     }
@@ -1442,8 +1577,12 @@ export function MessagesView({
           )}
         >
           <div className="shrink-0 space-y-2 border-b border-line-subtle px-4 py-3">
-            <div className="text-xs font-semibold text-ink-secondary">
-              会话列表 ({displayConversations.length})
+            <div
+              data-testid="messages-conversation-count"
+              className="text-xs font-semibold text-ink-secondary"
+            >
+              会话列表 ({displayConversations.length}
+              {hasMoreConversations ? '+' : ''})
             </div>
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted" />
@@ -1528,15 +1667,54 @@ export function MessagesView({
               <p className="mt-2.5 text-xs font-medium text-ink-secondary">
                 未找到匹配的私信会话
               </p>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setConversationSearch('')}
-                className="mt-3 h-7 px-3 text-xs"
-              >
-                清空搜索
-              </Button>
+              {hasMoreConversations && (
+                <p
+                  data-testid="messages-conversation-search-more-hint"
+                  className="mt-1 text-[11px] leading-relaxed text-ink-muted"
+                >
+                  仅在已加载的 {displayConversations.length}{' '}
+                  个会话中搜索，仍有更多历史会话未加载
+                </p>
+              )}
+              {hasMoreConversations && loadMoreError && (
+                <p
+                  role="alert"
+                  className="mt-1.5 text-[11px] font-medium text-danger-fg"
+                >
+                  {loadMoreError}
+                </p>
+              )}
+              <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                {hasMoreConversations && (
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    disabled={loadingMoreConversations}
+                    data-testid="messages-search-load-more-conversations"
+                    onClick={() => void handleLoadMoreConversations()}
+                    className="h-7 gap-1 px-3 text-xs"
+                  >
+                    {loadingMoreConversations && (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    )}
+                    {loadingMoreConversations
+                      ? '加载中...'
+                      : loadMoreError
+                        ? '重试加载更多'
+                        : '加载更多会话'}
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setConversationSearch('')}
+                  className="h-7 px-3 text-xs"
+                >
+                  清空搜索
+                </Button>
+              </div>
             </div>
           ) : (
             <ul className="min-h-0 flex-1 max-h-[calc(100dvh-17.5rem-var(--safe-area-bottom))] divide-y divide-line-subtle overflow-y-auto md:max-h-none">
@@ -1585,6 +1763,56 @@ export function MessagesView({
                   </li>
                 );
               })}
+              {hasMoreConversations && (
+                <li className="px-4 py-3 text-center">
+                  {loadMoreError ? (
+                    <div
+                      data-testid="messages-load-more-conversations-error"
+                      className="flex flex-col items-center gap-2"
+                    >
+                      <p
+                        role="alert"
+                        className="text-[11px] font-medium text-danger-fg"
+                      >
+                        {loadMoreError}
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={loadingMoreConversations}
+                        data-testid="messages-load-more-conversations-retry"
+                        onClick={() => void handleLoadMoreConversations()}
+                        className="h-7 gap-1 px-3 text-xs"
+                      >
+                        {loadingMoreConversations ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" />
+                        )}
+                        {loadingMoreConversations
+                          ? '加载中...'
+                          : '重试加载更多'}
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={loadingMoreConversations}
+                      data-testid="messages-load-more-conversations"
+                      onClick={() => void handleLoadMoreConversations()}
+                      className="h-8 w-full gap-1.5 text-xs"
+                    >
+                      {loadingMoreConversations && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      {loadingMoreConversations ? '加载中...' : '加载更多会话'}
+                    </Button>
+                  )}
+                </li>
+              )}
             </ul>
           )}
         </div>
@@ -1823,7 +2051,10 @@ export function MessagesView({
                           const canRecall =
                             isMine &&
                             !isRecalled &&
-                            isWithinDmRecallWindow(msg.createdAt);
+                            isWithinDmRecallWindow(
+                              msg.createdAt,
+                              recallClockNowMs,
+                            );
                           const isPickerOpen =
                             openReactionPickerMsgId === msg.id;
 
@@ -2150,9 +2381,10 @@ export function MessagesView({
                                   data-testid={`dm-delete-msg-${msg.id}`}
                                   aria-label="仅自己删除"
                                   title="仅自己删除"
-                                  onClick={() =>
-                                    void handleDeleteMessageForSelf(msg)
-                                  }
+                                  onClick={() => {
+                                    setDeleteMsgError(null);
+                                    setDeleteTargetMsg(msg);
+                                  }}
                                   className="inline-flex items-center gap-0.5 text-[10px] font-medium text-ink-muted transition-colors hover:text-danger-fg disabled:opacity-50"
                                 >
                                   <Trash2 className="h-2.5 w-2.5" />
@@ -2326,6 +2558,37 @@ export function MessagesView({
           }
         }}
       />
+
+      <ConfirmDialog
+        open={Boolean(deleteTargetMsg)}
+        onOpenChange={(open) => {
+          if (!open && !deletingMsg) {
+            setDeleteTargetMsg(null);
+            setDeleteMsgError(null);
+          }
+        }}
+        title="确认删除这条私信？"
+        description="删除后该消息仅对你自己隐藏且无法恢复，对方聊天记录不受影响。"
+        confirmLabel="确认删除"
+        cancelLabel="取消"
+        variant="destructive"
+        loading={deletingMsg}
+        error={deleteMsgError}
+        testId="dm-delete-confirm-dialog"
+        onConfirm={async () => {
+          if (!deleteTargetMsg || deletingMsg) return;
+          await handleDeleteMessageForSelf(deleteTargetMsg);
+        }}
+      >
+        {deleteTargetMsg && (
+          <div
+            data-testid="dm-delete-confirm-preview"
+            className="rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5 text-xs leading-relaxed text-ink-secondary break-words"
+          >
+            {formatMessageDeletePreview(deleteTargetMsg)}
+          </div>
+        )}
+      </ConfirmDialog>
 
       <ReportDialog
         open={Boolean(reportTarget)}

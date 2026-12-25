@@ -267,8 +267,20 @@ test.describe
           bobChat.getByText(`发错对象的消息-${suffix}`),
         ).not.toBeVisible();
 
-        // 6. Delete-for-self: Bob deletes firstMsgId -> hidden from Bob, still visible to Alice
+        // 6. Delete-for-self: Bob clicks delete -> confirm dialog opens; cancel keeps message, confirm hides from Bob while still visible to Alice
         await pageBob.getByTestId(`dm-delete-msg-${firstMsgId}`).click();
+        const deleteDialog = pageBob.getByTestId('dm-delete-confirm-dialog');
+        await expect(deleteDialog).toBeVisible();
+        await deleteDialog.getByRole('button', { name: '取消' }).click();
+        await expect(deleteDialog).not.toBeVisible();
+        await expect(
+          pageBob.getByTestId(`dm-message-${firstMsgId}`),
+        ).toBeVisible();
+
+        await pageBob.getByTestId(`dm-delete-msg-${firstMsgId}`).click();
+        await expect(deleteDialog).toBeVisible();
+        await deleteDialog.getByRole('button', { name: '确认删除' }).click();
+        await expect(deleteDialog).not.toBeVisible();
         await expect(
           pageBob.getByTestId(`dm-message-${firstMsgId}`),
         ).not.toBeVisible();
