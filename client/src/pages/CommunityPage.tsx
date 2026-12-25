@@ -1,5 +1,4 @@
 import { FEED_PAGE_SIZE } from '@shared/feed';
-import { formatLanguageLabel } from '@shared/languages';
 import { extractPostHeadline } from '@shared/post-headline';
 import {
   buildSavedSearchNormalizedKey,
@@ -17,7 +16,6 @@ import {
   Download,
   Edit3,
   Flame,
-  Globe,
   Hash,
   Image as ImageIcon,
   List,
@@ -265,6 +263,16 @@ const OnboardingWizardDialog = React.lazy(() =>
 const StarterPackSelector = React.lazy(() =>
   import('@/components/StarterPackSelector').then((m) => ({
     default: m.StarterPackSelector,
+  })),
+);
+const HomePreferredLanguagesNotice = React.lazy(() =>
+  import('@/components/HomePreferredLanguagesNotice').then((m) => ({
+    default: m.HomePreferredLanguagesNotice,
+  })),
+);
+const ActiveFeedFilterBar = React.lazy(() =>
+  import('@/components/ActiveFeedFilterBar').then((m) => ({
+    default: m.ActiveFeedFilterBar,
   })),
 );
 let postComposerModulePromise: Promise<
@@ -2011,6 +2019,7 @@ export function CommunityPage() {
       const nextUntil = item.until.trim();
       const nextLang = item.lang.trim();
 
+      setActiveTag('');
       setSearchInput(nextQuery);
       setActiveQuery(nextQuery);
       setAuthorFilter(nextAuthor);
@@ -2032,6 +2041,7 @@ export function CommunityPage() {
       navigateToFeedWithReset({
         switchToFeed: true,
         urlOverrides: {
+          tag: '',
           query: nextQuery,
           author: nextAuthor,
           since: nextSince,
@@ -2218,6 +2228,23 @@ export function CommunityPage() {
     activeQuery || authorFilter || sinceFilter || untilFilter || langFilter,
   );
   const hasActiveFilters = Boolean(activeTag || hasNonTagFilters);
+  const activePreferredLanguages = user?.preferredLanguages ?? [];
+  const isPreferredLanguagesActiveOnHomeFeed = Boolean(
+    user &&
+      !activeListId &&
+      !hasActiveFilters &&
+      activePreferredLanguages.length > 0,
+  );
+  const handleViewAllLanguagesTemporarily = React.useCallback(() => {
+    setLangFilter('all');
+    navigateToFeedWithReset({
+      switchToFeed: true,
+      urlOverrides: { lang: 'all' },
+    });
+  }, [navigateToFeedWithReset]);
+  const handleOpenLanguageSettings = React.useCallback(() => {
+    navigateToPath('/settings/privacy');
+  }, []);
   const activeStructuredFilterCount = [
     authorFilter,
     sinceFilter,
@@ -4033,116 +4060,49 @@ export function CommunityPage() {
                       </div>
                     )}
 
+                    {/* Active Home Preferred Languages Indicator */}
+                    {isPreferredLanguagesActiveOnHomeFeed && (
+                      <React.Suspense fallback={null}>
+                        <HomePreferredLanguagesNotice
+                          variant="banner"
+                          preferredLanguages={activePreferredLanguages}
+                          onViewAllLanguages={handleViewAllLanguagesTemporarily}
+                          onOpenLanguageSettings={handleOpenLanguageSettings}
+                        />
+                      </React.Suspense>
+                    )}
+
                     {/* Active Filter Indicator */}
                     {hasNonTagFilters && (
-                      <div
-                        data-testid="active-filter-bar"
-                        className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-info-border bg-info-bg px-3.5 py-2 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center gap-2 text-ink-primary">
-                          <span className="font-semibold">当前筛选：</span>
-                          {activeQuery && (
-                            <button
-                              type="button"
-                              onClick={handleClearSearch}
-                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                            >
-                              <Search className="h-3 w-3" />
-                              {activeQuery}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                          {authorFilter && (
-                            <button
-                              type="button"
-                              onClick={handleClearAuthorFilter}
-                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                            >
-                              <UserIcon className="h-3 w-3" />
-                              作者:
-                              {authorFilter.toLowerCase() === 'me'
-                                ? '我自己'
-                                : authorFilter}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                          {sinceFilter && (
-                            <button
-                              type="button"
-                              onClick={handleClearSinceFilter}
-                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                            >
-                              <Clock className="h-3 w-3" />
-                              起始:{sinceFilter}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                          {untilFilter && (
-                            <button
-                              type="button"
-                              onClick={handleClearUntilFilter}
-                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                            >
-                              <Clock className="h-3 w-3" />
-                              截止:{untilFilter}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                          {langFilter && (
-                            <button
-                              type="button"
-                              data-testid="active-filter-lang-chip"
-                              onClick={handleClearLangFilter}
-                              className="inline-flex items-center gap-1 rounded-full bg-surface-elevated border border-line-strong px-2.5 py-0.5 font-semibold text-ink-primary"
-                            >
-                              <Globe className="h-3 w-3" />
-                              语言:{formatLanguageLabel(langFilter)}
-                              <X className="h-3 w-3" />
-                            </button>
-                          )}
-                          {!loading && !error && (
-                            <span className="text-ink-secondary">
-                              共 {total} 条动态
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-3">
-                          <button
-                            type="button"
-                            data-testid="save-current-search-button"
-                            disabled={
-                              saveSearchPending ||
-                              Boolean(
-                                matchedSavedSearch &&
-                                  deletingSavedSearchId ===
-                                    matchedSavedSearch.id,
-                              )
-                            }
-                            onClick={handleToggleSaveCurrentSearch}
-                            className={cn(
-                              'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold transition-colors disabled:opacity-60',
-                              matchedSavedSearch
-                                ? 'border-accent/40 bg-accent/10 text-accent-text hover:bg-accent/15'
-                                : 'border-line-strong bg-surface-elevated text-ink-primary hover:border-accent/40 hover:text-accent-text',
-                            )}
-                          >
-                            <Bookmark
-                              className={cn(
-                                'h-3 w-3',
-                                matchedSavedSearch && 'fill-current',
-                              )}
-                            />
-                            {matchedSavedSearch ? '已保存' : '保存当前搜索'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={resetAllFilters}
-                            className="font-semibold text-accent-text hover:underline"
-                          >
-                            清除全部
-                          </button>
-                        </div>
-                      </div>
+                      <React.Suspense fallback={null}>
+                        <ActiveFeedFilterBar
+                          activeQuery={activeQuery}
+                          authorFilter={authorFilter}
+                          sinceFilter={sinceFilter}
+                          untilFilter={untilFilter}
+                          langFilter={langFilter}
+                          loading={loading}
+                          error={error}
+                          total={total}
+                          isSaved={Boolean(matchedSavedSearch)}
+                          saveDisabled={
+                            saveSearchPending ||
+                            Boolean(
+                              matchedSavedSearch &&
+                                deletingSavedSearchId === matchedSavedSearch.id,
+                            )
+                          }
+                          onClearSearch={handleClearSearch}
+                          onClearAuthorFilter={handleClearAuthorFilter}
+                          onClearSinceFilter={handleClearSinceFilter}
+                          onClearUntilFilter={handleClearUntilFilter}
+                          onClearLangFilter={handleClearLangFilter}
+                          onToggleSaveCurrentSearch={
+                            handleToggleSaveCurrentSearch
+                          }
+                          onResetAllFilters={resetAllFilters}
+                        />
+                      </React.Suspense>
                     )}
 
                     {/* Feed Content */}
@@ -4385,6 +4345,22 @@ export function CommunityPage() {
                               <p className="mt-1 max-w-md text-xs leading-relaxed text-ink-secondary">
                                 关注感兴趣的热门话题或挑选话题入门包批量关注活跃创作者，马上填充你的关注时间线。
                               </p>
+                              {isPreferredLanguagesActiveOnHomeFeed && (
+                                <React.Suspense fallback={null}>
+                                  <HomePreferredLanguagesNotice
+                                    variant="empty-following"
+                                    preferredLanguages={
+                                      activePreferredLanguages
+                                    }
+                                    onViewAllLanguages={
+                                      handleViewAllLanguagesTemporarily
+                                    }
+                                    onOpenLanguageSettings={
+                                      handleOpenLanguageSettings
+                                    }
+                                  />
+                                </React.Suspense>
+                              )}
                             </div>
 
                             {discoverTopics.length > 0 && (
@@ -4494,38 +4470,57 @@ export function CommunityPage() {
                               ? '没有找到匹配的动态'
                               : '这里还是一片空白'}
                           </h2>
-                          <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
-                            {hasActiveFilters
-                              ? '换个关键词或筛选条件试试看，或者发布一条相关动态。'
-                              : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
-                          </p>
-                          <div className="mt-5 flex flex-wrap justify-center gap-2.5">
-                            {hasActiveFilters ? (
-                              <>
-                                <Button
-                                  variant="gradient"
-                                  onClick={resetAllFilters}
-                                >
-                                  清除筛选
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  onClick={handleOpenCompose}
-                                >
-                                  <Plus className="h-4 w-4" />
-                                  发布相关动态
-                                </Button>
-                              </>
-                            ) : (
-                              <Button
-                                variant="gradient"
-                                onClick={handleOpenCompose}
-                              >
-                                <Plus className="h-4 w-4" />
-                                发布第一条动态
-                              </Button>
-                            )}
-                          </div>
+                          {!hasActiveFilters &&
+                          isPreferredLanguagesActiveOnHomeFeed ? (
+                            <React.Suspense fallback={null}>
+                              <HomePreferredLanguagesNotice
+                                variant="empty-feed"
+                                preferredLanguages={activePreferredLanguages}
+                                onViewAllLanguages={
+                                  handleViewAllLanguagesTemporarily
+                                }
+                                onOpenLanguageSettings={
+                                  handleOpenLanguageSettings
+                                }
+                                onOpenCompose={handleOpenCompose}
+                              />
+                            </React.Suspense>
+                          ) : (
+                            <>
+                              <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-ink-secondary">
+                                {hasActiveFilters
+                                  ? '换个关键词或筛选条件试试看，或者发布一条相关动态。'
+                                  : '写下你的代码心得、架构思考或生活片段，成为社区的第一批分享者。'}
+                              </p>
+                              <div className="mt-5 flex flex-wrap justify-center gap-2.5">
+                                {hasActiveFilters ? (
+                                  <>
+                                    <Button
+                                      variant="gradient"
+                                      onClick={resetAllFilters}
+                                    >
+                                      清除筛选
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      onClick={handleOpenCompose}
+                                    >
+                                      <Plus className="h-4 w-4" />
+                                      发布相关动态
+                                    </Button>
+                                  </>
+                                ) : (
+                                  <Button
+                                    variant="gradient"
+                                    onClick={handleOpenCompose}
+                                  >
+                                    <Plus className="h-4 w-4" />
+                                    发布第一条动态
+                                  </Button>
+                                )}
+                              </div>
+                            </>
+                          )}
                         </div>
                       )
                     ) : (

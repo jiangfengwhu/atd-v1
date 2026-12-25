@@ -1196,8 +1196,14 @@ postRoutes.get('/', async (c) => {
     const tag = parsedSearch.explicitTag;
     const conditions: string[] = ['p.parent_post_id IS NULL'];
     const filterParams: (string | number)[] = [];
+    const isUnfilteredHomeTimeline =
+      !listId &&
+      !parsedSearch.explicitTag &&
+      !parsedSearch.hasFilters &&
+      !parsedSearch.ignorePreferredLanguages;
     const activePreferredLanguages =
       user &&
+      isUnfilteredHomeTimeline &&
       parsedSearch.languages.length === 0 &&
       (user.preferredLanguages?.length ?? 0) > 0
         ? user.preferredLanguages

@@ -65,7 +65,33 @@ describe('shared/languages helpers & search-query lang: operator', () => {
     if (!parsed.ok) return;
     assert.deepEqual(parsed.keywords, ['Cloudflare']);
     assert.deepEqual(parsed.languages, ['ja', 'en', 'zh']);
+    assert.equal(parsed.ignorePreferredLanguages, false);
     assert.equal(parsed.hasFilters, true);
+
+    const langAllParam = parsePostSearchQuery({ lang: 'ALL' });
+    assert.equal(langAllParam.ok, true);
+    if (!langAllParam.ok) return;
+    assert.deepEqual(langAllParam.languages, []);
+    assert.equal(langAllParam.ignorePreferredLanguages, true);
+    assert.equal(langAllParam.hasFilters, false);
+
+    const langAllOp = parsePostSearchQuery({ q: 'lang:All' });
+    assert.equal(langAllOp.ok, true);
+    if (!langAllOp.ok) return;
+    assert.deepEqual(langAllOp.keywords, []);
+    assert.deepEqual(langAllOp.languages, []);
+    assert.equal(langAllOp.ignorePreferredLanguages, true);
+    assert.equal(langAllOp.hasFilters, false);
+
+    const langAllWithKeyword = parsePostSearchQuery({
+      q: 'Cloudflare lang:all',
+    });
+    assert.equal(langAllWithKeyword.ok, true);
+    if (!langAllWithKeyword.ok) return;
+    assert.deepEqual(langAllWithKeyword.keywords, ['Cloudflare']);
+    assert.deepEqual(langAllWithKeyword.languages, []);
+    assert.equal(langAllWithKeyword.ignorePreferredLanguages, true);
+    assert.equal(langAllWithKeyword.hasFilters, true);
 
     const invalid = parsePostSearchQuery({ q: 'lang:zz' });
     assert.equal(invalid.ok, false);
@@ -92,6 +118,8 @@ describe('Post language, preferences & feed filtering integration (D1)', () => {
 
   const createdPostIds: string[] = [];
   const createdScheduledIds: string[] = [];
+  const listId = `${runId}_list`;
+  const topicTag = `langtopic${runId.slice(-6)}`;
 
   before(async () => {
     proxy = await getPlatformProxy<{ DB: D1Database }>({
@@ -160,6 +188,13 @@ describe('Post language, preferences & feed filtering integration (D1)', () => {
     try {
       const statements = [
         db
+          .prepare('DELETE FROM user_list_members WHERE list_id = ?')
+          .bind(listId),
+        db.prepare('DELETE FROM user_lists WHERE id = ?').bind(listId),
+        db
+          .prepare('DELETE FROM post_bookmarks WHERE user_id IN (?, ?)')
+          .bind(authorId, readerId),
+        db
           .prepare('DELETE FROM user_follows WHERE follower_id = ?')
           .bind(readerId),
         db
@@ -220,14 +255,14 @@ describe('Post language, preferences & feed filtering integration (D1)', () => {
     assert.equal(enBody.post.language, 'en');
     createdPostIds.push(enBody.post.id);
 
-    // Create JA post
+    // Create JA post (with a hashtag so we can also test topic page recall)
     const jaRes = await app.request(
       'http://localhost/api/posts',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: authorCookie },
         body: JSON.stringify({
-          content: `こんにちは日本語 ${runId}`,
+          content: `こんにちは日本語 #${topicTag} ${runId}`,
           language: 'ja',
         }),
       },
@@ -443,32 +478,187 @@ describe('Post language, preferences & feed filtering integration (D1)', () => {
     assert.deepEqual(meBody.user.preferredLanguages, ['en']);
     assert.equal(meBody.user.defaultPostLanguage, 'zh');
 
-    // 5. Logged-in reader feed (preferredLanguages=['en']) includes 'en' and NULL, excludes 'ja'/'de'/'zh'
-    const readerFeedRes = await app.request(
+    // 5. Unfiltered home timeline (preferredLanguages=['en']) includes 'en' and NULL, excludes 'ja'/'de'/'zh'
+    const homeFeedRes = await app.request(
+      'http://localhost/api/posts?sort=latest&limit=50',
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(homeFeedRes.status, 200);
+    const homeFeedBody = (await homeFeedRes.json()) as {
+      posts: Array<{ id: string; content: string; language?: string | null }>;
+    };
+    const homeRunPosts = homeFeedBody.posts.filter((p) =>
+      p.content.includes(runId),
+    );
+    assert.ok(
+      homeRunPosts.some((p) => p.language === 'en'),
+      'unfiltered home feed should include preferred en post',
+    );
+    assert.ok(
+      homeRunPosts.some((p) => (p.language ?? null) === null),
+      'unfiltered home feed should preserve legacy untagged NULL post',
+    );
+    assert.ok(
+      !homeRunPosts.some((p) => p.language === 'ja'),
+      'unfiltered home feed should filter out non-preferred ja post',
+    );
+    assert.ok(
+      !homeRunPosts.some((p) => p.language === 'de'),
+      'unfiltered home feed should filter out non-preferred de post',
+    );
+
+    // 5b. Unfiltered home timeline with lang=all or q=lang:ALL bypasses preferredLanguages
+    const homeAllParamRes = await app.request(
+      'http://localhost/api/posts?sort=latest&lang=all&limit=50',
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(homeAllParamRes.status, 200);
+    const homeAllParamBody = (await homeAllParamRes.json()) as {
+      posts: Array<{ id: string; content: string; language?: string | null }>;
+    };
+    const homeAllParamRunPosts = homeAllParamBody.posts.filter((p) =>
+      p.content.includes(runId),
+    );
+    assert.ok(
+      homeAllParamRunPosts.some((p) => p.language === 'ja'),
+      'lang=all should include non-preferred ja post on home timeline',
+    );
+    assert.ok(
+      homeAllParamRunPosts.some((p) => p.language === 'de'),
+      'lang=all should include non-preferred de post on home timeline',
+    );
+
+    const homeAllOpRes = await app.request(
+      `http://localhost/api/posts?sort=latest&q=${encodeURIComponent('lang:ALL')}&limit=50`,
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(homeAllOpRes.status, 200);
+    const homeAllOpBody = (await homeAllOpRes.json()) as {
+      posts: Array<{ id: string; content: string; language?: string | null }>;
+    };
+    assert.ok(
+      homeAllOpBody.posts.some(
+        (p) => p.content.includes(runId) && p.language === 'ja',
+      ),
+      'q=lang:ALL should bypass preferredLanguages on home timeline',
+    );
+
+    // 5c. Keyword search skips preferredLanguages by default and recalls ja/de/en/null
+    const keywordSearchRes = await app.request(
       `http://localhost/api/posts?q=${encodeURIComponent(runId)}&limit=20`,
       { headers: { Cookie: readerCookie } },
       { DB: db },
     );
-    assert.equal(readerFeedRes.status, 200);
-    const readerFeedBody = (await readerFeedRes.json()) as {
+    assert.equal(keywordSearchRes.status, 200);
+    const keywordSearchBody = (await keywordSearchRes.json()) as {
       posts: Array<{ id: string; content: string; language?: string | null }>;
     };
-    const readerLangs = readerFeedBody.posts.map((p) => p.language ?? null);
-    assert.ok(readerLangs.includes('en'), 'should include preferred en post');
-    assert.ok(
-      readerLangs.includes(null),
-      'should preserve legacy untagged NULL post',
+    const keywordLangs = keywordSearchBody.posts.map((p) => p.language ?? null);
+    assert.ok(keywordLangs.includes('en'), 'search should include en post');
+    assert.ok(keywordLangs.includes('ja'), 'search should include ja post');
+    assert.ok(keywordLangs.includes('de'), 'search should include de post');
+    assert.ok(keywordLangs.includes(null), 'search should include null post');
+
+    // 5d. Topic page (?tag=...) skips preferredLanguages by default
+    const topicRes = await app.request(
+      `http://localhost/api/posts?tag=${encodeURIComponent(topicTag)}&limit=20`,
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
     );
+    assert.equal(topicRes.status, 200);
+    const topicBody = (await topicRes.json()) as {
+      posts: Array<{ id: string; content: string; language?: string | null }>;
+    };
     assert.ok(
-      !readerLangs.includes('ja'),
-      'should filter out non-preferred ja post',
-    );
-    assert.ok(
-      !readerLangs.includes('de'),
-      'should filter out non-preferred de post',
+      topicBody.posts.some((p) => p.language === 'ja'),
+      'topic feed should include non-preferred ja post by default',
     );
 
-    // 6. Explicit lang=ja overrides preferredLanguages and returns ONLY 'ja'
+    // 5e. Author filter, date filter, bookmark filter, and private list all skip preferredLanguages
+    const authorFilterRes = await app.request(
+      `http://localhost/api/posts?author=${encodeURIComponent(authorId)}&limit=20`,
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(authorFilterRes.status, 200);
+    const authorFilterBody = (await authorFilterRes.json()) as {
+      posts: Array<{ id: string; language?: string | null }>;
+    };
+    assert.ok(
+      authorFilterBody.posts.some((p) => p.language === 'ja'),
+      'author filter should include non-preferred ja post',
+    );
+
+    const sinceFilterRes = await app.request(
+      'http://localhost/api/posts?since=2020-01-01&limit=50',
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(sinceFilterRes.status, 200);
+    const sinceFilterBody = (await sinceFilterRes.json()) as {
+      posts: Array<{ id: string; content: string; language?: string | null }>;
+    };
+    assert.ok(
+      sinceFilterBody.posts.some(
+        (p) => p.content.includes(runId) && p.language === 'ja',
+      ),
+      'date filter should include non-preferred ja post',
+    );
+
+    const jaPostId = createdPostIds[1];
+    const nowIso = new Date().toISOString();
+    await db.batch([
+      db
+        .prepare(
+          'INSERT INTO post_bookmarks (user_id, post_id, created_at) VALUES (?, ?, ?)',
+        )
+        .bind(readerId, jaPostId, nowIso),
+      db
+        .prepare(
+          `INSERT INTO user_lists (id, owner_id, name, description, created_at, updated_at)
+           VALUES (?, ?, 'Lang Test List', '', ?, ?)`,
+        )
+        .bind(listId, readerId, nowIso, nowIso),
+      db
+        .prepare(
+          `INSERT INTO user_list_members (list_id, member_user_id, added_at)
+           VALUES (?, ?, ?)`,
+        )
+        .bind(listId, authorId, nowIso),
+    ]);
+
+    const bookmarkFilterRes = await app.request(
+      `http://localhost/api/posts?q=${encodeURIComponent('in:bookmarks')}&limit=20`,
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(bookmarkFilterRes.status, 200);
+    const bookmarkFilterBody = (await bookmarkFilterRes.json()) as {
+      posts: Array<{ id: string; language?: string | null }>;
+    };
+    assert.ok(
+      bookmarkFilterBody.posts.some((p) => p.id === jaPostId),
+      'in:bookmarks filter should include non-preferred ja post',
+    );
+
+    const listFeedRes = await app.request(
+      `http://localhost/api/posts?listId=${encodeURIComponent(listId)}&limit=20`,
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(listFeedRes.status, 200);
+    const listFeedBody = (await listFeedRes.json()) as {
+      posts: Array<{ id: string; language?: string | null }>;
+    };
+    assert.ok(
+      listFeedBody.posts.some((p) => p.language === 'ja'),
+      'private list feed should include non-preferred ja post',
+    );
+
+    // 6. Explicit lang=ja overrides default behavior and returns ONLY 'ja'
     const explicitRes = await app.request(
       `http://localhost/api/posts?q=${encodeURIComponent(runId)}&lang=ja&limit=20`,
       { headers: { Cookie: readerCookie } },
@@ -494,7 +684,7 @@ describe('Post language, preferences & feed filtering integration (D1)', () => {
     assert.equal(opBody.posts.length, 1);
     assert.equal(opBody.posts[0].language, 'de');
 
-    // 8. Following feed also respects preferredLanguages
+    // 8. Following feed also respects preferredLanguages when unfiltered, and lang=all bypasses it
     const followingRes = await app.request(
       'http://localhost/api/posts?sort=following&limit=20',
       { headers: { Cookie: readerCookie } },
@@ -518,6 +708,22 @@ describe('Post language, preferences & feed filtering integration (D1)', () => {
     assert.ok(
       !followingRunPosts.some((p) => p.language === 'ja'),
       'following feed should filter out ja post',
+    );
+
+    const followingAllRes = await app.request(
+      'http://localhost/api/posts?sort=following&lang=all&limit=20',
+      { headers: { Cookie: readerCookie } },
+      { DB: db },
+    );
+    assert.equal(followingAllRes.status, 200);
+    const followingAllBody = (await followingAllRes.json()) as {
+      posts: Array<{ id: string; content: string; language?: string | null }>;
+    };
+    assert.ok(
+      followingAllBody.posts.some(
+        (p) => p.content.includes(runId) && p.language === 'ja',
+      ),
+      'following feed with lang=all should include non-preferred ja post',
     );
 
     // 9. Invalid lang query param returns 400

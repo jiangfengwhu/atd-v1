@@ -61,7 +61,11 @@ function renderCriteriaBadges(item: SearchCriteria) {
     badges.push(`截止:${item.until}`);
   }
   if (item.lang) {
-    badges.push(`语言:${formatLanguageLabel(item.lang)}`);
+    const langLabel =
+      item.lang.trim().toLowerCase() === 'all'
+        ? '全部语言'
+        : formatLanguageLabel(item.lang) || item.lang;
+    badges.push(`语言:${langLabel}`);
   }
   if (badges.length === 0) return null;
 

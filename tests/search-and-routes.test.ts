@@ -38,6 +38,13 @@ describe('frontend route search & filter encoding/decoding', () => {
       '/topics/AI?sort=hot&lang=ja&page=2',
     );
     assert.equal(buildTopicHref('AI', { lang: '   ' }), '/topics/AI');
+    const langAllBrowserUrl = buildFeedBrowserUrl({
+      sort: 'latest',
+      lang: 'ALL',
+    });
+    assert.equal(langAllBrowserUrl, '/?lang=all');
+    const parsedLangAll = parseRouteLocation('/', '?lang=ALL');
+    assert.equal(parsedLangAll.lang, 'all');
   });
 
   it('encodes and decodes q, author, since, until, tag, sort, and page', () => {
