@@ -34,6 +34,7 @@ import {
   handleEdgeSeoRequest,
   hasNonIndexableFeedQuery,
   hasNonIndexableTopicsIndexQuery,
+  hasNonIndexableUserQuery,
   isCrawlerUserAgent,
   isRasterOgImageUrl,
   isStaticAssetPath,
@@ -1904,6 +1905,7 @@ interface MockPostDetailRow {
   quoted_created_at: string | null;
   quoted_author_id: string | null;
   quoted_author_nickname: string | null;
+  quoted_author_is_official?: number | null;
   author_nickname: string;
   author_avatar_url: string;
   author_is_official: number;
@@ -2989,6 +2991,9 @@ function createUserMockD1(options: {
     comments_count: number;
     created_at: string;
   }>;
+  featuredTags?: Array<{
+    tag: string;
+  }>;
 }): {
   db: D1Database;
   batchCalls: () => number;
@@ -3050,6 +3055,8 @@ function createUserMockD1(options: {
           results = [{ cnt: options.followingCount ?? 0 }];
         } else if (sql.includes('FROM posts') && sql.includes('LIMIT 12')) {
           results = options.recentPosts ?? [];
+        } else if (sql.includes('FROM user_featured_tags')) {
+          results = options.featuredTags ?? [];
         }
         return {
           results: results as T[],
@@ -3264,7 +3271,13 @@ describe('visitor-mode metadata parity for browser vs crawler', () => {
       browserMock.queries.some((q) => q.includes('LIMIT 12')),
       false,
     );
-    assert.equal(crawlerMock.queries.length, 6);
+    assert.equal(
+      browserMock.queries.some((q) =>
+        q.includes('LEFT JOIN official_accounts oa ON oa.user_id = u.id'),
+      ),
+      true,
+    );
+    assert.equal(crawlerMock.queries.length, 8);
     assert.equal(browserDoc.status, crawlerDoc.status);
     assert.equal(browserDoc.title, crawlerDoc.title);
     assert.equal(
@@ -3333,12 +3346,12 @@ describe('visitor-mode metadata parity for browser vs crawler', () => {
     assert.ok(crawlerDoc.fallbackHtml.includes('<ul aria-label="外部链接">'));
     assert.ok(
       crawlerDoc.fallbackHtml.includes(
-        'href="https://github.com/creator" target="_blank" rel="me noopener noreferrer">GitHub &lt;主页&gt;</a>',
+        'href="https://github.com/creator" target="_blank" rel="me nofollow ugc noopener noreferrer">GitHub &lt;主页&gt;</a>',
       ),
     );
     assert.ok(
       crawlerDoc.fallbackHtml.includes(
-        'href="https://blog.example.com/posts?a=1&amp;b=2" target="_blank" rel="me noopener noreferrer">个人博客</a>',
+        'href="https://blog.example.com/posts?a=1&amp;b=2" target="_blank" rel="me nofollow ugc noopener noreferrer">个人博客</a>',
       ),
     );
     assert.equal(crawlerDoc.fallbackHtml.includes('javascript:'), false);
@@ -7006,7 +7019,7 @@ describe('SEO JSON-LD structured fields and raster OG share image fallbacks', ()
     );
   });
 
-  it('falls back to /og-default.png for SVG-only official profiles while preserving ProfilePage.mainEntity.image', async () => {
+  it('falls back to /og-default.png for SVG-only official profiles in both og:image and ProfilePage.mainEntity.image with Organization type', async () => {
     const officialMock = createUserMockD1({
       siteName: 'dev社区',
       user: {
@@ -7039,14 +7052,14 @@ describe('SEO JSON-LD structured fields and raster OG share image fallbacks', ()
     assert.equal(officialDoc.ogImageAlt, '热点观察的主页 - dev社区');
     assert.equal(officialDoc.twitterCard, 'summary_large_image');
 
-    // ProfilePage.mainEntity.image still keeps the original SVG avatar URL
     const mainEntity = officialDoc.jsonLd?.mainEntity as Record<
       string,
       unknown
     >;
+    assert.equal(mainEntity['@type'], 'Organization');
     assert.equal(
       mainEntity.image,
-      'https://dev.example.com/avatars/official-trends.svg',
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
     );
 
     const headHtml = buildHeadTagsHtml(officialDoc);
@@ -7209,6 +7222,501 @@ describe('SEO JSON-LD structured fields and raster OG share image fallbacks', ()
       buf.readUInt32BE(20),
       630,
       'og-default.png height must be 630',
+    );
+  });
+});
+
+describe('Profile rel="me" head tags, official entity types, featured tags SSR links, and user query crawl control', () => {
+  it('emits deduplicated escaped <link rel="me"> tags in buildHeadTagsHtml and in both browser and crawler modes for public profiles while hiding them for private profiles', async () => {
+    const headOnlyHtml = buildHeadTagsHtml({
+      status: 200,
+      title: 'Test',
+      description: 'Desc',
+      ogSiteName: 'dev社区',
+      relMeUrls: [
+        'https://mastodon.social/@creator',
+        '  ',
+        'https://mastodon.social/@creator',
+        'https://blog.example.com/?a=1&b="2"',
+      ],
+      fallbackHtml: '',
+      cacheControl: 'public, max-age=60',
+    });
+
+    assert.equal(
+      (headOnlyHtml.match(/<link rel="me" /g) ?? []).length,
+      2,
+      'should deduplicate and skip blank relMeUrls',
+    );
+    assert.equal(
+      headOnlyHtml.includes(
+        '<link rel="me" href="https://mastodon.social/@creator" />',
+      ),
+      true,
+    );
+    assert.equal(
+      headOnlyHtml.includes(
+        '<link rel="me" href="https://blog.example.com/?a=1&amp;b=&quot;2&quot;" />',
+      ),
+      true,
+    );
+
+    const linksJson = JSON.stringify([
+      {
+        label: 'Mastodon',
+        url: 'https://mastodon.social/@official',
+        verifiedAt: '2026-06-01T00:00:00.000Z',
+      },
+      {
+        label: 'GitHub',
+        url: 'https://github.com/official?tab=repositories&type=source',
+      },
+    ]);
+
+    const browserMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'official_trends',
+        nickname: '热点观察',
+        bio: '官方账号',
+        avatar_url: '/avatars/official.svg',
+        links_json: linksJson,
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_official: 1,
+        official_badge: '官方',
+      },
+      postsCount: 10,
+      followersCount: 200,
+      followingCount: 5,
+    });
+    const crawlerMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'official_trends',
+        nickname: '热点观察',
+        bio: '官方账号',
+        avatar_url: '/avatars/official.svg',
+        links_json: linksJson,
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_official: 1,
+        official_badge: '官方',
+      },
+      postsCount: 10,
+      followersCount: 200,
+      followingCount: 5,
+    });
+
+    const browserDoc = await buildUserSeoDocument(
+      browserMock.db,
+      'https://dev.example.com',
+      'official_trends',
+      { visitorMode: 'browser' },
+    );
+    const crawlerDoc = await buildUserSeoDocument(
+      crawlerMock.db,
+      'https://dev.example.com',
+      'official_trends',
+      { visitorMode: 'crawler' },
+    );
+
+    assert.deepEqual(browserDoc.relMeUrls, [
+      'https://mastodon.social/@official',
+      'https://github.com/official?tab=repositories&type=source',
+    ]);
+    assert.deepEqual(crawlerDoc.relMeUrls, browserDoc.relMeUrls);
+
+    const browserHead = buildHeadTagsHtml(browserDoc);
+    const crawlerHead = buildHeadTagsHtml(crawlerDoc);
+    for (const headHtml of [browserHead, crawlerHead]) {
+      assert.equal(
+        headHtml.includes(
+          '<link rel="me" href="https://mastodon.social/@official" />',
+        ),
+        true,
+      );
+      assert.equal(
+        headHtml.includes(
+          '<link rel="me" href="https://github.com/official?tab=repositories&amp;type=source" />',
+        ),
+        true,
+      );
+    }
+
+    // Verified vs unverified rel attributes in crawler fallback HTML
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes(
+        'href="https://mastodon.social/@official" target="_blank" rel="me noopener noreferrer">Mastodon</a>',
+      ),
+      true,
+    );
+    assert.equal(
+      crawlerDoc.fallbackHtml.includes(
+        'href="https://github.com/official?tab=repositories&amp;type=source" target="_blank" rel="me nofollow ugc noopener noreferrer">GitHub</a>',
+      ),
+      true,
+    );
+
+    // Private profile must never leak relMeUrls or featured tags
+    const privateMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'private_user',
+        nickname: '私密用户',
+        bio: '私密简介',
+        avatar_url: '/api/uploads/private-avatar',
+        links_json: linksJson,
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_private: 1,
+        is_official: 0,
+        official_badge: '',
+      },
+      featuredTags: [{ tag: '秘密话题' }],
+      postsCount: 5,
+    });
+
+    const privateBrowserDoc = await buildUserSeoDocument(
+      privateMock.db,
+      'https://dev.example.com',
+      'private_user',
+      { visitorMode: 'browser' },
+    );
+    const privateCrawlerDoc = await buildUserSeoDocument(
+      privateMock.db,
+      'https://dev.example.com',
+      'private_user',
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(privateBrowserDoc.relMeUrls, undefined);
+    assert.equal(privateCrawlerDoc.relMeUrls, undefined);
+    assert.equal(
+      buildHeadTagsHtml(privateBrowserDoc).includes('rel="me"'),
+      false,
+    );
+    assert.equal(
+      buildHeadTagsHtml(privateCrawlerDoc).includes('rel="me"'),
+      false,
+    );
+    assert.equal(privateCrawlerDoc.fallbackHtml.includes('秘密话题'), false);
+    assert.equal(
+      privateCrawlerDoc.fallbackHtml.includes('user-featured-tags'),
+      false,
+    );
+  });
+
+  it('outputs Organization for official profiles and Person for regular profiles in both modes, falling back mainEntity.image for empty or .svg avatars', async () => {
+    const officialBrowserMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'official_1',
+        nickname: '官方号',
+        bio: '官方公告',
+        avatar_url: '',
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_official: 1,
+        official_badge: '官方',
+      },
+      postsCount: 4,
+    });
+    const officialBrowserDoc = await buildUserSeoDocument(
+      officialBrowserMock.db,
+      'https://dev.example.com',
+      'official_1',
+      { visitorMode: 'browser' },
+    );
+    const officialEntity = officialBrowserDoc.jsonLd?.mainEntity as Record<
+      string,
+      unknown
+    >;
+    assert.equal(officialEntity['@type'], 'Organization');
+    assert.equal(
+      officialEntity.image,
+      `https://dev.example.com${DEFAULT_OG_IMAGE_PATH}`,
+    );
+
+    const regularMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'member_1',
+        nickname: '普通开发者',
+        bio: '日常分享',
+        avatar_url: '/api/uploads/member-avatar',
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_official: 0,
+        official_badge: '',
+      },
+      postsCount: 4,
+    });
+    const regularDoc = await buildUserSeoDocument(
+      regularMock.db,
+      'https://dev.example.com',
+      'member_1',
+      { visitorMode: 'browser' },
+    );
+    const regularEntity = regularDoc.jsonLd?.mainEntity as Record<
+      string,
+      unknown
+    >;
+    assert.equal(regularEntity['@type'], 'Person');
+    assert.equal(
+      regularEntity.image,
+      'https://dev.example.com/api/uploads/member-avatar',
+    );
+  });
+
+  it('sets sharedContent.author @type to Organization when quoted post author is official and Person otherwise', async () => {
+    const officialQuotedMock = createPostMockD1({
+      post: makeBasePostRow({
+        quoted_post_id: 'orig-official',
+        quoted_id: 'orig-official',
+        quoted_content: '官方发布新版本公告。',
+        quoted_created_at: '2026-04-08T06:00:00.000Z',
+        quoted_author_id: 'official_trends',
+        quoted_author_nickname: '热点观察',
+        quoted_author_is_official: 1,
+      }),
+    });
+
+    const officialQuotedDoc = await buildPostSeoDocument(
+      officialQuotedMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    assert.equal(
+      officialQuotedMock.queries.some((q) =>
+        q.includes('LEFT JOIN official_accounts qoa ON qoa.user_id = qu.id'),
+      ),
+      true,
+    );
+    const sharedOfficial = officialQuotedDoc.jsonLd?.sharedContent as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(sharedOfficial.author, {
+      '@type': 'Organization',
+      name: '热点观察',
+      url: 'https://dev.example.com/users/official_trends',
+    });
+
+    const regularQuotedMock = createPostMockD1({
+      post: makeBasePostRow({
+        quoted_post_id: 'orig-regular',
+        quoted_id: 'orig-regular',
+        quoted_content: '普通用户分享。',
+        quoted_created_at: '2026-04-08T06:00:00.000Z',
+        quoted_author_id: 'user-regular',
+        quoted_author_nickname: '开发者甲',
+        quoted_author_is_official: 0,
+      }),
+    });
+    const regularQuotedDoc = await buildPostSeoDocument(
+      regularQuotedMock.db,
+      'https://dev.example.com',
+      'post-100',
+    );
+    const sharedRegular = regularQuotedDoc.jsonLd?.sharedContent as Record<
+      string,
+      unknown
+    >;
+    assert.deepEqual(sharedRegular.author, {
+      '@type': 'Person',
+      name: '开发者甲',
+      url: 'https://dev.example.com/users/user-regular',
+    });
+  });
+
+  it('renders user_featured_tags SSR links to /topics/{tag} in crawler mode and omits empty container when none exist', async () => {
+    const withTagsMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'creator_tags',
+        nickname: '话题作者',
+        bio: '专注 AI 与前端工程',
+        avatar_url: '/api/uploads/a1',
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_official: 0,
+        official_badge: '',
+      },
+      postsCount: 5,
+      featuredTags: [
+        { tag: 'AI Agent' },
+        { tag: '网络安全' },
+        { tag: 'AI Agent' },
+        { tag: '   ' },
+      ],
+    });
+
+    const withTagsDoc = await buildUserSeoDocument(
+      withTagsMock.db,
+      'https://dev.example.com',
+      'creator_tags',
+      { visitorMode: 'crawler' },
+    );
+
+    const featuredQuery = withTagsMock.queries.find((q) =>
+      q.includes('FROM user_featured_tags'),
+    );
+    assert.ok(featuredQuery, 'should query user_featured_tags in crawler mode');
+    assert.equal(
+      featuredQuery.includes('ORDER BY position ASC, created_at ASC, tag ASC'),
+      true,
+    );
+    assert.equal(
+      withTagsDoc.fallbackHtml.includes(
+        '<nav aria-label="精选话题" data-edge-seo="user-featured-tags">',
+      ),
+      true,
+    );
+    assert.equal(
+      withTagsDoc.fallbackHtml.includes(
+        '<li><a href="/topics/AI%20Agent">#AI Agent</a></li>',
+      ),
+      true,
+    );
+    assert.equal(
+      withTagsDoc.fallbackHtml.includes(
+        `<li><a href="/topics/${encodeURIComponent('网络安全')}">#网络安全</a></li>`,
+      ),
+      true,
+    );
+    assert.equal(
+      (withTagsDoc.fallbackHtml.match(/#AI Agent/g) ?? []).length,
+      1,
+      'should deduplicate featured tags',
+    );
+
+    // No featured tags => do not render empty container
+    const withoutTagsMock = createUserMockD1({
+      siteName: 'dev社区',
+      user: {
+        id: 'creator_no_tags',
+        nickname: '无精选话题作者',
+        bio: '',
+        avatar_url: '/api/uploads/a2',
+        created_at: '2026-01-01T00:00:00.000Z',
+        is_official: 0,
+        official_badge: '',
+      },
+      postsCount: 5,
+      featuredTags: [],
+    });
+    const withoutTagsDoc = await buildUserSeoDocument(
+      withoutTagsMock.db,
+      'https://dev.example.com',
+      'creator_no_tags',
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(
+      withoutTagsDoc.fallbackHtml.includes(
+        'data-edge-seo="user-featured-tags"',
+      ),
+      false,
+    );
+    assert.equal(
+      withoutTagsDoc.fallbackHtml.includes('aria-label="精选话题"'),
+      false,
+    );
+  });
+
+  it('applies noindex, follow and __filtered=1 cache isolation for non-empty ?q= or ?tag= user queries while ignoring blank params', async () => {
+    assert.equal(hasNonIndexableUserQuery(undefined), false);
+    assert.equal(hasNonIndexableUserQuery(new URLSearchParams('')), false);
+    assert.equal(
+      hasNonIndexableUserQuery(new URLSearchParams('q=&tag=%20&page=2')),
+      false,
+    );
+    assert.equal(
+      hasNonIndexableUserQuery(new URLSearchParams('q=Cloudflare')),
+      true,
+    );
+    assert.equal(hasNonIndexableUserQuery(new URLSearchParams('tag=AI')), true);
+
+    const makeProfileMock = () =>
+      createUserMockD1({
+        siteName: 'dev社区',
+        user: {
+          id: 'official_trends',
+          nickname: '热点观察',
+          bio: '每日科技热点',
+          avatar_url: '/api/uploads/official',
+          created_at: '2026-01-01T00:00:00.000Z',
+          is_official: 1,
+          official_badge: '官方',
+        },
+        postsCount: USER_SEO_PAGE_SIZE * 2,
+        followersCount: 100,
+      });
+
+    const filteredQDoc = await buildUserSeoDocument(
+      makeProfileMock().db,
+      'https://dev.example.com',
+      'official_trends',
+      new URLSearchParams('q=test&page=2'),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(filteredQDoc.robots, 'noindex, follow');
+    assert.equal(
+      filteredQDoc.prevUrl,
+      'https://dev.example.com/users/official_trends',
+    );
+
+    const filteredTagDoc = await buildUserSeoDocument(
+      makeProfileMock().db,
+      'https://dev.example.com',
+      'official_trends',
+      new URLSearchParams('tag=AI'),
+      { visitorMode: 'browser' },
+    );
+    assert.equal(filteredTagDoc.robots, 'noindex, follow');
+
+    const blankParamsDoc = await buildUserSeoDocument(
+      makeProfileMock().db,
+      'https://dev.example.com',
+      'official_trends',
+      new URLSearchParams('q=&tag=%20'),
+      { visitorMode: 'crawler' },
+    );
+    assert.equal(blankParamsDoc.robots, undefined);
+
+    const cleanKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+    const blankKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?q=&tag=%20'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+    const filteredQKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?q=test'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+    const filteredTagKey = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?tag=AI'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+    const filteredPage2Key = buildEdgeSeoCacheKey(
+      new URL('https://dev.example.com/users/official_trends?page=2&q=test'),
+      { kind: 'user', id: 'official_trends' },
+      'crawler',
+    );
+
+    assert.equal(
+      cleanKey?.url,
+      'https://dev.example.com/users/official_trends?__seo_visitor=crawler',
+    );
+    assert.equal(blankKey?.url, cleanKey?.url);
+    assert.equal(
+      filteredQKey?.url,
+      'https://dev.example.com/users/official_trends?__filtered=1&__seo_visitor=crawler',
+    );
+    assert.equal(filteredTagKey?.url, filteredQKey?.url);
+    assert.notEqual(filteredQKey?.url, cleanKey?.url);
+    assert.equal(
+      filteredPage2Key?.url,
+      'https://dev.example.com/users/official_trends?page=2&__filtered=1&__seo_visitor=crawler',
     );
   });
 });

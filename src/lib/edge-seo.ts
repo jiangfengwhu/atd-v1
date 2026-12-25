@@ -105,6 +105,7 @@ export interface SeoDocument {
   prevUrl?: string;
   nextUrl?: string;
   rssFeeds?: RssFeedLink[];
+  relMeUrls?: string[];
   robots?: string;
   ogType?: 'website' | 'article' | 'profile';
   ogSiteName: string;
@@ -168,6 +169,7 @@ interface SeoPostDetailRow {
   quoted_created_at: string | null;
   quoted_author_id: string | null;
   quoted_author_nickname: string | null;
+  quoted_author_is_official?: number | null;
   author_nickname: string;
   author_avatar_url: string;
   author_is_official: number;
@@ -217,6 +219,10 @@ interface SeoUserProfileRow {
   is_private?: number;
   is_official: number;
   official_badge: string;
+}
+
+interface SeoUserFeaturedTagRow {
+  tag: string;
 }
 
 interface SeoUserPostRow {
@@ -604,6 +610,20 @@ function buildFeedSeoUrl(
   page: number,
 ): string {
   return `${normalizeOrigin(origin)}${buildFeedSeoPath(basePath, sort, page)}`;
+}
+
+const NON_INDEXABLE_USER_FILTER_PARAMS = ['q', 'tag'] as const;
+
+export function hasNonIndexableUserQuery(
+  searchParams?: URLSearchParams,
+): boolean {
+  if (!searchParams) return false;
+  for (const key of NON_INDEXABLE_USER_FILTER_PARAMS) {
+    if (searchParams.getAll(key).some((value) => value.trim().length > 0)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function parseUserSeoPage(searchParams?: URLSearchParams): number {
@@ -1071,6 +1091,7 @@ export async function buildPostSeoDocument(
                 qp.created_at AS quoted_created_at,
                 qp.author_id AS quoted_author_id,
                 qu.nickname AS quoted_author_nickname,
+                CASE WHEN qoa.user_id IS NOT NULL THEN 1 ELSE 0 END AS quoted_author_is_official,
                 u.nickname AS author_nickname,
                 COALESCE(up.avatar_url, '') AS author_avatar_url,
                 CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
@@ -1088,6 +1109,7 @@ export async function buildPostSeoDocument(
                AND dq.quoting_post_id = p.id
            )
          LEFT JOIN users qu ON qu.id = qp.author_id AND qu.status = 'active'
+         LEFT JOIN official_accounts qoa ON qoa.user_id = qu.id
          WHERE p.id = ?
            AND p.visibility != 'followers'
            AND u.status = 'active'
@@ -1299,7 +1321,8 @@ export async function buildPostSeoDocument(
       headline: extractPostHeadline(post.quoted_content, 60),
       text: post.quoted_content,
       author: {
-        '@type': 'Person',
+        '@type':
+          post.quoted_author_is_official === 1 ? 'Organization' : 'Person',
         name: post.quoted_author_nickname,
         url: quotedAuthorUrl,
       },
@@ -1507,6 +1530,7 @@ export async function buildUserSeoDocument(
   const visitorMode = resolvedOptions?.visitorMode ?? 'crawler';
   const includeFallbackHtml = visitorMode === 'crawler';
   const page = parseUserSeoPage(searchParams);
+  const hasFilterQuery = hasNonIndexableUserQuery(searchParams);
   const offset = (page - 1) * USER_SEO_PAGE_SIZE;
 
   if (!userId) {
@@ -1528,6 +1552,7 @@ export async function buildUserSeoDocument(
   let followingCountResult: { results?: unknown[] } | undefined;
   let recentPostsResult: { results?: unknown[] } | undefined;
   let userStarterPacksResult: { results?: unknown[] } | undefined;
+  let userFeaturedTagsResult: { results?: unknown[] } | undefined;
 
   if (includeFallbackHtml) {
     [
@@ -1538,6 +1563,7 @@ export async function buildUserSeoDocument(
       followingCountResult,
       recentPostsResult,
       userStarterPacksResult,
+      userFeaturedTagsResult,
     ] = await db.batch([
       db.prepare('SELECT site_name FROM admin_config WHERE id = 1 LIMIT 1'),
       db
@@ -1599,6 +1625,14 @@ export async function buildUserSeoDocument(
            LIMIT 6`,
         )
         .bind(userId),
+      db
+        .prepare(
+          `SELECT tag
+           FROM user_featured_tags
+           WHERE user_id = ?
+           ORDER BY position ASC, created_at ASC, tag ASC`,
+        )
+        .bind(userId),
     ]);
   } else {
     [siteResult, userResult, postsCountResult, followersCountResult] =
@@ -1610,9 +1644,12 @@ export async function buildUserSeoDocument(
                     COALESCE(up.avatar_url, '') AS avatar_url,
                     COALESCE(up.bio, '') AS bio,
                     COALESCE(up.banner_url, '') AS banner_url,
-                    COALESCE(up.links_json, '[]') AS links_json
+                    COALESCE(up.links_json, '[]') AS links_json,
+                    CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS is_official,
+                    COALESCE(oa.badge_label, '') AS official_badge
              FROM users u
              LEFT JOIN user_profiles up ON up.user_id = u.id
+             LEFT JOIN official_accounts oa ON oa.user_id = u.id
              WHERE u.id = ? AND u.status = 'active'
              LIMIT 1`,
           )
@@ -1724,10 +1761,11 @@ export async function buildUserSeoDocument(
     rasterBannerUrl || !rasterAvatarUrl ? 'summary_large_image' : 'summary';
 
   const mainEntity: Record<string, unknown> = {
-    '@type': 'Person',
+    '@type': profile.is_official === 1 ? 'Organization' : 'Person',
     name: profile.nickname,
     url: profileBaseUrl,
     description,
+    image: rasterAvatarUrl ?? defaultOgImage,
     interactionStatistic: [
       {
         '@type': 'InteractionCounter',
@@ -1741,9 +1779,6 @@ export async function buildUserSeoDocument(
       },
     ],
   };
-  if (avatarUrl) {
-    mainEntity.image = avatarUrl;
-  }
   if (profileLinks.length > 0) {
     mainEntity.sameAs = profileLinks.map((link) => link.url);
   }
@@ -1805,10 +1840,13 @@ export async function buildUserSeoDocument(
       profileLinks.length > 0
         ? `<ul aria-label="外部链接">${profileLinks
             .map((link) => {
+              const relAttr = link.verifiedAt
+                ? 'me noopener noreferrer'
+                : 'me nofollow ugc noopener noreferrer';
               const verifiedBadge = link.verifiedAt
                 ? ` <span data-verified-link="true" title="已验证外链（${escapeHtml(link.verifiedAt)}）">已验证</span>`
                 : '';
-              return `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="me noopener noreferrer">${escapeHtml(link.label)}</a>${verifiedBadge}</li>`;
+              return `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="${relAttr}">${escapeHtml(link.label)}</a>${verifiedBadge}</li>`;
             })
             .join('')}</ul>`
         : '';
@@ -1865,6 +1903,31 @@ export async function buildUserSeoDocument(
           ].join('')
         : '';
 
+    const featuredTags = (
+      (userFeaturedTagsResult?.results ?? []) as SeoUserFeaturedTagRow[]
+    )
+      .map((row) => (row.tag ?? '').trim())
+      .filter(
+        (tag, index, list) => tag.length > 0 && list.indexOf(tag) === index,
+      );
+
+    const featuredTagsHtml =
+      featuredTags.length > 0
+        ? [
+            '<nav aria-label="精选话题" data-edge-seo="user-featured-tags">',
+            '<h2>精选话题</h2>',
+            '<ul>',
+            featuredTags
+              .map(
+                (tag) =>
+                  `<li><a href="/topics/${escapeHtml(encodeURIComponent(tag))}">#${escapeHtml(tag)}</a></li>`,
+              )
+              .join(''),
+            '</ul>',
+            '</nav>',
+          ].join('')
+        : '';
+
     const emptyText = isOutOfRange
       ? '当前页码超出范围，暂无动态'
       : '暂无公开动态';
@@ -1877,6 +1940,7 @@ export async function buildUserSeoDocument(
       linksHtml,
       `<p>动态 ${postsCount} · 关注 ${followingCount} · 粉丝 ${followersCount}</p>`,
       '</header>',
+      featuredTagsHtml,
       starterPacksHtml,
       '<section aria-label="近期动态">',
       '<h2>近期动态</h2>',
@@ -1896,8 +1960,14 @@ export async function buildUserSeoDocument(
     prevUrl,
     nextUrl,
     rssFeeds: [buildSiteRssFeedLink(origin, siteName)],
+    relMeUrls:
+      profileLinks.length > 0
+        ? profileLinks.map((link) => link.url)
+        : undefined,
     robots:
-      postsCount === 0 || isOutOfRange ? NOINDEX_FOLLOW_ROBOTS : undefined,
+      postsCount === 0 || isOutOfRange || hasFilterQuery
+        ? NOINDEX_FOLLOW_ROBOTS
+        : undefined,
     ogType: 'profile',
     ogSiteName: siteName,
     ogImage,
@@ -2915,6 +2985,16 @@ export function buildHeadTagsHtml(doc: SeoDocument): string {
     }
   }
 
+  if (doc.relMeUrls && doc.relMeUrls.length > 0) {
+    const seenRelMe = new Set<string>();
+    for (const rawUrl of doc.relMeUrls) {
+      const trimmed = rawUrl.trim();
+      if (!trimmed || seenRelMe.has(trimmed)) continue;
+      seenRelMe.add(trimmed);
+      tags.push(`<link rel="me" href="${escapeHtml(trimmed)}" />`);
+    }
+  }
+
   if (doc.ogType && doc.canonicalUrl) {
     const ogLocale = doc.ogLocale?.trim() || DEFAULT_SEO_OG_LOCALE;
     tags.push(
@@ -3187,6 +3267,9 @@ export function buildEdgeSeoCacheKey(
     const page = parseUserSeoPage(reqUrl.searchParams);
     if (page > 1) {
       params.set('page', String(page));
+    }
+    if (hasNonIndexableUserQuery(reqUrl.searchParams)) {
+      params.set('__filtered', '1');
     }
   }
 
