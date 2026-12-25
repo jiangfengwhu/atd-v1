@@ -1,108 +1,85 @@
 import { DurableObject } from 'cloudflare:workers';
 import type { Bindings } from '../types';
+import {
+  DEFAULT_ONLINE_PRESENCE_TTL_MS,
+  PRESENCE_HEARTBEAT_SYNC_MIN_INTERVAL_MS,
+  PRESENCE_REGISTRY_DO_NAME,
+  PRESENCE_SNAPSHOT_MAX_USERS,
+  RealtimePresenceStore,
+  UserRealtimeHubController,
+} from './presence';
+
+export {
+  DEFAULT_ONLINE_PRESENCE_TTL_MS,
+  PRESENCE_HEARTBEAT_SYNC_MIN_INTERVAL_MS,
+  PRESENCE_REGISTRY_DO_NAME,
+  PRESENCE_SNAPSHOT_MAX_USERS,
+  RealtimePresenceStore,
+};
 
 /**
  * Per-user Durable Object using the WebSocket Hibernation API to fan out
- * real-time notification and direct-message events across active tabs.
+ * real-time notification and direct-message events across active tabs,
+ * and also hosts the lightweight online presence registry instance
+ * (`PRESENCE_REGISTRY_DO_NAME`) for batch online subscriber lookups.
  */
 export class UserRealtimeHub extends DurableObject<Bindings> {
+  private readonly controller: UserRealtimeHubController;
+
   constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
-    this.ctx.setWebSocketAutoResponse(
-      new WebSocketRequestResponsePair('ping', 'pong'),
+    // Note: Do not auto-respond to 'ping' without waking the DO so heartbeat
+    // messages refresh the user's online presence TTL window.
+    this.controller = new UserRealtimeHubController(
+      {
+        storage: ctx.storage,
+        getWebSockets: (tag) => ctx.getWebSockets(tag),
+        getTags: (ws) => ctx.getTags(ws as unknown as WebSocket),
+        acceptWebSocket: (ws, tags) =>
+          ctx.acceptWebSocket(ws as unknown as WebSocket, tags),
+        waitUntil: (promise) => ctx.waitUntil(promise),
+      },
+      env,
+      {
+        createPair: () => {
+          const pair = new WebSocketPair();
+          const client = pair[0];
+          const server = pair[1];
+          return {
+            client,
+            server,
+            createUpgradeResponse: () =>
+              new Response(null, {
+                status: 101,
+                webSocket: client,
+              }),
+          };
+        },
+      },
     );
   }
 
   async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-
-    if (url.pathname === '/push' && request.method === 'POST') {
-      const payload = await request.text();
-      const sockets = this.ctx.getWebSockets();
-      let delivered = 0;
-      for (const ws of sockets) {
-        try {
-          ws.send(payload);
-          delivered += 1;
-        } catch {
-          try {
-            ws.close(1011, 'Send failed');
-          } catch {
-            // ignore already-closed socket
-          }
-        }
-      }
-      return Response.json({ ok: true, delivered });
-    }
-
-    const upgrade = request.headers.get('upgrade');
-    if (upgrade && upgrade.toLowerCase() === 'websocket') {
-      const userId = url.searchParams.get('userId') || '';
-      const pair = new WebSocketPair();
-      const client = pair[0];
-      const server = pair[1];
-
-      this.ctx.acceptWebSocket(server, userId ? [userId] : undefined);
-      try {
-        server.send(
-          JSON.stringify({
-            type: 'connected',
-            userId,
-            timestamp: new Date().toISOString(),
-          }),
-        );
-      } catch {
-        // ignore initial send failure
-      }
-
-      return new Response(null, {
-        status: 101,
-        webSocket: client,
-      });
-    }
-
-    return new Response('Not found', { status: 404 });
+    return this.controller.fetch(request);
   }
 
   async webSocketMessage(
     ws: WebSocket,
     message: string | ArrayBuffer,
   ): Promise<void> {
-    if (typeof message !== 'string') return;
-    if (message === 'ping') {
-      ws.send('pong');
-      return;
-    }
-    try {
-      const parsed = JSON.parse(message) as { type?: string };
-      if (parsed?.type === 'ping') {
-        ws.send(
-          JSON.stringify({ type: 'pong', timestamp: new Date().toISOString() }),
-        );
-      }
-    } catch {
-      // Ignore unrecognized client messages
-    }
+    await this.controller.webSocketMessage(ws, message);
   }
 
   async webSocketClose(
     ws: WebSocket,
     code: number,
     reason: string,
-    _wasClean: boolean,
+    wasClean: boolean,
   ): Promise<void> {
-    try {
-      ws.close(code, reason);
-    } catch {
-      // already closed
-    }
+    await this.controller.webSocketClose(ws, code, reason, wasClean);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    try {
-      ws.close(1011, 'WebSocket error');
-    } catch {
-      // already closed
-    }
+    await this.controller.webSocketError(ws);
   }
 }

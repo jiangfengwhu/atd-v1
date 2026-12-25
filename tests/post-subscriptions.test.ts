@@ -22,6 +22,10 @@ import {
   fanOutNewPostNotifications,
   type PostSubscriptionPolicy,
 } from '../src/lib/post-subscriptions';
+import {
+  PRESENCE_REGISTRY_DO_NAME,
+  UserRealtimeHubController,
+} from '../src/realtime/presence';
 import { authRoutes } from '../src/routes/auth';
 import { notificationRoutes } from '../src/routes/notifications';
 import { userRoutes } from '../src/routes/users';
@@ -32,8 +36,19 @@ app.route('/api/auth', authRoutes);
 app.route('/api/users', userRoutes);
 app.route('/api/notifications', notificationRoutes);
 
-function createMockRealtimeTracker() {
+function createMockRealtimeTracker(
+  defaultNowMs = Date.parse('2026-06-15T10:00:00.000Z'),
+) {
   const pushedEvents: Array<{ userId: string; payload: unknown }> = [];
+  const presenceHub = new UserRealtimeHubController(
+    {
+      getWebSockets: () => [],
+      acceptWebSocket: () => {},
+    },
+    {},
+    { nowFn: () => defaultNowMs },
+  );
+
   const namespace = {
     idFromName(name: string) {
       return { name } as unknown as ReturnType<
@@ -41,16 +56,22 @@ function createMockRealtimeTracker() {
       >;
     },
     get(id: ReturnType<DurableObjectNamespace['idFromName']>) {
-      const userId = (id as unknown as { name: string }).name;
+      const targetId = (id as unknown as { name: string }).name;
       return {
-        async fetch(_input: RequestInfo | URL, init?: RequestInit) {
+        async fetch(input: RequestInfo | URL, init?: RequestInit) {
+          const urlStr = typeof input === 'string' ? input : input.toString();
+          if (targetId === PRESENCE_REGISTRY_DO_NAME) {
+            return presenceHub.fetch(new Request(urlStr, init));
+          }
           const bodyText =
             typeof init?.body === 'string' ? init.body : undefined;
           pushedEvents.push({
-            userId,
+            userId: targetId,
             payload: bodyText ? JSON.parse(bodyText) : null,
           });
-          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          return new Response(JSON.stringify({ ok: true, delivered: 1 }), {
+            status: 200,
+          });
         },
       } as unknown as ReturnType<DurableObjectNamespace['get']>;
     },
@@ -59,6 +80,24 @@ function createMockRealtimeTracker() {
   return {
     namespace,
     pushedEvents,
+    async setOnline(userId: string, nowMs = defaultNowMs) {
+      await presenceHub.fetch(
+        new Request('https://realtime.internal/presence/heartbeat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId, nowMs }),
+        }),
+      );
+    },
+    async setOffline(userId: string) {
+      await presenceHub.fetch(
+        new Request('https://realtime.internal/presence/offline', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId }),
+        }),
+      );
+    },
     clear() {
       pushedEvents.length = 0;
     },
@@ -569,6 +608,9 @@ describe('Post subscriptions, privacy policy, and async new_post fan-out', () =>
       .run();
 
     const realtime = createMockRealtimeTracker();
+    for (const uid of [sub1Id, sub2Id, sub3Id, sub4Id]) {
+      await realtime.setOnline(uid);
+    }
 
     // Fan-out with batchSize=2 and maxRecipients=3 (4 eligible subs: sub1..sub4 -> truncated at 3)
     const fanOutRes = await fanOutNewPostNotifications(
@@ -906,6 +948,9 @@ describe('Post subscriptions, privacy policy, and async new_post fan-out', () =>
         .run();
 
       const realtime = createMockRealtimeTracker();
+      await realtime.setOnline(mlCleanSubId);
+      await realtime.setOnline(mlBlockSubId);
+      await realtime.setOnline(mlMuteSubId);
       const authorFanOut = await fanOutNewPostNotifications(
         { DB: db, USER_REALTIME: realtime.namespace },
         {
@@ -1125,6 +1170,7 @@ describe('Post subscriptions, privacy policy, and async new_post fan-out', () =>
         .run();
 
       const realtime = createMockRealtimeTracker();
+      await realtime.setOnline(uRecipientId);
       const fanOutRes = await fanOutNewPostNotifications(
         { DB: db, USER_REALTIME: realtime.namespace },
         {
@@ -1135,13 +1181,24 @@ describe('Post subscriptions, privacy policy, and async new_post fan-out', () =>
         },
       );
       assert.equal(fanOutRes.notifiedCount, 1);
+      assert.equal(fanOutRes.realtimePushedCount, 1);
       assert.equal(realtime.pushedEvents.length, 1);
 
       const pushedPayload = realtime.pushedEvents[0]?.payload as {
         type: string;
-        unreadCount: number;
-        unreadByType: UnreadByType;
+        unreadCount?: number;
+        unreadByType?: UnreadByType;
+        unreadDelta?: number;
+        syncUnread?: boolean;
       };
+      // Fan-out pushes lightweight notification:new payload without per-recipient unread aggregation SQL
+      assert.equal(pushedPayload.type, 'notification:new');
+      assert.equal(pushedPayload.unreadCount, undefined);
+      assert.equal(pushedPayload.unreadByType, undefined);
+      assert.equal(pushedPayload.unreadDelta, 1);
+      assert.equal(pushedPayload.syncUnread, true);
+
+      // Server-side unread sync query still computes exact unread count excluding muted words/threads
       const expectedUnreadByType = await getNotificationsUnreadByType(
         db,
         uRecipientId,
@@ -1151,11 +1208,9 @@ describe('Post subscriptions, privacy policy, and async new_post fan-out', () =>
 
       // Should only count the 1 visible like + 1 new_post = 2 (NOT 4)
       assert.equal(expectedUnreadCount, 2);
-      assert.equal(pushedPayload.unreadCount, expectedUnreadCount);
-      assert.deepEqual(pushedPayload.unreadByType, expectedUnreadByType);
-      assert.equal(pushedPayload.unreadByType.comment, 0);
-      assert.equal(pushedPayload.unreadByType.like, 1);
-      assert.equal(pushedPayload.unreadByType.new_post, 1);
+      assert.equal(expectedUnreadByType.comment, 0);
+      assert.equal(expectedUnreadByType.like, 1);
+      assert.equal(expectedUnreadByType.new_post, 1);
     } finally {
       const ph = extraUsers.map(() => '?').join(', ');
       await db

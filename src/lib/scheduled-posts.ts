@@ -45,6 +45,10 @@ import {
   type QuotedPostSummary,
 } from './posts-query';
 import { normalizeQuotePolicy, type QuotePolicy } from './quote-policy';
+import {
+  createScheduledBatchRealtimeBudget,
+  type RealtimePushBudget,
+} from './realtime';
 import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import { mergePostTags } from './validation';
 
@@ -353,6 +357,7 @@ export async function publishScheduledPostRecord(
     allowFailedStatus?: boolean;
     alreadyLocked?: boolean;
     prefetch?: ScheduledPostPublishPrefetch;
+    realtimeBudget?: RealtimePushBudget;
   },
 ): Promise<PublishScheduledPostOutcome> {
   const db = env.DB;
@@ -554,6 +559,8 @@ export async function publishScheduledPostRecord(
       executionCtx: options?.executionCtx,
       awaitWithoutExecutionCtx: true,
       notificationLabel: 'scheduled-post-notifications',
+      realtimeBudget: options?.realtimeBudget,
+      nowIso,
     });
 
     return { status: 'published', postId };
@@ -827,6 +834,8 @@ export async function runScheduledPostsBatch(
     now?: Date;
     limit?: number;
     executionCtx?: WaitUntilContext;
+    realtimeBudget?: RealtimePushBudget;
+    maxRealtimeSubrequests?: number;
   },
 ): Promise<RunScheduledPostsBatchResult> {
   const now = options?.now ?? new Date();
@@ -933,7 +942,13 @@ export async function runScheduledPostsBatch(
     claimedRows,
   );
 
-  // Step 5: Chunked concurrent publishing with per-post atomicity and independent failure isolation
+  // Step 5: Chunked concurrent publishing with per-post atomicity, independent failure isolation,
+  // and a single shared realtime push subrequest budget across the entire 5-minute Cron batch.
+  const sharedRealtimeBudget =
+    options?.realtimeBudget ??
+    createScheduledBatchRealtimeBudget(env, {
+      maxSubrequests: options?.maxRealtimeSubrequests,
+    });
   let published = 0;
   let failed = 0;
   const publishedPostIds: string[] = [];
@@ -951,6 +966,7 @@ export async function runScheduledPostsBatch(
           executionCtx: options?.executionCtx,
           alreadyLocked: true,
           prefetch,
+          realtimeBudget: sharedRealtimeBudget,
         }),
       ),
     );
@@ -975,6 +991,20 @@ export async function runScheduledPostsBatch(
         failed += 1;
       }
     }
+  }
+
+  const budgetStats = sharedRealtimeBudget.getStats();
+  if (budgetStats.skippedBudgetExhausted > 0 || budgetStats.pushFailed > 0) {
+    console.warn(
+      JSON.stringify({
+        event: 'scheduled_posts_batch_realtime_degraded',
+        scanned: dueRows.length,
+        published,
+        failed,
+        skipped,
+        ...budgetStats,
+      }),
+    );
   }
 
   return {

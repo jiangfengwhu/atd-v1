@@ -4,7 +4,7 @@ import type {
 } from '@cloudflare/workers-types';
 import type { Bindings } from '../types';
 import { projectProtectedContent } from './content-protection';
-import { pushUserEvent } from './realtime';
+import { pushUserEvent, type RealtimePushBudget } from './realtime';
 import {
   buildHasActiveMutedWordsStatement,
   buildHasMutedThreadsStatement,
@@ -950,6 +950,7 @@ export async function createOrUpdateNotification(
     postId?: string | null;
     commentId?: string | null;
     contentPreview?: string;
+    realtimeBudget?: RealtimePushBudget;
   },
 ): Promise<void> {
   const { recipientId, actorId, type } = params;
@@ -1157,12 +1158,20 @@ export async function createOrUpdateNotification(
   );
 
   if (notification) {
-    await pushUserEvent(env, recipientId, {
-      type: 'notification:new',
-      notification,
-      unreadCount: sumUnreadByType(unreadByType),
-      unreadByType,
-    });
+    await pushUserEvent(
+      env,
+      recipientId,
+      {
+        type: 'notification:new',
+        notification,
+        unreadCount: sumUnreadByType(unreadByType),
+        unreadByType,
+      },
+      {
+        budget: params.realtimeBudget,
+        source: `notification:${type}`,
+      },
+    );
   }
 }
 
