@@ -30,6 +30,8 @@ run_worker_first = [
   "/settings/*",
   "/moderation-lists",
   "/moderation-lists/*",
+  "/starter-packs",
+  "/starter-packs/*",
 ]
 
 [[d1_databases]]

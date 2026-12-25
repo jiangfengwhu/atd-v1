@@ -3,6 +3,7 @@ import type * as React from 'react';
 export type ActiveNav =
   | 'feed'
   | 'topics'
+  | 'starter_packs'
   | 'post'
   | 'bookmarks'
   | 'notifications'
@@ -135,6 +136,9 @@ export function parseRouteLocation(pathname: string, search = ''): RouteState {
         moderationListId: decoded,
       });
     }
+  }
+  if (pathname === '/starter-packs' || pathname === '/starter-packs/') {
+    return createRouteState({ view: 'starter_packs', page });
   }
   if (pathname.startsWith('/starter-packs/')) {
     const rawSegment =
@@ -342,6 +346,43 @@ export function buildModerationListHref(listId: string): string {
   return `/moderation-lists/${encodeURIComponent(listId)}`;
 }
 
+export function buildStarterPacksIndexHref(page = 1): string {
+  return Number.isInteger(page) && page > 1
+    ? `/starter-packs?page=${page}`
+    : '/starter-packs';
+}
+
+export function getBrowserUrlForView(
+  nav: ActiveNav,
+  profileId: string | null,
+  currentUserId?: string,
+  feedOpts?: FeedBrowserUrlOptions,
+): string {
+  if (nav === 'bookmarks') return '/bookmarks';
+  if (nav === 'notifications') return '/notifications';
+  if (nav === 'messages') return '/messages';
+  if (nav === 'topics') return buildTopicsIndexHref(feedOpts?.page);
+  if (nav === 'starter_packs') {
+    return buildStarterPacksIndexHref(feedOpts?.page);
+  }
+  if (nav === 'profile') {
+    if (!profileId || profileId === 'me' || profileId === currentUserId) {
+      return '/profile';
+    }
+    return buildUserHref(profileId, feedOpts?.page);
+  }
+  return buildFeedBrowserUrl({
+    tag: feedOpts?.tag,
+    listId: feedOpts?.listId,
+    sort: feedOpts?.sort,
+    query: feedOpts?.query,
+    author: feedOpts?.author,
+    since: feedOpts?.since,
+    until: feedOpts?.until,
+    page: feedOpts?.page,
+  });
+}
+
 export function buildStarterPackHref(packId: string): string {
   return `/starter-packs/${encodeURIComponent(packId)}`;
 }
@@ -351,6 +392,7 @@ export interface CanonicalPathOptions {
   detailPostId: string | null;
   viewingUserId: string | null;
   starterPackId?: string | null;
+  starterPackNotFound?: boolean;
   currentUserId?: string;
   activeTag?: string;
   listId?: string;
@@ -391,7 +433,14 @@ export function resolveCanonicalPath(
     return buildUserHref(profileId, options.page);
   }
 
+  if (options.activeNav === 'starter_packs') {
+    return buildStarterPacksIndexHref(options.page);
+  }
+
   if (options.activeNav === 'starter_pack') {
+    if (options.starterPackNotFound) {
+      return null;
+    }
     const packId = options.starterPackId?.trim();
     return packId ? buildStarterPackHref(packId) : null;
   }
@@ -430,18 +479,74 @@ export function resolveCommunityPageTitle(options: {
   sort: FeedSort;
   page: number;
   topicsPage: number;
+  starterPacksPage?: number;
+  detailPostMeta?: {
+    title: string | null;
+    notFound: boolean;
+  } | null;
+  fallbackPostTitle?: string | null;
+  viewingProfileMeta?: {
+    nickname: string | null;
+    notFound: boolean;
+  } | null;
+  fallbackProfileNickname?: string | null;
+  starterPackMeta?: {
+    title?: string;
+    creatorNickname?: string;
+    notFound?: boolean;
+  } | null;
 }): string | null {
-  const { activeNav, siteName, activeTag, sort, page, topicsPage } = options;
+  const {
+    activeNav,
+    siteName,
+    activeTag,
+    sort,
+    page,
+    topicsPage,
+    starterPacksPage = 1,
+    detailPostMeta,
+    fallbackPostTitle,
+    viewingProfileMeta,
+    fallbackProfileNickname,
+    starterPackMeta,
+  } = options;
+  if (activeNav === 'post') {
+    if (detailPostMeta?.title) return `${detailPostMeta.title} | ${siteName}`;
+    if (detailPostMeta?.notFound) return `帖子不存在 - ${siteName}`;
+    return fallbackPostTitle ? `${fallbackPostTitle} | ${siteName}` : null;
+  }
+  if (activeNav === 'profile') {
+    if (viewingProfileMeta?.nickname) {
+      return `${viewingProfileMeta.nickname}的主页 - ${siteName}`;
+    }
+    if (viewingProfileMeta?.notFound) return `用户不存在 - ${siteName}`;
+    return fallbackProfileNickname
+      ? `${fallbackProfileNickname}的主页 - ${siteName}`
+      : null;
+  }
   if (activeNav === 'topics') {
     return topicsPage > 1
       ? `热门话题目录 - 第 ${topicsPage} 页 - ${siteName}`
       : `热门话题目录 - ${siteName}`;
   }
+  if (activeNav === 'starter_packs') {
+    return starterPacksPage > 1
+      ? `推荐关注包目录 - 第 ${starterPacksPage} 页 - ${siteName}`
+      : `推荐关注包目录 - ${siteName}`;
+  }
   if (activeNav === 'bookmarks') return `我的收藏 - ${siteName}`;
   if (activeNav === 'notifications') return `消息通知 - ${siteName}`;
   if (activeNav === 'messages') return `站内私信 - ${siteName}`;
   if (activeNav === 'moderation_list') return `公开治理名单 - ${siteName}`;
-  if (activeNav === 'starter_pack') return `关注包 - ${siteName}`;
+  if (activeNav === 'starter_pack') {
+    if (starterPackMeta?.title && starterPackMeta.creatorNickname) {
+      return `${starterPackMeta.title} - ${starterPackMeta.creatorNickname}的关注包 - ${siteName}`;
+    }
+    if (starterPackMeta?.notFound) {
+      return `关注包不存在 - ${siteName}`;
+    }
+    return null;
+  }
   if (activeNav === 'feed') {
     if (activeTag) {
       if (sort === 'hot') {

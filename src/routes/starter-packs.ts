@@ -8,6 +8,8 @@ import { getSessionUser } from './auth';
 export const MAX_STARTER_PACKS_PER_USER = 20;
 export const MAX_MEMBERS_PER_STARTER_PACK = 50;
 const MAX_PREVIEW_MEMBERS_PER_PACK = 5;
+export const DEFAULT_STARTER_PACKS_DIRECTORY_LIMIT = 24;
+export const MAX_STARTER_PACKS_DIRECTORY_LIMIT = 50;
 export const MIN_STARTER_PACK_TITLE_LENGTH = 1;
 export const MAX_STARTER_PACK_TITLE_LENGTH = 50;
 export const MAX_STARTER_PACK_DESCRIPTION_LENGTH = 200;
@@ -349,7 +351,241 @@ async function validateMembersForOwner(
   return { ok: true, validUserIds: userIds };
 }
 
+async function loadPreviewMembersMap(
+  db: D1Database,
+  packIds: string[],
+  viewerId: string | null,
+): Promise<
+  Map<
+    string,
+    Array<{
+      id: string;
+      nickname: string;
+      avatarSeed: string;
+      avatarUrl: string;
+    }>
+  >
+> {
+  const previewMap = new Map<
+    string,
+    Array<{
+      id: string;
+      nickname: string;
+      avatarSeed: string;
+      avatarUrl: string;
+    }>
+  >();
+  if (packIds.length === 0) {
+    return previewMap;
+  }
+
+  const placeholders = packIds.map(() => '?').join(', ');
+  const previewRes = viewerId
+    ? await db
+        .prepare(
+          `WITH ranked_members AS (
+             SELECT spm.pack_id,
+                    u.id,
+                    u.nickname,
+                    u.avatar_seed,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY spm.pack_id
+                      ORDER BY spm.added_at ASC, u.id ASC
+                    ) AS rn
+             FROM starter_pack_members spm
+             CROSS JOIN users u
+               ON u.id = spm.member_user_id AND u.status = 'active'
+             WHERE spm.pack_id IN (${placeholders})
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM user_blocks ub
+                 WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+               )
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM user_blocks ub
+                 WHERE ub.blocked_id = ? AND ub.blocker_id = u.id
+               )
+           )
+           SELECT ranked.pack_id,
+                  ranked.id,
+                  ranked.nickname,
+                  ranked.avatar_seed,
+                  COALESCE(up.avatar_url, '') AS avatar_url
+           FROM ranked_members ranked
+           LEFT JOIN user_profiles up ON up.user_id = ranked.id
+           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
+           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
+        )
+        .bind(...packIds, viewerId, viewerId)
+        .all<StarterPackPreviewMemberRow>()
+    : await db
+        .prepare(
+          `WITH ranked_members AS (
+             SELECT spm.pack_id,
+                    u.id,
+                    u.nickname,
+                    u.avatar_seed,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY spm.pack_id
+                      ORDER BY spm.added_at ASC, u.id ASC
+                    ) AS rn
+             FROM starter_pack_members spm
+             CROSS JOIN users u
+               ON u.id = spm.member_user_id AND u.status = 'active'
+             WHERE spm.pack_id IN (${placeholders})
+           )
+           SELECT ranked.pack_id,
+                  ranked.id,
+                  ranked.nickname,
+                  ranked.avatar_seed,
+                  COALESCE(up.avatar_url, '') AS avatar_url
+           FROM ranked_members ranked
+           LEFT JOIN user_profiles up ON up.user_id = ranked.id
+           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
+           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
+        )
+        .bind(...packIds)
+        .all<StarterPackPreviewMemberRow>();
+
+  for (const member of previewRes.results ?? []) {
+    const list = previewMap.get(member.pack_id) ?? [];
+    if (list.length < MAX_PREVIEW_MEMBERS_PER_PACK) {
+      list.push({
+        id: member.id,
+        nickname: member.nickname,
+        avatarSeed: member.avatar_seed,
+        avatarUrl: member.avatar_url ?? '',
+      });
+      previewMap.set(member.pack_id, list);
+    }
+  }
+
+  return previewMap;
+}
+
 export const starterPackRoutes = new Hono<AppEnv>();
+
+// GET /api/starter-packs/directory?page=1&limit=24 - public paginated directory of active starter packs
+starterPackRoutes.get('/directory', async (c) => {
+  const viewer = await getSessionUser(c);
+  const viewerId = viewer?.id ?? null;
+
+  const rawPage = (c.req.query('page') || '').trim();
+  const parsedPage = /^\d+$/.test(rawPage) ? Number.parseInt(rawPage, 10) : 1;
+  const page =
+    Number.isSafeInteger(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+
+  const rawLimit = (c.req.query('limit') || '').trim();
+  const parsedLimit = /^\d+$/.test(rawLimit)
+    ? Number.parseInt(rawLimit, 10)
+    : DEFAULT_STARTER_PACKS_DIRECTORY_LIMIT;
+  const limit = Number.isSafeInteger(parsedLimit)
+    ? Math.min(MAX_STARTER_PACKS_DIRECTORY_LIMIT, Math.max(1, parsedLimit))
+    : DEFAULT_STARTER_PACKS_DIRECTORY_LIMIT;
+  const offset = (page - 1) * limit;
+
+  const blockFilterClause = viewerId
+    ? `AND NOT EXISTS (
+         SELECT 1
+         FROM user_blocks ub
+         WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
+       )
+       AND NOT EXISTS (
+         SELECT 1
+         FROM user_blocks ub
+         WHERE ub.blocked_id = ? AND ub.blocker_id = u.id
+       )`
+    : '';
+  const blockParams = viewerId ? [viewerId, viewerId] : [];
+
+  const [countRes, packsRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM starter_packs sp
+       JOIN users u ON u.id = sp.owner_id
+       WHERE u.status = 'active'
+         AND u.is_private = 0
+         ${blockFilterClause}
+         AND EXISTS (
+           SELECT 1
+           FROM starter_pack_members spm
+           JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+           WHERE spm.pack_id = sp.id
+         )`,
+    ).bind(...blockParams),
+    c.env.DB.prepare(
+      `SELECT sp.id, sp.owner_id, sp.title, sp.description, sp.created_at, sp.updated_at,
+              u.nickname AS creator_nickname,
+              u.avatar_seed AS creator_avatar_seed,
+              COALESCE(up.avatar_url, '') AS creator_avatar_url,
+              COALESCE(up.bio, '') AS creator_bio,
+              CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS creator_is_official,
+              COALESCE(oa.badge_label, '') AS creator_official_badge,
+              (SELECT COUNT(*)
+               FROM starter_pack_members spm
+               CROSS JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+               WHERE spm.pack_id = sp.id) AS members_count
+       FROM starter_packs sp
+       JOIN users u ON u.id = sp.owner_id
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       LEFT JOIN official_accounts oa ON oa.user_id = u.id
+       WHERE u.status = 'active'
+         AND u.is_private = 0
+         ${blockFilterClause}
+         AND EXISTS (
+           SELECT 1
+           FROM starter_pack_members spm
+           JOIN users mu ON mu.id = spm.member_user_id AND mu.status = 'active'
+           WHERE spm.pack_id = sp.id
+         )
+       ORDER BY sp.updated_at DESC, sp.created_at DESC, sp.id DESC
+       LIMIT ? OFFSET ?`,
+    ).bind(...blockParams, limit, offset),
+  ]);
+
+  const total = Math.max(
+    0,
+    Number(
+      (countRes?.results?.[0] as { cnt?: number | string } | undefined)?.cnt ??
+        0,
+    ),
+  );
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const rows =
+    page > totalPages ? [] : ((packsRes?.results ?? []) as StarterPackRow[]);
+
+  const previewMap = await loadPreviewMembersMap(
+    c.env.DB,
+    rows.map((r) => r.id),
+    viewerId,
+  );
+
+  const packs = rows.map((row) =>
+    serializePack(row, viewerId, {
+      previewMembers: previewMap.get(row.id) ?? [],
+    }),
+  );
+
+  c.header('Vary', 'Cookie');
+  c.header(
+    'Cache-Control',
+    viewerId
+      ? 'private, no-store'
+      : 'public, max-age=30, stale-while-revalidate=60',
+  );
+  return c.json({
+    packs,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages,
+      hasPrev: page > 1 && page <= totalPages,
+      hasNext: page < totalPages,
+    },
+  });
+});
 
 // GET /api/starter-packs?userId=<id> - list public starter packs for a user
 starterPackRoutes.get('/', async (c) => {
@@ -399,98 +635,11 @@ starterPackRoutes.get('/', async (c) => {
     .all<StarterPackRow>();
 
   const rows = packsRes.results ?? [];
-  const previewMap = new Map<
-    string,
-    Array<{
-      id: string;
-      nickname: string;
-      avatarSeed: string;
-      avatarUrl: string;
-    }>
-  >();
-
-  if (rows.length > 0) {
-    const packIds = rows.map((r) => r.id);
-    const placeholders = packIds.map(() => '?').join(', ');
-    const previewRes = viewerId
-      ? await c.env.DB.prepare(
-          `WITH ranked_members AS (
-             SELECT spm.pack_id,
-                    u.id,
-                    u.nickname,
-                    u.avatar_seed,
-                    ROW_NUMBER() OVER (
-                      PARTITION BY spm.pack_id
-                      ORDER BY spm.added_at ASC, u.id ASC
-                    ) AS rn
-             FROM starter_pack_members spm
-             CROSS JOIN users u
-               ON u.id = spm.member_user_id AND u.status = 'active'
-             WHERE spm.pack_id IN (${placeholders})
-               AND NOT EXISTS (
-                 SELECT 1
-                 FROM user_blocks ub
-                 WHERE ub.blocker_id = ? AND ub.blocked_id = u.id
-               )
-               AND NOT EXISTS (
-                 SELECT 1
-                 FROM user_blocks ub
-                 WHERE ub.blocked_id = ? AND ub.blocker_id = u.id
-               )
-           )
-           SELECT ranked.pack_id,
-                  ranked.id,
-                  ranked.nickname,
-                  ranked.avatar_seed,
-                  COALESCE(up.avatar_url, '') AS avatar_url
-           FROM ranked_members ranked
-           LEFT JOIN user_profiles up ON up.user_id = ranked.id
-           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
-           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
-        )
-          .bind(...packIds, viewerId, viewerId)
-          .all<StarterPackPreviewMemberRow>()
-      : await c.env.DB.prepare(
-          `WITH ranked_members AS (
-             SELECT spm.pack_id,
-                    u.id,
-                    u.nickname,
-                    u.avatar_seed,
-                    ROW_NUMBER() OVER (
-                      PARTITION BY spm.pack_id
-                      ORDER BY spm.added_at ASC, u.id ASC
-                    ) AS rn
-             FROM starter_pack_members spm
-             CROSS JOIN users u
-               ON u.id = spm.member_user_id AND u.status = 'active'
-             WHERE spm.pack_id IN (${placeholders})
-           )
-           SELECT ranked.pack_id,
-                  ranked.id,
-                  ranked.nickname,
-                  ranked.avatar_seed,
-                  COALESCE(up.avatar_url, '') AS avatar_url
-           FROM ranked_members ranked
-           LEFT JOIN user_profiles up ON up.user_id = ranked.id
-           WHERE ranked.rn <= ${MAX_PREVIEW_MEMBERS_PER_PACK}
-           ORDER BY ranked.pack_id ASC, ranked.rn ASC`,
-        )
-          .bind(...packIds)
-          .all<StarterPackPreviewMemberRow>();
-
-    for (const member of previewRes.results ?? []) {
-      const list = previewMap.get(member.pack_id) ?? [];
-      if (list.length < MAX_PREVIEW_MEMBERS_PER_PACK) {
-        list.push({
-          id: member.id,
-          nickname: member.nickname,
-          avatarSeed: member.avatar_seed,
-          avatarUrl: member.avatar_url ?? '',
-        });
-        previewMap.set(member.pack_id, list);
-      }
-    }
-  }
+  const previewMap = await loadPreviewMembersMap(
+    c.env.DB,
+    rows.map((r) => r.id),
+    viewerId,
+  );
 
   const packs = rows.map((row) =>
     serializePack(row, viewerId, {
