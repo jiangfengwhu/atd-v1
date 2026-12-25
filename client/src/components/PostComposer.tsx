@@ -15,6 +15,8 @@ import {
   Check,
   ChevronDown,
   Clock,
+  Cloud,
+  CloudOff,
   Crop,
   EyeOff,
   FileText,
@@ -71,6 +73,16 @@ import {
   type ScheduledPostItem,
   type UserProfile,
 } from '@/lib/api';
+import {
+  bootstrapCloudDrafts,
+  CLOUD_DRAFT_SYNC_DEBOUNCE_MS,
+  type DraftCloudSyncStatus,
+  type DraftConflictInfo,
+  flushPendingLocalDraftsToCloud,
+  pushLocalDraftToCloud,
+  resolveDraftConflictSaveAsNew,
+  resolveDraftConflictWithCloud,
+} from '@/lib/draftCloudSync';
 import {
   clearPostDraft,
   contentContainsTag,
@@ -735,6 +747,17 @@ export function PostComposer({
   const [draftActionNotice, setDraftActionNotice] = React.useState<
     string | null
   >(null);
+  const [cloudSyncStatus, setCloudSyncStatus] =
+    React.useState<DraftCloudSyncStatus>('idle');
+  const [draftConflict, setDraftConflict] =
+    React.useState<DraftConflictInfo | null>(null);
+  const [resolvingConflict, setResolvingConflict] = React.useState(false);
+  const cloudSyncTimerRef = React.useRef<number | null>(null);
+  const cloudSyncInFlightRef = React.useRef<Set<string>>(new Set());
+  const pendingCloudDeletesRef = React.useRef<Set<string>>(new Set());
+  const isMountedRef = React.useRef(true);
+  const latestUserIdRef = React.useRef<string | null>(userId);
+  latestUserIdRef.current = userId;
   const [cropTargetId, setCropTargetId] = React.useState<string | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
   const [editingScheduledId, setEditingScheduledId] = React.useState<
@@ -1005,6 +1028,95 @@ export function PostComposer({
     }
   }, []);
 
+  const cancelPendingCloudSync = React.useCallback(() => {
+    if (cloudSyncTimerRef.current !== null) {
+      window.clearTimeout(cloudSyncTimerRef.current);
+      cloudSyncTimerRef.current = null;
+    }
+  }, []);
+
+  const deleteCloudDraftFireAndForget = React.useCallback(
+    (targetDraftId: string | null | undefined) => {
+      if (!targetDraftId) return;
+      pendingCloudDeletesRef.current.add(targetDraftId);
+      void api
+        .deleteDraft(targetDraftId)
+        .catch(() => undefined)
+        .finally(() => {
+          pendingCloudDeletesRef.current.delete(targetDraftId);
+        });
+    },
+    [],
+  );
+
+  const scheduleCloudDraftSyncRef = React.useRef<
+    (targetUserId: string, targetDraftId: string) => void
+  >(() => undefined);
+
+  const syncDraftToCloudNow = React.useCallback(
+    async (targetUserId: string | null, targetDraftId: string | null) => {
+      if (!targetUserId || !targetDraftId) return;
+      if (cloudSyncInFlightRef.current.has(targetDraftId)) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (isMountedRef.current && latestUserIdRef.current === targetUserId) {
+          setCloudSyncStatus('local_only');
+        }
+        return;
+      }
+
+      cloudSyncInFlightRef.current.add(targetDraftId);
+      if (isMountedRef.current && latestUserIdRef.current === targetUserId) {
+        setCloudSyncStatus('syncing');
+      }
+
+      try {
+        const res = await pushLocalDraftToCloud(targetUserId, targetDraftId, {
+          sourceId: instanceId,
+        });
+        if (!isMountedRef.current || latestUserIdRef.current !== targetUserId) {
+          return;
+        }
+        setSavedDrafts(res.store.drafts);
+        if (res.outcome === 'synced') {
+          setDraftConflict((prev) =>
+            prev?.draftId === targetDraftId ? null : prev,
+          );
+          if (res.needsFollowupSync) {
+            scheduleCloudDraftSyncRef.current(targetUserId, targetDraftId);
+          } else {
+            setCloudSyncStatus('synced');
+          }
+        } else if (res.outcome === 'conflict') {
+          setDraftConflict(res.conflict);
+          setCloudSyncStatus('conflict');
+        } else if (res.outcome === 'local_only') {
+          setCloudSyncStatus('local_only');
+        }
+      } finally {
+        cloudSyncInFlightRef.current.delete(targetDraftId);
+      }
+    },
+    [instanceId],
+  );
+
+  const scheduleCloudDraftSync = React.useCallback(
+    (targetUserId: string | null, targetDraftId: string | null) => {
+      cancelPendingCloudSync();
+      if (!targetUserId || !targetDraftId) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setCloudSyncStatus('local_only');
+        return;
+      }
+      cloudSyncTimerRef.current = window.setTimeout(() => {
+        cloudSyncTimerRef.current = null;
+        void syncDraftToCloudNow(targetUserId, targetDraftId);
+      }, CLOUD_DRAFT_SYNC_DEBOUNCE_MS);
+    },
+    [cancelPendingCloudSync, syncDraftToCloudNow],
+  );
+
+  scheduleCloudDraftSyncRef.current = scheduleCloudDraftSync;
+
   const resetPostQueue = threadQueues.resetPost;
 
   const handleEditScheduledItem = React.useCallback(
@@ -1100,14 +1212,20 @@ export function PostComposer({
       if (!hasPostDraftContent(payload, s.defaultVisibility)) {
         if (s.isMultiDraftMode && s.userId) {
           if (s.activeDraftId) {
+            const deletedId = s.activeDraftId;
             const res = deletePostDraftFromList(
               s.userId,
-              s.activeDraftId,
+              deletedId,
               instanceId,
             );
+            cancelPendingCloudSync();
+            deleteCloudDraftFireAndForget(deletedId);
             draftStateRef.current.activeDraftId = null;
             setActiveDraftId(null);
             setSavedDrafts(res.store.drafts);
+            setDraftConflict((prev) =>
+              prev?.draftId === deletedId ? null : prev,
+            );
             setDraftSaveFailed(false);
             return res.ok;
           }
@@ -1128,6 +1246,12 @@ export function PostComposer({
         if (res.draft) {
           draftStateRef.current.activeDraftId = res.draft.id;
           setActiveDraftId(res.draft.id);
+          if (forceEvenWithoutTimer) {
+            cancelPendingCloudSync();
+            void syncDraftToCloudNow(s.userId, res.draft.id);
+          } else {
+            scheduleCloudDraftSync(s.userId, res.draft.id);
+          }
         }
         setSavedDrafts(res.store.drafts);
         setDraftSaveFailed(!res.ok);
@@ -1138,7 +1262,14 @@ export function PostComposer({
       setDraftSaveFailed(!ok);
       return ok;
     },
-    [instanceId, buildDraftPayloadFromRef],
+    [
+      instanceId,
+      buildDraftPayloadFromRef,
+      cancelPendingCloudSync,
+      deleteCloudDraftFireAndForget,
+      scheduleCloudDraftSync,
+      syncDraftToCloudNow,
+    ],
   );
 
   const flushPendingDraftSave = React.useCallback(() => {
@@ -1322,13 +1453,15 @@ export function PostComposer({
       setDraftSaveFailed(false);
       if (isMultiDraftMode && userId) {
         if (activeDraftId) {
-          const res = deletePostDraftFromList(
-            userId,
-            activeDraftId,
-            instanceId,
-          );
+          const deletedId = activeDraftId;
+          const res = deletePostDraftFromList(userId, deletedId, instanceId);
+          cancelPendingCloudSync();
+          deleteCloudDraftFireAndForget(deletedId);
           setActiveDraftId(null);
           setSavedDrafts(res.store.drafts);
+          setDraftConflict((prev) =>
+            prev?.draftId === deletedId ? null : prev,
+          );
         } else {
           clearPostDraft(draftKey, instanceId);
         }
@@ -1350,6 +1483,7 @@ export function PostComposer({
         if (res.draft) {
           draftStateRef.current.activeDraftId = res.draft.id;
           setActiveDraftId(res.draft.id);
+          scheduleCloudDraftSync(userId, res.draft.id);
         }
         setSavedDrafts(res.store.drafts);
         setDraftSaveFailed(!res.ok);
@@ -1374,20 +1508,111 @@ export function PostComposer({
     draftSignature,
     instanceId,
     cancelPendingDraftSave,
+    cancelPendingCloudSync,
+    deleteCloudDraftFireAndForget,
+    scheduleCloudDraftSync,
     buildDraftPayloadFromRef,
   ]);
 
-  // Flush any pending debounced draft on pagehide and component unmount
+  // Track mount lifecycle and flush any pending debounced draft on pagehide/unmount
   React.useEffect(() => {
+    isMountedRef.current = true;
     const handlePageHide = () => {
       flushPendingDraftSave();
     };
     window.addEventListener('pagehide', handlePageHide);
     return () => {
+      isMountedRef.current = false;
       window.removeEventListener('pagehide', handlePageHide);
+      cancelPendingCloudSync();
       flushPendingDraftSave();
     };
-  }, [flushPendingDraftSave]);
+  }, [flushPendingDraftSave, cancelPendingCloudSync]);
+
+  // Bootstrap cloud drafts (initial fetch + one-time silent migration of local drafts)
+  React.useEffect(() => {
+    if (!isMultiDraftMode || !userId) {
+      setCloudSyncStatus('idle');
+      setDraftConflict(null);
+      return;
+    }
+
+    let cancelled = false;
+    setCloudSyncStatus(
+      typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 'local_only'
+        : 'syncing',
+    );
+
+    void (async () => {
+      const boot = await bootstrapCloudDrafts(userId, {
+        sourceId: instanceId,
+        deletedIds: pendingCloudDeletesRef.current,
+      });
+      if (cancelled || !isMountedRef.current) return;
+      setSavedDrafts(boot.store.drafts);
+      setCloudSyncStatus(boot.status);
+
+      if (boot.ok) {
+        const flushed = await flushPendingLocalDraftsToCloud(userId, {
+          sourceId: instanceId,
+        });
+        if (cancelled || !isMountedRef.current) return;
+        setSavedDrafts(flushed.store.drafts);
+        if (flushed.conflict) {
+          setDraftConflict(flushed.conflict);
+          setCloudSyncStatus('conflict');
+        } else if (flushed.failedCount > 0) {
+          setCloudSyncStatus('local_only');
+        } else {
+          setCloudSyncStatus('synced');
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isMultiDraftMode, userId, instanceId]);
+
+  // Sync pending drafts when network reconnects or window regains focus
+  React.useEffect(() => {
+    if (!isMultiDraftMode || !userId) return;
+
+    const handleOffline = () => {
+      setCloudSyncStatus((prev) => (prev === 'conflict' ? prev : 'local_only'));
+    };
+
+    const handleReconnectOrFocus = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+      void (async () => {
+        const flushed = await flushPendingLocalDraftsToCloud(userId, {
+          sourceId: instanceId,
+        });
+        if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
+        setSavedDrafts(flushed.store.drafts);
+        if (flushed.conflict) {
+          setDraftConflict(flushed.conflict);
+          setCloudSyncStatus('conflict');
+        } else if (flushed.failedCount > 0) {
+          setCloudSyncStatus('local_only');
+        } else if (flushed.syncedCount > 0) {
+          setCloudSyncStatus('synced');
+        }
+      })();
+    };
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleReconnectOrFocus);
+    window.addEventListener('focus', handleReconnectOrFocus);
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleReconnectOrFocus);
+      window.removeEventListener('focus', handleReconnectOrFocus);
+    };
+  }, [isMultiDraftMode, userId, instanceId]);
 
   // Keep simultaneously mounted composers (inline + dialog) and other tabs synchronized
   React.useEffect(() => {
@@ -1858,13 +2083,18 @@ export function PostComposer({
     if (isMultiDraftMode && userId) {
       const currentActiveId = draftStateRef.current.activeDraftId;
       if (currentActiveId) {
+        cancelPendingCloudSync();
         const res = deletePostDraftFromList(
           userId,
           currentActiveId,
           instanceId,
         );
+        deleteCloudDraftFireAndForget(currentActiveId);
         setActiveDraftId(null);
         setSavedDrafts(res.store.drafts);
+        setDraftConflict((prev) =>
+          prev?.draftId === currentActiveId ? null : prev,
+        );
       } else {
         clearPostDraft(draftKey, instanceId);
       }
@@ -1875,12 +2105,14 @@ export function PostComposer({
 
   const handleClearDraft = React.useCallback(() => {
     cancelPendingDraftSave();
+    cancelPendingCloudSync();
     skipNextPersistRef.current = true;
     autoPrefilledTextRef.current = null;
     applyDraftFields(null);
     setRestoredDraft(false);
     setDraftSaveFailed(false);
     setDraftActionNotice(null);
+    setDraftConflict(null);
     setRestoredQuotedPost(null);
     setSuspendedSchedule(null);
     setPublishSettingsOpen(false);
@@ -1899,6 +2131,7 @@ export function PostComposer({
           currentActiveId,
           instanceId,
         );
+        deleteCloudDraftFireAndForget(currentActiveId);
         setActiveDraftId(null);
         setSavedDrafts(res.store.drafts);
       } else {
@@ -1911,6 +2144,8 @@ export function PostComposer({
     textareaRef.current?.focus();
   }, [
     cancelPendingDraftSave,
+    cancelPendingCloudSync,
+    deleteCloudDraftFireAndForget,
     applyDraftFields,
     resetMentionState,
     quotedPost?.visibility,
@@ -1935,6 +2170,7 @@ export function PostComposer({
   const handleSaveAsNewDraft = () => {
     if (!isMultiDraftMode || !userId || !hasDraftChanges) return;
     cancelPendingDraftSave();
+    cancelPendingCloudSync();
     const payload = buildDraftPayloadFromRef();
     const res = savePostDraftToList(userId, payload, {
       createNew: true,
@@ -1943,9 +2179,11 @@ export function PostComposer({
     if (res.draft) {
       draftStateRef.current.activeDraftId = res.draft.id;
       setActiveDraftId(res.draft.id);
+      void syncDraftToCloudNow(userId, res.draft.id);
     }
     setSavedDrafts(res.store.drafts);
     setDraftSaveFailed(!res.ok);
+    setDraftConflict(null);
     setRestoredDraft(false);
     setDraftActionNotice(
       res.ok ? '已另存为新草稿' : '保存失败：当前浏览器存储受限',
@@ -1974,6 +2212,7 @@ export function PostComposer({
     setError(null);
     setRestoredDraft(Boolean(res.draft));
     setDraftSaveFailed(!res.ok);
+    setDraftConflict(null);
     setDraftActionNotice(null);
     setDraftsPanelOpen(false);
     textareaRef.current?.focus();
@@ -1996,6 +2235,7 @@ export function PostComposer({
     setError(null);
     setRestoredDraft(false);
     setDraftSaveFailed(!res.ok);
+    setDraftConflict(null);
     setDraftActionNotice(null);
     setDraftsPanelOpen(false);
     textareaRef.current?.focus();
@@ -2006,12 +2246,15 @@ export function PostComposer({
     const isTargetActive = targetId === activeDraftId;
     if (isTargetActive) {
       cancelPendingDraftSave();
+      cancelPendingCloudSync();
       skipNextPersistRef.current = true;
       autoPrefilledTextRef.current = null;
     }
     const res = deletePostDraftFromList(userId, targetId, instanceId);
+    deleteCloudDraftFireAndForget(targetId);
     setSavedDrafts(res.store.drafts);
     setDraftSaveFailed(!res.ok);
+    setDraftConflict((prev) => (prev?.draftId === targetId ? null : prev));
     if (res.deletedActive || isTargetActive) {
       setActiveDraftId(null);
       applyDraftFields(null);
@@ -2019,6 +2262,61 @@ export function PostComposer({
     }
     if (res.store.drafts.length === 0) {
       setDraftsPanelOpen(false);
+    }
+  };
+
+  const handleLoadCloudConflictDraft = () => {
+    if (!isMultiDraftMode || !userId || !draftConflict) return;
+    cancelPendingDraftSave();
+    cancelPendingCloudSync();
+    const res = resolveDraftConflictWithCloud(
+      userId,
+      draftConflict.serverDraft,
+      { sourceId: instanceId },
+    );
+    skipNextPersistRef.current = true;
+    autoPrefilledTextRef.current = null;
+    draftStateRef.current.activeDraftId = res.draft?.id ?? null;
+    setActiveDraftId(res.draft?.id ?? null);
+    setSavedDrafts(res.store.drafts);
+    applyDraftFields(res.draft);
+    setDraftConflict(null);
+    setCloudSyncStatus('synced');
+    setRestoredDraft(false);
+    setDraftActionNotice('已加载云端最新版本');
+  };
+
+  const handleSaveConflictAsNewDraft = async () => {
+    if (!isMultiDraftMode || !userId || !draftConflict || resolvingConflict) {
+      return;
+    }
+    cancelPendingDraftSave();
+    cancelPendingCloudSync();
+    setResolvingConflict(true);
+    try {
+      const payload = buildDraftPayloadFromRef();
+      const res = await resolveDraftConflictSaveAsNew(
+        userId,
+        draftConflict.serverDraft,
+        payload,
+        { sourceId: instanceId },
+      );
+      if (!isMountedRef.current || latestUserIdRef.current !== userId) return;
+      if (res.newDraft) {
+        draftStateRef.current.activeDraftId = res.newDraft.id;
+        setActiveDraftId(res.newDraft.id);
+      }
+      setSavedDrafts(res.store.drafts);
+      setDraftConflict(null);
+      setCloudSyncStatus(
+        res.pushResult?.outcome === 'synced' ? 'synced' : 'local_only',
+      );
+      setRestoredDraft(false);
+      setDraftActionNotice('已将当前内容另存为新草稿，云端版本已保留');
+    } finally {
+      if (isMountedRef.current) {
+        setResolvingConflict(false);
+      }
     }
   };
 
@@ -2859,6 +3157,7 @@ export function PostComposer({
           <div className="min-w-0 flex-1 space-y-2.5">
             {(restoredDraft ||
               showTopicInsertHint ||
+              Boolean(draftConflict) ||
               (isMultiDraftMode &&
                 (savedDrafts.length > 0 || hasDraftChanges)) ||
               (draftSaveFailed && hasDraftChanges) ||
@@ -2927,6 +3226,48 @@ export function PostComposer({
                   </div>
 
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {isMultiDraftMode &&
+                      cloudSyncStatus !== 'idle' &&
+                      (hasDraftChanges ||
+                        savedDrafts.length > 0 ||
+                        cloudSyncStatus === 'conflict') && (
+                        <span
+                          data-testid="composer-draft-sync-status"
+                          data-sync-status={cloudSyncStatus}
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
+                            cloudSyncStatus === 'synced'
+                              ? 'bg-accent-soft/70 text-accent-text'
+                              : cloudSyncStatus === 'syncing'
+                                ? 'bg-surface-muted text-ink-secondary'
+                                : cloudSyncStatus === 'conflict'
+                                  ? 'bg-warning-bg text-warning-fg'
+                                  : 'bg-surface-muted text-ink-muted',
+                          )}
+                        >
+                          {cloudSyncStatus === 'syncing' ? (
+                            <>
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                              <span>同步中</span>
+                            </>
+                          ) : cloudSyncStatus === 'synced' ? (
+                            <>
+                              <Cloud className="h-3 w-3" />
+                              <span>已同步云端</span>
+                            </>
+                          ) : cloudSyncStatus === 'conflict' ? (
+                            <>
+                              <AlertTriangle className="h-3 w-3" />
+                              <span>存在云端冲突</span>
+                            </>
+                          ) : (
+                            <>
+                              <CloudOff className="h-3 w-3" />
+                              <span>仅本地保存</span>
+                            </>
+                          )}
+                        </span>
+                      )}
                     {userId && (
                       <button
                         type="button"
@@ -3013,6 +3354,42 @@ export function PostComposer({
                   </div>
                 </div>
 
+                {isMultiDraftMode && draftConflict && (
+                  <div
+                    data-testid="composer-draft-conflict-banner"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg/80 px-3 py-2 text-xs text-warning-fg"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span className="font-medium">
+                        检测到云端存在更新版本（
+                        {draftConflict.serverDraft.deviceLabel || '其他设备'}
+                        ），请选择保留方式：
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="composer-draft-conflict-load-cloud"
+                        disabled={resolvingConflict}
+                        onClick={handleLoadCloudConflictDraft}
+                        className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-surface px-2.5 py-0.5 text-[11px] font-semibold text-ink-primary transition hover:bg-surface-muted disabled:opacity-50"
+                      >
+                        <span>加载云端版</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="composer-draft-conflict-save-as-new"
+                        disabled={resolvingConflict}
+                        onClick={() => void handleSaveConflictAsNewDraft()}
+                        className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-accent-foreground transition hover:opacity-90 disabled:opacity-50"
+                      >
+                        <span>另存为新草稿</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {isMultiDraftMode &&
                   draftsPanelOpen &&
                   savedDrafts.length > 0 && (
@@ -3092,6 +3469,20 @@ export function PostComposer({
                                   <span>
                                     {formatDraftTimestamp(item.updatedAt)}
                                   </span>
+                                  {item.deviceLabel && (
+                                    <span
+                                      data-testid="composer-draft-device-label"
+                                      className="truncate max-w-[140px]"
+                                    >
+                                      · {item.deviceLabel}
+                                    </span>
+                                  )}
+                                  {(item.cloudSynced === false ||
+                                    item.revision === undefined) && (
+                                    <span className="rounded-full bg-surface-muted px-1.5 py-0.5 font-medium text-ink-muted">
+                                      仅本地
+                                    </span>
+                                  )}
                                   {visibilityBadge && (
                                     <span className="rounded-full bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">
                                       {visibilityBadge}

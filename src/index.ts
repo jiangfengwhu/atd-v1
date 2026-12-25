@@ -14,6 +14,7 @@ import { adminRoutes } from './routes/admin';
 import { authRoutes, getSessionUser } from './routes/auth';
 import { bookmarkCollectionRoutes } from './routes/bookmark-collections';
 import { discoverRoutes } from './routes/discover';
+import { draftRoutes } from './routes/drafts';
 import { exportRoutes } from './routes/exports';
 import { importRoutes } from './routes/imports';
 import { linkPreviewRoutes } from './routes/link-preview';
@@ -102,6 +103,7 @@ app.get('/api/health', async (c) => {
 app.route('/api/auth', authRoutes);
 app.route('/api/admin', adminRoutes);
 app.route('/api/posts', postRoutes);
+app.route('/api/drafts', draftRoutes);
 app.route('/api/scheduled-posts', scheduledPostRoutes);
 app.route('/api/uploads', uploadRoutes);
 app.route('/api/users', userRoutes);
