@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  FolderPlus,
   Globe,
   Hash,
   Heart,
@@ -479,6 +480,7 @@ interface PostDetailViewProps {
     sharesCount: number,
     channel?: ShareChannel,
   ) => void;
+  onManageBookmarkCollections?: (post: PostItem, e?: React.MouseEvent) => void;
   onToast?: ShowToastFn;
   onOpenAuthor?: (userId: string) => void;
   onSelectTag?: (tag: string) => void;
@@ -514,6 +516,7 @@ export function PostDetailView({
   onQuoteDetachedChange,
   onShareViaDm,
   onPostShared,
+  onManageBookmarkCollections,
   onToast,
   onOpenAuthor,
   onSelectTag,
@@ -2086,6 +2089,22 @@ export function PostDetailView({
                               {item.bookmarksCount ?? 0}
                             </span>
                           </button>
+                          {currentUser && onManageBookmarkCollections && (
+                            <button
+                              type="button"
+                              data-testid={`thread-post-bookmark-collections-${item.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onManageBookmarkCollections(item, e);
+                              }}
+                              aria-label="整理到收藏夹"
+                              title="加入或移出收藏夹"
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-ink-secondary transition-colors hover:bg-accent-soft hover:text-accent-text"
+                            >
+                              <FolderPlus className="h-3.5 w-3.5" />
+                              <span>收藏夹</span>
+                            </button>
+                          )}
                           <LazyDetailSharePostMenu
                             post={item}
                             placement="down"
@@ -2803,6 +2822,24 @@ export function PostDetailView({
                               {post.bookmarksCount ?? 0}
                             </span>
                           </Button>
+                          {currentUser && onManageBookmarkCollections && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              data-testid={`post-detail-bookmark-collections-${post.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onManageBookmarkCollections(post, e);
+                              }}
+                              aria-label="整理到收藏夹"
+                              title="加入或移出收藏夹"
+                              className="h-8 rounded-full gap-1.5 px-3 text-xs"
+                            >
+                              <FolderPlus className="h-3.5 w-3.5" />
+                              <span>收藏夹</span>
+                            </Button>
+                          )}
                           <LazyDetailSharePostMenu
                             post={post}
                             placement="down"

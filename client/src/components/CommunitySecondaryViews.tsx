@@ -145,6 +145,7 @@ export interface CommunitySecondaryViewsProps {
     bookmarked: boolean,
     bookmarksCount: number,
   ) => void;
+  onManageBookmarkCollections?: (post: PostItem, e?: React.MouseEvent) => void;
   onLikeChanged: (postId: string, liked: boolean, likesCount: number) => void;
   onPollUpdated: (postId: string, poll: PollSummary) => void;
   onAddAuthorToList: (author: PostItem['author']) => void;
@@ -209,6 +210,7 @@ export function CommunitySecondaryViews({
   onSelectTagFromAnyView,
   onDetailPostMetaChange,
   onBookmarkChanged,
+  onManageBookmarkCollections,
   onLikeChanged,
   onPollUpdated,
   onAddAuthorToList,
@@ -266,6 +268,7 @@ export function CommunitySecondaryViews({
             onQuoteDetachedChange={onQuoteDetachedChange}
             onShareViaDm={onShareViaDm}
             onPostShared={onPostShared}
+            onManageBookmarkCollections={onManageBookmarkCollections}
             onToast={onToast}
             onOpenAuthor={onOpenUserProfile}
             onSelectTag={onSelectTagFromAnyView}
