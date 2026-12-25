@@ -48,6 +48,7 @@ import {
   normalizePostImages,
   PostImagesGrid,
 } from '@/components/PostImagesGrid';
+import { PostInteractionsDialog } from '@/components/PostInteractionsDialog';
 import { PostPollCard } from '@/components/PostPollCard';
 import { CommentComposer } from '@/components/post-detail/CommentComposer';
 import { InlineReplyComposer } from '@/components/post-detail/InlineReplyComposer';
@@ -83,6 +84,7 @@ import {
   type CommentPagination,
   type FeedbackTicketStatus,
   type PollSummary,
+  type PostInteractionTab,
   type PostItem,
   type ShareChannel,
   type TrendingTopicItem,
@@ -239,6 +241,17 @@ export function PostDetailView({
   const [editingBusy, setEditingBusy] = React.useState(false);
   const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
+  const [interactionsDialogOpen, setInteractionsDialogOpen] =
+    React.useState(false);
+  const [interactionsDialogTab, setInteractionsDialogTab] =
+    React.useState<PostInteractionTab>('likes');
+  const openInteractionsDialog = React.useCallback(
+    (tab: PostInteractionTab) => {
+      setInteractionsDialogTab(tab);
+      setInteractionsDialogOpen(true);
+    },
+    [],
+  );
   const [deleteCommentTarget, setDeleteCommentTarget] = React.useState<{
     id: string;
     repliesCount: number;
@@ -2232,6 +2245,68 @@ export function PostDetailView({
                         )}
                       </div>
 
+                      {/* Clickable Interaction Stats Row: Likes, Reposts, Quotes */}
+                      {(() => {
+                        const isPostAuthor = Boolean(
+                          currentUser && currentUser.id === post.author.id,
+                        );
+                        const likesCount = post.likesCount ?? 0;
+                        const repostsCount = post.repostsCount ?? 0;
+                        const quotesCount = post.quotesCount ?? 0;
+                        const statItems: Array<{
+                          key: PostInteractionTab;
+                          label: string;
+                          count: number;
+                          canOpen: boolean;
+                        }> = [
+                          {
+                            key: 'likes',
+                            label: '点赞',
+                            count: likesCount,
+                            canOpen: likesCount > 0 || isPostAuthor,
+                          },
+                          {
+                            key: 'reposts',
+                            label: '转发',
+                            count: repostsCount,
+                            canOpen: repostsCount > 0 || isPostAuthor,
+                          },
+                          {
+                            key: 'quotes',
+                            label: '引用',
+                            count: quotesCount,
+                            canOpen: quotesCount > 0 || isPostAuthor,
+                          },
+                        ];
+                        return (
+                          <div
+                            data-testid="post-detail-interaction-stats"
+                            className="flex flex-wrap items-center gap-4 border-t border-line-subtle px-5 py-2.5 text-xs text-ink-secondary"
+                          >
+                            {statItems.map((stat) => (
+                              <button
+                                key={stat.key}
+                                type="button"
+                                disabled={!stat.canOpen}
+                                data-testid={`post-stat-${stat.key}`}
+                                onClick={() => openInteractionsDialog(stat.key)}
+                                className={cn(
+                                  'inline-flex items-baseline gap-1 transition-colors',
+                                  stat.canOpen
+                                    ? 'cursor-pointer hover:text-ink-primary hover:underline underline-offset-4'
+                                    : 'cursor-default text-ink-muted',
+                                )}
+                              >
+                                <span className="font-semibold tabular-nums text-ink-primary">
+                                  {stat.count}
+                                </span>
+                                <span>{stat.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })()}
+
                       {/* Action Bar: Like, Bookmark, Share, Views */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle px-5 py-3.5">
                         <div className="flex flex-wrap items-center gap-2">
@@ -3039,6 +3114,23 @@ export function PostDetailView({
         open={historyDialogOpen}
         postId={post?.id ?? null}
         onOpenChange={setHistoryDialogOpen}
+      />
+
+      <PostInteractionsDialog
+        open={interactionsDialogOpen}
+        onOpenChange={setInteractionsDialogOpen}
+        post={post}
+        initialTab={interactionsDialogTab}
+        currentUser={currentUser}
+        onRequireAuth={onRequireAuth}
+        onOpenAuthor={onOpenAuthor}
+        onOpenPost={onOpenPost}
+        onQuoteDetachedChange={() => {
+          if (post) {
+            onPostUpdated(post, { kind: 'engagement' });
+          }
+        }}
+        onToast={onToast}
       />
     </div>
   );
