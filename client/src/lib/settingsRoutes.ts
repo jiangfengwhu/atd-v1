@@ -2,6 +2,7 @@ export type SettingsSectionId =
   | 'profile'
   | 'security'
   | 'privacy'
+  | 'feed'
   | 'notifications'
   | 'export'
   | 'lists'
@@ -37,6 +38,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     shortLabel: '隐私',
     description:
       '管理私密账号与关注审批，以及拉黑名单、屏蔽用户、屏蔽词规则与静音对话。',
+  },
+  {
+    id: 'feed',
+    path: '/settings/feed',
+    label: '关注流偏好',
+    shortLabel: '关注流',
+    description:
+      '管理关注时间线中的转发、回复与引用帖展示规则，以及已隐藏转发的账号列表。',
   },
   {
     id: 'notifications',

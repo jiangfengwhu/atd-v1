@@ -38,6 +38,9 @@ export interface AuthUser {
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
   requireAltText?: boolean;
+  followingHideReposts?: boolean;
+  followingHideReplies?: boolean;
+  followingHideQuotes?: boolean;
   preferredLanguages?: PostLanguageCode[];
   defaultPostLanguage?: PostLanguageCode | null;
   isOfficial?: boolean;

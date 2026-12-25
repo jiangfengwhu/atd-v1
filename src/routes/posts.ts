@@ -1393,6 +1393,10 @@ postRoutes.get('/', async (c) => {
       fallbackCountQuery = feedPlan.fallbackCountQuery;
       fallbackCountBindings = feedPlan.fallbackCountBindings;
     } else if (sort === 'following' && user) {
+      const followingHideReposts = Boolean(user.followingHideReposts);
+      const followingHideReplies = Boolean(user.followingHideReplies);
+      const followingHideQuotes = Boolean(user.followingHideQuotes);
+
       const feedPlan = buildDedupedFeedQueryPlan({
         userId: user.id,
         tag,
@@ -1407,29 +1411,72 @@ postRoutes.get('/', async (c) => {
         fetchLimit,
         offset,
         includeTopicsBranch: true,
-        buildUnboundedCte: () => ({
-          cteSql: `WITH following_events AS (
-      SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
+        buildUnboundedCte: () => {
+          const postsBranchClauses = ['uf.follower_id = ?'];
+          if (followingHideReplies) {
+            postsBranchClauses.push('p.parent_post_id IS NULL');
+          }
+          if (followingHideQuotes) {
+            postsBranchClauses.push('p.quoted_post_id IS NULL');
+          }
+
+          const branches: string[] = [
+            `SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
       FROM user_follows uf
       JOIN posts p ON p.author_id = uf.following_id
-      WHERE uf.follower_id = ?
-      UNION ALL
-      SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
+      WHERE ${postsBranchClauses.join(' AND ')}`,
+          ];
+          const cteBindings: (string | number)[] = [user.id];
+
+          if (!followingHideReposts) {
+            const repostsBranchClauses = [
+              'uf.follower_id = ?',
+              'uf.hide_reposts = 0',
+              "p.visibility IN ('public', 'unlisted')",
+            ];
+            if (followingHideReplies) {
+              repostsBranchClauses.push('p.parent_post_id IS NULL');
+            }
+            if (followingHideQuotes) {
+              repostsBranchClauses.push('p.quoted_post_id IS NULL');
+            }
+            branches.push(
+              `SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
       FROM user_follows uf
       JOIN post_reposts pr ON pr.user_id = uf.following_id
       JOIN posts p ON p.id = pr.post_id
-      WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted')
-      UNION ALL
-      SELECT pt.post_id AS post_id, pt.post_created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 2 AS branch_type, uft.tag AS matched_topic_tag
+      WHERE ${repostsBranchClauses.join(' AND ')}`,
+            );
+            cteBindings.push(user.id);
+          }
+
+          const topicsBranchClauses = [
+            'uft.user_id = ?',
+            "p.visibility = 'public'",
+            'p.parent_post_id IS NULL',
+            "u_t.status = 'active'",
+          ];
+          if (followingHideQuotes) {
+            topicsBranchClauses.push('p.quoted_post_id IS NULL');
+          }
+          branches.push(
+            `SELECT pt.post_id AS post_id, pt.post_created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 2 AS branch_type, uft.tag AS matched_topic_tag
       FROM user_followed_tags uft
       CROSS JOIN post_tags pt ON pt.tag = uft.tag
       CROSS JOIN posts p ON p.id = pt.post_id
       CROSS JOIN users u_t ON u_t.id = p.author_id
-      WHERE uft.user_id = ? AND p.visibility = 'public' AND p.parent_post_id IS NULL AND u_t.status = 'active'
+      WHERE ${topicsBranchClauses.join(' AND ')}`,
+          );
+          cteBindings.push(user.id);
+
+          return {
+            cteSql: `WITH following_events AS (
+      ${branches.join('\n      UNION ALL\n      ')}
     ),
     ${buildDedupedEventsCteSuffix('following_events')}`,
-          cteBindings: [user.id, user.id, user.id],
-        }),
+            cteBindings,
+          };
+        },
         buildBoundedCte: ({
           commonPostBranchClauses,
           commonPostBranchParams,
@@ -1437,10 +1484,18 @@ postRoutes.get('/', async (c) => {
           repostsBranchLimit,
           topicsBranchLimit,
         }) => {
-          const branchClauseSql = commonPostBranchClauses.join(' AND ');
-          return {
-            cteSql: `WITH following_events AS (
-      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
+          const followingBranchClauses = [
+            ...commonPostBranchClauses,
+            ...(followingHideReplies &&
+            !commonPostBranchClauses.includes('p.parent_post_id IS NULL')
+              ? ['p.parent_post_id IS NULL']
+              : []),
+            ...(followingHideQuotes ? ['p.quoted_post_id IS NULL'] : []),
+          ];
+          const branchClauseSql = followingBranchClauses.join(' AND ');
+
+          const branches: string[] = [
+            `SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
         SELECT p.id AS post_id, p.created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 0 AS branch_type, NULL AS matched_topic_tag
         FROM user_follows uf
@@ -1448,20 +1503,36 @@ postRoutes.get('/', async (c) => {
         WHERE uf.follower_id = ? AND ${branchClauseSql}
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT ?
-      )
-      UNION ALL
-      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
+      )`,
+          ];
+          const cteBindings: (string | number)[] = [
+            user.id,
+            ...commonPostBranchParams,
+            postsBranchLimit,
+          ];
+
+          if (!followingHideReposts) {
+            branches.push(
+              `SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
         SELECT pr.post_id AS post_id, pr.created_at AS event_at, pr.user_id AS repost_user_id, 1 AS is_repost, 1 AS branch_type, NULL AS matched_topic_tag
         FROM user_follows uf
         JOIN post_reposts pr ON pr.user_id = uf.following_id
         JOIN posts p ON p.id = pr.post_id
-        WHERE uf.follower_id = ? AND p.visibility IN ('public', 'unlisted') AND ${branchClauseSql}
+        WHERE uf.follower_id = ? AND uf.hide_reposts = 0 AND p.visibility IN ('public', 'unlisted') AND ${branchClauseSql}
         ORDER BY pr.created_at DESC, pr.post_id DESC
         LIMIT ?
-      )
-      UNION ALL
-      SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
+      )`,
+            );
+            cteBindings.push(
+              user.id,
+              ...commonPostBranchParams,
+              repostsBranchLimit,
+            );
+          }
+
+          branches.push(
+            `SELECT post_id, event_at, repost_user_id, is_repost, branch_type, matched_topic_tag
       FROM (
         SELECT pt.post_id AS post_id, pt.post_created_at AS event_at, NULL AS repost_user_id, 0 AS is_repost, 2 AS branch_type, uft.tag AS matched_topic_tag
         FROM user_followed_tags uft
@@ -1471,20 +1542,20 @@ postRoutes.get('/', async (c) => {
         WHERE uft.user_id = ? AND p.visibility = 'public' AND u_t.status = 'active' AND ${branchClauseSql}
         ORDER BY pt.post_created_at DESC, pt.post_id DESC
         LIMIT ?
-      )
+      )`,
+          );
+          cteBindings.push(
+            user.id,
+            ...commonPostBranchParams,
+            topicsBranchLimit,
+          );
+
+          return {
+            cteSql: `WITH following_events AS (
+      ${branches.join('\n      UNION ALL\n      ')}
     ),
     ${buildDedupedEventsCteSuffix('following_events', true)}`,
-            cteBindings: [
-              user.id,
-              ...commonPostBranchParams,
-              postsBranchLimit,
-              user.id,
-              ...commonPostBranchParams,
-              repostsBranchLimit,
-              user.id,
-              ...commonPostBranchParams,
-              topicsBranchLimit,
-            ],
+            cteBindings,
           };
         },
       });

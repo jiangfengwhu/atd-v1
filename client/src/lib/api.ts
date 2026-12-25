@@ -18,6 +18,9 @@ export interface UserProfile {
   dmPolicy?: DmPolicy;
   isPrivate?: boolean;
   requireAltText?: boolean;
+  followingHideReposts?: boolean;
+  followingHideReplies?: boolean;
+  followingHideQuotes?: boolean;
   preferredLanguages?: PostLanguageCode[];
   defaultPostLanguage?: PostLanguageCode | null;
   isOfficial?: boolean;
@@ -427,6 +430,7 @@ export interface PublicUserProfile {
   repliesCount: number;
   bookmarksCount?: number;
   isFollowing: boolean;
+  hideReposts?: boolean;
   isPrivate?: boolean;
   hasRequestedFollow?: boolean;
   followRequestStatus?: 'none' | 'pending';
@@ -466,6 +470,17 @@ export interface MutedUserItem {
   muteNotifications: boolean;
   expiresAt: string | null;
   mutedAt: string;
+}
+
+export interface HiddenRepostAccountItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  bio: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+  followedAt: string;
 }
 
 export interface UserListItem {
@@ -1468,6 +1483,40 @@ export const api = {
       preferredLanguages: PostLanguageCode[];
       defaultPostLanguage: PostLanguageCode | null;
     }>('/api/users/me/language-preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  updateFeedPreferences: (payload: {
+    followingHideReposts?: boolean;
+    followingHideReplies?: boolean;
+    followingHideQuotes?: boolean;
+  }) =>
+    requestJson<{
+      ok: true;
+      followingHideReposts: boolean;
+      followingHideReplies: boolean;
+      followingHideQuotes: boolean;
+    }>('/api/users/me/feed-preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  listHiddenRepostAccounts: (limit = 50, offset = 0) =>
+    requestJson<{
+      accounts: HiddenRepostAccountItem[];
+      total: number;
+    }>(`/api/users/me/hidden-repost-accounts?limit=${limit}&offset=${offset}`),
+
+  updateFollowPreferences: (
+    userId: string,
+    payload: { hideReposts: boolean },
+  ) =>
+    requestJson<{
+      ok: true;
+      targetId: string;
+      hideReposts: boolean;
+    }>(`/api/users/${encodeURIComponent(userId)}/follow-preferences`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
