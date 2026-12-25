@@ -1,5 +1,11 @@
+import type {
+  FeaturedTagItem,
+  FeaturedTagSuggestionItem,
+} from '@shared/featured-tags';
 import type { PostLanguageCode } from '@shared/languages';
 import type { ProfileLink } from '@shared/profile-links';
+
+export type { FeaturedTagItem, FeaturedTagSuggestionItem };
 
 export type DmPolicy = 'everyone' | 'following' | 'none';
 export type ReplyPolicy = 'everyone' | 'following' | 'mentioned' | 'none';
@@ -431,6 +437,7 @@ export interface PublicUserProfile {
   repliesCount: number;
   bookmarksCount?: number;
   starterPacksCount?: number;
+  featuredTags?: FeaturedTagItem[];
   isFollowing: boolean;
   hideReposts?: boolean;
   isPrivate?: boolean;
@@ -1493,6 +1500,44 @@ export const api = {
         body: JSON.stringify({ note }),
       },
     ),
+
+  getMyFeaturedTags: () =>
+    requestJson<{
+      featuredTags: FeaturedTagItem[];
+      maxLimit: number;
+    }>('/api/users/me/featured-tags'),
+
+  getFeaturedTagSuggestions: (limit = 12) =>
+    requestJson<{
+      suggestions: FeaturedTagSuggestionItem[];
+    }>(`/api/users/me/featured-tags/suggestions?limit=${limit}`),
+
+  addFeaturedTag: (tag: string) =>
+    requestJson<{
+      ok: true;
+      featuredTag: FeaturedTagItem | null;
+      featuredTags: FeaturedTagItem[];
+    }>('/api/users/me/featured-tags', {
+      method: 'POST',
+      body: JSON.stringify({ tag }),
+    }),
+
+  removeFeaturedTag: (tag: string) =>
+    requestJson<{
+      ok: true;
+      featuredTags: FeaturedTagItem[];
+    }>(`/api/users/me/featured-tags/${encodeURIComponent(tag)}`, {
+      method: 'DELETE',
+    }),
+
+  reorderFeaturedTags: (tags: string[]) =>
+    requestJson<{
+      ok: true;
+      featuredTags: FeaturedTagItem[];
+    }>('/api/users/me/featured-tags/order', {
+      method: 'PUT',
+      body: JSON.stringify({ tags }),
+    }),
 
   toggleFollow: (userId: string) =>
     requestJson<{
