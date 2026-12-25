@@ -102,14 +102,102 @@ function inferDurationHours(expiresAt: string | null): number | null {
   return finiteOptions[finiteOptions.length - 1]?.hours ?? 24 * 30;
 }
 
+const SAFETY_TAB_TRIGGER_BASE_CLASS = cn(
+  'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
+  'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
+  'data-[state=inactive]:text-ink-secondary',
+);
+
+interface SafetyUserListItem {
+  id: string;
+  nickname: string;
+  avatarSeed: string;
+  avatarUrl: string;
+  isOfficial?: boolean;
+  officialBadge?: string;
+}
+
+interface SafetyUserListSectionProps<TUser extends SafetyUserListItem> {
+  users: TUser[];
+  emptyMessage: string;
+  actionLabel: string;
+  busyId: string | null;
+  renderSubtitle: (user: TUser) => React.ReactNode;
+  onSelectUser: (userId: string) => void;
+  onAction: (user: TUser) => void;
+}
+
+function SafetyUserListSection<TUser extends SafetyUserListItem>({
+  users,
+  emptyMessage,
+  actionLabel,
+  busyId,
+  renderSubtitle,
+  onSelectUser,
+  onAction,
+}: SafetyUserListSectionProps<TUser>) {
+  if (users.length === 0) {
+    return (
+      <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
+        {emptyMessage}
+      </p>
+    );
+  }
+
+  return (
+    <ul className="space-y-2">
+      {users.map((u) => (
+        <li
+          key={u.id}
+          className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
+        >
+          <button
+            type="button"
+            onClick={() => onSelectUser(u.id)}
+            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+          >
+            <AvatarBadge
+              nickname={u.nickname}
+              seed={u.avatarSeed}
+              avatarUrl={u.avatarUrl}
+              size="sm"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <p className="truncate text-xs font-bold text-ink-primary">
+                  {u.nickname}
+                </p>
+                {u.isOfficial && <OfficialBadge label={u.officialBadge} />}
+              </div>
+              <p className="text-[11px] text-ink-muted">{renderSubtitle(u)}</p>
+            </div>
+          </button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busyId === u.id}
+            onClick={() => onAction(u)}
+            className="h-7 shrink-0 px-2.5 text-xs"
+          >
+            {busyId === u.id ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              actionLabel
+            )}
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export type SafetyListsTab =
   'privacy' | 'blocks' | 'mutes' | 'words' | 'threads' | 'moderation_lists';
 
-export interface SafetyListsPanelProps {
-  active: boolean;
+interface SafetyListsSharedProps {
   user?: UserProfile | null;
   initialTab?: SafetyListsTab;
-  onRequestClose?: () => void;
   onOpenUser?: (userId: string) => void;
   onOpenPost?: (postId: string) => void;
   onOpenModerationList?: (listId: string) => void;
@@ -119,18 +207,14 @@ export interface SafetyListsPanelProps {
   onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
-export interface SafetyListsDialogProps {
+export interface SafetyListsPanelProps extends SafetyListsSharedProps {
+  active: boolean;
+  onRequestClose?: () => void;
+}
+
+export interface SafetyListsDialogProps extends SafetyListsSharedProps {
   open: boolean;
-  user?: UserProfile | null;
-  initialTab?: SafetyListsTab;
   onOpenChange: (open: boolean) => void;
-  onOpenUser?: (userId: string) => void;
-  onOpenPost?: (postId: string) => void;
-  onOpenModerationList?: (listId: string) => void;
-  onOpenDataExport?: () => void;
-  onPrivacyUpdated?: (isPrivate: boolean, pendingCount: number) => void;
-  onPostSubscriptionPolicyUpdated?: (policy: PostSubscriptionPolicy) => void;
-  onChanged?: (message: string, tone?: 'info' | 'success' | 'error') => void;
 }
 
 export function SafetyListsPanel({
@@ -246,45 +330,63 @@ export function SafetyListsPanel({
     }
   }, [active, initialTab, loadLists, resetWordForm]);
 
-  const handleUnblock = async (user: BlockedUserItem) => {
+  const handleRemoveSafetyUser = async <
+    TUser extends { id: string; nickname: string },
+  >({
+    targetUser,
+    removeRequest,
+    removeFromList,
+    syncAction,
+    successMessage,
+    fallbackErrorMessage,
+  }: {
+    targetUser: TUser;
+    removeRequest: (userId: string) => Promise<unknown>;
+    removeFromList: (userId: string) => void;
+    syncAction: 'unblock' | 'unmute';
+    successMessage: string;
+    fallbackErrorMessage: string;
+  }) => {
     if (busyId) return;
-    setBusyId(user.id);
+    setBusyId(targetUser.id);
     setError(null);
     try {
-      await api.unblockUser(user.id);
-      setBlocks((prev) => prev.filter((item) => item.id !== user.id));
+      await removeRequest(targetUser.id);
+      removeFromList(targetUser.id);
       emitSafetySync({
-        userId: user.id,
-        action: 'unblock',
-        nickname: user.nickname,
+        userId: targetUser.id,
+        action: syncAction,
+        nickname: targetUser.nickname,
       });
-      onChanged?.(`已解除对 ${user.nickname} 的拉黑`);
+      onChanged?.(successMessage);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '解除拉黑失败');
+      setError(err instanceof ApiError ? err.message : fallbackErrorMessage);
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleUnmute = async (user: MutedUserItem) => {
-    if (busyId) return;
-    setBusyId(user.id);
-    setError(null);
-    try {
-      await api.unmuteUser(user.id);
-      setMutes((prev) => prev.filter((item) => item.id !== user.id));
-      emitSafetySync({
-        userId: user.id,
-        action: 'unmute',
-        nickname: user.nickname,
-      });
-      onChanged?.(`已取消屏蔽 ${user.nickname}`);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : '取消屏蔽失败');
-    } finally {
-      setBusyId(null);
-    }
-  };
+  const handleUnblock = (targetUser: BlockedUserItem) =>
+    handleRemoveSafetyUser({
+      targetUser,
+      removeRequest: (userId) => api.unblockUser(userId),
+      removeFromList: (userId) =>
+        setBlocks((prev) => prev.filter((item) => item.id !== userId)),
+      syncAction: 'unblock',
+      successMessage: `已解除对 ${targetUser.nickname} 的拉黑`,
+      fallbackErrorMessage: '解除拉黑失败',
+    });
+
+  const handleUnmute = (targetUser: MutedUserItem) =>
+    handleRemoveSafetyUser({
+      targetUser,
+      removeRequest: (userId) => api.unmuteUser(userId),
+      removeFromList: (userId) =>
+        setMutes((prev) => prev.filter((item) => item.id !== userId)),
+      syncAction: 'unmute',
+      successMessage: `已取消屏蔽 ${targetUser.nickname}`,
+      fallbackErrorMessage: '取消屏蔽失败',
+    });
 
   const handleStartEditMutedWord = (rule: MutedWordItem) => {
     setEditingRuleId(rule.id);
@@ -569,9 +671,8 @@ export function SafetyListsPanel({
               value="privacy"
               data-testid="safety-tab-privacy"
               className={cn(
-                'inline-flex flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-                'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-                'data-[state=inactive]:text-ink-secondary',
+                SAFETY_TAB_TRIGGER_BASE_CLASS,
+                'flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0',
               )}
             >
               <Lock className="h-3.5 w-3.5 shrink-0" />
@@ -587,9 +688,8 @@ export function SafetyListsPanel({
             value="blocks"
             data-testid="safety-tab-blocks"
             className={cn(
-              'inline-flex flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-              'data-[state=inactive]:text-ink-secondary',
+              SAFETY_TAB_TRIGGER_BASE_CLASS,
+              'flex-1 min-w-[calc(50%-0.25rem)] sm:min-w-0',
             )}
           >
             <Ban className="h-3.5 w-3.5 shrink-0" />
@@ -598,11 +698,7 @@ export function SafetyListsPanel({
           <Tabs.Trigger
             value="mutes"
             data-testid="safety-tab-mutes"
-            className={cn(
-              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-              'data-[state=inactive]:text-ink-secondary',
-            )}
+            className={SAFETY_TAB_TRIGGER_BASE_CLASS}
           >
             <VolumeX className="h-3.5 w-3.5 shrink-0" />
             屏蔽名单 ({mutes.length})
@@ -610,11 +706,7 @@ export function SafetyListsPanel({
           <Tabs.Trigger
             value="words"
             data-testid="safety-tab-words"
-            className={cn(
-              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-              'data-[state=inactive]:text-ink-secondary',
-            )}
+            className={SAFETY_TAB_TRIGGER_BASE_CLASS}
           >
             <Hash className="h-3.5 w-3.5 shrink-0" />
             屏蔽词 ({mutedWords.length})
@@ -622,11 +714,7 @@ export function SafetyListsPanel({
           <Tabs.Trigger
             value="threads"
             data-testid="safety-tab-threads"
-            className={cn(
-              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-              'data-[state=inactive]:text-ink-secondary',
-            )}
+            className={SAFETY_TAB_TRIGGER_BASE_CLASS}
           >
             <BellOff className="h-3.5 w-3.5 shrink-0" />
             已静音对话 ({mutedThreadsTotal})
@@ -634,11 +722,7 @@ export function SafetyListsPanel({
           <Tabs.Trigger
             value="moderation_lists"
             data-testid="safety-tab-moderation-lists"
-            className={cn(
-              'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-xs font-semibold transition',
-              'data-[state=active]:bg-surface data-[state=active]:text-ink-primary data-[state=active]:shadow-sm',
-              'data-[state=inactive]:text-ink-secondary',
-            )}
+            className={SAFETY_TAB_TRIGGER_BASE_CLASS}
           >
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
             治理名单
@@ -655,121 +739,42 @@ export function SafetyListsPanel({
         ) : (
           <>
             <Tabs.Content value="blocks">
-              {blocks.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
-                  当前没有拉黑任何用户
-                </p>
-              ) : (
-                <ul className="space-y-2">
-                  {blocks.map((u) => (
-                    <li
-                      key={u.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onRequestClose?.();
-                          onOpenUser?.(u.id);
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                      >
-                        <AvatarBadge
-                          nickname={u.nickname}
-                          seed={u.avatarSeed}
-                          avatarUrl={u.avatarUrl}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-bold text-ink-primary">
-                            {u.nickname}
-                          </p>
-                          <p className="text-[11px] text-ink-muted">
-                            拉黑于 {formatRelativeTime(u.blockedAt)}
-                          </p>
-                        </div>
-                      </button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={busyId === u.id}
-                        onClick={() => handleUnblock(u)}
-                        className="h-7 shrink-0 px-2.5 text-xs"
-                      >
-                        {busyId === u.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          '解除拉黑'
-                        )}
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <SafetyUserListSection
+                users={blocks}
+                emptyMessage="当前没有拉黑任何用户"
+                actionLabel="解除拉黑"
+                busyId={busyId}
+                renderSubtitle={(u) =>
+                  `拉黑于 ${formatRelativeTime(u.blockedAt)}`
+                }
+                onSelectUser={(userId) => {
+                  onRequestClose?.();
+                  onOpenUser?.(userId);
+                }}
+                onAction={(u) => void handleUnblock(u)}
+              />
             </Tabs.Content>
 
             <Tabs.Content value="mutes">
-              {mutes.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-line-strong py-10 text-center text-xs text-ink-muted">
-                  当前没有屏蔽任何用户
-                </p>
-              ) : (
-                <ul className="space-y-2">
-                  {mutes.map((u) => (
-                    <li
-                      key={u.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-line-subtle bg-surface-subtle px-3.5 py-2.5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onRequestClose?.();
-                          onOpenUser?.(u.id);
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                      >
-                        <AvatarBadge
-                          nickname={u.nickname}
-                          seed={u.avatarSeed}
-                          avatarUrl={u.avatarUrl}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <p className="truncate text-xs font-bold text-ink-primary">
-                              {u.nickname}
-                            </p>
-                            {u.isOfficial && (
-                              <OfficialBadge label={u.officialBadge} />
-                            )}
-                          </div>
-                          <p className="text-[11px] text-ink-muted">
-                            {u.muteNotifications ? '已静音通知' : '保留通知'}
-                            {u.expiresAt
-                              ? ` · 到期 ${new Date(u.expiresAt).toLocaleDateString('zh-CN')}`
-                              : ' · 永久'}
-                          </p>
-                        </div>
-                      </button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={busyId === u.id}
-                        onClick={() => handleUnmute(u)}
-                        className="h-7 shrink-0 px-2.5 text-xs"
-                      >
-                        {busyId === u.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          '解除屏蔽'
-                        )}
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <SafetyUserListSection
+                users={mutes}
+                emptyMessage="当前没有屏蔽任何用户"
+                actionLabel="解除屏蔽"
+                busyId={busyId}
+                renderSubtitle={(u) => (
+                  <>
+                    {u.muteNotifications ? '已静音通知' : '保留通知'}
+                    {u.expiresAt
+                      ? ` · 到期 ${new Date(u.expiresAt).toLocaleDateString('zh-CN')}`
+                      : ' · 永久'}
+                  </>
+                )}
+                onSelectUser={(userId) => {
+                  onRequestClose?.();
+                  onOpenUser?.(userId);
+                }}
+                onAction={(u) => void handleUnmute(u)}
+              />
             </Tabs.Content>
 
             <Tabs.Content value="words" className="space-y-3">
@@ -1162,16 +1167,8 @@ export function SafetyListsPanel({
 
 export function SafetyListsDialog({
   open,
-  user = null,
-  initialTab = 'blocks',
   onOpenChange,
-  onOpenUser,
-  onOpenPost,
-  onOpenModerationList,
-  onOpenDataExport,
-  onPrivacyUpdated,
-  onPostSubscriptionPolicyUpdated,
-  onChanged,
+  ...panelProps
 }: SafetyListsDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1194,16 +1191,8 @@ export function SafetyListsDialog({
         <SettingsDialogBody className="mt-4">
           <SafetyListsPanel
             active={open}
-            user={user}
-            initialTab={initialTab}
             onRequestClose={() => onOpenChange(false)}
-            onOpenUser={onOpenUser}
-            onOpenPost={onOpenPost}
-            onOpenModerationList={onOpenModerationList}
-            onOpenDataExport={onOpenDataExport}
-            onPrivacyUpdated={onPrivacyUpdated}
-            onPostSubscriptionPolicyUpdated={onPostSubscriptionPolicyUpdated}
-            onChanged={onChanged}
+            {...panelProps}
           />
         </SettingsDialogBody>
       </SettingsDialogContent>
