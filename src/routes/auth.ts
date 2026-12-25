@@ -33,6 +33,7 @@ import {
   isOfficialUserId,
   isReservedOfficialNickname,
 } from '../lib/official';
+import { verifyProfileLinksRelMe } from '../lib/profile-link-verify';
 import {
   isValidEmail,
   isValidImageUrl,
@@ -42,6 +43,17 @@ import {
 import type { AppEnv, AuthUser } from '../types';
 
 const USER_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const PROFILE_LINK_VERIFY_COOLDOWN_MS = 30 * 1000;
+const profileLinkVerifyCooldowns = new Map<string, number>();
+
+export function resetProfileLinkVerifyCooldownForTests(): void {
+  profileLinkVerifyCooldowns.clear();
+}
+
+function buildUserProfileUrl(c: Context<AppEnv>, userId: string): string {
+  const origin = new URL(c.req.url).origin;
+  return `${origin}/users/${encodeURIComponent(userId)}`;
+}
 
 interface UserRow {
   id: string;
@@ -1237,7 +1249,10 @@ authRoutes.patch('/profile', async (c) => {
     if (!sanitizedLinks.ok) {
       return c.json({ error: sanitizedLinks.error }, 400);
     }
-    nextLinks = sanitizedLinks.links;
+    nextLinks = await verifyProfileLinksRelMe(sanitizedLinks.links, {
+      profileUrl: buildUserProfileUrl(c, user.id),
+      existingLinks: user.links,
+    });
   }
 
   const nowIso = new Date().toISOString();
@@ -1290,6 +1305,127 @@ authRoutes.patch('/profile', async (c) => {
       preferredLanguages: user.preferredLanguages ?? [],
       defaultPostLanguage: user.defaultPostLanguage ?? null,
       createdAt: user.createdAt,
+    },
+  });
+});
+
+authRoutes.post('/profile/links/verify', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+  if (await isOfficialUserId(c.env.DB, user.id)) {
+    return c.json({ error: '官方系统账号资料不可修改' }, 403);
+  }
+
+  if (user.links.length === 0) {
+    return c.json({
+      ok: true,
+      user: {
+        id: user.id,
+        email: user.email,
+        nickname: user.nickname,
+        avatarSeed: user.avatarSeed,
+        avatarUrl: user.avatarUrl,
+        bio: user.bio,
+        bannerUrl: user.bannerUrl,
+        links: [],
+        dmPolicy: user.dmPolicy ?? 'everyone',
+        isPrivate: Boolean(user.isPrivate),
+        requireAltText: Boolean(user.requireAltText),
+        preferredLanguages: user.preferredLanguages ?? [],
+        defaultPostLanguage: user.defaultPostLanguage ?? null,
+        createdAt: user.createdAt,
+      },
+      summary: {
+        total: 0,
+        verified: 0,
+        unverified: 0,
+      },
+    });
+  }
+
+  const nowMs = Date.now();
+  const lastVerifiedAt = profileLinkVerifyCooldowns.get(user.id);
+  if (
+    lastVerifiedAt !== undefined &&
+    nowMs - lastVerifiedAt < PROFILE_LINK_VERIFY_COOLDOWN_MS
+  ) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil(
+        (PROFILE_LINK_VERIFY_COOLDOWN_MS - (nowMs - lastVerifiedAt)) / 1000,
+      ),
+    );
+    c.header('Retry-After', String(retryAfterSeconds));
+    return c.json(
+      {
+        error: `外链验证过于频繁，请 ${retryAfterSeconds} 秒后再试`,
+        retryAfterSeconds,
+      },
+      429,
+    );
+  }
+
+  // Prune stale cooldown entries if map grows
+  if (profileLinkVerifyCooldowns.size > 500) {
+    for (const [uid, ts] of profileLinkVerifyCooldowns.entries()) {
+      if (nowMs - ts >= PROFILE_LINK_VERIFY_COOLDOWN_MS) {
+        profileLinkVerifyCooldowns.delete(uid);
+      }
+    }
+  }
+  profileLinkVerifyCooldowns.set(user.id, nowMs);
+
+  const verifiedLinks = await verifyProfileLinksRelMe(user.links, {
+    profileUrl: buildUserProfileUrl(c, user.id),
+    forceReverify: true,
+  });
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.prepare(
+    `INSERT INTO user_profiles (user_id, avatar_url, bio, banner_url, links_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET
+       links_json = excluded.links_json,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(
+      user.id,
+      user.avatarUrl,
+      user.bio,
+      user.bannerUrl,
+      JSON.stringify(verifiedLinks),
+      nowIso,
+    )
+    .run();
+
+  const verifiedCount = verifiedLinks.filter((l) =>
+    Boolean(l.verifiedAt),
+  ).length;
+
+  return c.json({
+    ok: true,
+    user: {
+      id: user.id,
+      email: user.email,
+      nickname: user.nickname,
+      avatarSeed: user.avatarSeed,
+      avatarUrl: user.avatarUrl,
+      bio: user.bio,
+      bannerUrl: user.bannerUrl,
+      links: verifiedLinks,
+      dmPolicy: user.dmPolicy ?? 'everyone',
+      isPrivate: Boolean(user.isPrivate),
+      requireAltText: Boolean(user.requireAltText),
+      preferredLanguages: user.preferredLanguages ?? [],
+      defaultPostLanguage: user.defaultPostLanguage ?? null,
+      createdAt: user.createdAt,
+    },
+    summary: {
+      total: verifiedLinks.length,
+      verified: verifiedCount,
+      unverified: verifiedLinks.length - verifiedCount,
     },
   });
 });

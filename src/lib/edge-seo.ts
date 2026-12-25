@@ -1730,10 +1730,12 @@ export async function buildUserSeoDocument(
     const linksHtml =
       profileLinks.length > 0
         ? `<ul aria-label="外部链接">${profileLinks
-            .map(
-              (link) =>
-                `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer nofollow">${escapeHtml(link.label)}</a></li>`,
-            )
+            .map((link) => {
+              const verifiedBadge = link.verifiedAt
+                ? ` <span data-verified-link="true" title="已验证外链（${escapeHtml(link.verifiedAt)}）">已验证</span>`
+                : '';
+              return `<li><a href="${escapeHtml(link.url)}" target="_blank" rel="me noopener noreferrer">${escapeHtml(link.label)}</a>${verifiedBadge}</li>`;
+            })
             .join('')}</ul>`
         : '';
 

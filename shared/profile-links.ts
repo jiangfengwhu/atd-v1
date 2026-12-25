@@ -1,6 +1,7 @@
 export interface ProfileLink {
   label: string;
   url: string;
+  verifiedAt?: string;
 }
 
 export const MAX_PROFILE_LINKS = 4;
@@ -8,6 +9,20 @@ export const MAX_PROFILE_LINK_LABEL_LENGTH = 30;
 export const MAX_PROFILE_LINK_URL_LENGTH = 300;
 
 const SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const ISO_TIMESTAMP_REGEX =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function normalizeVerifiedAt(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 40 || !ISO_TIMESTAMP_REGEX.test(trimmed)) {
+    return undefined;
+  }
+  if (Number.isNaN(Date.parse(trimmed))) {
+    return undefined;
+  }
+  return trimmed;
+}
 
 export type NormalizeProfileLinkUrlResult =
   { ok: true; url: string; hostname: string } | { ok: false; error: string };
@@ -127,6 +142,7 @@ export function sanitizeProfileLinks(raw: unknown): SanitizeProfileLinksResult {
       continue;
     }
     seenUrls.add(dedupKey);
+    // Always strip any client-supplied verifiedAt to prevent verification spoofing.
     links.push({ label, url: urlResult.url });
   }
 
@@ -147,7 +163,11 @@ export function parseProfileLinksJson(
     for (const item of parsed) {
       if (links.length >= MAX_PROFILE_LINKS) break;
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-      const record = item as { label?: unknown; url?: unknown };
+      const record = item as {
+        label?: unknown;
+        url?: unknown;
+        verifiedAt?: unknown;
+      };
       if (typeof record.url !== 'string') continue;
       const urlResult = normalizeProfileLinkUrl(record.url);
       if (!urlResult.ok) continue;
@@ -159,7 +179,12 @@ export function parseProfileLinksJson(
       const dedupKey = urlResult.url.toLowerCase();
       if (seenUrls.has(dedupKey)) continue;
       seenUrls.add(dedupKey);
-      links.push({ label, url: urlResult.url });
+      const verifiedAt = normalizeVerifiedAt(record.verifiedAt);
+      links.push(
+        verifiedAt
+          ? { label, url: urlResult.url, verifiedAt }
+          : { label, url: urlResult.url },
+      );
     }
     return links;
   } catch {
