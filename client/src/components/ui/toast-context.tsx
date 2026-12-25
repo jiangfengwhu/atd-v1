@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-export type ToastVariant = 'info' | 'success' | 'error';
+export type ToastVariant = 'info' | 'success' | 'warning' | 'error';
 
 export interface ToastOptions {
   variant?: ToastVariant;
@@ -27,6 +27,7 @@ export interface ToastContextValue {
 const DEFAULT_DURATIONS: Record<ToastVariant, number> = {
   info: 2800,
   success: 2800,
+  warning: 4000,
   error: 5000,
 };
 

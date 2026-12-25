@@ -61,6 +61,7 @@ import {
 } from '@/lib/realtime-unread-sync';
 import {
   emitSafetySync,
+  isBulkSafetyImportAction,
   isModerationListSafetyAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
@@ -580,7 +581,8 @@ export function NotificationsView({
     if (
       isMutedWordSafetyAction(event.action) ||
       isThreadMuteSafetyAction(event.action) ||
-      isModerationListSafetyAction(event.action)
+      isModerationListSafetyAction(event.action) ||
+      isBulkSafetyImportAction(event.action)
     ) {
       if (
         event.action === 'thread_unmute' &&

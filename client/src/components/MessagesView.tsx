@@ -67,7 +67,11 @@ import {
 } from '@/lib/dm-state';
 import { getPerfHook } from '@/lib/perfHook';
 import { type RealtimeConnectionStatus, realtimeClient } from '@/lib/realtime';
-import { emitSafetySync, useSafetySync } from '@/lib/safetySync';
+import {
+  emitSafetySync,
+  isBulkSafetyImportAction,
+  useSafetySync,
+} from '@/lib/safetySync';
 import { cn, formatRelativeTime } from '@/lib/utils';
 
 const ImageLightboxDialog = React.lazy(() =>
@@ -565,28 +569,6 @@ export function MessagesView({
     }
   }, [loadingList]);
 
-  useSafetySync((event) => {
-    if (event.action === 'block') {
-      setConversations((prev) => {
-        const next = prev.filter((c) => c.peer.id !== event.userId);
-        conversationsRef.current = next;
-        return next;
-      });
-      if (activePeerId === event.userId || activePeer?.id === event.userId) {
-        setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
-      }
-      void loadConversations(true);
-      return;
-    }
-
-    if (event.action === 'unblock') {
-      if (activePeerId === event.userId || activePeer?.id === event.userId) {
-        setBlockState((prev) => ({ ...prev, isBlockedByMe: false }));
-      }
-      void loadConversations(true);
-    }
-  });
-
   const loadThread = React.useCallback(
     async (peerId: string, silent = false) => {
       const seq = ++threadSeqRef.current;
@@ -765,6 +747,37 @@ export function MessagesView({
     },
     [currentUser.id, loadConversations, onUnreadUpdated],
   );
+
+  useSafetySync((event) => {
+    if (isBulkSafetyImportAction(event.action)) {
+      void loadConversations(true);
+      const currentPeerId = activePeerId ?? activePeer?.id;
+      if (currentPeerId) {
+        void loadThread(currentPeerId, true);
+      }
+      return;
+    }
+
+    if (event.action === 'block') {
+      setConversations((prev) => {
+        const next = prev.filter((c) => c.peer.id !== event.userId);
+        conversationsRef.current = next;
+        return next;
+      });
+      if (activePeerId === event.userId || activePeer?.id === event.userId) {
+        setBlockState((prev) => ({ ...prev, isBlockedByMe: true }));
+      }
+      void loadConversations(true);
+      return;
+    }
+
+    if (event.action === 'unblock') {
+      if (activePeerId === event.userId || activePeer?.id === event.userId) {
+        setBlockState((prev) => ({ ...prev, isBlockedByMe: false }));
+      }
+      void loadConversations(true);
+    }
+  });
 
   const handleLoadOlder = React.useCallback(async () => {
     if (

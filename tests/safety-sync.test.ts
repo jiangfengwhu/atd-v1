@@ -9,6 +9,7 @@ import {
   emitSafetySync,
   filterPostsExcludingRepostsByUser,
   filterPostsExcludingSafetyUser,
+  isBulkSafetyImportAction,
   isFollowRepostPreferenceAction,
   isModerationListSafetyAction,
   isMutedWordSafetyAction,
@@ -303,4 +304,44 @@ test('safetySync: dispatches follow repost preference events and filters only ta
     filtered.map((p) => p.id),
     ['authored-by-target', 'reposted-by-other'],
   );
+});
+
+test('safetySync: dispatches safety_bulk_import events with category and identifies them via isBulkSafetyImportAction', () => {
+  assert.equal(isBulkSafetyImportAction('safety_bulk_import'), true);
+  assert.equal(isBulkSafetyImportAction('block'), false);
+  assert.equal(isBulkSafetyImportAction('muted_word_update'), false);
+
+  const received: SafetySyncEvent[] = [];
+  const unsub = subscribeSafetySync((e) => received.push(e));
+  try {
+    const blocksEvent = emitSafetySync({
+      userId: 'me-1',
+      action: 'safety_bulk_import',
+      category: 'blocks',
+    });
+    const mutesEvent = emitSafetySync({
+      userId: 'me-1',
+      action: 'safety_bulk_import',
+      category: 'mutes',
+    });
+    const wordsEvent = emitSafetySync({
+      userId: 'me-1',
+      action: 'safety_bulk_import',
+      category: 'muted_words',
+    });
+
+    assert.equal(received.length, 3);
+    assert.deepEqual(
+      received.map((e) => ({ action: e.action, category: e.category })),
+      [
+        { action: 'safety_bulk_import', category: 'blocks' },
+        { action: 'safety_bulk_import', category: 'mutes' },
+        { action: 'safety_bulk_import', category: 'muted_words' },
+      ],
+    );
+    assert.ok(mutesEvent.seq > blocksEvent.seq);
+    assert.ok(wordsEvent.seq > mutesEvent.seq);
+  } finally {
+    unsub();
+  }
 });

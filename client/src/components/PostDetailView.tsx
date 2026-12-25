@@ -108,6 +108,7 @@ import {
 import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
+  isBulkSafetyImportAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   useSafetySync,
@@ -801,7 +802,10 @@ export function PostDetailView({
       return;
     }
 
-    if (isMutedWordSafetyAction(event.action)) {
+    if (
+      isMutedWordSafetyAction(event.action) ||
+      isBulkSafetyImportAction(event.action)
+    ) {
       const targetPostId = activePostIdRef.current;
       const seq = ++silentRefreshSeqRef.current;
       api
@@ -814,6 +818,7 @@ export function PostDetailView({
             return;
           }
           setPost(res.post);
+          setThreadPosts(res.threadPosts ?? []);
           setComments(res.comments);
           setCommentPagination(
             res.commentPagination ?? {
@@ -822,8 +827,21 @@ export function PostDetailView({
               nextCursor: null,
             },
           );
+          if (isBulkSafetyImportAction(event.action)) {
+            setAuthorBlocked(false);
+            setAuthorMuted(false);
+          }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (
+            !isBulkSafetyImportAction(event.action) ||
+            silentRefreshSeqRef.current !== seq ||
+            activePostIdRef.current !== targetPostId
+          ) {
+            return;
+          }
+          setReloadKey((k) => k + 1);
+        });
       return;
     }
 

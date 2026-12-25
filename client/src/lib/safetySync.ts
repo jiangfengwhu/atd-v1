@@ -1,6 +1,8 @@
 import * as React from 'react';
 import type { UnreadByType } from '@/lib/api';
 
+export type SafetyBulkImportCategory = 'blocks' | 'mutes' | 'muted_words';
+
 export type SafetyAction =
   | 'block'
   | 'unblock'
@@ -15,11 +17,13 @@ export type SafetyAction =
   | 'moderation_list_update'
   | 'moderation_list_unsubscribe'
   | 'follow_hide_reposts'
-  | 'follow_show_reposts';
+  | 'follow_show_reposts'
+  | 'safety_bulk_import';
 
 export interface SafetySyncEvent {
   userId: string;
   action: SafetyAction;
+  category?: SafetyBulkImportCategory;
   nickname?: string;
   muteNotifications?: boolean;
   expiresAt?: string | null;
@@ -56,6 +60,10 @@ export function isModerationListSafetyAction(action: SafetyAction): boolean {
 
 export function isFollowRepostPreferenceAction(action: SafetyAction): boolean {
   return action === 'follow_hide_reposts' || action === 'follow_show_reposts';
+}
+
+export function isBulkSafetyImportAction(action: SafetyAction): boolean {
+  return action === 'safety_bulk_import';
 }
 
 export function applyThreadMuteStateToPosts<

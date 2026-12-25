@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Copy,
@@ -18,7 +19,12 @@ import {
   SettingsDialogBody,
   SettingsDialogContent,
 } from '@/components/ui/dialog';
+import type { ToastVariant } from '@/components/ui/toast';
 import { ApiError } from '@/lib/api';
+import {
+  getEffectivePreviewChanges,
+  resolveCsvImportFeedback,
+} from '@/lib/csvImportFeedback';
 import {
   buildImportIssuesCsv,
   type CsvImportExecuteResponse,
@@ -40,7 +46,7 @@ export interface CsvImportDialogProps {
   title: string;
   onOpenChange: (open: boolean) => void;
   onImported?: (result: CsvImportExecuteResponse) => void;
-  onToast?: (message: string) => void;
+  onToast?: (message: string, variant?: ToastVariant) => void;
 }
 
 const CATEGORY_HINTS: Record<ExportCsvCategory, string> = {
@@ -163,8 +169,21 @@ export function CsvImportDialog({
     }
   };
 
+  const effectivePreviewChanges = preview
+    ? getEffectivePreviewChanges(preview.summary, mode)
+    : 0;
+  const hasEffectivePreviewChanges = effectivePreviewChanges > 0;
+
   const handleExecuteImport = async () => {
-    if (!category || !selectedFile || !preview || executing) return;
+    if (
+      !category ||
+      !selectedFile ||
+      !preview ||
+      !hasEffectivePreviewChanges ||
+      executing
+    ) {
+      return;
+    }
     if (mode === 'overwrite' && !overwriteConfirmed) return;
 
     setExecuting(true);
@@ -173,13 +192,8 @@ export function CsvImportDialog({
       const execResult = await importCategoryCsv(category, selectedFile, mode);
       setResult(execResult);
       onImported?.(execResult);
-      const addedTotal =
-        execResult.summary.imported +
-        execResult.summary.updated +
-        execResult.summary.requested;
-      onToast?.(
-        `「${title}」导入完成：生效 ${addedTotal} 条，跳过 ${execResult.summary.skipped} 条${execResult.summary.failed > 0 ? `，失败 ${execResult.summary.failed} 条` : ''}`,
-      );
+      const feedback = resolveCsvImportFeedback(title, execResult);
+      onToast?.(feedback.toastMessage, feedback.toastVariant);
     } catch (err) {
       if (err instanceof ExportRateLimitError) {
         const waitText = err.retryAfterSeconds
@@ -211,10 +225,10 @@ export function CsvImportDialog({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedReport(true);
-      onToast?.('已复制异常明细报告');
+      onToast?.('已复制异常明细报告', 'success');
       setTimeout(() => setCopiedReport(false), 2000);
     } catch {
-      onToast?.('复制失败，请尝试下载报告');
+      onToast?.('复制失败，请尝试下载报告', 'error');
     }
   };
 
@@ -227,10 +241,15 @@ export function CsvImportDialog({
 
   const canConfirmImport =
     Boolean(preview) &&
+    hasEffectivePreviewChanges &&
     !previewLoading &&
     !executing &&
     !result &&
     (mode === 'merge' || overwriteConfirmed);
+
+  const resultFeedback = result
+    ? resolveCsvImportFeedback(title, result)
+    : null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -429,6 +448,22 @@ export function CsvImportDialog({
                 )}
               </div>
 
+              {!hasEffectivePreviewChanges && (
+                <div
+                  data-testid="csv-import-no-changes-notice"
+                  className="flex items-start gap-2 rounded-xl border border-warning-border bg-warning-bg/70 px-3 py-2.5 text-xs text-warning-fg"
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span className="leading-relaxed">
+                    {preview.summary.toFail > 0
+                      ? '没有可执行的有效变更：文件中所有数据行均校验失败或已被跳过，请查看下方异常明细并修正后重新上传。'
+                      : mode === 'overwrite'
+                        ? '没有可执行的有效变更：文件内容与当前记录一致，无需新增、更新或移除任何项。'
+                        : '没有可执行的有效变更：文件中有效记录均已存在并被跳过，无需重复导入。'}
+                  </span>
+                </div>
+              )}
+
               {mode === 'overwrite' && (
                 <label
                   data-testid="csv-overwrite-confirm-box"
@@ -453,14 +488,37 @@ export function CsvImportDialog({
           )}
 
           {/* Execution Result */}
-          {result && (
+          {result && resultFeedback && (
             <section
               data-testid="csv-import-result-panel"
-              className="space-y-2.5 rounded-2xl border border-success-border bg-success-bg p-3.5 text-xs text-ink-primary"
+              data-import-outcome={resultFeedback.outcome}
+              className={cn(
+                'space-y-2.5 rounded-2xl border p-3.5 text-xs text-ink-primary',
+                resultFeedback.outcome === 'failed'
+                  ? 'border-danger-border bg-danger-bg'
+                  : resultFeedback.outcome === 'partial'
+                    ? 'border-warning-border bg-warning-bg'
+                    : 'border-success-border bg-success-bg',
+              )}
             >
-              <div className="flex items-center gap-1.5 font-semibold text-success-fg">
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
-                <span>导入已完成</span>
+              <div
+                className={cn(
+                  'flex items-center gap-1.5 font-semibold',
+                  resultFeedback.outcome === 'failed'
+                    ? 'text-danger-fg'
+                    : resultFeedback.outcome === 'partial'
+                      ? 'text-warning-fg'
+                      : 'text-success-fg',
+                )}
+              >
+                {resultFeedback.outcome === 'failed' ? (
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                ) : resultFeedback.outcome === 'partial' ? (
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                )}
+                <span>{resultFeedback.titleText}</span>
               </div>
               <p className="leading-relaxed text-ink-secondary">
                 共处理 {result.summary.totalRows} 行：新增{' '}

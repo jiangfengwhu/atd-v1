@@ -43,6 +43,7 @@ import {
 import {
   applyThreadMuteStateToPosts,
   filterPostsExcludingSafetyUser,
+  isBulkSafetyImportAction,
   isMutedWordSafetyAction,
   isThreadMuteSafetyAction,
   shouldHidePostForSafetyUser,
@@ -285,6 +286,18 @@ export const BookmarksView = React.memo(function BookmarksView({
       setItems((prev) =>
         applyThreadMuteStateToPosts(prev, targetRootId, nextMuted),
       );
+      return;
+    }
+
+    if (isBulkSafetyImportAction(event.action)) {
+      hiddenSafetyUserIdsRef.current.clear();
+      if (hidden) {
+        lastLoadedBookmarksKeyRef.current = null;
+        lastLoadedCollectionsKeyRef.current = null;
+        return;
+      }
+      void loadCollections();
+      void refreshBookmarksSilent();
       return;
     }
 

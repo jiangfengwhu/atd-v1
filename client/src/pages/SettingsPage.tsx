@@ -522,7 +522,9 @@ export function SettingsPage({ pathname }: SettingsPageProps) {
                   {activeSection === 'export' && (
                     <DataExportPanel
                       active
-                      onToast={(msg) => showToast(msg, 'success')}
+                      onToast={(msg, variant = 'success') =>
+                        showToast(msg, variant)
+                      }
                     />
                   )}
 
