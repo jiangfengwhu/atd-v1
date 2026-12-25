@@ -1,21 +1,18 @@
 import * as Tabs from '@radix-ui/react-tabs';
 import {
-  Clock,
   Heart,
   Image as ImageIcon,
   Link2Off,
   Loader2,
-  Lock,
   Quote,
   RefreshCw,
   Repeat2,
   RotateCcw,
-  UserCheck,
-  UserPlus,
 } from 'lucide-react';
 import * as React from 'react';
 import { AvatarBadge } from '@/components/AvatarBadge';
 import { ContentWarningBanner } from '@/components/ContentWarningBanner';
+import { FollowActionButton } from '@/components/FollowActionButton';
 import { LoadMoreFooter } from '@/components/LoadMoreFooter';
 import { OfficialBadge } from '@/components/OfficialBadge';
 import { Button } from '@/components/ui/button';
@@ -28,7 +25,11 @@ import {
   SettingsDialogContent,
 } from '@/components/ui/dialog';
 import type { ShowToastFn } from '@/components/ui/toast';
-import { useFollowToggle } from '@/hooks/useFollowToggle';
+import {
+  computeOptimisticFollowState,
+  resolveFollowToggleResponse,
+  useFollowToggle,
+} from '@/hooks/useFollowToggle';
 import { usePaginatedList } from '@/hooks/usePaginatedList';
 import {
   ApiError,
@@ -212,17 +213,8 @@ export function PostInteractionsDialog({
     async (targetUser: PostInteractionUserItem, e: React.MouseEvent) => {
       e.stopPropagation();
       const targetId = targetUser.id;
-      const prevFollowing = targetUser.isFollowing;
-      const prevRequested = Boolean(
-        !prevFollowing && targetUser.hasRequestedFollow,
-      );
-      const isPrivateTarget = Boolean(targetUser.isPrivate);
-      const nextFollowing = prevFollowing ? false : !isPrivateTarget;
-      const nextRequested = prevFollowing
-        ? false
-        : isPrivateTarget
-          ? !prevRequested
-          : false;
+      const { prevFollowing, prevRequested, nextFollowing, nextRequested } =
+        computeOptimisticFollowState(targetUser);
 
       await toggleFollow({
         targetId,
@@ -236,15 +228,12 @@ export function PostInteractionsDialog({
           }));
         },
         onSuccess: (res) => {
-          const resRequested = Boolean(
-            !res.following &&
-              (res.requested || res.followRequestStatus === 'pending'),
-          );
+          const resolved = resolveFollowToggleResponse(res);
           syncUserFollowInLists(targetId, (item) => ({
             ...item,
-            isFollowing: res.following,
-            hasRequestedFollow: resRequested,
-            isPrivate: item.isPrivate || resRequested,
+            isFollowing: resolved.following,
+            hasRequestedFollow: resolved.requested,
+            isPrivate: item.isPrivate || resolved.requested,
           }));
         },
         onRollback: () => {
@@ -437,42 +426,17 @@ export function PostInteractionsDialog({
                 </button>
 
                 {!isSelfItem && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant={
-                      u.isFollowing || isRequested ? 'outline' : 'default'
-                    }
-                    data-testid={`interaction-follow-btn-${u.id}`}
-                    title={isRequested ? '点击撤回关注申请' : undefined}
-                    disabled={pending}
+                  <FollowActionButton
+                    isFollowing={u.isFollowing}
+                    isRequested={isRequested}
+                    isPrivate={Boolean(u.isPrivate)}
+                    followsYou={Boolean(u.followsYou)}
+                    pending={pending}
+                    stopKeyDownPropagation
+                    dataTestId={`interaction-follow-btn-${u.id}`}
                     onClick={(e) => void handleToggleUserFollow(u, e)}
                     className="h-7 shrink-0 rounded-full px-3 text-[11px] font-semibold"
-                  >
-                    {pending ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : u.isFollowing ? (
-                      <>
-                        <UserCheck className="h-3 w-3" />
-                        已关注
-                      </>
-                    ) : isRequested ? (
-                      <>
-                        <Clock className="h-3 w-3" />
-                        已申请
-                      </>
-                    ) : u.isPrivate ? (
-                      <>
-                        <Lock className="h-3 w-3" />
-                        {u.followsYou ? '申请回关' : '申请关注'}
-                      </>
-                    ) : (
-                      <>
-                        <UserPlus className="h-3 w-3" />
-                        {u.followsYou ? '回关' : '关注'}
-                      </>
-                    )}
-                  </Button>
+                  />
                 )}
               </li>
             );

@@ -12,6 +12,101 @@ export interface FollowToggleResult {
   followingCount: number;
 }
 
+export interface FollowStateInput {
+  isFollowing: boolean;
+  hasRequestedFollow?: boolean;
+  followRequestStatus?: 'none' | 'pending' | null;
+  isPrivate?: boolean;
+}
+
+export interface OptimisticFollowState {
+  prevFollowing: boolean;
+  prevRequested: boolean;
+  isPrivateTarget: boolean;
+  nextFollowing: boolean;
+  nextRequested: boolean;
+  optimisticDelta: number;
+}
+
+export interface ResolvedFollowToggleResponse {
+  following: boolean;
+  requested: boolean;
+  followRequestStatus: 'none' | 'pending';
+}
+
+export function computeOptimisticFollowState(
+  input: FollowStateInput,
+): OptimisticFollowState {
+  const prevFollowing = Boolean(input.isFollowing);
+  const prevRequested = Boolean(
+    !prevFollowing &&
+      (input.hasRequestedFollow || input.followRequestStatus === 'pending'),
+  );
+  const isPrivateTarget = Boolean(input.isPrivate);
+  const nextFollowing = prevFollowing ? false : !isPrivateTarget;
+  const nextRequested = prevFollowing
+    ? false
+    : isPrivateTarget
+      ? !prevRequested
+      : false;
+  const optimisticDelta = (nextFollowing ? 1 : 0) - (prevFollowing ? 1 : 0);
+
+  return {
+    prevFollowing,
+    prevRequested,
+    isPrivateTarget,
+    nextFollowing,
+    nextRequested,
+    optimisticDelta,
+  };
+}
+
+export function resolveFollowToggleResponse(
+  res: Pick<
+    FollowToggleResult,
+    'following' | 'requested' | 'followRequestStatus'
+  >,
+): ResolvedFollowToggleResponse {
+  const following = Boolean(res.following);
+  const requested = Boolean(
+    !following && (res.requested || res.followRequestStatus === 'pending'),
+  );
+  return {
+    following,
+    requested,
+    followRequestStatus: requested ? 'pending' : 'none',
+  };
+}
+
+export function computeFollowCountDeltaCorrection(
+  prevFollowing: boolean,
+  optimisticDelta: number,
+  actualFollowing: boolean,
+): number {
+  const actualDelta = (actualFollowing ? 1 : 0) - (prevFollowing ? 1 : 0);
+  return actualDelta - optimisticDelta;
+}
+
+export function getFollowRequestToastMessage(
+  prev: { prevFollowing: boolean; prevRequested: boolean },
+  res: Pick<
+    FollowToggleResult,
+    'following' | 'requested' | 'followRequestStatus'
+  >,
+): string | null {
+  const wasFollowing = Boolean(prev.prevFollowing);
+  const wasRequested = Boolean(!wasFollowing && prev.prevRequested);
+  const resolved = resolveFollowToggleResponse(res);
+
+  if (!wasFollowing && resolved.requested && !wasRequested) {
+    return '已发送关注申请，等待对方审批';
+  }
+  if (wasRequested && !resolved.requested && !resolved.following) {
+    return '已撤回关注申请';
+  }
+  return null;
+}
+
 export interface UseFollowToggleOptions {
   currentUser: UserProfile | null;
   onRequireAuth?: () => void;
@@ -22,6 +117,7 @@ export interface ToggleFollowParams {
   targetId: string;
   prevFollowing?: boolean;
   prevRequested?: boolean;
+  invalidateHoverCard?: boolean;
   onOptimistic?: () => void;
   onSuccess?: (result: FollowToggleResult) => void;
   onRollback?: () => void;
@@ -49,6 +145,7 @@ export async function executeFollowToggle(
     targetId,
     prevFollowing,
     prevRequested,
+    invalidateHoverCard = true,
     onOptimistic,
     onSuccess,
     onRollback,
@@ -72,19 +169,20 @@ export async function executeFollowToggle(
   try {
     onOptimistic?.();
     const res = await toggleFollowApi(targetId);
-    invalidateHoverCardCache(targetId);
+    if (invalidateHoverCard) {
+      invalidateHoverCardCache(targetId);
+    }
     onSuccess?.(res);
     if (prevFollowing !== undefined || prevRequested !== undefined) {
-      const wasFollowing = Boolean(prevFollowing);
-      const wasRequested = Boolean(!wasFollowing && prevRequested);
-      const resRequested = Boolean(
-        !res.following &&
-          (res.requested || res.followRequestStatus === 'pending'),
+      const toastMessage = getFollowRequestToastMessage(
+        {
+          prevFollowing: Boolean(prevFollowing),
+          prevRequested: Boolean(prevRequested),
+        },
+        res,
       );
-      if (!wasFollowing && resRequested && !wasRequested) {
-        onToast?.('已发送关注申请，等待对方审批');
-      } else if (wasRequested && !resRequested && !res.following) {
-        onToast?.('已撤回关注申请');
+      if (toastMessage) {
+        onToast?.(toastMessage);
       }
     }
   } catch (err) {
