@@ -15,7 +15,6 @@ import * as React from 'react';
 import { MentionTextarea } from '@/components/MentionTextarea';
 import { PostImageNoticeBanner } from '@/components/PostImageNoticeBanner';
 import { PostImageQueueSection } from '@/components/PostImageQueueSection';
-import { normalizePostImages } from '@/components/PostImagesGrid';
 import { PostPolicySelectPill } from '@/components/PostPolicySelectPill';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
@@ -32,11 +31,17 @@ import {
   type UserProfile,
 } from '@/lib/api';
 import {
-  type InitialMediaImage,
   isSupportedImageFile,
   MAX_POST_IMAGES,
   MAX_UPLOAD_CONCURRENCY,
 } from '@/lib/mediaUploadQueue';
+import {
+  createPostEditorSnapshot,
+  isPostEditorDirty,
+  normalizeEditorImages,
+  type PostEditorSnapshot,
+  resolvePostEditorSyncAction,
+} from '@/lib/postEditorState';
 import { cn } from '@/lib/utils';
 
 const UPLOAD_PATH_REGEX = /^\/api\/uploads\/[a-zA-Z0-9_-]{6,80}$/;
@@ -56,19 +61,13 @@ function isValidClientImageUrl(url: string): boolean {
   }
 }
 
-function toInitialMediaImages(post: PostItem): InitialMediaImage[] {
-  return normalizePostImages(post).map((img) => ({
-    url: img.url,
-    alt: img.alt,
-  }));
-}
-
 export interface PostEditorFormProps {
   post: PostItem;
   currentUser?: UserProfile | null;
   onSaved: (updated: PostItem) => void;
   onCancel: () => void;
   onBusyChange?: (busy: boolean) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   headerSlot?: React.ReactNode;
   className?: string;
   formTestId?: string;
@@ -83,6 +82,7 @@ export function PostEditorForm({
   onSaved,
   onCancel,
   onBusyChange,
+  onDirtyChange,
   headerSlot,
   className,
   formTestId = 'post-editor-form',
@@ -93,24 +93,25 @@ export function PostEditorForm({
   const contentInputId = React.useId();
   const cwInputId = React.useId();
   const hasPoll = Boolean(post.poll);
-  const [content, setContent] = React.useState(post.content);
+  const [snapshot, setSnapshot] = React.useState<PostEditorSnapshot>(() =>
+    createPostEditorSnapshot(post),
+  );
+  const [content, setContent] = React.useState(snapshot.content);
   const [contentWarning, setContentWarning] = React.useState(
-    post.contentWarning ?? '',
+    snapshot.contentWarning,
   );
-  const [isSensitive, setIsSensitive] = React.useState(
-    Boolean(post.isSensitive),
-  );
+  const [isSensitive, setIsSensitive] = React.useState(snapshot.isSensitive);
   const [replyPolicy, setReplyPolicy] = React.useState<ReplyPolicy>(
-    post.replyPolicy ?? 'everyone',
+    snapshot.replyPolicy,
   );
   const [quotePolicy, setQuotePolicy] = React.useState<QuotePolicy>(
-    post.quotePolicy ?? 'everyone',
+    snapshot.quotePolicy,
   );
   const [language, setLanguage] = React.useState<PostLanguageCode | ''>(
-    post.language ?? '',
+    snapshot.language,
   );
   const mediaQueue = useMediaUploadQueue({
-    initialImages: toInitialMediaImages(post),
+    initialImages: snapshot.images,
     maxImages: MAX_POST_IMAGES,
     maxConcurrency: MAX_UPLOAD_CONCURRENCY,
   });
@@ -120,13 +121,13 @@ export function PostEditorForm({
   const { reset: resetMediaQueue } = mediaQueue;
   const [imageUrlInput, setImageUrlInput] = React.useState('');
   const [editingAltId, setEditingAltId] = React.useState<string | null>(null);
-  const [extraTags, setExtraTags] = React.useState<string[]>(() => {
-    const inlineSet = new Set(extractHashtagsFromContent(post.content));
-    return (post.tags ?? []).filter((t) => !inlineSet.has(t));
-  });
+  const [extraTags, setExtraTags] = React.useState<string[]>(
+    snapshot.extraTags,
+  );
   const [tagInput, setTagInput] = React.useState('');
   const [saving, setSaving] = React.useState(false);
   const [imageNotice, setImageNotice] = React.useState<string | null>(null);
+  const [remoteEditedNotice, setRemoteEditedNotice] = React.useState(false);
   const requireAltText = useRequireAltTextPreference(currentUser);
   const [highlightMissingAlt, setHighlightMissingAlt] = React.useState(false);
   const [altValidationError, setAltValidationError] = React.useState<
@@ -141,28 +142,100 @@ export function PostEditorForm({
   }, [requireAltText]);
   const [error, setError] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const isDirty = React.useMemo(
+    () =>
+      isPostEditorDirty(snapshot, {
+        content,
+        contentWarning,
+        isSensitive,
+        replyPolicy,
+        quotePolicy,
+        language,
+        extraTags,
+        images,
+        pendingImageUrl: imageUrlInput,
+        hasPoll,
+      }),
+    [
+      snapshot,
+      content,
+      contentWarning,
+      isSensitive,
+      replyPolicy,
+      quotePolicy,
+      language,
+      extraTags,
+      images,
+      imageUrlInput,
+      hasPoll,
+    ],
+  );
+
+  const isDirtyRef = React.useRef(isDirty);
+  isDirtyRef.current = isDirty;
+  const snapshotRef = React.useRef(snapshot);
+  snapshotRef.current = snapshot;
   const isFirstPostSyncRef = React.useRef(true);
+
+  const applySnapshotToForm = React.useCallback(
+    (nextSnapshot: PostEditorSnapshot) => {
+      snapshotRef.current = nextSnapshot;
+      setSnapshot(nextSnapshot);
+      setContent(nextSnapshot.content);
+      setContentWarning(nextSnapshot.contentWarning);
+      setIsSensitive(nextSnapshot.isSensitive);
+      setReplyPolicy(nextSnapshot.replyPolicy);
+      setQuotePolicy(nextSnapshot.quotePolicy);
+      setLanguage(nextSnapshot.language);
+      resetMediaQueue(nextSnapshot.images);
+      setImageUrlInput('');
+      setEditingAltId(null);
+      setExtraTags(nextSnapshot.extraTags);
+      setTagInput('');
+      setImageNotice(null);
+      setHighlightMissingAlt(false);
+      setAltValidationError(null);
+      setRemoteEditedNotice(false);
+      setError(null);
+    },
+    [resetMediaQueue],
+  );
 
   React.useEffect(() => {
     if (isFirstPostSyncRef.current) {
       isFirstPostSyncRef.current = false;
       return;
     }
-    setContent(post.content);
-    setContentWarning(post.contentWarning ?? '');
-    setIsSensitive(Boolean(post.isSensitive));
-    setReplyPolicy(post.replyPolicy ?? 'everyone');
-    setQuotePolicy(post.quotePolicy ?? 'everyone');
-    setLanguage(post.language ?? '');
-    resetMediaQueue(toInitialMediaImages(post));
-    setImageUrlInput('');
-    setEditingAltId(null);
-    const inlineSet = new Set(extractHashtagsFromContent(post.content));
-    setExtraTags((post.tags ?? []).filter((t) => !inlineSet.has(t)));
-    setTagInput('');
-    setImageNotice(null);
-    setError(null);
-  }, [post, resetMediaQueue]);
+
+    const { action, incomingSnapshot } = resolvePostEditorSyncAction({
+      snapshot: snapshotRef.current,
+      incomingPost: post,
+      isDirty: isDirtyRef.current,
+    });
+
+    if (action === 'reset') {
+      applySnapshotToForm(incomingSnapshot);
+      return;
+    }
+
+    if (action === 'warn-remote-edit') {
+      setRemoteEditedNotice(true);
+      return;
+    }
+
+    if (
+      !isDirtyRef.current &&
+      incomingSnapshot.editedAt !== snapshotRef.current.editedAt
+    ) {
+      const updatedSnapshot: PostEditorSnapshot = {
+        ...snapshotRef.current,
+        editedAt: incomingSnapshot.editedAt,
+      };
+      snapshotRef.current = updatedSnapshot;
+      setSnapshot(updatedSnapshot);
+    }
+  }, [post, applySnapshotToForm]);
 
   const busy = saving || uploading;
   React.useEffect(() => {
@@ -170,10 +243,15 @@ export function PostEditorForm({
   }, [busy, onBusyChange]);
 
   React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  React.useEffect(() => {
     return () => {
       onBusyChange?.(false);
+      onDirtyChange?.(false);
     };
-  }, [onBusyChange]);
+  }, [onBusyChange, onDirtyChange]);
 
   const inlineTags = React.useMemo(
     () => extractHashtagsFromContent(content),
@@ -382,6 +460,13 @@ export function PostEditorForm({
         quotePolicy,
         language: language || null,
       });
+      const savedSnapshot = createPostEditorSnapshot(res.post);
+      snapshotRef.current = savedSnapshot;
+      setSnapshot(savedSnapshot);
+      setRemoteEditedNotice(false);
+      resetMediaQueue(normalizeEditorImages(res.post));
+      setImageUrlInput('');
+      onDirtyChange?.(false);
       onSaved(res.post);
     } catch (err) {
       setError(
@@ -404,6 +489,26 @@ export function PostEditorForm({
       className={cn('space-y-4', className)}
     >
       {headerSlot}
+
+      {remoteEditedNotice && (
+        <Banner
+          variant="warning"
+          role="status"
+          data-testid="edit-remote-update-banner"
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            检测到该动态在服务端已被更新，已保留你当前的编辑草稿；继续保存将覆盖服务端最新版本。
+          </span>
+          <button
+            type="button"
+            onClick={() => setRemoteEditedNotice(false)}
+            className="shrink-0 font-semibold underline underline-offset-2 hover:opacity-80"
+          >
+            知道了
+          </button>
+        </Banner>
+      )}
 
       {error && (
         <Banner variant="danger" role="alert">

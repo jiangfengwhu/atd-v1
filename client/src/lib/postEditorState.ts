@@ -1,0 +1,187 @@
+import { extractHashtagsFromContent } from '@shared/hashtags';
+import type { PostLanguageCode } from '@shared/languages';
+import type {
+  PostImageItem,
+  PostItem,
+  QuotePolicy,
+  ReplyPolicy,
+} from '@/lib/api';
+import type {
+  InitialMediaImage,
+  MediaUploadItem,
+} from '@/lib/mediaUploadQueue';
+
+export interface PostEditorSnapshot {
+  postId: string;
+  editedAt: string | null;
+  content: string;
+  contentWarning: string;
+  isSensitive: boolean;
+  replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
+  language: PostLanguageCode | '';
+  extraTags: string[];
+  images: InitialMediaImage[];
+}
+
+export interface PostEditorDraftState {
+  content: string;
+  contentWarning: string;
+  isSensitive: boolean;
+  replyPolicy: ReplyPolicy;
+  quotePolicy: QuotePolicy;
+  language: PostLanguageCode | '';
+  extraTags: string[];
+  images: Pick<MediaUploadItem, 'status' | 'uploadedUrl' | 'alt'>[];
+  pendingImageUrl?: string;
+  hasPoll?: boolean;
+}
+
+export type PostEditorSyncAction = 'reset' | 'warn-remote-edit' | 'ignore';
+
+export function normalizeEditorImages(post: {
+  images?: PostImageItem[];
+  imageUrl?: string;
+}): InitialMediaImage[] {
+  if (Array.isArray(post.images) && post.images.length > 0) {
+    return post.images
+      .filter((img) => Boolean(img?.url?.trim()))
+      .slice(0, 4)
+      .map((img) => ({
+        url: img.url.trim(),
+        alt: (img.alt ?? '').trim(),
+      }));
+  }
+  const fallback = (post.imageUrl ?? '').trim();
+  if (fallback) {
+    return [{ url: fallback, alt: '' }];
+  }
+  return [];
+}
+
+export function extractEditorExtraTags(
+  post: Pick<PostItem, 'content' | 'tags'>,
+): string[] {
+  const inlineSet = new Set(extractHashtagsFromContent(post.content));
+  return (post.tags ?? []).filter((tag) => !inlineSet.has(tag));
+}
+
+export function createPostEditorSnapshot(post: PostItem): PostEditorSnapshot {
+  return {
+    postId: post.id,
+    editedAt: post.editedAt ?? null,
+    content: post.content,
+    contentWarning: post.contentWarning ?? '',
+    isSensitive: Boolean(post.isSensitive),
+    replyPolicy: post.replyPolicy ?? 'everyone',
+    quotePolicy: post.quotePolicy ?? 'everyone',
+    language: post.language ?? '',
+    extraTags: extractEditorExtraTags(post),
+    images: normalizeEditorImages(post),
+  };
+}
+
+function areStringArraysEqual(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function areImagesEqual(
+  a: readonly InitialMediaImage[],
+  b: readonly InitialMediaImage[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].url !== b[i].url || a[i].alt !== b[i].alt) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function arePostEditorSnapshotsEqual(
+  a: PostEditorSnapshot,
+  b: PostEditorSnapshot,
+): boolean {
+  return (
+    a.postId === b.postId &&
+    a.content === b.content &&
+    a.contentWarning === b.contentWarning &&
+    a.isSensitive === b.isSensitive &&
+    a.replyPolicy === b.replyPolicy &&
+    a.quotePolicy === b.quotePolicy &&
+    a.language === b.language &&
+    areStringArraysEqual(a.extraTags, b.extraTags) &&
+    areImagesEqual(a.images, b.images)
+  );
+}
+
+export function isPostEditorDirty(
+  snapshot: PostEditorSnapshot,
+  draft: PostEditorDraftState,
+): boolean {
+  if (draft.content !== snapshot.content) return true;
+  if (draft.contentWarning !== snapshot.contentWarning) return true;
+  if (draft.isSensitive !== snapshot.isSensitive) return true;
+  if (draft.replyPolicy !== snapshot.replyPolicy) return true;
+  if (draft.quotePolicy !== snapshot.quotePolicy) return true;
+  if (draft.language !== snapshot.language) return true;
+  if (!areStringArraysEqual(draft.extraTags, snapshot.extraTags)) return true;
+
+  if (!draft.hasPoll) {
+    if ((draft.pendingImageUrl ?? '').trim().length > 0) return true;
+    for (const item of draft.images) {
+      if (item.status !== 'uploaded' || !item.uploadedUrl?.trim()) {
+        return true;
+      }
+    }
+    const normalizedDraftImages: InitialMediaImage[] = draft.images.map(
+      (item) => ({
+        url: (item.uploadedUrl ?? '').trim(),
+        alt: item.alt.trim(),
+      }),
+    );
+    if (!areImagesEqual(normalizedDraftImages, snapshot.images)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function resolvePostEditorSyncAction(params: {
+  snapshot: PostEditorSnapshot;
+  incomingPost: PostItem;
+  isDirty: boolean;
+}): {
+  action: PostEditorSyncAction;
+  incomingSnapshot: PostEditorSnapshot;
+} {
+  const incomingSnapshot = createPostEditorSnapshot(params.incomingPost);
+
+  if (incomingSnapshot.postId !== params.snapshot.postId) {
+    return { action: 'reset', incomingSnapshot };
+  }
+
+  if (!params.isDirty) {
+    if (!arePostEditorSnapshotsEqual(params.snapshot, incomingSnapshot)) {
+      return { action: 'reset', incomingSnapshot };
+    }
+    return { action: 'ignore', incomingSnapshot };
+  }
+
+  if (
+    incomingSnapshot.editedAt &&
+    incomingSnapshot.editedAt !== params.snapshot.editedAt
+  ) {
+    return { action: 'warn-remote-edit', incomingSnapshot };
+  }
+
+  return { action: 'ignore', incomingSnapshot };
+}
