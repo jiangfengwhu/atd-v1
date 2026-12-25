@@ -147,6 +147,7 @@ import {
   removeRecentSearch,
   subscribeRecentSearches,
 } from '@/lib/searchHistoryStorage';
+import { setUserHoverCardViewer } from '@/lib/userHoverCardCache';
 import { cn } from '@/lib/utils';
 
 const FEED_SORT_LINKS: ReadonlyArray<{
@@ -1026,10 +1027,12 @@ export function CommunityPage() {
         })),
       ]);
       const loadedUser = me.authenticated ? me.user : null;
+      setUserHoverCardViewer(loadedUser?.id ?? null);
       setUser(loadedUser);
       setAccounts(accountsRes.accounts);
       loadUnreadSummary(loadedUser);
     } catch {
+      setUserHoverCardViewer(null);
       setUser(null);
       setAccounts([]);
       setMessagesUnread(0);
@@ -1371,6 +1374,7 @@ export function CommunityPage() {
   React.useEffect(() => {
     return subscribeUnauthorized('community', () => {
       realtimeClient.disconnect();
+      setUserHoverCardViewer(null);
       setUser(null);
       setAccounts([]);
       setAuthRevision((r) => r + 1);
@@ -2756,6 +2760,7 @@ export function CommunityPage() {
     nextAccounts?: AccountSummary[],
     previousUserId?: string,
   ) => {
+    setUserHoverCardViewer(nextUser?.id ?? null);
     setUser(nextUser);
     if (nextAccounts !== undefined) {
       setAccounts(nextAccounts);

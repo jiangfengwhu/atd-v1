@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ShowToastFn } from '@/components/ui/toast';
 import { ApiError, api, type UserProfile } from '@/lib/api';
+import { invalidateUserHoverCardCache } from '@/lib/userHoverCardCache';
 
 export interface FollowToggleResult {
   ok: true;
@@ -30,6 +31,55 @@ export interface UseFollowToggleReturn {
   toggleFollow: (params: ToggleFollowParams) => Promise<void>;
 }
 
+export interface ExecuteFollowToggleDeps {
+  toggleFollowApi?: (targetId: string) => Promise<FollowToggleResult>;
+  invalidateHoverCardCache?: (userId?: string) => void;
+}
+
+export async function executeFollowToggle(
+  params: ToggleFollowParams,
+  options: UseFollowToggleOptions,
+  inFlight: Set<string>,
+  onPendingChange?: (targetId: string, pending: boolean) => void,
+  deps: ExecuteFollowToggleDeps = {},
+): Promise<void> {
+  const { targetId, onOptimistic, onSuccess, onRollback } = params;
+  const { currentUser, onRequireAuth, onToast } = options;
+  const toggleFollowApi = deps.toggleFollowApi ?? api.toggleFollow;
+  const invalidateHoverCardCache =
+    deps.invalidateHoverCardCache ?? invalidateUserHoverCardCache;
+
+  if (!currentUser) {
+    onRequireAuth?.();
+    return;
+  }
+  if (inFlight.has(targetId)) {
+    return;
+  }
+
+  inFlight.add(targetId);
+  onPendingChange?.(targetId, true);
+
+  try {
+    onOptimistic?.();
+    const res = await toggleFollowApi(targetId);
+    invalidateHoverCardCache(targetId);
+    onSuccess?.(res);
+  } catch (err) {
+    onRollback?.();
+    if (err instanceof ApiError && err.kind === 'unauthorized') {
+      return;
+    }
+    onToast?.(
+      err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
+      'error',
+    );
+  } finally {
+    inFlight.delete(targetId);
+    onPendingChange?.(targetId, false);
+  }
+}
+
 export function useFollowToggle(
   options: UseFollowToggleOptions,
 ): UseFollowToggleReturn {
@@ -46,54 +96,26 @@ export function useFollowToggle(
     [pendingIds],
   );
 
-  const toggleFollow = React.useCallback(
-    async ({
-      targetId,
-      onOptimistic,
-      onSuccess,
-      onRollback,
-    }: ToggleFollowParams) => {
-      const { currentUser, onRequireAuth, onToast } = optionsRef.current;
-      if (!currentUser) {
-        onRequireAuth?.();
-        return;
-      }
-      if (inFlightRef.current.has(targetId)) {
-        return;
-      }
-
-      inFlightRef.current.add(targetId);
-      setPendingIds((prev) => {
-        const next = new Set(prev);
-        next.add(targetId);
-        return next;
-      });
-
-      try {
-        onOptimistic?.();
-        const res = await api.toggleFollow(targetId);
-        onSuccess?.(res);
-      } catch (err) {
-        onRollback?.();
-        if (err instanceof ApiError && err.kind === 'unauthorized') {
-          return;
-        }
-        onToast?.(
-          err instanceof ApiError ? err.message : '关注操作失败，请稍后重试',
-          'error',
-        );
-      } finally {
-        inFlightRef.current.delete(targetId);
+  const toggleFollow = React.useCallback(async (params: ToggleFollowParams) => {
+    await executeFollowToggle(
+      params,
+      optionsRef.current,
+      inFlightRef.current,
+      (targetId, pending) => {
         setPendingIds((prev) => {
+          if (pending) {
+            const next = new Set(prev);
+            next.add(targetId);
+            return next;
+          }
           if (!prev.has(targetId)) return prev;
           const next = new Set(prev);
           next.delete(targetId);
           return next;
         });
-      }
-    },
-    [],
-  );
+      },
+    );
+  }, []);
 
   return {
     pendingIds,
