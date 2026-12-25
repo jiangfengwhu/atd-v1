@@ -225,6 +225,116 @@ interface ExpandedGroupState {
 
 const EXPANDED_ACTORS_PAGE_SIZE = 20;
 
+const BOXED_PREVIEW_FALLBACKS: Record<
+  'quote' | 'new_post',
+  { defaultText: string; withImageText: string }
+> = {
+  quote: {
+    defaultText: '引用了你的动态',
+    withImageText: '引用了你的动态（含图片）',
+  },
+  new_post: {
+    defaultText: '发布了新动态',
+    withImageText: '发布了新动态（含图片）',
+  },
+};
+
+function renderCommentNotificationPreview(item: NotificationItem) {
+  return (
+    <>
+      {item.contentPreview && (
+        <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
+          {item.contentPreview}
+        </p>
+      )}
+      {(item.post?.contentPreview || item.post?.contentWarning?.trim()) && (
+        <ProtectedSummaryText
+          prefix="原动态："
+          text={item.post?.contentPreview}
+          contentWarning={item.post?.contentWarning}
+          className="block truncate text-xs text-ink-muted"
+        />
+      )}
+    </>
+  );
+}
+
+function renderBoxedNotificationPreview(
+  item: NotificationItem,
+  fallback?: { defaultText: string; withImageText: string },
+) {
+  if (
+    item.post?.contentWarning?.trim() ||
+    item.contentPreview ||
+    item.post?.contentPreview
+  ) {
+    return (
+      <ProtectedSummaryText
+        variant="box"
+        text={item.contentPreview || item.post?.contentPreview}
+        contentWarning={item.post?.contentWarning}
+      />
+    );
+  }
+  if (!fallback) return null;
+  return (
+    <p className="truncate text-xs text-ink-muted">
+      {item.post?.imageUrl ? fallback.withImageText : fallback.defaultText}
+    </p>
+  );
+}
+
+function NotificationPreview({
+  item,
+  isGrouped,
+  actorCount,
+}: {
+  item: NotificationItem;
+  isGrouped: boolean;
+  actorCount: number;
+}) {
+  switch (item.type) {
+    case 'mention':
+      return item.commentId
+        ? renderCommentNotificationPreview(item)
+        : renderBoxedNotificationPreview(item);
+    case 'comment':
+      return renderCommentNotificationPreview(item);
+    case 'like':
+    case 'repost':
+      return (
+        <ProtectedSummaryText
+          text={item.post?.contentPreview || item.contentPreview}
+          contentWarning={item.post?.contentWarning}
+          fallback="你的动态"
+          className="block truncate text-xs text-ink-muted"
+        />
+      );
+    case 'quote':
+    case 'new_post':
+      return renderBoxedNotificationPreview(
+        item,
+        BOXED_PREVIEW_FALLBACKS[item.type],
+      );
+    case 'follow':
+      return (
+        <p className="text-xs text-ink-muted">
+          {isGrouped
+            ? `共 ${actorCount} 位新粉丝，点击展开查看或进入主页`
+            : item.contentPreview === '通过了你的关注申请'
+              ? '已通过你的关注申请，点击查看 TA 的个人主页'
+              : '点击查看 TA 的个人主页'}
+        </p>
+      );
+    case 'follow_request':
+      return (
+        <p className="line-clamp-2 text-xs text-ink-secondary">
+          {item.actor.bio?.trim() || '请求关注你，批准后可查看你的仅关注者动态'}
+        </p>
+      );
+  }
+}
+
 export function NotificationsView({
   onUnreadUpdated,
   onOpenPost,
@@ -282,6 +392,30 @@ export function NotificationsView({
     };
   }, []);
 
+  const createNotificationsPageFetcher = React.useCallback(
+    (selectedFilter: FilterType) =>
+      async (offset: number, limit: number, isCurrent: () => boolean) => {
+        const res = await api.listNotifications({
+          type: selectedFilter,
+          limit,
+          offset,
+        });
+        if (isMountedRef.current && isCurrent()) {
+          setUnreadCount(res.unreadCount);
+          setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+          if (typeof res.filteredCount === 'number') {
+            setFilteredCount(res.filteredCount);
+          }
+          onUnreadUpdated(res.unreadCount);
+        }
+        return {
+          items: res.notifications,
+          total: res.total,
+        };
+      },
+    [onUnreadUpdated],
+  );
+
   const {
     items: notifications,
     total,
@@ -300,76 +434,26 @@ export function NotificationsView({
     initialLoading: true,
     getId: getNotificationItemKey,
     defaultErrorMessage: '加载通知失败，请稍后重试',
-    fetchPage: async (offset, limit, isCurrent) => {
-      const res = await api.listNotifications({
-        type: filter,
-        limit,
-        offset,
-      });
-      if (isMountedRef.current && isCurrent()) {
-        setUnreadCount(res.unreadCount);
-        setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-        if (typeof res.filteredCount === 'number') {
-          setFilteredCount(res.filteredCount);
-        }
-        onUnreadUpdated(res.unreadCount);
-      }
-      return {
-        items: res.notifications,
-        total: res.total,
-      };
-    },
+    fetchPage: createNotificationsPageFetcher(filter),
   });
 
   const loadNotifications = React.useCallback(
     async (selectedFilter: FilterType) => {
       setActionError(null);
-      await loadInitialNotifications(async (offset, limit, isCurrent) => {
-        const res = await api.listNotifications({
-          type: selectedFilter,
-          limit,
-          offset,
-        });
-        if (isMountedRef.current && isCurrent()) {
-          setUnreadCount(res.unreadCount);
-          setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-          if (typeof res.filteredCount === 'number') {
-            setFilteredCount(res.filteredCount);
-          }
-          onUnreadUpdated(res.unreadCount);
-        }
-        return {
-          items: res.notifications,
-          total: res.total,
-        };
-      });
+      await loadInitialNotifications(
+        createNotificationsPageFetcher(selectedFilter),
+      );
     },
-    [loadInitialNotifications, onUnreadUpdated],
+    [createNotificationsPageFetcher, loadInitialNotifications],
   );
 
   const refreshNotificationsSilently = React.useCallback(
     async (selectedFilter: FilterType) => {
-      await refreshSilentNotifications(async (offset, limit, isCurrent) => {
-        const res = await api.listNotifications({
-          type: selectedFilter,
-          limit,
-          offset,
-        });
-        if (isCurrent()) {
-          setUnreadCount(res.unreadCount);
-          setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-          if (typeof res.filteredCount === 'number') {
-            setFilteredCount(res.filteredCount);
-          }
-          onUnreadUpdated(res.unreadCount);
-        }
-        return {
-          items: res.notifications,
-          total: res.total,
-        };
-      });
+      await refreshSilentNotifications(
+        createNotificationsPageFetcher(selectedFilter),
+      );
     },
-    [onUnreadUpdated, refreshSilentNotifications],
+    [createNotificationsPageFetcher, refreshSilentNotifications],
   );
 
   // Initial load preserves unread red dots on category tabs
@@ -886,7 +970,16 @@ export function NotificationsView({
     }
   };
 
-  const handleApproveFilteredNotification = async (item: NotificationItem) => {
+  const runFilteredNotificationAction = async <
+    TRes extends { filteredCount: number },
+  >(
+    item: NotificationItem,
+    options: {
+      execute: (id: string) => Promise<TRes>;
+      onSuccess: (res: TRes) => void;
+      fallbackErrorMessage: string;
+    },
+  ) => {
     if (filteredActionBusyIds.has(item.id) || clearingFiltered) return;
     setActionError(null);
     setFilteredActionBusyIds((prev) => {
@@ -896,19 +989,16 @@ export function NotificationsView({
     });
 
     try {
-      const res = await api.approveFilteredNotification(item.id);
+      const res = await options.execute(item.id);
       if (!isMountedRef.current) return;
       setNotifications((prev) => prev.filter((n) => n.id !== item.id));
       setNotificationsTotal((prev) => Math.max(0, prev - 1));
       setFilteredCount(res.filteredCount);
-      setUnreadCount(res.unreadCount);
-      setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
-      onUnreadUpdated(res.unreadCount);
-      onToast?.('已放行至主通知列表', 'success');
+      options.onSuccess(res);
     } catch (err) {
       if (!isMountedRef.current) return;
       const msg =
-        err instanceof ApiError ? err.message : '放行通知失败，请稍后重试';
+        err instanceof ApiError ? err.message : options.fallbackErrorMessage;
       setActionError(msg);
       onToast?.(msg, 'error');
     } finally {
@@ -923,39 +1013,26 @@ export function NotificationsView({
     }
   };
 
-  const handleDismissFilteredNotification = async (item: NotificationItem) => {
-    if (filteredActionBusyIds.has(item.id) || clearingFiltered) return;
-    setActionError(null);
-    setFilteredActionBusyIds((prev) => {
-      const next = new Set(prev);
-      next.add(item.id);
-      return next;
+  const handleApproveFilteredNotification = (item: NotificationItem) =>
+    runFilteredNotificationAction(item, {
+      execute: (id) => api.approveFilteredNotification(id),
+      onSuccess: (res) => {
+        setUnreadCount(res.unreadCount);
+        setUnreadByType(res.unreadByType ?? EMPTY_UNREAD_BY_TYPE);
+        onUnreadUpdated(res.unreadCount);
+        onToast?.('已放行至主通知列表', 'success');
+      },
+      fallbackErrorMessage: '放行通知失败，请稍后重试',
     });
 
-    try {
-      const res = await api.dismissFilteredNotification(item.id);
-      if (!isMountedRef.current) return;
-      setNotifications((prev) => prev.filter((n) => n.id !== item.id));
-      setNotificationsTotal((prev) => Math.max(0, prev - 1));
-      setFilteredCount(res.filteredCount);
-      onToast?.('已忽略该通知', 'info');
-    } catch (err) {
-      if (!isMountedRef.current) return;
-      const msg =
-        err instanceof ApiError ? err.message : '忽略通知失败，请稍后重试';
-      setActionError(msg);
-      onToast?.(msg, 'error');
-    } finally {
-      if (isMountedRef.current) {
-        setFilteredActionBusyIds((prev) => {
-          if (!prev.has(item.id)) return prev;
-          const next = new Set(prev);
-          next.delete(item.id);
-          return next;
-        });
-      }
-    }
-  };
+  const handleDismissFilteredNotification = (item: NotificationItem) =>
+    runFilteredNotificationAction(item, {
+      execute: (id) => api.dismissFilteredNotification(id),
+      onSuccess: () => {
+        onToast?.('已忽略该通知', 'info');
+      },
+      fallbackErrorMessage: '忽略通知失败，请稍后重试',
+    });
 
   const handleOpenClearFilteredDialog = () => {
     if (
@@ -1481,137 +1558,11 @@ export function NotificationsView({
                             )}
                         </div>
 
-                        {item.type === 'mention' && (
-                          <>
-                            {item.commentId ? (
-                              <>
-                                {item.contentPreview && (
-                                  <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
-                                    {item.contentPreview}
-                                  </p>
-                                )}
-                                {(item.post?.contentPreview ||
-                                  item.post?.contentWarning?.trim()) && (
-                                  <ProtectedSummaryText
-                                    prefix="原动态："
-                                    text={item.post?.contentPreview}
-                                    contentWarning={item.post?.contentWarning}
-                                    className="block truncate text-xs text-ink-muted"
-                                  />
-                                )}
-                              </>
-                            ) : (
-                              (item.post?.contentWarning?.trim() ||
-                                item.contentPreview ||
-                                item.post?.contentPreview) && (
-                                <ProtectedSummaryText
-                                  variant="box"
-                                  text={
-                                    item.contentPreview ||
-                                    item.post?.contentPreview
-                                  }
-                                  contentWarning={item.post?.contentWarning}
-                                />
-                              )
-                            )}
-                          </>
-                        )}
-
-                        {item.type === 'comment' && (
-                          <>
-                            {item.contentPreview && (
-                              <p className="line-clamp-2 rounded-xl border border-line-subtle bg-surface-muted/60 px-3 py-1.5 text-sm text-ink-secondary">
-                                {item.contentPreview}
-                              </p>
-                            )}
-                            {(item.post?.contentPreview ||
-                              item.post?.contentWarning?.trim()) && (
-                              <ProtectedSummaryText
-                                prefix="原动态："
-                                text={item.post?.contentPreview}
-                                contentWarning={item.post?.contentWarning}
-                                className="block truncate text-xs text-ink-muted"
-                              />
-                            )}
-                          </>
-                        )}
-
-                        {item.type === 'like' && (
-                          <ProtectedSummaryText
-                            text={
-                              item.post?.contentPreview || item.contentPreview
-                            }
-                            contentWarning={item.post?.contentWarning}
-                            fallback="你的动态"
-                            className="block truncate text-xs text-ink-muted"
-                          />
-                        )}
-
-                        {item.type === 'repost' && (
-                          <ProtectedSummaryText
-                            text={
-                              item.post?.contentPreview || item.contentPreview
-                            }
-                            contentWarning={item.post?.contentWarning}
-                            fallback="你的动态"
-                            className="block truncate text-xs text-ink-muted"
-                          />
-                        )}
-
-                        {item.type === 'quote' &&
-                          (item.post?.contentWarning?.trim() ||
-                          item.contentPreview ||
-                          item.post?.contentPreview ? (
-                            <ProtectedSummaryText
-                              variant="box"
-                              text={
-                                item.contentPreview || item.post?.contentPreview
-                              }
-                              contentWarning={item.post?.contentWarning}
-                            />
-                          ) : (
-                            <p className="truncate text-xs text-ink-muted">
-                              {item.post?.imageUrl
-                                ? '引用了你的动态（含图片）'
-                                : '引用了你的动态'}
-                            </p>
-                          ))}
-
-                        {item.type === 'new_post' &&
-                          (item.post?.contentWarning?.trim() ||
-                          item.contentPreview ||
-                          item.post?.contentPreview ? (
-                            <ProtectedSummaryText
-                              variant="box"
-                              text={
-                                item.contentPreview || item.post?.contentPreview
-                              }
-                              contentWarning={item.post?.contentWarning}
-                            />
-                          ) : (
-                            <p className="truncate text-xs text-ink-muted">
-                              {item.post?.imageUrl
-                                ? '发布了新动态（含图片）'
-                                : '发布了新动态'}
-                            </p>
-                          ))}
-
-                        {item.type === 'follow' && (
-                          <p className="text-xs text-ink-muted">
-                            {isGrouped
-                              ? `共 ${actorCount} 位新粉丝，点击展开查看或进入主页`
-                              : item.contentPreview === '通过了你的关注申请'
-                                ? '已通过你的关注申请，点击查看 TA 的个人主页'
-                                : '点击查看 TA 的个人主页'}
-                          </p>
-                        )}
-
-                        {item.type === 'follow_request' && (
-                          <p className="line-clamp-2 text-xs text-ink-secondary">
-                            {item.actor.bio?.trim() ||
-                              '请求关注你，批准后可查看你的仅关注者动态'}
-                          </p>
-                        )}
+                        <NotificationPreview
+                          item={item}
+                          isGrouped={isGrouped}
+                          actorCount={actorCount}
+                        />
 
                         {isGrouped && (
                           <div className="pt-0.5">
