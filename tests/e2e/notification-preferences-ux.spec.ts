@@ -27,8 +27,8 @@ async function loginPageUser(
 }
 
 test.describe
-  .serial('通知设置语义提示、逐项保存报错与账号菜单入口', () => {
-    test('1. 桌面端账号菜单直达通知设置，开启 onlyFromFollowing 后明确标示关注受限语义', async ({
+  .serial('通知分级策略、已过滤隔离箱、逐项保存报错与账号菜单入口', () => {
+    test('1. 桌面端账号菜单直达通知设置，配置四类来源维度三级策略并持久化生效', async ({
       page,
     }) => {
       await page.setViewportSize({ width: 1280, height: 860 });
@@ -40,65 +40,72 @@ test.describe
         'desktop-account-notification-settings-btn',
       );
       await expect(desktopNotifBtn).toBeVisible();
-      await page.screenshot({
-        path: '/tmp/desktop-account-notification-menu.png',
-      });
 
       // 点击直达通知设置弹窗（无需先跳转到通知中心）
       await desktopNotifBtn.click();
       const dialog = page.getByTestId('notification-preferences-dialog');
       await expect(dialog).toBeVisible();
 
-      const onlyFollowingSwitch = dialog.getByTestId(
-        'pref-switch-onlyFromFollowing',
+      // 默认四类来源维度均为“正常接收”
+      const notFollowingAccept = dialog.getByTestId(
+        'pref-policy-forNotFollowing-accept',
       );
-      const followSwitch = dialog.getByTestId('pref-switch-follow');
-      await expect(onlyFollowingSwitch).toHaveAttribute(
-        'aria-checked',
-        'false',
+      const notFollowingFilter = dialog.getByTestId(
+        'pref-policy-forNotFollowing-filter',
       );
-      await expect(followSwitch).toHaveAttribute('aria-checked', 'true');
+      const noAvatarDrop = dialog.getByTestId('pref-policy-forNoAvatar-drop');
+      const newAccountsFilter = dialog.getByTestId(
+        'pref-policy-forNewAccounts-filter',
+      );
+      await expect(notFollowingAccept).toHaveAttribute('aria-pressed', 'true');
+      await expect(notFollowingFilter).toHaveAttribute('aria-pressed', 'false');
       await expect(
         dialog.getByTestId('follow-preference-restricted-badge'),
       ).toHaveCount(0);
 
-      // 开启 onlyFromFollowing 后，“关注”条目应立即展示受限标识与清晰说明
-      const saveResp = page.waitForResponse(
+      // 切换“未关注的人”为“移入已过滤”，并切换“无自定义头像账号”为“直接丢弃”
+      const filterResp = page.waitForResponse(
         (res) =>
           res.url().includes('/api/notifications/preferences') &&
           res.request().method() === 'PUT',
       );
-      await onlyFollowingSwitch.click();
-      expect((await saveResp).status()).toBe(200);
+      await notFollowingFilter.click();
+      expect((await filterResp).status()).toBe(200);
+      await expect(notFollowingFilter).toHaveAttribute('aria-pressed', 'true');
 
-      await expect(onlyFollowingSwitch).toHaveAttribute('aria-checked', 'true');
-      await expect(
-        dialog.getByTestId('follow-preference-restricted-badge'),
-      ).toContainText('仅已关注用户生效');
-      await expect(
-        dialog.getByTestId('follow-preference-restricted-note'),
-      ).toContainText('未关注新粉丝的关注提醒将被拦截');
+      const dropResp = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/notifications/preferences') &&
+          res.request().method() === 'PUT',
+      );
+      await noAvatarDrop.click();
+      expect((await dropResp).status()).toBe(200);
+      await expect(noAvatarDrop).toHaveAttribute('aria-pressed', 'true');
+
+      const newAcctResp = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/notifications/preferences') &&
+          res.request().method() === 'PUT',
+      );
+      await newAccountsFilter.click();
+      expect((await newAcctResp).status()).toBe(200);
+      await expect(newAccountsFilter).toHaveAttribute('aria-pressed', 'true');
+
       await page.screenshot({
-        path: '/tmp/notification-preferences-restricted.png',
+        path: '/tmp/notification-preferences-tiered-policies.png',
         animations: 'disabled',
       });
 
-      // 关闭 onlyFromFollowing 后恢复默认描述
-      const disableResp = page.waitForResponse(
-        (res) =>
-          res.url().includes('/api/notifications/preferences') &&
-          res.request().method() === 'PUT',
+      // 校验后端持久化状态与 UI 一致
+      const verifyRes = await page.request.get(
+        '/api/notifications/preferences',
       );
-      await onlyFollowingSwitch.click();
-      expect((await disableResp).status()).toBe(200);
-
-      await expect(onlyFollowingSwitch).toHaveAttribute(
-        'aria-checked',
-        'false',
-      );
-      await expect(
-        dialog.getByTestId('follow-preference-restricted-badge'),
-      ).toHaveCount(0);
+      expect(verifyRes.status()).toBe(200);
+      const { preferences } = await verifyRes.json();
+      expect(preferences.forNotFollowing).toBe('filter');
+      expect(preferences.forNoAvatar).toBe('drop');
+      expect(preferences.forNewAccounts).toBe('filter');
+      expect(preferences.forNotFollowers).toBe('accept');
     });
 
     test('2. 连续切换多项开关仅锁定单项且顺序提交，失败项单独回滚并展示弹窗内联 Banner', async ({
@@ -249,10 +256,131 @@ test.describe
       const dialog = page.getByTestId('notification-preferences-dialog');
       await expect(dialog).toBeVisible();
       await expect(
-        dialog.getByTestId('pref-switch-onlyFromFollowing'),
+        dialog.getByTestId('pref-policy-group-forNotFollowing'),
       ).toBeVisible();
       await page.screenshot({
         path: '/tmp/mobile-notification-preferences-dialog.png',
       });
+    });
+
+    test('4. 已过滤隔离箱端到端流程：过滤不增加主红点、展示原因标签，支持放行、忽略与全部清空', async ({
+      browser,
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1280, height: 860 });
+      const recipient = await loginPageUser(
+        page,
+        makeEmail('notif-box-owner'),
+        '隔离箱测试宿主',
+      );
+
+      // 发布一条动态用于接收陌生人互动
+      const postRes = await page.request.post('/api/posts', {
+        data: { content: '欢迎大家讨论通知过滤隔离箱功能！' },
+      });
+      expect(postRes.status()).toBe(201);
+      const { post } = await postRes.json();
+
+      // 将“未关注的人”设为“移入已过滤”
+      const prefRes = await page.request.put('/api/notifications/preferences', {
+        data: {
+          like: true,
+          comment: true,
+          mention: true,
+          repost: true,
+          quote: true,
+          follow: true,
+          onlyFromFollowing: false,
+          forNotFollowing: 'filter',
+          forNotFollowers: 'accept',
+          forNewAccounts: 'accept',
+          forNoAvatar: 'accept',
+        },
+      });
+      expect(prefRes.status()).toBe(200);
+
+      // 创建两个未关注用户对宿主动态进行评论与点赞
+      const strangerCtx = await browser.newContext();
+      const strangerPage = await strangerCtx.newPage();
+      await loginPageUser(
+        strangerPage,
+        makeEmail('notif-box-stranger1'),
+        '陌生评论者',
+      );
+      const c1 = await strangerPage.request.post(
+        `/api/posts/${post.id}/comments`,
+        {
+          data: { content: '这是一条很有价值的陌生人优质回复' },
+        },
+      );
+      expect(c1.status()).toBe(201);
+      const l1 = await strangerPage.request.post(`/api/posts/${post.id}/like`);
+      expect(l1.status()).toBe(200);
+      await strangerCtx.close();
+
+      const stranger2Ctx = await browser.newContext();
+      const stranger2Page = await stranger2Ctx.newPage();
+      await loginPageUser(
+        stranger2Page,
+        makeEmail('notif-box-stranger2'),
+        '陌生点赞者',
+      );
+      const c2 = await stranger2Page.request.post(
+        `/api/posts/${post.id}/comments`,
+        {
+          data: { content: '低质刷屏评论' },
+        },
+      );
+      expect(c2.status()).toBe(201);
+      await stranger2Ctx.close();
+
+      // 进入通知中心：主列表为空且主未读红点为 0，“已过滤”页签展示中性计数徽章 3
+      await page.goto('/notifications', { waitUntil: 'networkidle' });
+      const filteredTab = page.getByTestId('notifications-tab-filtered');
+      await expect(filteredTab).toBeVisible();
+      const filteredBadge = page.getByTestId(
+        'notifications-filtered-count-badge',
+      );
+      await expect(filteredBadge).toHaveText('3');
+
+      // 切换至“已过滤”页签，查看说明横幅与原因标签
+      await filteredTab.click();
+      await expect(
+        page.getByTestId('notifications-filtered-banner'),
+      ).toBeVisible();
+      const reasonBadges = page.getByTestId(
+        'notification-filtered-reason-badge',
+      );
+      await expect(reasonBadges).toHaveCount(3);
+      await expect(reasonBadges.first()).toContainText('未关注的人');
+
+      await page.screenshot({
+        path: '/tmp/notifications-filtered-box.png',
+        animations: 'disabled',
+      });
+
+      // 放行第一条已过滤通知
+      const firstApproveBtn = page
+        .locator('[data-testid^="notification-approve-filtered-"]')
+        .first();
+      await firstApproveBtn.click();
+      await expect(filteredBadge).toHaveText('2');
+
+      // 忽略下一条已过滤通知
+      const nextDismissBtn = page
+        .locator('[data-testid^="notification-dismiss-filtered-"]')
+        .first();
+      await nextDismissBtn.click();
+      await expect(filteredBadge).toHaveText('1');
+
+      // 一键清空剩余已过滤通知
+      await page.getByTestId('notifications-clear-filtered-btn').click();
+      await expect(filteredBadge).toHaveCount(0);
+      await expect(page.getByText('暂无已过滤通知')).toBeVisible();
+
+      // 切回“全部”页签，确认放行的那条通知已出现在主列表并计入 1 条未读
+      await page.getByTestId('notifications-tab-all').click();
+      await expect(page.getByText('1 条未读', { exact: true })).toBeVisible();
+      expect(recipient.id).toBeTruthy();
     });
   });

@@ -26,6 +26,31 @@ export type NotificationType =
   | 'repost'
   | 'quote';
 
+export type NotificationFilterAction = 'accept' | 'filter' | 'drop';
+
+export type NotificationFilteredReason =
+  'not_following' | 'not_follower' | 'new_account' | 'no_avatar';
+
+export const NOTIFICATION_FILTER_ACTIONS: readonly NotificationFilterAction[] =
+  ['accept', 'filter', 'drop'];
+
+export const NEW_ACCOUNT_WINDOW_DAYS = 30;
+export const NEW_ACCOUNT_WINDOW_MS =
+  NEW_ACCOUNT_WINDOW_DAYS * 24 * 60 * 60 * 1000;
+
+export function isValidNotificationFilterAction(
+  value: unknown,
+): value is NotificationFilterAction {
+  return value === 'accept' || value === 'filter' || value === 'drop';
+}
+
+export function normalizeNotificationFilterAction(
+  value: unknown,
+  fallback: NotificationFilterAction = 'accept',
+): NotificationFilterAction {
+  return isValidNotificationFilterAction(value) ? value : fallback;
+}
+
 export interface NotificationPreferences {
   like: boolean;
   comment: boolean;
@@ -34,6 +59,10 @@ export interface NotificationPreferences {
   quote: boolean;
   follow: boolean;
   onlyFromFollowing: boolean;
+  forNotFollowing: NotificationFilterAction;
+  forNotFollowers: NotificationFilterAction;
+  forNewAccounts: NotificationFilterAction;
+  forNoAvatar: NotificationFilterAction;
 }
 
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
@@ -44,6 +73,10 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   quote: true,
   follow: true,
   onlyFromFollowing: false,
+  forNotFollowing: 'accept',
+  forNotFollowers: 'accept',
+  forNewAccounts: 'accept',
+  forNoAvatar: 'accept',
 };
 
 interface NotificationPreferencesRow {
@@ -54,6 +87,10 @@ interface NotificationPreferencesRow {
   allow_quote: number;
   allow_follow: number;
   only_from_following: number;
+  for_not_following?: string | null;
+  for_not_followers?: string | null;
+  for_new_accounts?: string | null;
+  for_no_avatar?: string | null;
 }
 
 function rowToNotificationPreferences(
@@ -62,6 +99,18 @@ function rowToNotificationPreferences(
   if (!row) {
     return { ...DEFAULT_NOTIFICATION_PREFERENCES };
   }
+  const legacyOnlyFromFollowing = Boolean(row.only_from_following);
+  const rawNotFollowing = normalizeNotificationFilterAction(
+    row.for_not_following,
+    legacyOnlyFromFollowing ? 'drop' : 'accept',
+  );
+  // Smoothly honor legacy rows written with only_from_following = 1 while
+  // for_not_following remained at its schema default ('accept').
+  const forNotFollowing: NotificationFilterAction =
+    legacyOnlyFromFollowing && rawNotFollowing === 'accept'
+      ? 'drop'
+      : rawNotFollowing;
+
   return {
     like: Boolean(row.allow_like),
     comment: Boolean(row.allow_comment),
@@ -69,8 +118,105 @@ function rowToNotificationPreferences(
     repost: Boolean(row.allow_repost),
     quote: Boolean(row.allow_quote),
     follow: Boolean(row.allow_follow),
-    onlyFromFollowing: Boolean(row.only_from_following),
+    onlyFromFollowing: forNotFollowing === 'drop',
+    forNotFollowing,
+    forNotFollowers: normalizeNotificationFilterAction(
+      row.for_not_followers,
+      'accept',
+    ),
+    forNewAccounts: normalizeNotificationFilterAction(
+      row.for_new_accounts,
+      'accept',
+    ),
+    forNoAvatar: normalizeNotificationFilterAction(row.for_no_avatar, 'accept'),
   };
+}
+
+export interface NotificationActorProfile {
+  recipientFollowsActor: boolean;
+  actorFollowsRecipient: boolean;
+  actorCreatedAt?: string | null;
+  actorAvatarUrl?: string | null;
+}
+
+export interface NotificationPolicyDecision {
+  action: NotificationFilterAction;
+  reason: NotificationFilteredReason | null;
+}
+
+function isActorNewAccount(
+  actorCreatedAt: string | null | undefined,
+  nowIso: string,
+): boolean {
+  if (!actorCreatedAt) return false;
+  const createdMs = Date.parse(actorCreatedAt);
+  const nowMs = Date.parse(nowIso);
+  if (Number.isNaN(createdMs) || Number.isNaN(nowMs)) return false;
+  return nowMs - createdMs < NEW_ACCOUNT_WINDOW_MS;
+}
+
+export function evaluateNotificationPolicy(
+  prefs: NotificationPreferences,
+  type: NotificationType,
+  actor: NotificationActorProfile,
+  nowIso: string = new Date().toISOString(),
+): NotificationPolicyDecision {
+  // Follow requests are essential account approval actions for private accounts
+  // and must not be suppressed or filtered by source-dimension rules.
+  if (type === 'follow_request') {
+    return { action: 'accept', reason: null };
+  }
+  if (!prefs[type]) {
+    return { action: 'drop', reason: null };
+  }
+
+  const effectiveForNotFollowing: NotificationFilterAction =
+    prefs.forNotFollowing === 'accept' && prefs.onlyFromFollowing
+      ? 'drop'
+      : prefs.forNotFollowing;
+
+  const triggeredRules: Array<{
+    reason: NotificationFilteredReason;
+    action: NotificationFilterAction;
+  }> = [];
+
+  if (!actor.recipientFollowsActor) {
+    triggeredRules.push({
+      reason: 'not_following',
+      action: effectiveForNotFollowing,
+    });
+  }
+  if (!actor.actorFollowsRecipient) {
+    triggeredRules.push({
+      reason: 'not_follower',
+      action: prefs.forNotFollowers,
+    });
+  }
+  if (isActorNewAccount(actor.actorCreatedAt, nowIso)) {
+    triggeredRules.push({
+      reason: 'new_account',
+      action: prefs.forNewAccounts,
+    });
+  }
+  if (!actor.actorAvatarUrl || actor.actorAvatarUrl.trim().length === 0) {
+    triggeredRules.push({
+      reason: 'no_avatar',
+      action: prefs.forNoAvatar,
+    });
+  }
+
+  // Strictest action wins: drop > filter > accept
+  const dropMatch = triggeredRules.find((rule) => rule.action === 'drop');
+  if (dropMatch) {
+    return { action: 'drop', reason: dropMatch.reason };
+  }
+
+  const filterMatch = triggeredRules.find((rule) => rule.action === 'filter');
+  if (filterMatch) {
+    return { action: 'filter', reason: filterMatch.reason };
+  }
+
+  return { action: 'accept', reason: null };
 }
 
 export function isNotificationAllowedByPreferences(
@@ -78,18 +224,13 @@ export function isNotificationAllowedByPreferences(
   type: NotificationType,
   recipientFollowsActor: boolean,
 ): boolean {
-  // Follow requests are essential account approval actions for private accounts
-  // and must not be suppressed by general follow preferences or onlyFromFollowing.
-  if (type === 'follow_request') {
-    return true;
-  }
-  if (!prefs[type]) {
-    return false;
-  }
-  if (prefs.onlyFromFollowing && !recipientFollowsActor) {
-    return false;
-  }
-  return true;
+  const decision = evaluateNotificationPolicy(prefs, type, {
+    recipientFollowsActor,
+    actorFollowsRecipient: true,
+    actorCreatedAt: null,
+    actorAvatarUrl: 'https://example.invalid/avatar.png',
+  });
+  return decision.action === 'accept';
 }
 
 export async function getNotificationPreferences(
@@ -98,7 +239,8 @@ export async function getNotificationPreferences(
 ): Promise<NotificationPreferences> {
   const row = await db
     .prepare(
-      `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following
+      `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow,
+              only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar
        FROM user_notification_preferences
        WHERE user_id = ?
        LIMIT 1`,
@@ -114,6 +256,24 @@ export async function upsertNotificationPreferences(
   prefs: NotificationPreferences,
   nowIso: string = new Date().toISOString(),
 ): Promise<NotificationPreferences> {
+  const forNotFollowing = normalizeNotificationFilterAction(
+    prefs.forNotFollowing,
+    prefs.onlyFromFollowing ? 'drop' : 'accept',
+  );
+  const forNotFollowers = normalizeNotificationFilterAction(
+    prefs.forNotFollowers,
+    'accept',
+  );
+  const forNewAccounts = normalizeNotificationFilterAction(
+    prefs.forNewAccounts,
+    'accept',
+  );
+  const forNoAvatar = normalizeNotificationFilterAction(
+    prefs.forNoAvatar,
+    'accept',
+  );
+  const onlyFromFollowing = forNotFollowing === 'drop';
+
   await db
     .prepare(
       `INSERT INTO user_notification_preferences (
@@ -125,9 +285,13 @@ export async function upsertNotificationPreferences(
          allow_quote,
          allow_follow,
          only_from_following,
+         for_not_following,
+         for_not_followers,
+         for_new_accounts,
+         for_no_avatar,
          updated_at
        )
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          allow_like = excluded.allow_like,
          allow_comment = excluded.allow_comment,
@@ -136,6 +300,10 @@ export async function upsertNotificationPreferences(
          allow_quote = excluded.allow_quote,
          allow_follow = excluded.allow_follow,
          only_from_following = excluded.only_from_following,
+         for_not_following = excluded.for_not_following,
+         for_not_followers = excluded.for_not_followers,
+         for_new_accounts = excluded.for_new_accounts,
+         for_no_avatar = excluded.for_no_avatar,
          updated_at = excluded.updated_at`,
     )
     .bind(
@@ -146,7 +314,11 @@ export async function upsertNotificationPreferences(
       prefs.repost ? 1 : 0,
       prefs.quote ? 1 : 0,
       prefs.follow ? 1 : 0,
-      prefs.onlyFromFollowing ? 1 : 0,
+      onlyFromFollowing ? 1 : 0,
+      forNotFollowing,
+      forNotFollowers,
+      forNewAccounts,
+      forNoAvatar,
       nowIso,
     )
     .run();
@@ -158,7 +330,11 @@ export async function upsertNotificationPreferences(
     repost: prefs.repost,
     quote: prefs.quote,
     follow: prefs.follow,
-    onlyFromFollowing: prefs.onlyFromFollowing,
+    onlyFromFollowing,
+    forNotFollowing,
+    forNotFollowers,
+    forNewAccounts,
+    forNoAvatar,
   };
 }
 
@@ -318,6 +494,7 @@ export interface NotificationRow {
   content_preview: string;
   is_read: number;
   created_at: string;
+  filtered_reason?: string | null;
   actor_nickname: string;
   actor_avatar_seed: string;
   actor_avatar_url: string | null;
@@ -388,6 +565,9 @@ export function serializeNotification(row: NotificationRow) {
     isRead: Boolean(row.is_read),
     contentPreview,
     createdAt: row.created_at,
+    ...(row.filtered_reason
+      ? { filteredReason: row.filtered_reason as NotificationFilteredReason }
+      : {}),
     ...(followRequestStatus ? { followRequestStatus } : {}),
     actor: {
       id: row.actor_id,
@@ -586,7 +766,7 @@ export function buildNotificationsUnreadByTypeQuery(
     : 'FROM notifications n';
   const sql = `SELECT n.type, COUNT(*) AS cnt
        ${fromSql}
-       WHERE n.recipient_id = ? AND n.is_read = 0
+       WHERE n.recipient_id = ? AND n.is_read = 0 AND n.filtered_reason IS NULL
          AND ${clauses.join(' AND ')}
        GROUP BY n.type`;
   return { sql, params };
@@ -598,6 +778,55 @@ export function buildNotificationsUnreadByTypeStatement(
   options?: UnreadByTypeQueryOptions,
 ): D1PreparedStatement {
   const { sql, params } = buildNotificationsUnreadByTypeQuery(userId, options);
+  return db.prepare(sql).bind(...params);
+}
+
+export function buildNotificationsFilteredCountQuery(
+  userId: string,
+  options?: UnreadByTypeQueryOptions,
+): { sql: string; params: string[] } {
+  const nowIso = options?.nowIso ?? new Date().toISOString();
+  const hasMutedWordRules = options?.hasMutedWordRules ?? false;
+  const hasMutedThreads = options?.hasMutedThreads ?? false;
+  const safety = buildNotificationVisibilityFilter(
+    'n.actor_id',
+    userId,
+    nowIso,
+  );
+  const clauses = [...safety.clauses];
+  const params = [userId, ...safety.params];
+  if (hasMutedThreads) {
+    const threadMute = buildNotificationThreadMuteFilter('n', 'p', userId);
+    clauses.push(...threadMute.clauses);
+    params.push(...threadMute.params);
+  }
+  if (hasMutedWordRules) {
+    const mutedWords = buildNotificationMutedWordsFilter(
+      'n',
+      'p',
+      userId,
+      nowIso,
+    );
+    clauses.push(...mutedWords.clauses);
+    params.push(...mutedWords.params);
+  }
+  const needsPostsJoin = hasMutedWordRules || hasMutedThreads;
+  const fromSql = needsPostsJoin
+    ? 'FROM notifications n LEFT JOIN posts p ON p.id = n.post_id'
+    : 'FROM notifications n';
+  const sql = `SELECT COUNT(*) AS cnt
+       ${fromSql}
+       WHERE n.recipient_id = ? AND n.filtered_reason IS NOT NULL
+         AND ${clauses.join(' AND ')}`;
+  return { sql, params };
+}
+
+export function buildNotificationsFilteredCountStatement(
+  db: D1Database,
+  userId: string,
+  options?: UnreadByTypeQueryOptions,
+): D1PreparedStatement {
+  const { sql, params } = buildNotificationsFilteredCountQuery(userId, options);
   return db.prepare(sql).bind(...params);
 }
 
@@ -677,7 +906,7 @@ export function buildSerializedNotificationStatement(
   return db
     .prepare(
       `SELECT n.id, n.recipient_id, n.actor_id, n.type, n.post_id, n.comment_id,
-              n.content_preview, n.is_read, n.created_at,
+              n.content_preview, n.is_read, n.created_at, n.filtered_reason,
               u.nickname AS actor_nickname, u.avatar_seed AS actor_avatar_seed,
               COALESCE(up.avatar_url, '') AS actor_avatar_url,
               COALESCE(up.bio, '') AS actor_bio,
@@ -739,14 +968,27 @@ export async function createOrUpdateNotification(
   const precheckStatements: D1PreparedStatement[] = [
     buildNotificationSuppressionStatement(env.DB, recipientId, actorId, nowIso),
     env.DB.prepare(
-      `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow, only_from_following
+      `SELECT allow_like, allow_comment, allow_mention, allow_repost, allow_quote, allow_follow,
+              only_from_following, for_not_following, for_not_followers, for_new_accounts, for_no_avatar
          FROM user_notification_preferences
          WHERE user_id = ?
          LIMIT 1`,
     ).bind(recipientId),
     env.DB.prepare(
-      'SELECT 1 AS ok FROM user_follows WHERE follower_id = ? AND following_id = ? LIMIT 1',
-    ).bind(recipientId, actorId),
+      `SELECT
+         EXISTS (
+           SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?
+         ) AS recipient_follows_actor,
+         EXISTS (
+           SELECT 1 FROM user_follows WHERE follower_id = ? AND following_id = ?
+         ) AS actor_follows_recipient,
+         u.created_at AS actor_created_at,
+         COALESCE(up.avatar_url, '') AS actor_avatar_url
+       FROM users u
+       LEFT JOIN user_profiles up ON up.user_id = u.id
+       WHERE u.id = ?
+       LIMIT 1`,
+    ).bind(recipientId, actorId, actorId, recipientId, actorId),
     buildHasActiveMutedWordsStatement(env.DB, recipientId, {
       nowIso,
       onlyMuteNotifications: true,
@@ -795,13 +1037,30 @@ export async function createOrUpdateNotification(
   const prefRow = precheckResults[1]?.results?.[0] as
     | NotificationPreferencesRow
     | undefined;
-  const followRow = precheckResults[2]?.results?.[0] as
-    | { ok?: number }
+  const actorRow = precheckResults[2]?.results?.[0] as
+    | {
+        recipient_follows_actor?: number;
+        actor_follows_recipient?: number;
+        actor_created_at?: string | null;
+        actor_avatar_url?: string | null;
+      }
     | undefined;
   const prefs = rowToNotificationPreferences(prefRow);
-  const recipientFollowsActor = Boolean(followRow?.ok);
+  const recipientFollowsActor = Boolean(actorRow?.recipient_follows_actor);
+  const actorFollowsRecipient = Boolean(actorRow?.actor_follows_recipient);
 
-  if (!isNotificationAllowedByPreferences(prefs, type, recipientFollowsActor)) {
+  const policyDecision = evaluateNotificationPolicy(
+    prefs,
+    type,
+    {
+      recipientFollowsActor,
+      actorFollowsRecipient,
+      actorCreatedAt: actorRow?.actor_created_at ?? null,
+      actorAvatarUrl: actorRow?.actor_avatar_url ?? '',
+    },
+    nowIso,
+  );
+  if (policyDecision.action === 'drop') {
     return;
   }
 
@@ -832,19 +1091,22 @@ export async function createOrUpdateNotification(
           | undefined)
       : undefined;
 
+  const filteredReason: NotificationFilteredReason | null =
+    policyDecision.action === 'filter' ? policyDecision.reason : null;
+
   let notificationId: string;
   if (existingUnreadRow?.id) {
     notificationId = existingUnreadRow.id;
     await env.DB.prepare(
-      'UPDATE notifications SET content_preview = ?, created_at = ? WHERE id = ?',
+      'UPDATE notifications SET content_preview = ?, created_at = ?, filtered_reason = ? WHERE id = ?',
     )
-      .bind(contentPreview, nowIso, notificationId)
+      .bind(contentPreview, nowIso, filteredReason, notificationId)
       .run();
   } else {
     notificationId = crypto.randomUUID();
     await env.DB.prepare(
-      `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      `INSERT INTO notifications (id, recipient_id, actor_id, type, post_id, comment_id, content_preview, is_read, created_at, filtered_reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
     )
       .bind(
         notificationId,
@@ -855,8 +1117,15 @@ export async function createOrUpdateNotification(
         commentId,
         contentPreview,
         nowIso,
+        filteredReason,
       )
       .run();
+  }
+
+  // Filtered notifications are quarantined without incrementing main unread red dots
+  // or pushing real-time main notification stream events.
+  if (filteredReason !== null) {
+    return;
   }
 
   if (

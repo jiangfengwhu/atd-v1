@@ -1,4 +1,19 @@
-import type { NotificationPreferences } from '@/lib/api';
+import type {
+  NotificationFilterAction,
+  NotificationPreferences,
+} from '@/lib/api';
+
+export type BooleanNotificationPreferenceKey =
+  | 'like'
+  | 'comment'
+  | 'mention'
+  | 'repost'
+  | 'quote'
+  | 'follow'
+  | 'onlyFromFollowing';
+
+export type PolicyNotificationPreferenceKey =
+  'forNotFollowing' | 'forNotFollowers' | 'forNewAccounts' | 'forNoAvatar';
 
 export type NotificationPreferenceKey = keyof NotificationPreferences;
 
@@ -11,9 +26,9 @@ export interface NotificationPreferencesControllerState {
   savingKeys: SavingPreferenceKeys;
 }
 
-interface PendingToggleTask {
+interface PendingPreferenceTask {
   key: NotificationPreferenceKey;
-  targetValue: boolean;
+  targetValue: NotificationPreferences[NotificationPreferenceKey];
 }
 
 export interface NotificationPreferencesControllerOptions {
@@ -26,30 +41,59 @@ export interface NotificationPreferencesControllerOptions {
 }
 
 export interface NotificationPreferencesController {
-  toggle: (key: NotificationPreferenceKey) => boolean;
+  toggle: (key: BooleanNotificationPreferenceKey) => boolean;
+  setValue: <K extends NotificationPreferenceKey>(
+    key: K,
+    value: NotificationPreferences[K],
+  ) => boolean;
   reset: (nextPreferences: NotificationPreferences) => void;
   getState: () => NotificationPreferencesControllerState;
+}
+
+function applyPreferenceValue(
+  base: NotificationPreferences,
+  key: NotificationPreferenceKey,
+  value: NotificationPreferences[NotificationPreferenceKey],
+): NotificationPreferences {
+  const next: NotificationPreferences = {
+    ...base,
+    [key]: value,
+  };
+  if (key === 'forNotFollowing') {
+    next.onlyFromFollowing = (value as NotificationFilterAction) === 'drop';
+  } else if (key === 'onlyFromFollowing') {
+    next.forNotFollowing = (value as boolean) ? 'drop' : 'accept';
+  }
+  return next;
 }
 
 export function createNotificationPreferencesController(
   options: NotificationPreferencesControllerOptions,
 ): NotificationPreferencesController {
   let committed: NotificationPreferences = { ...options.initialPreferences };
-  let inFlight: PendingToggleTask | null = null;
-  const queue: PendingToggleTask[] = [];
+  let inFlight: PendingPreferenceTask | null = null;
+  const queue: PendingPreferenceTask[] = [];
   let sessionId = 0;
 
   const computeState = (): NotificationPreferencesControllerState => {
-    const preferences: NotificationPreferences = { ...committed };
+    let preferences: NotificationPreferences = { ...committed };
     const savingKeys: SavingPreferenceKeys = {};
 
     if (inFlight) {
-      preferences[inFlight.key] = inFlight.targetValue;
+      preferences = applyPreferenceValue(
+        preferences,
+        inFlight.key,
+        inFlight.targetValue,
+      );
       savingKeys[inFlight.key] = true;
     }
 
     for (const task of queue) {
-      preferences[task.key] = task.targetValue;
+      preferences = applyPreferenceValue(
+        preferences,
+        task.key,
+        task.targetValue,
+      );
       savingKeys[task.key] = true;
     }
 
@@ -69,10 +113,11 @@ export function createNotificationPreferencesController(
 
       inFlight = task;
       const activeSessionId = sessionId;
-      const payload: NotificationPreferences = {
-        ...committed,
-        [task.key]: task.targetValue,
-      };
+      const payload = applyPreferenceValue(
+        committed,
+        task.key,
+        task.targetValue,
+      );
 
       try {
         const saved = await options.savePreferences(payload);
@@ -93,18 +138,31 @@ export function createNotificationPreferencesController(
     }
   };
 
-  return {
-    toggle(key: NotificationPreferenceKey): boolean {
-      if (inFlight?.key === key || queue.some((item) => item.key === key)) {
-        return false;
-      }
+  const enqueueValue = <K extends NotificationPreferenceKey>(
+    key: K,
+    value: NotificationPreferences[K],
+  ): boolean => {
+    if (inFlight?.key === key || queue.some((item) => item.key === key)) {
+      return false;
+    }
+    const currentValue = computeState().preferences[key];
+    if (currentValue === value) {
+      return false;
+    }
 
+    queue.push({ key, targetValue: value });
+    emit();
+    void drain();
+    return true;
+  };
+
+  return {
+    toggle(key: BooleanNotificationPreferenceKey): boolean {
       const currentValue = computeState().preferences[key];
-      queue.push({ key, targetValue: !currentValue });
-      emit();
-      void drain();
-      return true;
+      return enqueueValue(key, !currentValue);
     },
+
+    setValue: enqueueValue,
 
     reset(nextPreferences: NotificationPreferences) {
       sessionId += 1;

@@ -1,16 +1,19 @@
 import {
   AtSign,
+  Clock,
   Heart,
   Loader2,
   MessageCircle,
   Quote,
   RefreshCw,
   Repeat2,
+  ShieldCheck,
   UserCheck,
+  UserCircle2,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import * as React from 'react';
-import { Badge } from '@/components/ui/badge';
 import { Banner } from '@/components/ui/banner';
 import { Button } from '@/components/ui/button';
 import {
@@ -25,12 +28,14 @@ import type { ShowToastFn } from '@/components/ui/toast';
 import {
   ApiError,
   api,
+  type NotificationFilterAction,
   type NotificationPreferences,
   type NotificationType,
 } from '@/lib/api';
 import {
+  type BooleanNotificationPreferenceKey,
   createNotificationPreferencesController,
-  type NotificationPreferenceKey,
+  type PolicyNotificationPreferenceKey,
   type SavingPreferenceKeys,
 } from '@/lib/notificationPreferencesQueue';
 import { cn } from '@/lib/utils';
@@ -43,7 +48,52 @@ const DEFAULT_PREFERENCES: NotificationPreferences = {
   quote: true,
   follow: true,
   onlyFromFollowing: false,
+  forNotFollowing: 'accept',
+  forNotFollowers: 'accept',
+  forNewAccounts: 'accept',
+  forNoAvatar: 'accept',
 };
+
+const POLICY_ACTION_OPTIONS: Array<{
+  value: NotificationFilterAction;
+  label: string;
+}> = [
+  { value: 'accept', label: '正常接收' },
+  { value: 'filter', label: '移入已过滤' },
+  { value: 'drop', label: '直接丢弃' },
+];
+
+const SOURCE_POLICY_ITEMS: Array<{
+  key: PolicyNotificationPreferenceKey;
+  label: string;
+  description: string;
+  icon: typeof UserCheck;
+}> = [
+  {
+    key: 'forNotFollowing',
+    label: '未关注的人',
+    description: '你尚未关注的账号发来的互动与关注提醒',
+    icon: UserCheck,
+  },
+  {
+    key: 'forNotFollowers',
+    label: '非粉丝账号',
+    description: '尚未关注你的账号发来的互动提醒',
+    icon: Users,
+  },
+  {
+    key: 'forNewAccounts',
+    label: '新注册账号',
+    description: '注册时间在 30 天内的新账号发来的提醒',
+    icon: Clock,
+  },
+  {
+    key: 'forNoAvatar',
+    label: '无自定义头像账号',
+    description: '尚未设置自定义头像的账号发来的提醒',
+    icon: UserCircle2,
+  },
+];
 
 const PREFERENCE_TYPE_ITEMS: Array<{
   key: Exclude<NotificationType, 'follow_request'>;
@@ -240,10 +290,20 @@ export function NotificationPreferencesPanel({
     }
   }, [active, loadPreferences]);
 
-  const handleTogglePreference = (key: NotificationPreferenceKey) => {
+  const handleTogglePreference = (key: BooleanNotificationPreferenceKey) => {
     if (loadingPreferences || savingKeys[key]) return;
     setSaveError(null);
     controllerRef.current?.toggle(key);
+  };
+
+  const handleSelectPolicy = (
+    key: PolicyNotificationPreferenceKey,
+    action: NotificationFilterAction,
+  ) => {
+    if (loadingPreferences || savingKeys[key]) return;
+    if (preferences[key] === action) return;
+    setSaveError(null);
+    controllerRef.current?.setValue(key, action);
   };
 
   const hasSavingKeys = Object.values(savingKeys).some(Boolean);
@@ -284,30 +344,92 @@ export function NotificationPreferencesPanel({
             </Banner>
           )}
 
-          <div className="rounded-2xl border border-line-subtle bg-surface-subtle p-3.5">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface text-accent-text">
-                  <UserCheck className="h-4 w-4" />
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-ink-primary">
-                    仅接收我关注的人的通知
-                  </p>
-                  <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
-                    开启后仅接收你已关注用户的互动提醒，未关注用户产生的新互动与关注提醒将不会推送。
-                  </p>
-                </div>
-              </div>
-              <PreferenceSwitch
-                checked={preferences.onlyFromFollowing}
-                disabled={Boolean(savingKeys.onlyFromFollowing)}
-                saving={Boolean(savingKeys.onlyFromFollowing)}
-                label="仅接收我关注的人的通知"
-                testId="pref-switch-onlyFromFollowing"
-                onToggle={() => handleTogglePreference('onlyFromFollowing')}
-              />
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-1">
+              <p className="text-xs font-semibold text-ink-muted">
+                来源分级策略
+              </p>
+              <span className="text-[11px] text-ink-muted">
+                最严优先：丢弃 &gt; 过滤 &gt; 接收
+              </span>
             </div>
+            <div className="divide-y divide-line-subtle rounded-2xl border border-line-subtle bg-surface">
+              {SOURCE_POLICY_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const currentAction = preferences[item.key];
+                const isSavingItem = Boolean(savingKeys[item.key]);
+                return (
+                  <div
+                    key={item.key}
+                    data-testid={`pref-policy-row-${item.key}`}
+                    className="space-y-2.5 px-3.5 py-3"
+                  >
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
+                          <Icon className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-ink-primary">
+                            {item.label}
+                          </p>
+                          <p className="mt-0.5 text-xs leading-relaxed text-ink-muted">
+                            {item.description}
+                          </p>
+                        </div>
+                      </div>
+                      {isSavingItem && (
+                        <Loader2
+                          aria-hidden="true"
+                          className="mt-1 h-3.5 w-3.5 shrink-0 animate-spin text-ink-muted"
+                        />
+                      )}
+                    </div>
+                    <fieldset
+                      aria-label={`${item.label}处理策略`}
+                      aria-busy={isSavingItem || undefined}
+                      data-testid={`pref-policy-group-${item.key}`}
+                      data-saving={isSavingItem ? 'true' : undefined}
+                      className="m-0 grid grid-cols-3 gap-1 rounded-xl border border-line-subtle bg-surface-subtle p-1"
+                    >
+                      {POLICY_ACTION_OPTIONS.map((option) => {
+                        const selected = currentAction === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            aria-pressed={selected}
+                            disabled={isSavingItem}
+                            data-testid={`pref-policy-${item.key}-${option.value}`}
+                            onClick={() =>
+                              handleSelectPolicy(item.key, option.value)
+                            }
+                            className={cn(
+                              'rounded-lg px-2 py-1.5 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:cursor-not-allowed disabled:opacity-50',
+                              selected
+                                ? option.value === 'drop'
+                                  ? 'bg-danger text-white shadow-sm'
+                                  : option.value === 'filter'
+                                    ? 'bg-surface text-ink-primary shadow-sm ring-1 ring-line-strong'
+                                    : 'bg-accent text-accent-foreground shadow-sm'
+                                : 'text-ink-secondary hover:bg-surface/70 hover:text-ink-primary',
+                            )}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </fieldset>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="flex items-start gap-1.5 px-1 text-[11px] leading-relaxed text-ink-muted">
+              <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent-text" />
+              <span>
+                移入“已过滤”的通知不会增加主未读红点，可在通知中心“已过滤”页签随时放行或忽略；私密账号的关注申请不受此策略限制。
+              </span>
+            </p>
           </div>
 
           <div className="space-y-1">
@@ -318,70 +440,33 @@ export function NotificationPreferencesPanel({
               {PREFERENCE_TYPE_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const isSavingItem = Boolean(savingKeys[item.key]);
-                const isFollowRestricted =
-                  item.key === 'follow' && preferences.onlyFromFollowing;
                 return (
                   <div
                     key={item.key}
                     data-testid={`pref-row-${item.key}`}
-                    className={cn(
-                      'flex justify-between gap-3 px-3.5 py-3',
-                      isFollowRestricted ? 'items-start' : 'items-center',
-                    )}
+                    className="flex items-center justify-between gap-3 px-3.5 py-3"
                   >
-                    <div
-                      className={cn(
-                        'flex min-w-0 gap-2.5',
-                        isFollowRestricted ? 'items-start' : 'items-center',
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary',
-                          isFollowRestricted && 'mt-0.5',
-                        )}
-                      >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-surface-muted text-ink-secondary">
                         <Icon className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <p className="text-sm font-medium text-ink-primary">
-                            {item.label}
-                          </p>
-                          {isFollowRestricted && (
-                            <Badge
-                              variant="warning"
-                              data-testid="follow-preference-restricted-badge"
-                              className="px-2 py-0 text-[10px]"
-                            >
-                              仅已关注用户生效
-                            </Badge>
-                          )}
-                        </div>
-                        {isFollowRestricted ? (
-                          <p
-                            data-testid="follow-preference-restricted-note"
-                            className="mt-0.5 text-xs leading-relaxed text-warning-fg"
-                          >
-                            已开启“仅接收我关注的人的通知”：当前仅对已关注用户生效，未关注新粉丝的关注提醒将被拦截。
-                          </p>
-                        ) : (
-                          <p className="truncate text-xs text-ink-muted">
-                            {item.description}
-                          </p>
-                        )}
+                        <p className="text-sm font-medium text-ink-primary">
+                          {item.label}
+                        </p>
+                        <p className="truncate text-xs text-ink-muted">
+                          {item.description}
+                        </p>
                       </div>
                     </div>
-                    <div className={cn(isFollowRestricted && 'pt-1')}>
-                      <PreferenceSwitch
-                        checked={preferences[item.key]}
-                        disabled={isSavingItem}
-                        saving={isSavingItem}
-                        label={item.label}
-                        testId={`pref-switch-${item.key}`}
-                        onToggle={() => handleTogglePreference(item.key)}
-                      />
-                    </div>
+                    <PreferenceSwitch
+                      checked={preferences[item.key]}
+                      disabled={isSavingItem}
+                      saving={isSavingItem}
+                      label={item.label}
+                      testId={`pref-switch-${item.key}`}
+                      onToggle={() => handleTogglePreference(item.key)}
+                    />
                   </div>
                 );
               })}
@@ -419,12 +504,12 @@ export function NotificationPreferencesDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent
         data-testid="notification-preferences-dialog"
-        className="sm:max-w-md"
+        className="sm:max-w-lg"
       >
         <DialogHeader className="shrink-0 pr-8">
           <DialogTitle>通知设置</DialogTitle>
           <DialogDescription>
-            按类型与关注关系管理互动提醒，关闭后仅拦截新通知，不影响已有记录。
+            按来源维度与通知类型管理互动提醒，可选择正常接收、移入已过滤隔离箱或直接丢弃。
           </DialogDescription>
         </DialogHeader>
 
