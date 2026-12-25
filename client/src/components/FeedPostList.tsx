@@ -33,6 +33,10 @@ export interface FeedPostListProps extends PostCardAuthorAndSafetyCallbacks {
     quotedPostId: string,
     quotingPostId: string,
   ) => Promise<void> | void;
+  onRestoreQuote?: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => Promise<void> | void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (
     postId: string,
@@ -74,6 +78,7 @@ function areFeedPostListPropsEqual(
     prev.onToggleRepost === next.onToggleRepost &&
     prev.onQuotePost === next.onQuotePost &&
     prev.onDetachQuote === next.onDetachQuote &&
+    prev.onRestoreQuote === next.onRestoreQuote &&
     prev.onShareViaDm === next.onShareViaDm &&
     prev.onPostShared === next.onPostShared &&
     prev.onRequireAuth === next.onRequireAuth &&
@@ -110,6 +115,7 @@ export const FeedPostList = React.memo(function FeedPostList({
   onToggleRepost,
   onQuotePost,
   onDetachQuote,
+  onRestoreQuote,
   onShareViaDm,
   onPostShared,
   onRequireAuth,
@@ -154,6 +160,7 @@ export const FeedPostList = React.memo(function FeedPostList({
           onToggleRepost={onToggleRepost}
           onQuotePost={onQuotePost}
           onDetachQuote={onDetachQuote}
+          onRestoreQuote={onRestoreQuote}
           onShareViaDm={onShareViaDm}
           onPostShared={onPostShared}
           onRequireAuth={onRequireAuth}

@@ -142,6 +142,7 @@ export interface QuotedPostSummary {
   id: string;
   unavailable: boolean;
   detached?: boolean;
+  canRestore?: boolean;
   content: string;
   imageUrl: string;
   images: PostImageItem[];
@@ -2248,6 +2249,7 @@ export const api = {
       detached: boolean;
       quotedPostId: string;
       quotingPostId: string;
+      quotedPost?: QuotedPostSummary;
     }>(
       `/api/posts/${encodeURIComponent(quotedPostId)}/quotes/${encodeURIComponent(quotingPostId)}/detach`,
       {

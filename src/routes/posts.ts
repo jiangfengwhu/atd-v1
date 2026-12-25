@@ -2785,6 +2785,8 @@ postRoutes.get('/:id', async (c) => {
 
   let quotedPost: QuotedPostSummary | null = null;
   if (row.quoted_post_id) {
+    const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
+    const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
     const detachedRow =
       detachedQuoteIdx >= 0
         ? (followUpResults[detachedQuoteIdx]?.results?.[0] as
@@ -2794,28 +2796,27 @@ postRoutes.get('/:id', async (c) => {
     if (detachedRow?.ok) {
       quotedPost = buildUnavailableQuotedPost(row.quoted_post_id, {
         detached: true,
+        canRestore: Boolean(
+          user && quotedRow && quotedRow.author_id === user.id,
+        ),
       });
-    } else {
-      const quotedRes = quotedStmt ? followUpResults[quotedStart] : null;
-      const quotedRow = quotedRes?.results?.[0] as QuotedPostRow | undefined;
-      if (quotedRow) {
-        const quotedVisibility = normalizePostVisibility(quotedRow.visibility);
-        if (quotedVisibility === 'followers') {
-          const canViewQuoted = await checkPostViewAccess(c.env.DB, {
-            postId: quotedRow.id,
-            postAuthorId: quotedRow.author_id,
-            visibility: quotedVisibility,
-            viewerId: user?.id ?? null,
-          });
-          quotedPost = canViewQuoted
-            ? serializeQuotedPost(quotedRow)
-            : buildUnavailableQuotedPost(row.quoted_post_id);
-        } else {
-          quotedPost = serializeQuotedPost(quotedRow);
-        }
+    } else if (quotedRow) {
+      const quotedVisibility = normalizePostVisibility(quotedRow.visibility);
+      if (quotedVisibility === 'followers') {
+        const canViewQuoted = await checkPostViewAccess(c.env.DB, {
+          postId: quotedRow.id,
+          postAuthorId: quotedRow.author_id,
+          visibility: quotedVisibility,
+          viewerId: user?.id ?? null,
+        });
+        quotedPost = canViewQuoted
+          ? serializeQuotedPost(quotedRow)
+          : buildUnavailableQuotedPost(row.quoted_post_id);
       } else {
-        quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
+        quotedPost = serializeQuotedPost(quotedRow);
       }
+    } else {
+      quotedPost = buildUnavailableQuotedPost(row.quoted_post_id);
     }
   }
 
@@ -3785,10 +3786,22 @@ postRoutes.delete('/:id/quotes/:quotingPostId/detach', async (c) => {
   const quotingPostId = c.req.param('quotingPostId');
 
   const originalPost = await c.env.DB.prepare(
-    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+    `SELECT p.id, p.author_id, p.content, p.image_url, p.images_json, p.tags_json,
+            p.content_warning, p.is_sensitive, p.quote_policy, p.visibility,
+            p.created_at, p.edited_at,
+            u.nickname AS author_nickname, u.avatar_seed AS author_avatar_seed,
+            COALESCE(up.avatar_url, '') AS author_avatar_url,
+            CASE WHEN oa.user_id IS NOT NULL THEN 1 ELSE 0 END AS author_is_official,
+            COALESCE(oa.badge_label, '') AS author_official_badge
+     FROM posts p
+     JOIN users u ON u.id = p.author_id
+     LEFT JOIN user_profiles up ON up.user_id = u.id
+     LEFT JOIN official_accounts oa ON oa.user_id = u.id
+     WHERE p.id = ?
+     LIMIT 1`,
   )
     .bind(quotedPostId)
-    .first<{ id: string; author_id: string }>();
+    .first<QuotedPostRow>();
 
   if (!originalPost) {
     return c.json({ error: '原动态不存在或已删除' }, 404);
@@ -3810,6 +3823,7 @@ postRoutes.delete('/:id/quotes/:quotingPostId/detach', async (c) => {
     detached: false,
     quotedPostId,
     quotingPostId,
+    quotedPost: serializeQuotedPost(originalPost),
   });
 });
 

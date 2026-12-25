@@ -933,4 +933,149 @@ describe('Post quote_policy and quote detachment API integration tests', () => {
     assert.equal(blockedDetail.post.canQuote, false);
     assert.equal(blockedDetail.post.quoteDisabledReason, QUOTE_BLOCKED_REASON);
   });
+
+  it('propagates canRestore only to original author without polluting public cache, and returns quotedPost on restore', async () => {
+    const origContent = `${prefix} original post for inline restore`;
+    const origRes = await req('/api/posts', {
+      method: 'POST',
+      token: authorToken,
+      body: {
+        content: origContent,
+        quotePolicy: 'everyone',
+      },
+    });
+    assert.equal(origRes.status, 201);
+    const origId = ((await origRes.json()) as { post: { id: string } }).post.id;
+    createdPostIds.push(origId);
+
+    const quoteRes = await req('/api/posts', {
+      method: 'POST',
+      token: strangerToken,
+      body: {
+        content: `${prefix} quoting post for inline restore`,
+        quotedPostId: origId,
+      },
+    });
+    assert.equal(quoteRes.status, 201);
+    const quotingId = ((await quoteRes.json()) as { post: { id: string } }).post
+      .id;
+    createdPostIds.push(quotingId);
+
+    const detachRes = await req(
+      `/api/posts/${origId}/quotes/${quotingId}/detach`,
+      { method: 'POST', token: authorToken },
+    );
+    assert.equal(detachRes.status, 200);
+
+    type QuotedSummaryShape = {
+      id: string;
+      unavailable: boolean;
+      detached?: boolean;
+      canRestore?: boolean;
+      content: string;
+      author: { id: string; nickname: string } | null;
+    } | null;
+
+    // 1. Original author sees canRestore: true in feed (list mode) and detail (full mode)
+    const authorFeedRes = await req(
+      '/api/posts?sort=latest&limit=20&offset=0',
+      {
+        token: authorToken,
+      },
+    );
+    assert.equal(authorFeedRes.status, 200);
+    const authorFeed = (await authorFeedRes.json()) as {
+      posts: Array<{ id: string; quotedPost: QuotedSummaryShape }>;
+    };
+    const authorFeedItem = authorFeed.posts.find((p) => p.id === quotingId);
+    assert.ok(authorFeedItem, 'quoting post should appear in author feed');
+    assert.equal(authorFeedItem.quotedPost?.unavailable, true);
+    assert.equal(authorFeedItem.quotedPost?.detached, true);
+    assert.equal(authorFeedItem.quotedPost?.canRestore, true);
+
+    const authorDetailRes = await req(`/api/posts/${quotingId}`, {
+      token: authorToken,
+    });
+    assert.equal(authorDetailRes.status, 200);
+    const authorDetail = (await authorDetailRes.json()) as {
+      post: { quotedPost: QuotedSummaryShape };
+    };
+    assert.equal(authorDetail.post.quotedPost?.unavailable, true);
+    assert.equal(authorDetail.post.quotedPost?.detached, true);
+    assert.equal(authorDetail.post.quotedPost?.canRestore, true);
+
+    // 2. Unauthenticated viewer (public cache miss + hit) NEVER sees canRestore: true
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const anonFeedRes = await req('/api/posts?sort=latest&limit=20&offset=0');
+      assert.equal(anonFeedRes.status, 200);
+      const anonFeed = (await anonFeedRes.json()) as {
+        posts: Array<{ id: string; quotedPost: QuotedSummaryShape }>;
+      };
+      const anonFeedItem = anonFeed.posts.find((p) => p.id === quotingId);
+      assert.ok(anonFeedItem, 'quoting post should appear in public feed');
+      assert.equal(anonFeedItem.quotedPost?.unavailable, true);
+      assert.equal(anonFeedItem.quotedPost?.detached, true);
+      assert.equal(anonFeedItem.quotedPost?.canRestore, undefined);
+    }
+
+    const anonDetailRes = await req(`/api/posts/${quotingId}`);
+    assert.equal(anonDetailRes.status, 200);
+    const anonDetail = (await anonDetailRes.json()) as {
+      post: { quotedPost: QuotedSummaryShape };
+    };
+    assert.equal(anonDetail.post.quotedPost?.detached, true);
+    assert.equal(anonDetail.post.quotedPost?.canRestore, undefined);
+
+    // 3. Quoting post author & another user (follower) NEVER see canRestore: true
+    for (const otherToken of [strangerToken, followerToken]) {
+      const otherFeedRes = await req(
+        `/api/posts?q=${encodeURIComponent(`${prefix} quoting post for inline restore`)}`,
+        { token: otherToken },
+      );
+      assert.equal(otherFeedRes.status, 200);
+      const otherFeed = (await otherFeedRes.json()) as {
+        posts: Array<{ id: string; quotedPost: QuotedSummaryShape }>;
+      };
+      const otherItem = otherFeed.posts.find((p) => p.id === quotingId);
+      assert.ok(otherItem);
+      assert.equal(otherItem.quotedPost?.detached, true);
+      assert.equal(otherItem.quotedPost?.canRestore, undefined);
+
+      const otherDetailRes = await req(`/api/posts/${quotingId}`, {
+        token: otherToken,
+      });
+      assert.equal(otherDetailRes.status, 200);
+      const otherDetail = (await otherDetailRes.json()) as {
+        post: { quotedPost: QuotedSummaryShape };
+      };
+      assert.equal(otherDetail.post.quotedPost?.detached, true);
+      assert.equal(otherDetail.post.quotedPost?.canRestore, undefined);
+    }
+
+    // 4. DELETE restore returns freshly serialized quotedPost summary
+    const restoreRes = await req(
+      `/api/posts/${origId}/quotes/${quotingId}/detach`,
+      { method: 'DELETE', token: authorToken },
+    );
+    assert.equal(restoreRes.status, 200);
+    const restoreBody = (await restoreRes.json()) as {
+      ok: boolean;
+      detached: boolean;
+      quotedPostId: string;
+      quotingPostId: string;
+      quotedPost?: QuotedSummaryShape;
+    };
+    assert.equal(restoreBody.ok, true);
+    assert.equal(restoreBody.detached, false);
+    assert.equal(restoreBody.quotedPostId, origId);
+    assert.equal(restoreBody.quotingPostId, quotingId);
+    assert.ok(
+      restoreBody.quotedPost,
+      'restore response should include quotedPost',
+    );
+    assert.equal(restoreBody.quotedPost.id, origId);
+    assert.equal(restoreBody.quotedPost.unavailable, false);
+    assert.equal(restoreBody.quotedPost.content, origContent);
+    assert.equal(restoreBody.quotedPost.author?.id, authorId);
+  });
 });

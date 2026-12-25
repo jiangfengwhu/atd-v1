@@ -10,6 +10,7 @@ import type { PostSyncState, ShareSyncState } from '@/hooks/usePostActions';
 import type {
   PollSummary,
   PostItem,
+  QuotedPostSummary,
   TrendingTopicItem,
   UserProfile,
 } from '@/lib/api';
@@ -121,6 +122,14 @@ export interface CommunitySecondaryViewsProps {
     quotedPostId: string,
     quotingPostId: string,
   ) => void | Promise<void>;
+  onRestoreQuote: (
+    quotedPostId: string,
+    quotingPostId: string,
+  ) => void | Promise<void>;
+  onQuoteDetachedChange: (
+    quotingPostId: string,
+    quotedPost: QuotedPostSummary,
+  ) => void;
   onShareViaDm: (post: PostItem) => void;
   onPostShared: (postId: string, sharesCount: number) => void;
   onToast: ShowToastFn;
@@ -191,6 +200,8 @@ export function CommunitySecondaryViews({
   onPostDeleted,
   onQuotePost,
   onDetachQuote,
+  onRestoreQuote,
+  onQuoteDetachedChange,
   onShareViaDm,
   onPostShared,
   onToast,
@@ -251,6 +262,8 @@ export function CommunitySecondaryViews({
             onPostDeleted={onPostDeleted}
             onQuotePost={onQuotePost}
             onDetachQuote={onDetachQuote}
+            onRestoreQuote={onRestoreQuote}
+            onQuoteDetachedChange={onQuoteDetachedChange}
             onShareViaDm={onShareViaDm}
             onPostShared={onPostShared}
             onToast={onToast}
@@ -285,6 +298,7 @@ export function CommunitySecondaryViews({
                 onSelectTag={onSelectTagFromAnyView}
                 onQuotePost={onQuotePost}
                 onDetachQuote={onDetachQuote}
+                onRestoreQuote={onRestoreQuote}
                 onShareViaDm={onShareViaDm}
                 onPostShared={onPostShared}
                 onToast={onToast}
