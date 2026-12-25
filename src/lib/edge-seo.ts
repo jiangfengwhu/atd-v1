@@ -6,6 +6,7 @@ import {
   DEFAULT_SEO_OG_LOCALE,
   getSeoLanguageMetadata,
 } from '../../shared/languages';
+import { buildPaginationWindow } from '../../shared/pagination';
 import { extractPostHeadline } from '../../shared/post-headline';
 import {
   EXTERNAL_LINK_REL,
@@ -742,7 +743,7 @@ function buildFeedPaginationLinks(
 ): { canonicalUrl: string; prevUrl?: string; nextUrl?: string } {
   const { basePath, sort, page, totalPages, isOutOfRange, hasFilterQuery } =
     ctx;
-  const isNonCanonicalView = hasFilterQuery || sort === 'hot';
+  const isNonCanonicalView = hasFilterQuery || sort === 'hot' || isOutOfRange;
   const canonicalUrl = isNonCanonicalView
     ? buildFeedSeoUrl(origin, basePath, 'latest', 1)
     : buildFeedSeoUrl(origin, basePath, sort, page);
@@ -791,43 +792,96 @@ function renderFeedSortNavHtml(
   ].join('');
 }
 
+interface RenderWindowedPaginationNavOptions {
+  page: number;
+  totalPages: number;
+  isOutOfRange: boolean;
+  hasPaginationLinks: boolean;
+  buildPagePath: (targetPage: number) => string;
+  rootPath: string;
+  rootLabel: string;
+  navClassName?: string;
+}
+
+function renderWindowedPaginationNavHtml(
+  options: RenderWindowedPaginationNavOptions,
+): string {
+  const {
+    page,
+    totalPages,
+    isOutOfRange,
+    hasPaginationLinks,
+    buildPagePath,
+    rootPath,
+    rootLabel,
+    navClassName,
+  } = options;
+  const classAttr = navClassName ? ` class="${escapeHtml(navClassName)}"` : '';
+
+  if (isOutOfRange) {
+    const lastValidPath = buildPagePath(totalPages);
+    const links: string[] = [];
+    if (lastValidPath !== rootPath) {
+      links.push(
+        `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
+      );
+    }
+    links.push(
+      `<a href="${escapeHtml(rootPath)}">${escapeHtml(rootLabel)}</a>`,
+    );
+    return `<nav aria-label="分页导航"${classAttr}>${links.join('')}</nav>`;
+  }
+
+  if (!hasPaginationLinks || totalPages <= 1) {
+    return '';
+  }
+
+  const paginationWindow = buildPaginationWindow(page, totalPages);
+  if (paginationWindow.items.length === 0) {
+    return '';
+  }
+
+  const parts: string[] = [];
+  if (paginationWindow.prevPage !== null) {
+    parts.push(
+      `<a href="${escapeHtml(buildPagePath(paginationWindow.prevPage))}" rel="prev">上一页</a>`,
+    );
+  }
+  for (const item of paginationWindow.items) {
+    if (item.type === 'ellipsis') {
+      parts.push('<span aria-hidden="true">…</span>');
+    } else if (item.isCurrent) {
+      parts.push(`<span aria-current="page">${item.page}</span>`);
+    } else {
+      parts.push(
+        `<a href="${escapeHtml(buildPagePath(item.page))}">${item.page}</a>`,
+      );
+    }
+  }
+  if (paginationWindow.nextPage !== null) {
+    parts.push(
+      `<a href="${escapeHtml(buildPagePath(paginationWindow.nextPage))}" rel="next">下一页</a>`,
+    );
+  }
+  return `<nav aria-label="分页导航"${classAttr}>${parts.join('')}</nav>`;
+}
+
 function renderFeedPaginationNavHtml(
   ctx: FeedListContext,
   hasPaginationLinks: boolean,
   rootLabel: string,
 ): string {
   const { basePath, sort, page, totalPages, isOutOfRange } = ctx;
-  if (isOutOfRange) {
-    const lastValidPath = buildFeedSeoPath(basePath, sort, totalPages);
-    const links: string[] = [];
-    if (lastValidPath !== basePath) {
-      links.push(
-        `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
-      );
-    }
-    links.push(
-      `<a href="${escapeHtml(basePath)}">${escapeHtml(rootLabel)}</a>`,
-    );
-    return `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
-  }
-
-  if (hasPaginationLinks) {
-    const parts: string[] = [];
-    if (page > 1) {
-      parts.push(
-        `<a href="${escapeHtml(buildFeedSeoPath(basePath, sort, page - 1))}" rel="prev">上一页</a>`,
-      );
-    }
-    parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
-    if (page < totalPages) {
-      parts.push(
-        `<a href="${escapeHtml(buildFeedSeoPath(basePath, sort, page + 1))}" rel="next">下一页</a>`,
-      );
-    }
-    return `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
-  }
-
-  return '';
+  return renderWindowedPaginationNavHtml({
+    page,
+    totalPages,
+    isOutOfRange,
+    hasPaginationLinks,
+    buildPagePath: (targetPage) => buildFeedSeoPath(basePath, sort, targetPage),
+    rootPath: basePath,
+    rootLabel,
+    navClassName: 'mt-6 flex flex-wrap items-center gap-3 text-sm',
+  });
 }
 
 function renderFeedSectionHtml(
@@ -1851,32 +1905,15 @@ export async function buildUserSeoDocument(
             .join('')}</ul>`
         : '';
 
-    let paginationNavHtml = '';
-    if (isOutOfRange) {
-      const links: string[] = [];
-      const lastValidPath = buildUserSeoPath(profile.id, totalPages);
-      if (lastValidPath !== profileBasePath) {
-        links.push(
-          `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
-        );
-      }
-      links.push(`<a href="${escapeHtml(profileBasePath)}">返回用户主页</a>`);
-      paginationNavHtml = `<nav aria-label="分页导航">${links.join('')}</nav>`;
-    } else if (prevUrl || nextUrl) {
-      const parts: string[] = [];
-      if (page > 1) {
-        parts.push(
-          `<a href="${escapeHtml(buildUserSeoPath(profile.id, page - 1))}" rel="prev">上一页</a>`,
-        );
-      }
-      parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
-      if (page < totalPages) {
-        parts.push(
-          `<a href="${escapeHtml(buildUserSeoPath(profile.id, page + 1))}" rel="next">下一页</a>`,
-        );
-      }
-      paginationNavHtml = `<nav aria-label="分页导航">${parts.join('')}</nav>`;
-    }
+    const paginationNavHtml = renderWindowedPaginationNavHtml({
+      page,
+      totalPages,
+      isOutOfRange,
+      hasPaginationLinks: Boolean(prevUrl || nextUrl),
+      buildPagePath: (targetPage) => buildUserSeoPath(profile.id, targetPage),
+      rootPath: profileBasePath,
+      rootLabel: '返回用户主页',
+    });
 
     const userStarterPacks = (
       (userStarterPacksResult?.results ?? []) as SeoUserStarterPackRow[]
@@ -2161,32 +2198,16 @@ export async function buildStarterPacksIndexSeoDocument(
       })
       .join('');
 
-    let paginationNavHtml = '';
-    if (isOutOfRange) {
-      const links: string[] = [];
-      const lastValidPath = buildStarterPacksIndexSeoPath(totalPages);
-      if (lastValidPath !== '/starter-packs') {
-        links.push(
-          `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
-        );
-      }
-      links.push('<a href="/starter-packs">返回关注包目录首页</a>');
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
-    } else if (prevUrl || nextUrl) {
-      const parts: string[] = [];
-      if (page > 1) {
-        parts.push(
-          `<a href="${escapeHtml(buildStarterPacksIndexSeoPath(page - 1))}" rel="prev">上一页</a>`,
-        );
-      }
-      parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
-      if (page < totalPages) {
-        parts.push(
-          `<a href="${escapeHtml(buildStarterPacksIndexSeoPath(page + 1))}" rel="next">下一页</a>`,
-        );
-      }
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
-    }
+    const paginationNavHtml = renderWindowedPaginationNavHtml({
+      page,
+      totalPages,
+      isOutOfRange,
+      hasPaginationLinks: Boolean(prevUrl || nextUrl),
+      buildPagePath: (targetPage) => buildStarterPacksIndexSeoPath(targetPage),
+      rootPath: '/starter-packs',
+      rootLabel: '返回关注包目录首页',
+      navClassName: 'mt-6 flex flex-wrap items-center gap-3 text-sm',
+    });
 
     const emptyText = isOutOfRange
       ? '当前页码超出范围，暂无关注包'
@@ -2850,32 +2871,16 @@ export async function buildTopicsIndexSeoDocument(
       })
       .join('');
 
-    let paginationNavHtml = '';
-    if (isOutOfRange) {
-      const links: string[] = [];
-      const lastValidPath = buildTopicsIndexSeoPath(totalPages);
-      if (lastValidPath !== '/topics') {
-        links.push(
-          `<a href="${escapeHtml(lastValidPath)}">返回第 ${totalPages} 页</a>`,
-        );
-      }
-      links.push('<a href="/topics">返回话题目录首页</a>');
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${links.join('')}</nav>`;
-    } else if (prevUrl || nextUrl) {
-      const parts: string[] = [];
-      if (page > 1) {
-        parts.push(
-          `<a href="${escapeHtml(buildTopicsIndexSeoPath(page - 1))}" rel="prev">上一页</a>`,
-        );
-      }
-      parts.push(`<span>第 ${page} / ${totalPages} 页</span>`);
-      if (page < totalPages) {
-        parts.push(
-          `<a href="${escapeHtml(buildTopicsIndexSeoPath(page + 1))}" rel="next">下一页</a>`,
-        );
-      }
-      paginationNavHtml = `<nav aria-label="分页导航" class="mt-6 flex items-center gap-4 text-sm">${parts.join('')}</nav>`;
-    }
+    const paginationNavHtml = renderWindowedPaginationNavHtml({
+      page,
+      totalPages,
+      isOutOfRange,
+      hasPaginationLinks: Boolean(prevUrl || nextUrl),
+      buildPagePath: (targetPage) => buildTopicsIndexSeoPath(targetPage),
+      rootPath: '/topics',
+      rootLabel: '返回话题目录首页',
+      navClassName: 'mt-6 flex flex-wrap items-center gap-3 text-sm',
+    });
 
     const emptyText = isOutOfRange
       ? '当前页码超出范围，暂无话题'

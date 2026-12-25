@@ -107,7 +107,11 @@ import {
   isSearchableProfileTab,
   toggleSelectedFeaturedTag,
 } from '@/lib/profile-search';
-import { buildModerationListHref, handleClientNavigation } from '@/lib/routes';
+import {
+  buildModerationListHref,
+  buildUserHref,
+  handleClientNavigation,
+} from '@/lib/routes';
 import {
   applyThreadMuteStateToPosts,
   emitSafetySync,
@@ -228,6 +232,45 @@ type ActivityTab =
 
 type ApiActivityTab = Exclude<ActivityTab, 'starter-packs'>;
 
+const PROFILE_ACTIVITY_PAGE_SIZE = 24;
+
+export function buildProfileNextPageHref(params: {
+  userId: string | null | undefined;
+  isPrivate?: boolean;
+  activeTab: ActivityTab;
+  loadedTab: ActivityTab;
+  isFilteringActive: boolean;
+  hasMore: boolean;
+  baseOffset: number;
+  loadedCount: number;
+}): string | null {
+  const {
+    userId,
+    isPrivate,
+    activeTab,
+    loadedTab,
+    isFilteringActive,
+    hasMore,
+    baseOffset,
+    loadedCount,
+  } = params;
+  if (
+    !userId ||
+    isPrivate ||
+    activeTab !== 'posts' ||
+    loadedTab !== 'posts' ||
+    isFilteringActive ||
+    !hasMore
+  ) {
+    return null;
+  }
+  const nextPage = Math.max(
+    2,
+    Math.floor((baseOffset + loadedCount) / PROFILE_ACTIVITY_PAGE_SIZE) + 1,
+  );
+  return buildUserHref(userId, nextPage);
+}
+
 interface ActivityPaginationState {
   loadedCount: number;
   total: number;
@@ -235,6 +278,7 @@ interface ActivityPaginationState {
   loadingMore: boolean;
   error: string | null;
   onLoadMore: () => void;
+  nextPageHref?: string | null;
 }
 
 function ActivityLoadMoreFooter({
@@ -250,6 +294,7 @@ function ActivityLoadMoreFooter({
       loadingMore={pagination.loadingMore}
       error={pagination.error}
       onLoadMore={pagination.onLoadMore}
+      nextPageHref={pagination.nextPageHref}
     />
   );
 }
@@ -1275,7 +1320,7 @@ function ProfileViewInner({
   const activity = usePaginatedList<
     PostItem | CommentActivityItem | ReplyActivityItem
   >({
-    pageSize: 24,
+    pageSize: PROFILE_ACTIVITY_PAGE_SIZE,
     initialLoading: true,
     getId: (item) => item.id,
     defaultErrorMessage: '加载动态记录失败',
@@ -2340,6 +2385,16 @@ function ProfileViewInner({
       loadingMore: activity.loadingMore,
       error: activity.loadMoreError,
       onLoadMore: activity.loadMore,
+      nextPageHref: buildProfileNextPageHref({
+        userId: profile?.id,
+        isPrivate: Boolean(profile?.isPrivate),
+        activeTab: effectiveTab,
+        loadedTab,
+        isFilteringActive,
+        hasMore: activity.hasMore,
+        baseOffset: activity.baseOffset,
+        loadedCount: activity.items.length,
+      }),
     }),
     [
       activity.items.length,
@@ -2348,6 +2403,12 @@ function ProfileViewInner({
       activity.loadingMore,
       activity.loadMoreError,
       activity.loadMore,
+      activity.baseOffset,
+      profile?.id,
+      profile?.isPrivate,
+      effectiveTab,
+      loadedTab,
+      isFilteringActive,
     ],
   );
 
