@@ -86,8 +86,12 @@ export const notificationRoutes = new Hono<AppEnv>();
 
 notificationRoutes.get('/', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords, hasMutedThreads } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -122,6 +126,7 @@ notificationRoutes.get('/', async (c) => {
     'n.actor_id',
     user.id,
     nowIso,
+    moderationListGate,
   );
   const clauses = [...safety.clauses];
   const safetyParams = [...safety.params];
@@ -162,6 +167,7 @@ notificationRoutes.get('/', async (c) => {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     },
   );
   const filteredCountStmt = buildNotificationsFilteredCountStatement(
@@ -171,6 +177,7 @@ notificationRoutes.get('/', async (c) => {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     },
   );
   const isThreadMutedSql = hasMutedThreads
@@ -408,8 +415,12 @@ notificationRoutes.get('/', async (c) => {
 
 notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords, hasMutedThreads } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -441,6 +452,7 @@ notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
     'n.actor_id',
     user.id,
     nowIso,
+    moderationListGate,
   );
   const groupWhere = buildGroupWhereClause(parsedGroup, 'n');
   const clauses = [groupWhere.clause, ...safety.clauses];
@@ -525,8 +537,12 @@ notificationRoutes.get('/groups/:groupKey/actors', async (c) => {
 
 notificationRoutes.get('/unread-count', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords, hasMutedThreads } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -536,12 +552,14 @@ notificationRoutes.get('/unread-count', async (c) => {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     }),
     buildMessagesUnreadCountStatement(c.env.DB, user.id),
     buildNotificationsFilteredCountStatement(c.env.DB, user.id, {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     }),
   ]);
 
@@ -565,8 +583,12 @@ notificationRoutes.get('/unread-count', async (c) => {
 
 notificationRoutes.post('/read', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords, hasMutedThreads } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -592,6 +614,7 @@ notificationRoutes.post('/read', async (c) => {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     },
   );
 
@@ -773,8 +796,12 @@ notificationRoutes.post('/read', async (c) => {
 
 notificationRoutes.post('/:id/approve', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords, hasMutedThreads } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -810,11 +837,13 @@ notificationRoutes.post('/:id/approve', async (c) => {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     }),
     buildNotificationsFilteredCountStatement(c.env.DB, user.id, {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     }),
   ]);
 
@@ -855,8 +884,12 @@ notificationRoutes.post('/:id/approve', async (c) => {
 
 notificationRoutes.delete('/filtered/:id', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user, hasNotificationMutedWords, hasMutedThreads } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!user) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -884,6 +917,7 @@ notificationRoutes.delete('/filtered/:id', async (c) => {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
       hasMutedThreads,
+      moderationListGate,
     },
   ).first<{ cnt?: number }>();
 

@@ -9,11 +9,15 @@ import {
   buildHasActiveMutedWordsStatement,
   buildHasMutedThreadsStatement,
   buildIsThreadMutedStatement,
+  buildModerationListGateStatement,
   buildNotificationMutedWordsFilter,
   buildNotificationSuppressionStatement,
   buildNotificationThreadMuteFilter,
   buildNotificationVisibilityFilter,
   hasActiveMutedWords,
+  type ModerationListGateRow,
+  type ModerationListSafetyGate,
+  mapModerationListGateRow,
   shouldSuppressNotificationByMutedWords,
 } from './safety';
 
@@ -706,6 +710,7 @@ export interface UnreadByTypeQueryOptions {
   nowIso?: string;
   hasMutedWordRules?: boolean;
   hasMutedThreads?: boolean;
+  moderationListGate?: ModerationListSafetyGate;
 }
 
 export function mapUnreadByTypeRows(
@@ -749,6 +754,7 @@ export function buildNotificationsUnreadByTypeQuery(
     'n.actor_id',
     userId,
     nowIso,
+    options?.moderationListGate,
   );
   const clauses = [...safety.clauses];
   const params = [userId, ...safety.params];
@@ -799,6 +805,7 @@ export function buildNotificationsFilteredCountQuery(
     'n.actor_id',
     userId,
     nowIso,
+    options?.moderationListGate,
   );
   const clauses = [...safety.clauses];
   const params = [userId, ...safety.params];
@@ -848,6 +855,8 @@ export async function getNotificationsUnreadByType(
 
   let hasMutedWordRules: boolean;
   let hasMutedThreads: boolean;
+  let moderationListGate: ModerationListSafetyGate | undefined =
+    options?.moderationListGate;
 
   if (hasExplicitMutedWords && hasExplicitMutedThreads) {
     hasMutedWordRules = options.hasMutedWordRules as boolean;
@@ -867,12 +876,41 @@ export async function getNotificationsUnreadByType(
              SELECT 1
              FROM user_muted_threads
              WHERE user_id = ?
-           ) AS has_muted_threads`,
+           ) AS has_muted_threads,
+           EXISTS (
+             SELECT 1
+             FROM moderation_list_subscriptions mls
+             WHERE mls.subscriber_id = ?
+           ) AS has_moderation_list_subscriptions,
+           EXISTS (
+             SELECT 1
+             FROM moderation_list_subscriptions mls
+             WHERE mls.subscriber_id = ?
+               AND mls.action_mode = 'block'
+           ) AS has_block_moderation_list_subscriptions,
+           EXISTS (
+             SELECT 1
+             FROM moderation_list_members mlm
+             WHERE mlm.member_user_id = ?
+           ) AS is_moderation_list_member,
+           EXISTS (
+             SELECT 1
+             FROM official_accounts oa
+             WHERE oa.user_id = ?
+           ) AS is_official_account`,
       )
-      .bind(userId, nowIso, userId)
-      .first<{ has_muted_words?: number; has_muted_threads?: number }>();
+      .bind(userId, nowIso, userId, userId, userId, userId, userId)
+      .first<
+        ModerationListGateRow & {
+          has_muted_words?: number;
+          has_muted_threads?: number;
+        }
+      >();
     hasMutedWordRules = Boolean(flags?.has_muted_words);
     hasMutedThreads = Boolean(flags?.has_muted_threads);
+    if (!moderationListGate) {
+      moderationListGate = mapModerationListGateRow(flags);
+    }
   } else if (hasExplicitMutedWords) {
     hasMutedWordRules = options.hasMutedWordRules as boolean;
     // Safe fallback without adding an extra D1 round-trip when caller omits hasMutedThreads.
@@ -889,6 +927,7 @@ export async function getNotificationsUnreadByType(
     nowIso,
     hasMutedWordRules,
     hasMutedThreads,
+    moderationListGate,
   }).all<UnreadByTypeRow>();
 
   return mapUnreadByTypeRows(rows.results);
@@ -993,6 +1032,7 @@ export async function createOrUpdateNotification(
       onlyMuteNotifications: true,
     }),
     buildHasMutedThreadsStatement(env.DB, recipientId),
+    buildModerationListGateStatement(env.DB, recipientId),
   ];
 
   let threadMutedIndex: number | null = null;
@@ -1082,6 +1122,9 @@ export async function createOrUpdateNotification(
   const hasMutedThreads = Boolean(
     (precheckResults[4]?.results?.[0] as { ok?: number } | undefined)?.ok,
   );
+  const moderationListGate = mapModerationListGateRow(
+    precheckResults[5]?.results?.[0] as ModerationListGateRow | undefined,
+  );
 
   const existingUnreadRow =
     existingUnreadIndex !== null
@@ -1148,6 +1191,7 @@ export async function createOrUpdateNotification(
       nowIso,
       hasMutedWordRules,
       hasMutedThreads,
+      moderationListGate,
     }),
   ]);
 

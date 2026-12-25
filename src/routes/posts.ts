@@ -135,7 +135,9 @@ import {
   buildAuthorVisibilityFilter,
   buildCommentMutedWordsFilter,
   buildPostMutedWordsFilter,
+  DISABLED_MODERATION_LIST_GATE,
   hasBlockBetween,
+  type ModerationListSafetyGate,
 } from '../lib/safety';
 import { parsePostSearchQuery } from '../lib/search-query';
 import {
@@ -148,7 +150,11 @@ import {
 } from '../lib/validation';
 import type { AppEnv } from '../types';
 import { isConfiguredAdminSession } from './admin';
-import { getSessionUser, getSessionUserForFeed } from './auth';
+import {
+  getSessionModerationListGate,
+  getSessionUser,
+  getSessionUserForFeed,
+} from './auth';
 import { buildConversationKey, getMessagesUnreadCount } from './messages';
 
 interface CommentRow {
@@ -314,6 +320,7 @@ function buildCommentHydrationStatements(
   viewerUserId?: string | null,
   options?: {
     viewerHasActiveMutedWords?: boolean;
+    moderationListGate?: ModerationListSafetyGate;
     nowIso?: string;
   },
 ): CommentHydrationPlan {
@@ -328,7 +335,12 @@ function buildCommentHydrationStatements(
 
   const commentIds = commentList.map((cm) => cm.id);
   const replySafety = viewerUserId
-    ? buildAuthorVisibilityFilter('r.author_id', viewerUserId, options?.nowIso)
+    ? buildAuthorVisibilityFilter(
+        'r.author_id',
+        viewerUserId,
+        options?.nowIso,
+        options?.moderationListGate,
+      )
     : null;
   if (replySafety && viewerUserId && options?.viewerHasActiveMutedWords) {
     const mutedWords = buildCommentMutedWordsFilter(
@@ -478,6 +490,7 @@ async function hydrateCommentPage(
   viewerUserId?: string | null,
   options?: {
     viewerHasActiveMutedWords?: boolean;
+    moderationListGate?: ModerationListSafetyGate;
     nowIso?: string;
   },
 ) {
@@ -502,6 +515,7 @@ interface TopLevelCommentQueryOptions {
   postId: string;
   viewerId?: string | null;
   viewerHasActiveMutedWords?: boolean;
+  moderationListGate?: ModerationListSafetyGate;
   nowIso?: string;
   limit: number;
   cursor?: DecodedCommentCursor | null;
@@ -513,6 +527,7 @@ function buildTopLevelCommentStatements({
   postId,
   viewerId,
   viewerHasActiveMutedWords = false,
+  moderationListGate,
   nowIso,
   limit,
   cursor,
@@ -522,7 +537,12 @@ function buildTopLevelCommentStatements({
   totalCommentsStmt: D1PreparedStatement;
 } {
   const commentSafety = viewerId
-    ? buildAuthorVisibilityFilter('c.author_id', viewerId, nowIso)
+    ? buildAuthorVisibilityFilter(
+        'c.author_id',
+        viewerId,
+        nowIso,
+        moderationListGate,
+      )
     : null;
   if (commentSafety && viewerId && viewerHasActiveMutedWords) {
     const mutedWords = buildCommentMutedWordsFilter('c', viewerId, nowIso);
@@ -608,6 +628,7 @@ async function finalizePostCommentPage({
   limit,
   viewerId,
   viewerHasActiveMutedWords = false,
+  moderationListGate,
   nowIso,
 }: {
   db: D1Database;
@@ -617,6 +638,7 @@ async function finalizePostCommentPage({
   limit: number;
   viewerId?: string | null;
   viewerHasActiveMutedWords?: boolean;
+  moderationListGate?: ModerationListSafetyGate;
   nowIso?: string;
 }) {
   const { pageComments, commentPagination } = sliceCommentPage(
@@ -631,6 +653,7 @@ async function finalizePostCommentPage({
     viewerId,
     {
       viewerHasActiveMutedWords,
+      moderationListGate,
       nowIso,
     },
   );
@@ -1099,6 +1122,7 @@ postRoutes.get('/', async (c) => {
       user,
       hasSessionCookie,
       hasActiveMutedWords: viewerHasActiveMutedWords,
+      moderationListGate,
       listRow,
     } = hasAnySessionCookie
       ? await getSessionUserForFeed(c, nowIso, listId ? { listId } : undefined)
@@ -1106,6 +1130,7 @@ postRoutes.get('/', async (c) => {
           user: null,
           hasSessionCookie: false,
           hasActiveMutedWords: false,
+          moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
           listRow: null,
         };
     if (listId && !user) {
@@ -1245,7 +1270,12 @@ postRoutes.get('/', async (c) => {
     }
 
     const viewerSafety = user
-      ? buildAuthorVisibilityFilter('p.author_id', user.id, nowIso)
+      ? buildAuthorVisibilityFilter(
+          'p.author_id',
+          user.id,
+          nowIso,
+          moderationListGate,
+        )
       : null;
     const viewerMutedWords =
       user && viewerHasActiveMutedWords
@@ -1282,6 +1312,7 @@ postRoutes.get('/', async (c) => {
         'pr.user_id',
         user.id,
         nowIso,
+        moderationListGate,
       );
       const feedPlan = buildDedupedFeedQueryPlan({
         userId: user.id,
@@ -1809,6 +1840,9 @@ postRoutes.get('/', async (c) => {
 
     const posts = await hydratePosts(c.env.DB, postResults, user?.id, {
       mode: 'list',
+      nowIso,
+      viewerHasActiveMutedWords,
+      moderationListGate,
     });
 
     const isPublicCacheableFeed =
@@ -2442,8 +2476,11 @@ postRoutes.get('/:id/comments', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  const { user, hasActiveMutedWords: viewerHasActiveMutedWords } =
-    await getSessionUserForFeed(c, nowIso);
+  const {
+    user,
+    hasActiveMutedWords: viewerHasActiveMutedWords,
+    moderationListGate,
+  } = await getSessionUserForFeed(c, nowIso);
   const postExistsStmt = c.env.DB.prepare(
     'SELECT id, author_id, visibility FROM posts WHERE id = ? LIMIT 1',
   ).bind(postId);
@@ -2452,6 +2489,7 @@ postRoutes.get('/:id/comments', async (c) => {
     postId,
     viewerId: user?.id,
     viewerHasActiveMutedWords,
+    moderationListGate,
     nowIso,
     limit,
     cursor: decodedCursor,
@@ -2497,6 +2535,7 @@ postRoutes.get('/:id/comments', async (c) => {
     limit,
     viewerId: user?.id,
     viewerHasActiveMutedWords,
+    moderationListGate,
     nowIso,
   });
 
@@ -2527,8 +2566,11 @@ postRoutes.get('/:id', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  const { user, hasActiveMutedWords: viewerHasActiveMutedWords } =
-    await getSessionUserForFeed(c, nowIso);
+  const {
+    user,
+    hasActiveMutedWords: viewerHasActiveMutedWords,
+    moderationListGate,
+  } = await getSessionUserForFeed(c, nowIso);
 
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
@@ -2553,6 +2595,7 @@ postRoutes.get('/:id', async (c) => {
     postId,
     viewerId: user?.id,
     viewerHasActiveMutedWords,
+    moderationListGate,
     nowIso,
     limit: commentLimit,
     offset: commentOffset,
@@ -2652,6 +2695,7 @@ postRoutes.get('/:id', async (c) => {
         viewerId: user?.id,
         nowIso,
         includeMutedWordsFilter: viewerHasActiveMutedWords,
+        moderationListGate,
       })[0] ?? null)
     : null;
   const quotedStart = followUpStmts.length;
@@ -2676,6 +2720,7 @@ postRoutes.get('/:id', async (c) => {
     user?.id,
     {
       viewerHasActiveMutedWords,
+      moderationListGate,
       nowIso,
     },
   );
@@ -2835,6 +2880,11 @@ postRoutes.get('/:id', async (c) => {
           c.env.DB,
           otherThreadRows,
           user?.id,
+          {
+            nowIso,
+            viewerHasActiveMutedWords,
+            moderationListGate,
+          },
         );
         for (const item of hydratedOthers) {
           hydratedOtherById.set(item.id, item);
@@ -3327,7 +3377,9 @@ postRoutes.patch('/:id', async (c) => {
     return c.json({ error: '帖子不存在' }, 404);
   }
 
-  const [hydratedPost] = await hydratePosts(c.env.DB, [updatedRow], user.id);
+  const [hydratedPost] = await hydratePosts(c.env.DB, [updatedRow], user.id, {
+    moderationListGate: getSessionModerationListGate(user),
+  });
   return c.json({
     ok: true,
     post: hydratedPost,
@@ -3453,7 +3505,12 @@ async function handlePostInteractionUsersList(
   const whereParams: string[] = [postId];
 
   if (viewerId) {
-    const safety = buildAuthorVisibilityFilter('pi.user_id', viewerId, nowIso);
+    const safety = buildAuthorVisibilityFilter(
+      'pi.user_id',
+      viewerId,
+      nowIso,
+      getSessionModerationListGate(user),
+    );
     whereClauses.push(...safety.clauses);
     whereParams.push(...safety.params);
   }
@@ -3593,7 +3650,12 @@ postRoutes.get('/:id/quotes', async (c) => {
     );
     whereParams.push(viewerId, viewerId, viewerId);
 
-    const safety = buildAuthorVisibilityFilter('p.author_id', viewerId, nowIso);
+    const safety = buildAuthorVisibilityFilter(
+      'p.author_id',
+      viewerId,
+      nowIso,
+      getSessionModerationListGate(user),
+    );
     whereClauses.push(...safety.clauses);
     whereParams.push(...safety.params);
   } else {
@@ -3642,7 +3704,10 @@ postRoutes.get('/:id/quotes', async (c) => {
     (countRes?.results?.[0] as { total?: number } | undefined)?.total ?? 0,
   );
   const rows = (listRes?.results ?? []) as QuoteInteractionPostRow[];
-  const hydrated = await hydratePosts(c.env.DB, rows, viewerId);
+  const hydrated = await hydratePosts(c.env.DB, rows, viewerId, {
+    nowIso,
+    moderationListGate: getSessionModerationListGate(user),
+  });
   const items = hydrated.map((item, idx) => ({
     ...item,
     isDetached: Boolean(rows[idx]?.is_detached),

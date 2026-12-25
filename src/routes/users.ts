@@ -59,6 +59,7 @@ import {
   isValidMutedWordTarget,
   MAX_MUTED_WORD_LENGTH,
   MAX_MUTED_WORDS_PER_USER,
+  type ModerationListSafetyGate,
   type MutedWordActorScope,
   type MutedWordTarget,
   normalizeMutedWordKeyword,
@@ -71,6 +72,7 @@ import {
 import { escapeSqlLike, parseProfileLinksJson } from '../lib/validation';
 import type { AppEnv } from '../types';
 import {
+  getSessionModerationListGate,
   getSessionUser,
   getSessionUserForFeed,
   getSessionUserForNotifications,
@@ -2031,7 +2033,11 @@ userRoutes.get('/me/post-subscriptions', async (c) => {
   }
   const { limit, offset } = pagination;
 
-  const blockFilter = buildBidirectionalBlockFilter('u.id', sessionUser.id);
+  const blockFilter = buildBidirectionalBlockFilter(
+    'u.id',
+    sessionUser.id,
+    getSessionModerationListGate(sessionUser),
+  );
   const blockGuardClause = blockFilter.clauses.join('\n         AND ');
 
   const [countRes, listRes] = await c.env.DB.batch([
@@ -2154,8 +2160,12 @@ userRoutes.get('/me/follow-requests', async (c) => {
 
 userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user: sessionUser, hasNotificationMutedWords } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user: sessionUser,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!sessionUser) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -2232,6 +2242,8 @@ userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
     buildNotificationsUnreadByTypeStatement(c.env.DB, sessionUser.id, {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
+      moderationListGate,
     }),
   );
 
@@ -2287,8 +2299,12 @@ userRoutes.post('/me/follow-requests/:requesterId/approve', async (c) => {
 
 userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
   const nowIso = new Date().toISOString();
-  const { user: sessionUser, hasNotificationMutedWords } =
-    await getSessionUserForNotifications(c, nowIso);
+  const {
+    user: sessionUser,
+    hasNotificationMutedWords,
+    hasMutedThreads,
+    moderationListGate,
+  } = await getSessionUserForNotifications(c, nowIso);
   if (!sessionUser) {
     return c.json({ error: '请先登录' }, 401);
   }
@@ -2311,6 +2327,8 @@ userRoutes.post('/me/follow-requests/:requesterId/reject', async (c) => {
     buildNotificationsUnreadByTypeStatement(c.env.DB, sessionUser.id, {
       nowIso,
       hasMutedWordRules: hasNotificationMutedWords,
+      hasMutedThreads,
+      moderationListGate,
     }),
   ]);
 
@@ -3955,6 +3973,11 @@ async function runUserActivityPostsBatch(
   countStmt: D1PreparedStatement,
   listStmt: D1PreparedStatement,
   viewerId?: string,
+  hydrationOptions?: {
+    nowIso?: string;
+    viewerHasActiveMutedWords?: boolean;
+    moderationListGate?: ModerationListSafetyGate;
+  },
 ): Promise<{
   items: LeanSerializedPost[];
   total: number;
@@ -3969,7 +3992,12 @@ async function runUserActivityPostsBatch(
     return null;
   }
 
-  const items = await hydratePosts(db, batch.rows, viewerId, { mode: 'list' });
+  const items = await hydratePosts(db, batch.rows, viewerId, {
+    mode: 'list',
+    nowIso: hydrationOptions?.nowIso,
+    viewerHasActiveMutedWords: hydrationOptions?.viewerHasActiveMutedWords,
+    moderationListGate: hydrationOptions?.moderationListGate,
+  });
   return { items, total: batch.total };
 }
 
@@ -3988,6 +4016,7 @@ userRoutes.get('/:id/activity', async (c) => {
   const {
     user: sessionUser,
     hasActiveMutedWords: viewerHasActiveMutedWords,
+    moderationListGate,
     bookmarkCollectionRow,
   } = await getSessionUserForFeed(
     c,
@@ -4122,6 +4151,7 @@ userRoutes.get('/:id/activity', async (c) => {
       'p.author_id',
       viewerId,
       nowIso,
+      moderationListGate,
     );
     conditions.push(...authorSafety.clauses);
     filterParams.push(...authorSafety.params);
@@ -4160,6 +4190,7 @@ userRoutes.get('/:id/activity', async (c) => {
         offset,
       ),
       viewerId,
+      { nowIso, viewerHasActiveMutedWords, moderationListGate },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
@@ -4245,6 +4276,7 @@ userRoutes.get('/:id/activity', async (c) => {
         ).bind(...filterParams),
         listStmt,
         sessionUser?.id,
+        { nowIso, viewerHasActiveMutedWords, moderationListGate },
       );
       if (!result) {
         return c.json({ error: '用户不存在' }, 404);
@@ -4337,6 +4369,7 @@ ${buildPostSelectQuery({
       countStmt,
       listStmt,
       sessionUser?.id,
+      { nowIso, viewerHasActiveMutedWords, moderationListGate },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
@@ -4404,6 +4437,7 @@ ${buildPostSelectQuery({
       ).bind(...mediaFilterParams),
       listStmt,
       sessionUser?.id,
+      { nowIso, viewerHasActiveMutedWords, moderationListGate },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
@@ -4461,6 +4495,7 @@ ${buildPostSelectQuery({
       ).bind(...likesFilterParams),
       listStmt,
       sessionUser?.id,
+      { nowIso, viewerHasActiveMutedWords, moderationListGate },
     );
     if (!result) {
       return c.json({ error: '用户不存在' }, 404);
