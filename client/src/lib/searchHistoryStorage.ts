@@ -87,13 +87,11 @@ function dispatchSearchHistorySync(
       return;
     }
     const detail: SearchHistorySyncDetail = { storageKey, items };
-    const event =
-      typeof CustomEvent === 'function'
-        ? new CustomEvent<SearchHistorySyncDetail>(SEARCH_HISTORY_SYNC_EVENT, {
-            detail,
-          })
-        : ({ type: SEARCH_HISTORY_SYNC_EVENT, detail } as unknown as Event);
-    window.dispatchEvent(event);
+    window.dispatchEvent(
+      new CustomEvent<SearchHistorySyncDetail>(SEARCH_HISTORY_SYNC_EVENT, {
+        detail,
+      }),
+    );
   } catch {
     // Ignore dispatch failures in restricted environments
   }
