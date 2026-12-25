@@ -7,15 +7,16 @@ import {
 } from '../lib/edge-seo';
 import { withPublicApiCache } from '../lib/public-api-cache';
 import type { AppEnv } from '../types';
-import { getSessionUser } from './auth';
+import { getSessionFollowedTags, getSessionUser } from './auth';
 
+const DISCOVER_TOPICS_MAX_LIMIT = 12;
 const DISCOVER_TOPICS_CACHE_TTL_SECONDS = 60;
 const DISCOVER_TOPICS_CACHE_SWR_SECONDS = 120;
 const DISCOVER_GUEST_CACHE_TTL_SECONDS = 30;
 const DISCOVER_GUEST_CACHE_SWR_SECONDS = 60;
 
 const DISCOVER_TOPICS_CACHE_CONTROL =
-  'public, s-maxage=60, stale-while-revalidate=120';
+  'public, max-age=30, s-maxage=60, stale-while-revalidate=120';
 const DISCOVER_GUEST_CACHE_CONTROL =
   'public, s-maxage=30, stale-while-revalidate=60';
 const DISCOVER_PRIVATE_CACHE_CONTROL = 'private, no-store';
@@ -303,70 +304,110 @@ async function loadBaseDiscoverTopics(
   return topics;
 }
 
-function getCachedBaseTopicsResponse(
-  c: Context<AppEnv>,
-  limit: number,
-): Promise<Response> {
+interface ParsedBaseTopicsCacheEntry {
+  rawBody: string;
+  topics: BaseDiscoverTopic[];
+  guestJsonByLimit: Map<number, string>;
+}
+
+let parsedBaseTopicsCache: ParsedBaseTopicsCacheEntry | null = null;
+
+function getCachedBaseTopicsResponse(c: Context<AppEnv>): Promise<Response> {
   return withPublicApiCache(
     c,
     {
       prefix: 'discover:topics',
       routePath: '/api/discover/topics',
-      queryParams: { limit },
       ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
       swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
       cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
+      vary: 'Cookie',
     },
     async () => {
-      const topics = await loadBaseDiscoverTopics(c.env.DB, limit);
-      return new Response(JSON.stringify({ topics }), {
+      const topics = await loadBaseDiscoverTopics(
+        c.env.DB,
+        DISCOVER_TOPICS_MAX_LIMIT,
+      );
+      const rawBody = JSON.stringify({ topics });
+      parsedBaseTopicsCache = {
+        rawBody,
+        topics,
+        guestJsonByLimit: new Map([[DISCOVER_TOPICS_MAX_LIMIT, rawBody]]),
+      };
+      return new Response(rawBody, {
         status: 200,
         headers: {
           'Content-Type': 'application/json; charset=UTF-8',
           'Cache-Control': DISCOVER_TOPICS_CACHE_CONTROL,
+          Vary: 'Cookie',
         },
       });
     },
   );
 }
 
+async function resolveBaseTopicsFromResponse(
+  baseRes: Response,
+): Promise<ParsedBaseTopicsCacheEntry> {
+  const rawBody = await baseRes.text();
+  if (parsedBaseTopicsCache && parsedBaseTopicsCache.rawBody === rawBody) {
+    return parsedBaseTopicsCache;
+  }
+  const parsed = JSON.parse(rawBody) as {
+    topics?: BaseDiscoverTopic[];
+  };
+  const topics = Array.isArray(parsed.topics) ? parsed.topics : [];
+  const entry: ParsedBaseTopicsCacheEntry = {
+    rawBody,
+    topics,
+    guestJsonByLimit: new Map([[DISCOVER_TOPICS_MAX_LIMIT, rawBody]]),
+  };
+  parsedBaseTopicsCache = entry;
+  return entry;
+}
+
 discoverRoutes.get('/topics', async (c) => {
   const limitRaw = c.req.query('limit');
   const limit = limitRaw !== undefined ? Number(limitRaw) : 6;
 
-  if (limitRaw === '' || !Number.isInteger(limit) || limit < 1 || limit > 12) {
+  if (
+    limitRaw === '' ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > DISCOVER_TOPICS_MAX_LIMIT
+  ) {
     return c.json({ error: 'limit 参数需为 1 到 12 的整数' }, 400);
   }
 
   const hasCookie = hasSessionCookies(c);
   if (!hasCookie) {
-    return getCachedBaseTopicsResponse(c, limit);
-  }
-
-  const [baseTopicsRes, sessionUser] = await Promise.all([
-    getCachedBaseTopicsResponse(c, limit),
-    getSessionUser(c),
-  ]);
-  const baseData = (await baseTopicsRes.json()) as {
-    topics?: BaseDiscoverTopic[];
-  };
-  const topics = Array.isArray(baseData.topics) ? baseData.topics : [];
-  let followedLowerSet: Set<string> | null = null;
-
-  if (sessionUser) {
-    try {
-      const followedRes = await c.env.DB.prepare(
-        'SELECT tag FROM user_followed_tags WHERE user_id = ?',
-      )
-        .bind(sessionUser.id)
-        .all<{ tag: string }>();
-      followedLowerSet = new Set(
-        (followedRes.results ?? []).map((r) => r.tag.toLowerCase()),
-      );
-    } catch (err) {
-      console.warn('Failed to query user_followed_tags for discover:', err);
+    const baseRes = await getCachedBaseTopicsResponse(c);
+    if (limit === DISCOVER_TOPICS_MAX_LIMIT) {
+      return baseRes;
     }
+    const entry = await resolveBaseTopicsFromResponse(baseRes);
+    let body = entry.guestJsonByLimit.get(limit);
+    if (body === undefined) {
+      body =
+        entry.topics.length <= limit
+          ? entry.rawBody
+          : JSON.stringify({ topics: entry.topics.slice(0, limit) });
+      entry.guestJsonByLimit.set(limit, body);
+    }
+    return new Response(body, {
+      status: baseRes.status,
+      headers: baseRes.headers,
+    });
   }
+
+  const [baseTopicsRes, sessionFollows] = await Promise.all([
+    getCachedBaseTopicsResponse(c),
+    getSessionFollowedTags(c),
+  ]);
+  const entry = await resolveBaseTopicsFromResponse(baseTopicsRes);
+  const topics =
+    entry.topics.length <= limit ? entry.topics : entry.topics.slice(0, limit);
+  const followedLowerSet = sessionFollows.followedTagsLower;
 
   applySessionAwareCacheHeaders(c, false);
   return c.json({
@@ -391,6 +432,39 @@ interface TopicsDirectoryPayload {
   };
 }
 
+const MAX_PARSED_TOPICS_DIRECTORY_CACHE_ENTRIES = 16;
+const parsedTopicsDirectoryCache = new Map<string, TopicsDirectoryPayload>();
+
+function rememberParsedTopicsDirectory(
+  rawBody: string,
+  payload: TopicsDirectoryPayload,
+): void {
+  if (parsedTopicsDirectoryCache.has(rawBody)) {
+    parsedTopicsDirectoryCache.delete(rawBody);
+  } else if (
+    parsedTopicsDirectoryCache.size >= MAX_PARSED_TOPICS_DIRECTORY_CACHE_ENTRIES
+  ) {
+    const oldestKey = parsedTopicsDirectoryCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      parsedTopicsDirectoryCache.delete(oldestKey);
+    }
+  }
+  parsedTopicsDirectoryCache.set(rawBody, payload);
+}
+
+async function resolveTopicsDirectoryFromResponse(
+  baseRes: Response,
+): Promise<TopicsDirectoryPayload> {
+  const rawBody = await baseRes.text();
+  const cached = parsedTopicsDirectoryCache.get(rawBody);
+  if (cached) {
+    return cached;
+  }
+  const parsed = JSON.parse(rawBody) as TopicsDirectoryPayload;
+  rememberParsedTopicsDirectory(rawBody, parsed);
+  return parsed;
+}
+
 function getCachedTopicsDirectoryResponse(
   c: Context<AppEnv>,
   page: number,
@@ -406,6 +480,7 @@ function getCachedTopicsDirectoryResponse(
       ttlSeconds: DISCOVER_TOPICS_CACHE_TTL_SECONDS,
       swrSeconds: DISCOVER_TOPICS_CACHE_SWR_SECONDS,
       cacheControl: DISCOVER_TOPICS_CACHE_CONTROL,
+      vary: 'Cookie',
     },
     async () => {
       const offset = (page - 1) * limit;
@@ -450,11 +525,15 @@ function getCachedTopicsDirectoryResponse(
         },
       };
 
-      return new Response(JSON.stringify(payload), {
+      const rawBody = JSON.stringify(payload);
+      rememberParsedTopicsDirectory(rawBody, payload);
+
+      return new Response(rawBody, {
         status: 200,
         headers: {
           'Content-Type': 'application/json; charset=UTF-8',
           'Cache-Control': DISCOVER_TOPICS_CACHE_CONTROL,
+          Vary: 'Cookie',
         },
       });
     },
@@ -488,31 +567,13 @@ discoverRoutes.get('/topics/directory', async (c) => {
     return getCachedTopicsDirectoryResponse(c, page, limit, minPosts);
   }
 
-  const [baseRes, sessionUser] = await Promise.all([
+  const [baseRes, sessionFollows] = await Promise.all([
     getCachedTopicsDirectoryResponse(c, page, limit, minPosts),
-    getSessionUser(c),
+    getSessionFollowedTags(c),
   ]);
-  const baseData = (await baseRes.json()) as TopicsDirectoryPayload;
+  const baseData = await resolveTopicsDirectoryFromResponse(baseRes);
   const topics = Array.isArray(baseData.topics) ? baseData.topics : [];
-  let followedLowerSet: Set<string> | null = null;
-
-  if (sessionUser) {
-    try {
-      const followedRes = await c.env.DB.prepare(
-        'SELECT tag FROM user_followed_tags WHERE user_id = ?',
-      )
-        .bind(sessionUser.id)
-        .all<{ tag: string }>();
-      followedLowerSet = new Set(
-        (followedRes.results ?? []).map((r) => r.tag.toLowerCase()),
-      );
-    } catch (err) {
-      console.warn(
-        'Failed to query user_followed_tags for topics directory:',
-        err,
-      );
-    }
-  }
+  const followedLowerSet = sessionFollows.followedTagsLower;
 
   applySessionAwareCacheHeaders(c, false);
   return c.json({

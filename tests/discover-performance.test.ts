@@ -436,7 +436,7 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     assert.equal(res.headers.get('x-cache-status'), 'MISS');
     assert.equal(
       res.headers.get('cache-control'),
-      'public, s-maxage=60, stale-while-revalidate=120',
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
     );
     assert.equal(
       fullStats.roundTrips,
@@ -499,7 +499,7 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     assert.equal(degradedRes.status, 200);
     assert.equal(
       degradedRes.headers.get('cache-control'),
-      'public, s-maxage=60, stale-while-revalidate=120',
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
     );
     const degradedData = (await degradedRes.json()) as {
       topics: Array<{ tag: string }>;
@@ -532,7 +532,7 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     assert.equal(topicsWarm.headers.get('x-cache-status'), 'HIT-MEM');
     assert.equal(
       topicsWarm.headers.get('cache-control'),
-      'public, s-maxage=60, stale-while-revalidate=120',
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
     );
     assert.equal(topicsWarmStats.roundTrips, 0);
     assert.equal(topicsWarmStats.statementsExecuted, 0);
@@ -1110,8 +1110,9 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     assert.equal(guestAfterAuthRes.headers.get('x-cache-status'), 'HIT-MEM');
     assert.equal(
       guestAfterAuthRes.headers.get('cache-control'),
-      'public, s-maxage=60, stale-while-revalidate=120',
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
     );
+    assert.equal(guestAfterAuthRes.headers.get('vary'), 'Cookie');
     assert.equal(guestAfterAuthStats.roundTrips, 0);
     const guestAfterAuthBody = (await guestAfterAuthRes.json()) as {
       topics: Array<Record<string, unknown>>;
@@ -1119,6 +1120,251 @@ describe('Discover partial index, single-batch topics, bounded starter-packs & e
     assert.ok(
       guestAfterAuthBody.topics.every((t) => !('isFollowing' in t)),
       'Public cached base topics must never contain private isFollowing field',
+    );
+  });
+
+  it('uses a single lightweight D1 query without user_profiles for authenticated /topics and /topics/directory, shares Top-12 cache across limit=8 and limit=6, and isolates accounts and banned sessions', async () => {
+    const emailA = `${RUN_PREFIX}_single_a@example.com`;
+    const emailB = `${RUN_PREFIX}_single_b@example.com`;
+    const emailBanned = `${RUN_PREFIX}_single_ban@example.com`;
+    createdEmails.push(emailA, emailB, emailBanned);
+
+    const userA = await registerUser(env, emailA, `${RUN_PREFIX}_SingleA`);
+    const userB = await registerUser(env, emailB, `${RUN_PREFIX}_SingleB`);
+    const userBanned = await registerUser(
+      env,
+      emailBanned,
+      `${RUN_PREFIX}_SingleBan`,
+    );
+    createdUserIds.push(userA.id, userB.id, userBanned.id);
+
+    const tagA = `单查话题A_${RUN_PREFIX}`;
+    const tagB = `单查话题B_${RUN_PREFIX}`;
+    createdTags.push(tagA, tagB);
+    const now = new Date().toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          `INSERT INTO topic_stats (tag, posts_count, heat_score, updated_at)
+           VALUES (?, 20, 9999999, ?), (?, 18, 9999996, ?)`,
+        )
+        .bind(tagA, now, tagB, now),
+      db
+        .prepare(
+          `INSERT INTO user_followed_tags (user_id, tag, created_at)
+           VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)`,
+        )
+        .bind(
+          userA.id,
+          tagA,
+          now,
+          userB.id,
+          tagB,
+          now,
+          userBanned.id,
+          tagA,
+          now,
+        ),
+      db
+        .prepare(`UPDATE users SET status = 'deactivated' WHERE id = ?`)
+        .bind(userBanned.id),
+    ]);
+
+    // 1. Guest limit=8 populates the single Top-12 cache, then limit=6 hits HIT-MEM with 0 D1 calls
+    invalidatePublicApiCache('discover:topics:');
+    const limit8Stats = createStats();
+    const limit8Res = await app.request(
+      'http://localhost/api/discover/topics?limit=8',
+      {},
+      createEnv(createInstrumentedD1(db, limit8Stats)),
+    );
+    assert.equal(limit8Res.status, 200);
+    assert.equal(limit8Res.headers.get('x-cache-status'), 'MISS');
+    assert.equal(
+      limit8Res.headers.get('cache-control'),
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
+    );
+    assert.equal(limit8Res.headers.get('vary'), 'Cookie');
+    const limit8Body = (await limit8Res.json()) as {
+      topics: Array<{ tag: string; postsCount: number; heatScore: number }>;
+    };
+    assert.equal(limit8Body.topics.length, 8);
+
+    const limit6Stats = createStats();
+    const limit6Res = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      {},
+      createEnv(createInstrumentedD1(db, limit6Stats)),
+    );
+    assert.equal(limit6Res.status, 200);
+    assert.equal(limit6Res.headers.get('x-cache-status'), 'HIT-MEM');
+    assert.equal(
+      limit6Res.headers.get('cache-control'),
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
+    );
+    assert.equal(limit6Res.headers.get('vary'), 'Cookie');
+    assert.equal(
+      limit6Stats.roundTrips,
+      0,
+      `Expected limit=6 to reuse Top-12 cache from limit=8 with 0 D1 calls, got ${limit6Stats.roundTrips}`,
+    );
+    const limit6Body = (await limit6Res.json()) as {
+      topics: Array<{ tag: string; postsCount: number; heatScore: number }>;
+    };
+    assert.equal(limit6Body.topics.length, 6);
+    assert.deepEqual(limit6Body.topics, limit8Body.topics.slice(0, 6));
+
+    // 2. Authenticated /api/discover/topics (userA & userB) with warm base cache -> exactly 1 D1 query, no user_profiles, isolated isFollowing
+    const authAStats = createStats();
+    const authARes = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      { headers: { cookie: userA.cookie } },
+      createEnv(createInstrumentedD1(db, authAStats)),
+    );
+    assert.equal(authARes.status, 200);
+    assert.equal(authARes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(authARes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      authAStats.roundTrips,
+      1,
+      `Expected exactly 1 D1 round-trip for authenticated /topics on warm cache, got ${authAStats.roundTrips}: ${authAStats.sqls.join(' | ')}`,
+    );
+    assert.equal(authAStats.statementsExecuted, 1);
+    assert.equal(
+      authAStats.sqls.some((sql) => sql.includes('user_profiles')),
+      false,
+      `Authenticated /topics must not query user_profiles, saw: ${authAStats.sqls.join(' | ')}`,
+    );
+    const authABody = (await authARes.json()) as {
+      topics: Array<{ tag: string; isFollowing: boolean }>;
+    };
+    assert.equal(authABody.topics.length, 6);
+    assert.equal(
+      authABody.topics.find((t) => t.tag === tagA)?.isFollowing,
+      true,
+    );
+    assert.equal(
+      authABody.topics.find((t) => t.tag === tagB)?.isFollowing,
+      false,
+    );
+
+    const authBStats = createStats();
+    const authBRes = await app.request(
+      'http://localhost/api/discover/topics?limit=8',
+      { headers: { cookie: userB.cookie } },
+      createEnv(createInstrumentedD1(db, authBStats)),
+    );
+    assert.equal(authBRes.status, 200);
+    assert.equal(authBRes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(authBRes.headers.get('vary'), 'Cookie');
+    assert.equal(authBStats.roundTrips, 1);
+    assert.equal(
+      authBStats.sqls.some((sql) => sql.includes('user_profiles')),
+      false,
+    );
+    const authBBody = (await authBRes.json()) as {
+      topics: Array<{ tag: string; isFollowing: boolean }>;
+    };
+    assert.equal(authBBody.topics.length, 8);
+    assert.equal(
+      authBBody.topics.find((t) => t.tag === tagA)?.isFollowing,
+      false,
+    );
+    assert.equal(
+      authBBody.topics.find((t) => t.tag === tagB)?.isFollowing,
+      true,
+    );
+
+    // 3. Deactivated/banned user session gracefully degrades to isFollowing: false with private, no-store
+    const bannedStats = createStats();
+    const bannedRes = await app.request(
+      'http://localhost/api/discover/topics?limit=6',
+      { headers: { cookie: userBanned.cookie } },
+      createEnv(createInstrumentedD1(db, bannedStats)),
+    );
+    assert.equal(bannedRes.status, 200);
+    assert.equal(bannedRes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(bannedRes.headers.get('vary'), 'Cookie');
+    assert.equal(bannedStats.roundTrips, 1);
+    const bannedBody = (await bannedRes.json()) as {
+      topics: Array<{ tag: string; isFollowing: boolean }>;
+    };
+    assert.ok(bannedBody.topics.every((t) => t.isFollowing === false));
+
+    // 4. GET /api/discover/topics/directory: warm guest cache, then authenticated hits 1 D1 query without user_profiles
+    invalidatePublicApiCache('discover:topics-directory:');
+    const dirGuestRes = await app.request(
+      'http://localhost/api/discover/topics/directory?page=1&limit=24',
+      {},
+      env,
+    );
+    assert.equal(dirGuestRes.status, 200);
+    assert.equal(
+      dirGuestRes.headers.get('cache-control'),
+      'public, max-age=30, s-maxage=60, stale-while-revalidate=120',
+    );
+    assert.equal(dirGuestRes.headers.get('vary'), 'Cookie');
+
+    const dirAuthAStats = createStats();
+    const dirAuthARes = await app.request(
+      'http://localhost/api/discover/topics/directory?page=1&limit=24',
+      { headers: { cookie: userA.cookie } },
+      createEnv(createInstrumentedD1(db, dirAuthAStats)),
+    );
+    assert.equal(dirAuthARes.status, 200);
+    assert.equal(dirAuthARes.headers.get('cache-control'), 'private, no-store');
+    assert.equal(dirAuthARes.headers.get('vary'), 'Cookie');
+    assert.equal(
+      dirAuthAStats.roundTrips,
+      1,
+      `Expected exactly 1 D1 round-trip for authenticated /topics/directory on warm cache, got ${dirAuthAStats.roundTrips}: ${dirAuthAStats.sqls.join(' | ')}`,
+    );
+    assert.equal(dirAuthAStats.statementsExecuted, 1);
+    assert.equal(
+      dirAuthAStats.sqls.some((sql) => sql.includes('user_profiles')),
+      false,
+      `Authenticated /topics/directory must not query user_profiles, saw: ${dirAuthAStats.sqls.join(' | ')}`,
+    );
+    assert.equal(
+      dirAuthAStats.sqls.some((sql) => sql.includes('topic_stats')),
+      false,
+      'Authenticated /topics/directory must reuse warm directory cache',
+    );
+
+    const dirAuthABody = (await dirAuthARes.json()) as {
+      topics: Array<{ tag: string; isFollowing: boolean }>;
+      pagination: { page: number; limit: number; total: number };
+    };
+    assert.equal(dirAuthABody.pagination.page, 1);
+    assert.equal(dirAuthABody.pagination.limit, 24);
+    assert.equal(
+      dirAuthABody.topics.find((t) => t.tag === tagA)?.isFollowing,
+      true,
+    );
+    assert.equal(
+      dirAuthABody.topics.find((t) => t.tag === tagB)?.isFollowing,
+      false,
+    );
+
+    const dirAuthBStats = createStats();
+    const dirAuthBRes = await app.request(
+      'http://localhost/api/discover/topics/directory?page=1&limit=24',
+      { headers: { cookie: userB.cookie } },
+      createEnv(createInstrumentedD1(db, dirAuthBStats)),
+    );
+    assert.equal(dirAuthBRes.status, 200);
+    assert.equal(dirAuthBStats.roundTrips, 1);
+    const dirAuthBBody = (await dirAuthBRes.json()) as {
+      topics: Array<{ tag: string; isFollowing: boolean }>;
+    };
+    assert.equal(
+      dirAuthBBody.topics.find((t) => t.tag === tagA)?.isFollowing,
+      false,
+    );
+    assert.equal(
+      dirAuthBBody.topics.find((t) => t.tag === tagB)?.isFollowing,
+      true,
     );
   });
 });
