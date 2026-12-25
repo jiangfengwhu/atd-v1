@@ -22,6 +22,7 @@ import {
   clearUnreadFollowNotification,
   clearUnreadFollowRequestNotification,
   createOrUpdateNotification,
+  createOrUpdateNotificationsBatch,
   getNotificationsUnreadByType,
   mapUnreadByTypeRows,
   sumUnreadByType,
@@ -1636,6 +1637,9 @@ userRoutes.delete('/me/pinned-post', async (c) => {
   return c.json({ ok: true, pinnedPostId: null });
 });
 
+export const PRIVACY_APPROVE_ALL_CHUNK_SIZE = 50;
+export const PRIVACY_APPROVE_ALL_MAX_REQUESTS = 500;
+
 userRoutes.put('/me/privacy', async (c) => {
   const sessionUser = await getSessionUser(c);
   if (!sessionUser) {
@@ -1697,29 +1701,91 @@ userRoutes.put('/me/privacy', async (c) => {
   const newlyApprovedRequesterIds: string[] = [];
 
   if (hasIsPrivate && !nextIsPrivate && pendingAction === 'approve_all') {
-    const pendingRes = await c.env.DB.prepare(
-      `SELECT fr.requester_id
-       ${ACTIVE_FOLLOW_REQUESTS_FROM_CLAUSE}
-       ${ACTIVE_FOLLOW_REQUESTS_WHERE_CLAUSE}`,
-    )
-      .bind(sessionUser.id, sessionUser.id, sessionUser.id)
-      .all<{ requester_id: string }>();
+    let lastRequesterId = '';
+    let processedCount = 0;
+    let truncated = false;
 
-    const requesterIds = (pendingRes.results ?? []).map((r) => r.requester_id);
+    while (processedCount < PRIVACY_APPROVE_ALL_MAX_REQUESTS) {
+      const remaining = PRIVACY_APPROVE_ALL_MAX_REQUESTS - processedCount;
+      const chunkCapacity = Math.min(PRIVACY_APPROVE_ALL_CHUNK_SIZE, remaining);
+      const queryLimit = chunkCapacity + 1;
 
-    if (requesterIds.length > 0) {
-      const insertResults = await c.env.DB.batch(
-        requesterIds.map((requesterId) =>
+      const pendingRes = await c.env.DB.prepare(
+        `SELECT fr.requester_id
+         ${ACTIVE_FOLLOW_REQUESTS_FROM_CLAUSE}
+         ${ACTIVE_FOLLOW_REQUESTS_WHERE_CLAUSE}
+           AND fr.requester_id > ?
+         ORDER BY fr.requester_id ASC
+         LIMIT ?`,
+      )
+        .bind(
+          sessionUser.id,
+          sessionUser.id,
+          sessionUser.id,
+          lastRequesterId,
+          queryLimit,
+        )
+        .all<{ requester_id: string }>();
+
+      const rawRows = pendingRes.results ?? [];
+      if (rawRows.length === 0) {
+        break;
+      }
+
+      const hasMoreRows = rawRows.length > chunkCapacity;
+      const pageRows = hasMoreRows ? rawRows.slice(0, chunkCapacity) : rawRows;
+      const pageRequesterIds = pageRows.map((r) => r.requester_id);
+      lastRequesterId = pageRequesterIds[pageRequesterIds.length - 1];
+
+      const chunkPlaceholders = pageRequesterIds.map(() => '?').join(', ');
+      const chunkStatements: D1PreparedStatement[] = [
+        ...pageRequesterIds.map((requesterId) =>
           c.env.DB.prepare(
             'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
           ).bind(requesterId, sessionUser.id, nowIso),
         ),
-      );
-      for (let i = 0; i < requesterIds.length; i += 1) {
-        if ((insertResults[i]?.meta?.changes ?? 0) > 0) {
-          newlyApprovedRequesterIds.push(requesterIds[i]);
+        c.env.DB.prepare(
+          `DELETE FROM follow_requests
+           WHERE target_id = ? AND requester_id IN (${chunkPlaceholders})`,
+        ).bind(sessionUser.id, ...pageRequesterIds),
+        c.env.DB.prepare(
+          `UPDATE notifications
+           SET is_read = 1
+           WHERE recipient_id = ?
+             AND type = 'follow_request'
+             AND is_read = 0
+             AND actor_id IN (${chunkPlaceholders})`,
+        ).bind(sessionUser.id, ...pageRequesterIds),
+      ];
+
+      const chunkResults = await c.env.DB.batch(chunkStatements);
+      for (let i = 0; i < pageRequesterIds.length; i += 1) {
+        if ((chunkResults[i]?.meta?.changes ?? 0) > 0) {
+          newlyApprovedRequesterIds.push(pageRequesterIds[i]);
         }
       }
+
+      processedCount += pageRequesterIds.length;
+
+      if (!hasMoreRows) {
+        break;
+      }
+      if (processedCount >= PRIVACY_APPROVE_ALL_MAX_REQUESTS) {
+        truncated = true;
+        break;
+      }
+    }
+
+    if (truncated) {
+      console.warn(
+        JSON.stringify({
+          event: 'privacy_approve_all_truncated',
+          userId: sessionUser.id,
+          processedCount,
+          approvedCount: newlyApprovedRequesterIds.length,
+          maxRequests: PRIVACY_APPROVE_ALL_MAX_REQUESTS,
+        }),
+      );
     }
 
     const cleanupStatements: D1PreparedStatement[] = [];
@@ -1730,31 +1796,35 @@ userRoutes.put('/me/privacy', async (c) => {
         ).bind(newlyApprovedRequesterIds.length, sessionUser.id),
       );
     }
-    cleanupStatements.push(
-      c.env.DB.prepare('DELETE FROM follow_requests WHERE target_id = ?').bind(
-        sessionUser.id,
-      ),
-      c.env.DB.prepare(
-        `UPDATE notifications
-         SET is_read = 1
-         WHERE recipient_id = ? AND type = 'follow_request' AND is_read = 0`,
-      ).bind(sessionUser.id),
-    );
-    await c.env.DB.batch(cleanupStatements);
+    if (!truncated) {
+      cleanupStatements.push(
+        c.env.DB.prepare(
+          'DELETE FROM follow_requests WHERE target_id = ?',
+        ).bind(sessionUser.id),
+        c.env.DB.prepare(
+          `UPDATE notifications
+           SET is_read = 1
+           WHERE recipient_id = ? AND type = 'follow_request' AND is_read = 0`,
+        ).bind(sessionUser.id),
+      );
+    }
+    if (cleanupStatements.length > 0) {
+      await c.env.DB.batch(cleanupStatements);
+    }
 
     const notifyIds = [...newlyApprovedRequesterIds];
     runInBackground(
       c,
       async () => {
         await Promise.allSettled([
-          ...notifyIds.map((requesterId) =>
-            createOrUpdateNotification(c.env, {
-              recipientId: requesterId,
-              actorId: sessionUser.id,
-              type: 'follow',
-              contentPreview: '通过了你的关注申请',
-            }),
-          ),
+          notifyIds.length > 0
+            ? createOrUpdateNotificationsBatch(c.env, {
+                recipientIds: notifyIds,
+                actorId: sessionUser.id,
+                type: 'follow',
+                contentPreview: '通过了你的关注申请',
+              })
+            : Promise.resolve(),
           (async () => {
             const unreadByType = await getNotificationsUnreadByType(
               c.env.DB,

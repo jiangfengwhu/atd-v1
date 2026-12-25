@@ -1111,22 +1111,26 @@ starterPackRoutes.post('/:id/follow-all', async (c) => {
     return c.json({ error: '关注包 ID 无效' }, 400);
   }
 
-  const packRow = await fetchPackById(c.env.DB, packId);
-  if (!packRow) {
+  const [packRes, membersRes] = await c.env.DB.batch([
+    c.env.DB.prepare('SELECT id FROM starter_packs WHERE id = ? LIMIT 1').bind(
+      packId,
+    ),
+    c.env.DB.prepare(
+      `SELECT member_user_id
+       FROM starter_pack_members
+       WHERE pack_id = ?
+       ORDER BY added_at ASC
+       LIMIT ?`,
+    ).bind(packId, MAX_MEMBERS_PER_STARTER_PACK),
+  ]);
+
+  if (!packRes.results?.[0]) {
     return c.json({ error: '关注包不存在' }, 404);
   }
 
-  const membersRes = await c.env.DB.prepare(
-    `SELECT member_user_id
-     FROM starter_pack_members
-     WHERE pack_id = ?
-     ORDER BY added_at ASC
-     LIMIT ?`,
-  )
-    .bind(packId, MAX_MEMBERS_PER_STARTER_PACK)
-    .all<{ member_user_id: string }>();
-
-  const memberIds = (membersRes.results ?? []).map((r) => r.member_user_id);
+  const memberIds = (
+    (membersRes.results ?? []) as Array<{ member_user_id: string }>
+  ).map((r) => r.member_user_id);
   const result = await executeBatchFollow(
     c,
     sessionUser.id,

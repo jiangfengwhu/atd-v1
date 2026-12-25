@@ -1,7 +1,8 @@
+import type { D1PreparedStatement } from '@cloudflare/workers-types';
 import type { Context } from 'hono';
 import type { AppEnv } from '../types';
 import { runInBackground } from './background';
-import { createOrUpdateNotification } from './notifications';
+import { createOrUpdateNotificationsBatch } from './notifications';
 
 export interface BatchFollowResult {
   ok: true;
@@ -23,7 +24,7 @@ export interface BatchFollowResult {
  * - Preserves already-following users
  * - Follows public accounts and increments followers_count
  * - Sends follow requests for private accounts
- * - Dispatches background notifications for newly followed / newly requested users
+ * - Dispatches background notifications via fixed-chunk batch fan-out
  */
 export async function executeBatchFollow(
   c: Context<AppEnv>,
@@ -69,24 +70,28 @@ export async function executeBatchFollow(
   }
 
   const placeholders = candidateIds.map(() => '?').join(', ');
-  const [validUsersRes, existingFollowsRes] = await c.env.DB.batch([
-    c.env.DB.prepare(
-      `SELECT u.id, COALESCE(u.is_private, 0) AS is_private
-       FROM users u
-       WHERE u.id IN (${placeholders})
-         AND u.status = 'active'
-         AND NOT EXISTS (
-           SELECT 1 FROM user_blocks ub
-           WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
-              OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
-         )`,
-    ).bind(...candidateIds, sessionUserId, sessionUserId),
-    c.env.DB.prepare(
-      `SELECT following_id
-       FROM user_follows
-       WHERE follower_id = ? AND following_id IN (${placeholders})`,
-    ).bind(sessionUserId, ...candidateIds),
-  ]);
+  const [validUsersRes, existingFollowsRes, initialFollowingRes] =
+    await c.env.DB.batch([
+      c.env.DB.prepare(
+        `SELECT u.id, COALESCE(u.is_private, 0) AS is_private
+         FROM users u
+         WHERE u.id IN (${placeholders})
+           AND u.status = 'active'
+           AND NOT EXISTS (
+             SELECT 1 FROM user_blocks ub
+             WHERE (ub.blocker_id = ? AND ub.blocked_id = u.id)
+                OR (ub.blocker_id = u.id AND ub.blocked_id = ?)
+           )`,
+      ).bind(...candidateIds, sessionUserId, sessionUserId),
+      c.env.DB.prepare(
+        `SELECT following_id
+         FROM user_follows
+         WHERE follower_id = ? AND following_id IN (${placeholders})`,
+      ).bind(sessionUserId, ...candidateIds),
+      c.env.DB.prepare(
+        'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+      ).bind(sessionUserId),
+    ]);
 
   const validUserMap = new Map<string, boolean>();
   for (const r of (validUsersRes.results ?? []) as Array<{
@@ -123,25 +128,53 @@ export async function executeBatchFollow(
   const newlyFollowedIds: string[] = [];
   const requestedUserIds: string[] = [];
   const newlyRequestedIds: string[] = [];
-  const nowIso = new Date().toISOString();
+  let followingCount = Number(
+    (initialFollowingRes.results?.[0] as { cnt?: number } | undefined)?.cnt ??
+      0,
+  );
 
-  if (publicTargetIds.length > 0) {
-    const insertResults = await c.env.DB.batch(
-      publicTargetIds.map((targetId) =>
+  if (publicTargetIds.length > 0 || privateTargetIds.length > 0) {
+    const nowIso = new Date().toISOString();
+    const writeStatements: D1PreparedStatement[] = [
+      ...publicTargetIds.map((targetId) =>
         c.env.DB.prepare(
           'INSERT OR IGNORE INTO user_follows (follower_id, following_id, created_at) VALUES (?, ?, ?)',
         ).bind(sessionUserId, targetId, nowIso),
       ),
-    );
+      ...privateTargetIds.map((targetId) =>
+        c.env.DB.prepare(
+          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
+        ).bind(sessionUserId, targetId, nowIso),
+      ),
+      c.env.DB.prepare(
+        'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
+      ).bind(sessionUserId),
+    ];
+
+    const writeResults = await c.env.DB.batch(writeStatements);
 
     for (let i = 0; i < publicTargetIds.length; i += 1) {
-      const changes = insertResults[i]?.meta?.changes ?? 0;
+      const changes = writeResults[i]?.meta?.changes ?? 0;
       if (changes > 0) {
         newlyFollowedIds.push(publicTargetIds[i]);
       } else {
         alreadyFollowingIds.push(publicTargetIds[i]);
       }
     }
+
+    const privateOffset = publicTargetIds.length;
+    for (let i = 0; i < privateTargetIds.length; i += 1) {
+      requestedUserIds.push(privateTargetIds[i]);
+      if ((writeResults[privateOffset + i]?.meta?.changes ?? 0) > 0) {
+        newlyRequestedIds.push(privateTargetIds[i]);
+      }
+    }
+
+    const countResult = writeResults[writeResults.length - 1];
+    followingCount = Number(
+      (countResult?.results?.[0] as { cnt?: number } | undefined)?.cnt ??
+        followingCount,
+    );
 
     if (newlyFollowedIds.length > 0) {
       const updatePlaceholders = newlyFollowedIds.map(() => '?').join(', ');
@@ -155,53 +188,42 @@ export async function executeBatchFollow(
     }
   }
 
-  if (privateTargetIds.length > 0) {
-    const reqResults = await c.env.DB.batch(
-      privateTargetIds.map((targetId) =>
-        c.env.DB.prepare(
-          'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)',
-        ).bind(sessionUserId, targetId, nowIso),
-      ),
-    );
-
-    for (let i = 0; i < privateTargetIds.length; i += 1) {
-      requestedUserIds.push(privateTargetIds[i]);
-      if ((reqResults[i]?.meta?.changes ?? 0) > 0) {
-        newlyRequestedIds.push(privateTargetIds[i]);
-      }
-    }
-  }
-
-  const myFollowingRow = await c.env.DB.prepare(
-    'SELECT COUNT(*) AS cnt FROM user_follows WHERE follower_id = ?',
-  )
-    .bind(sessionUserId)
-    .first<{ cnt: number }>();
-
   if (newlyFollowedIds.length > 0 || newlyRequestedIds.length > 0) {
     const notifyFollowedIds = [...newlyFollowedIds];
     const notifyRequestedIds = [...newlyRequestedIds];
     runInBackground(
       c,
       async () => {
-        await Promise.allSettled([
-          ...notifyFollowedIds.map((recipientId) =>
-            createOrUpdateNotification(c.env, {
-              recipientId,
+        if (notifyFollowedIds.length > 0) {
+          try {
+            await createOrUpdateNotificationsBatch(c.env, {
+              recipientIds: notifyFollowedIds,
               actorId: sessionUserId,
               type: 'follow',
               contentPreview: '关注了你',
-            }),
-          ),
-          ...notifyRequestedIds.map((recipientId) =>
-            createOrUpdateNotification(c.env, {
-              recipientId,
+            });
+          } catch (err) {
+            console.error(
+              `[background:${notificationLabel}] follow batch notification failed:`,
+              err,
+            );
+          }
+        }
+        if (notifyRequestedIds.length > 0) {
+          try {
+            await createOrUpdateNotificationsBatch(c.env, {
+              recipientIds: notifyRequestedIds,
               actorId: sessionUserId,
               type: 'follow_request',
               contentPreview: '申请关注你',
-            }),
-          ),
-        ]);
+            });
+          } catch (err) {
+            console.error(
+              `[background:${notificationLabel}] follow_request batch notification failed:`,
+              err,
+            );
+          }
+        }
       },
       notificationLabel,
     );
@@ -217,6 +239,6 @@ export async function executeBatchFollow(
     alreadyFollowingUserIds: alreadyFollowingIds,
     skippedCount: skippedIds.length,
     skippedUserIds: skippedIds,
-    followingCount: Number(myFollowingRow?.cnt ?? 0),
+    followingCount,
   };
 }
