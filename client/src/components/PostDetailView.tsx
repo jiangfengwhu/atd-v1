@@ -534,6 +534,59 @@ export function PostDetailView({
     null,
   );
   const [editingBusy, setEditingBusy] = React.useState(false);
+  const [editingDirty, setEditingDirty] = React.useState(false);
+  const [pendingEditDiscard, setPendingEditDiscard] = React.useState<{
+    run: () => void;
+  } | null>(null);
+
+  const closeEditModeImmediately = React.useCallback(() => {
+    setIsEditingPost(false);
+    setEditingDirty(false);
+    setEditingBusy(false);
+  }, []);
+
+  const requestExitEditMode = React.useCallback(() => {
+    if (editingBusy) return;
+    if (isEditingPost && editingDirty) {
+      setPendingEditDiscard({ run: closeEditModeImmediately });
+      return;
+    }
+    closeEditModeImmediately();
+  }, [editingBusy, isEditingPost, editingDirty, closeEditModeImmediately]);
+
+  const guardEditNavigation = React.useCallback(
+    (navigate: () => void) => {
+      if (!isEditingPost) {
+        navigate();
+        return;
+      }
+      if (editingBusy) return;
+      if (editingDirty) {
+        setPendingEditDiscard({
+          run: () => {
+            closeEditModeImmediately();
+            navigate();
+          },
+        });
+        return;
+      }
+      closeEditModeImmediately();
+      navigate();
+    },
+    [isEditingPost, editingBusy, editingDirty, closeEditModeImmediately],
+  );
+
+  React.useEffect(() => {
+    if (!isEditingPost || (!editingDirty && !editingBusy)) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [isEditingPost, editingDirty, editingBusy]);
   const commentTextareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [historyDialogOpen, setHistoryDialogOpen] = React.useState(false);
   const [interactionsDialogOpen, setInteractionsDialogOpen] =
@@ -649,6 +702,8 @@ export function PostDetailView({
     setDeleteError(null);
     setIsEditingPost(false);
     setEditingBusy(false);
+    setEditingDirty(false);
+    setPendingEditDiscard(null);
     setHistoryDialogOpen(false);
     setDeleteCommentTarget(null);
     setDeleteCommentError(null);
@@ -1284,24 +1339,28 @@ export function PostDetailView({
     (tag: string, e?: React.MouseEvent) => {
       if (!onSelectTag) return;
       if (e) {
-        handleClientNavigation(e, () => onSelectTag(tag));
+        handleClientNavigation(e, () =>
+          guardEditNavigation(() => onSelectTag(tag)),
+        );
         return;
       }
-      onSelectTag(tag);
+      guardEditNavigation(() => onSelectTag(tag));
     },
-    [onSelectTag],
+    [onSelectTag, guardEditNavigation],
   );
 
   const handleAuthorLinkClick = React.useCallback(
     (userId: string, e?: React.MouseEvent) => {
       if (!onOpenAuthor) return;
       if (e) {
-        handleClientNavigation(e, () => onOpenAuthor(userId));
+        handleClientNavigation(e, () =>
+          guardEditNavigation(() => onOpenAuthor(userId)),
+        );
         return;
       }
-      onOpenAuthor(userId);
+      guardEditNavigation(() => onOpenAuthor(userId));
     },
-    [onOpenAuthor],
+    [onOpenAuthor, guardEditNavigation],
   );
 
   const handleSelectTag = React.useCallback(
@@ -1319,14 +1378,21 @@ export function PostDetailView({
   );
 
   const handleHomeLinkClick = (e: React.MouseEvent) => {
-    handleClientNavigation(e, onGoFeed);
+    handleClientNavigation(e, () => guardEditNavigation(onGoFeed));
   };
+
+  const handleOpenPost = React.useCallback(
+    (targetPostId: string) => {
+      guardEditNavigation(() => onOpenPost(targetPostId));
+    },
+    [guardEditNavigation, onOpenPost],
+  );
 
   const handleRelatedPostClick = React.useCallback(
     (targetPostId: string, e: React.MouseEvent) => {
-      handleClientNavigation(e, () => onOpenPost(targetPostId));
+      handleClientNavigation(e, () => handleOpenPost(targetPostId));
     },
-    [onOpenPost],
+    [handleOpenPost],
   );
 
   const handlePollUpdated = React.useCallback(
@@ -1677,7 +1743,7 @@ export function PostDetailView({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={onBack}
+            onClick={() => guardEditNavigation(onBack)}
             aria-label="返回"
             className="h-8 shrink-0 gap-1 rounded-full px-2.5 text-xs font-semibold text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
           >
@@ -1822,7 +1888,7 @@ export function PostDetailView({
                             href={buildPostHref(item.id)}
                             onClick={(e) =>
                               handleClientNavigation(e, () =>
-                                onOpenPost(item.id),
+                                handleOpenPost(item.id),
                               )
                             }
                             className="shrink-0 text-xs text-ink-muted hover:text-accent-text hover:underline"
@@ -1835,7 +1901,9 @@ export function PostDetailView({
                         <a
                           href={buildPostHref(item.id)}
                           onClick={(e) =>
-                            handleClientNavigation(e, () => onOpenPost(item.id))
+                            handleClientNavigation(e, () =>
+                              handleOpenPost(item.id),
+                            )
                           }
                           className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary transition hover:bg-accent-soft hover:text-accent-text"
                         >
@@ -1907,7 +1975,7 @@ export function PostDetailView({
                             {item.quotedPost && (
                               <QuotedPostCard
                                 quotedPost={item.quotedPost}
-                                onOpenPost={onOpenPost}
+                                onOpenPost={handleOpenPost}
                                 quotingPostId={item.id}
                                 quotingPostAuthorId={item.author.id}
                                 currentUserId={currentUser?.id ?? null}
@@ -1922,7 +1990,7 @@ export function PostDetailView({
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => onOpenPost(item.id)}
+                            onClick={() => handleOpenPost(item.id)}
                             aria-label="查看评论"
                             className="inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-info-bg hover:text-info-fg"
                           >
@@ -2236,7 +2304,7 @@ export function PostDetailView({
                               data-testid="edit-post-button"
                               onClick={() => {
                                 if (isEditingPost) {
-                                  setIsEditingPost(false);
+                                  requestExitEditMode();
                                 } else {
                                   openEditMode();
                                 }
@@ -2381,11 +2449,13 @@ export function PostDetailView({
                               post={post}
                               currentUser={currentUser}
                               onBusyChange={setEditingBusy}
-                              onCancel={() => setIsEditingPost(false)}
+                              onDirtyChange={setEditingDirty}
+                              onCancel={requestExitEditMode}
                               onSaved={(updated) => {
                                 setPost(updated);
                                 onPostUpdated(updated, { kind: 'content' });
-                                setIsEditingPost(false);
+                                setPendingEditDiscard(null);
+                                closeEditModeImmediately();
                                 onToast?.('动态已更新');
                               }}
                               formTestId="inline-post-edit-form"
@@ -2546,7 +2616,7 @@ export function PostDetailView({
                                 {post.quotedPost && (
                                   <QuotedPostCard
                                     quotedPost={post.quotedPost}
-                                    onOpenPost={onOpenPost}
+                                    onOpenPost={handleOpenPost}
                                     quotingPostId={post.id}
                                     quotingPostAuthorId={post.author.id}
                                     currentUserId={currentUser?.id ?? null}
@@ -3533,14 +3603,45 @@ export function PostDetailView({
             initialTab={interactionsDialogTab}
             currentUser={currentUser}
             onRequireAuth={onRequireAuth}
-            onOpenAuthor={onOpenAuthor}
-            onOpenPost={onOpenPost}
+            onOpenAuthor={
+              onOpenAuthor
+                ? (userId) => guardEditNavigation(() => onOpenAuthor(userId))
+                : undefined
+            }
+            onOpenPost={handleOpenPost}
             onQuoteDetachedChange={() => {
               if (post) {
                 onPostUpdated(post, { kind: 'engagement' });
               }
             }}
             onToast={onToast}
+          />
+        </LazyDialogBoundary>
+      )}
+
+      {Boolean(pendingEditDiscard) && (
+        <LazyDialogBoundary
+          resetKeys={[Boolean(pendingEditDiscard)]}
+          onClose={() => setPendingEditDiscard(null)}
+        >
+          <LazyConfirmDialog
+            open={Boolean(pendingEditDiscard)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                setPendingEditDiscard(null);
+              }
+            }}
+            testId="inline-edit-discard-dialog"
+            title="放弃未保存的修改？"
+            description="你对这条动态所做的修改尚未保存，离开或退出编辑将丢失当前未保存的内容与待上传配图。"
+            cancelLabel="继续编辑"
+            confirmLabel="放弃修改"
+            variant="destructive"
+            onConfirm={() => {
+              const action = pendingEditDiscard;
+              setPendingEditDiscard(null);
+              action?.run();
+            }}
           />
         </LazyDialogBoundary>
       )}
