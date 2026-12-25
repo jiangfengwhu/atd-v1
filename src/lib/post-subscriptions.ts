@@ -11,7 +11,12 @@ import {
   type RealtimePushBudget,
   resolveOnlineUserIds,
 } from './realtime';
-import { buildNotificationRecipientSafetyFilter } from './safety';
+import {
+  buildModerationListGateSelectColumns,
+  buildNotificationRecipientSafetyFilter,
+  type ModerationListGateRow,
+  mapModerationListGateRow,
+} from './safety';
 
 export type PostSubscriptionPolicy = 'everyone' | 'followers' | 'none';
 
@@ -93,7 +98,7 @@ export interface FanOutNewPostNotificationsResult {
   realtimeFailedCount: number;
 }
 
-interface FanOutAuthorAndPostRow {
+interface FanOutAuthorAndPostRow extends ModerationListGateRow {
   status: string;
   post_subscription_policy: string | null;
   nickname: string;
@@ -168,7 +173,8 @@ export async function fanOutNewPostNotifications(
             p.thread_root_id AS post_thread_root_id,
             CASE WHEN p.thread_root_id IS NOT NULL
               THEN (SELECT COUNT(*) FROM posts pt_cnt WHERE pt_cnt.thread_root_id = p.thread_root_id)
-              ELSE 1 END AS post_thread_count
+              ELSE 1 END AS post_thread_count,
+            ${buildModerationListGateSelectColumns('u.id')}
      FROM users u
      LEFT JOIN user_profiles up ON up.user_id = u.id
      LEFT JOIN posts p ON p.id = ?
@@ -217,10 +223,12 @@ export async function fanOutNewPostNotifications(
     : undefined;
 
   const seenRecipients = new Set<string>();
+  const actorModerationListGate = mapModerationListGateRow(authorAndPostRow);
   const recipientSafety = buildNotificationRecipientSafetyFilter(
     'uf.follower_id',
     authorId,
     nowIso,
+    actorModerationListGate,
   );
   const recipientSafetySql = recipientSafety.clauses.join('\n         AND ');
   let lastFollowerId = '';

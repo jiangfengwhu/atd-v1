@@ -36,6 +36,13 @@ import {
 import { normalizePostSubscriptionPolicy } from '../lib/post-subscriptions';
 import { verifyProfileLinksRelMe } from '../lib/profile-link-verify';
 import {
+  buildModerationListGateSelectColumns,
+  DISABLED_MODERATION_LIST_GATE,
+  type ModerationListGateRow,
+  type ModerationListSafetyGate,
+  mapModerationListGateRow,
+} from '../lib/safety';
+import {
   isValidEmail,
   isValidImageUrl,
   parseProfileLinksJson,
@@ -46,6 +53,17 @@ import type { AppEnv, AuthUser } from '../types';
 const USER_SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 const PROFILE_LINK_VERIFY_COOLDOWN_MS = 30 * 1000;
 const profileLinkVerifyCooldowns = new Map<string, number>();
+const sessionModerationListGates = new WeakMap<
+  AuthUser,
+  Required<ModerationListSafetyGate>
+>();
+
+export function getSessionModerationListGate(
+  user?: AuthUser | null,
+): Required<ModerationListSafetyGate> | undefined {
+  if (!user) return undefined;
+  return sessionModerationListGates.get(user);
+}
 
 const AUTH_USER_SELECT_COLUMNS = `u.id, u.email, u.nickname, u.avatar_seed, u.created_at,
   COALESCE(u.is_private, 0) AS is_private,
@@ -444,7 +462,8 @@ export async function getSessionUser(
 
   const row = await c.env.DB.prepare(
     `SELECT s.id AS session_id, s.last_active_at,
-            ${AUTH_USER_SELECT_COLUMNS}
+            ${AUTH_USER_SELECT_COLUMNS},
+            ${buildModerationListGateSelectColumns('u.id')}
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -452,11 +471,13 @@ export async function getSessionUser(
        LIMIT 1`,
   )
     .bind(tokenHash, now)
-    .first<SessionUserRow>();
+    .first<SessionUserRow & ModerationListGateRow>();
 
   if (!row) return null;
   touchSessionActivityIfNeeded(c, row.session_id, row.last_active_at, now);
-  return mapUserRow(row);
+  const user = mapUserRow(row);
+  sessionModerationListGates.set(user, mapModerationListGateRow(row));
+  return user;
 }
 
 export async function getSessionUserForFeed(
@@ -467,6 +488,7 @@ export async function getSessionUserForFeed(
   user: AuthUser | null;
   hasSessionCookie: boolean;
   hasActiveMutedWords: boolean;
+  moderationListGate: Required<ModerationListSafetyGate>;
   listRow: { id: string; owner_id: string } | null;
   bookmarkCollectionRow: { id: string; owner_id: string } | null;
 }> {
@@ -476,6 +498,7 @@ export async function getSessionUserForFeed(
       user: null,
       hasSessionCookie: false,
       hasActiveMutedWords: false,
+      moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
       listRow: null,
       bookmarkCollectionRow: null,
     };
@@ -489,7 +512,8 @@ export async function getSessionUserForFeed(
               FROM user_muted_words mw
               WHERE mw.user_id = u.id
                 AND (mw.expires_at IS NULL OR mw.expires_at > ?)
-            ) AS has_active_muted_words
+            ) AS has_active_muted_words,
+            ${buildModerationListGateSelectColumns('u.id')}
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -497,7 +521,10 @@ export async function getSessionUserForFeed(
        LIMIT 1`,
   ).bind(nowIso, tokenHash, nowIso);
 
-  let row: (SessionUserRow & { has_active_muted_words?: number }) | null = null;
+  let row:
+    | (SessionUserRow &
+        ModerationListGateRow & { has_active_muted_words?: number })
+    | null = null;
   let listRow: { id: string; owner_id: string } | null = null;
   let bookmarkCollectionRow: { id: string; owner_id: string } | null = null;
 
@@ -527,7 +554,8 @@ export async function getSessionUserForFeed(
     const batchResults = await c.env.DB.batch(batchStmts);
     row =
       (batchResults[0]?.results?.[0] as
-        | (SessionUserRow & { has_active_muted_words?: number })
+        | (SessionUserRow &
+            ModerationListGateRow & { has_active_muted_words?: number })
         | undefined) ?? null;
     if (listIdx >= 0) {
       listRow =
@@ -543,7 +571,8 @@ export async function getSessionUserForFeed(
     }
   } else {
     row = await sessionStmt.first<
-      SessionUserRow & { has_active_muted_words?: number }
+      SessionUserRow &
+        ModerationListGateRow & { has_active_muted_words?: number }
     >();
   }
 
@@ -552,15 +581,20 @@ export async function getSessionUserForFeed(
       user: null,
       hasSessionCookie: true,
       hasActiveMutedWords: false,
+      moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
       listRow: null,
       bookmarkCollectionRow: null,
     };
   }
   touchSessionActivityIfNeeded(c, row.session_id, row.last_active_at, nowIso);
+  const user = mapUserRow(row);
+  const moderationListGate = mapModerationListGateRow(row);
+  sessionModerationListGates.set(user, moderationListGate);
   return {
-    user: mapUserRow(row),
+    user,
     hasSessionCookie: true,
     hasActiveMutedWords: Boolean(row.has_active_muted_words),
+    moderationListGate,
     listRow,
     bookmarkCollectionRow,
   };
@@ -573,6 +607,7 @@ export async function getSessionUserForNotifications(
   user: AuthUser | null;
   hasNotificationMutedWords: boolean;
   hasMutedThreads: boolean;
+  moderationListGate: Required<ModerationListSafetyGate>;
 }> {
   const token = getCookie(c, USER_SESSION_COOKIE);
   if (!token) {
@@ -580,6 +615,7 @@ export async function getSessionUserForNotifications(
       user: null,
       hasNotificationMutedWords: false,
       hasMutedThreads: false,
+      moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
     };
   }
   const tokenHash = await sha256Hex(token);
@@ -597,7 +633,8 @@ export async function getSessionUserForNotifications(
                 SELECT 1
                 FROM user_muted_threads umt
                 WHERE umt.user_id = u.id
-              ) AS has_muted_threads
+              ) AS has_muted_threads,
+              ${buildModerationListGateSelectColumns('u.id')}
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        LEFT JOIN user_profiles up ON up.user_id = u.id
@@ -606,10 +643,11 @@ export async function getSessionUserForNotifications(
   )
     .bind(nowIso, tokenHash, nowIso)
     .first<
-      UserRow & {
-        has_notification_muted_words?: number;
-        has_muted_threads?: number;
-      }
+      UserRow &
+        ModerationListGateRow & {
+          has_notification_muted_words?: number;
+          has_muted_threads?: number;
+        }
     >();
 
   if (!row) {
@@ -617,12 +655,17 @@ export async function getSessionUserForNotifications(
       user: null,
       hasNotificationMutedWords: false,
       hasMutedThreads: false,
+      moderationListGate: { ...DISABLED_MODERATION_LIST_GATE },
     };
   }
+  const user = mapUserRow(row);
+  const moderationListGate = mapModerationListGateRow(row);
+  sessionModerationListGates.set(user, moderationListGate);
   return {
-    user: mapUserRow(row),
+    user,
     hasNotificationMutedWords: Boolean(row.has_notification_muted_words),
     hasMutedThreads: Boolean(row.has_muted_threads),
+    moderationListGate,
   };
 }
 

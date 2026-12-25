@@ -52,6 +52,7 @@ import { normalizeReplyPolicy, type ReplyPolicy } from './reply-policy';
 import {
   buildAuthorVisibilityFilter,
   buildPostMutedWordsFilter,
+  type ModerationListSafetyGate,
 } from './safety';
 import { MAX_POST_IMAGES, type PostImageItem } from './validation';
 
@@ -883,6 +884,7 @@ export interface BuildQuotedPostsStatementsOptions {
   viewerId?: string | null;
   nowIso?: string;
   includeMutedWordsFilter?: boolean;
+  moderationListGate?: ModerationListSafetyGate;
 }
 
 export function buildQuotedPostsStatementsForIds(
@@ -908,6 +910,7 @@ export function buildQuotedPostsStatementsForIds(
       'p.author_id',
       viewerId,
       nowIso,
+      options?.moderationListGate,
     );
     extraClauses.push(...authorSafety.clauses);
     extraParams.push(...authorSafety.params);
@@ -965,6 +968,7 @@ export async function fetchPostEnrichments(
     viewerId?: string | null;
     nowIso?: string;
     viewerHasActiveMutedWords?: boolean;
+    moderationListGate?: ModerationListSafetyGate;
   },
 ): Promise<{
   mentionsMap: Map<string, ResolvedMention[]>;
@@ -1029,6 +1033,7 @@ export async function fetchPostEnrichments(
       viewerId: options?.viewerId,
       nowIso: options?.nowIso,
       includeMutedWordsFilter: options?.viewerHasActiveMutedWords,
+      moderationListGate: options?.moderationListGate,
     },
   );
   const detachedQuoteStmts = buildDetachedQuotesStatementsForQuotingPostIds(
@@ -1194,23 +1199,29 @@ export async function fetchPostEnrichments(
   };
 }
 
+export interface HydratePostsOptions extends SerializePostOptions {
+  nowIso?: string;
+  viewerHasActiveMutedWords?: boolean;
+  moderationListGate?: ModerationListSafetyGate;
+}
+
 export async function hydratePosts(
   db: D1Database,
   rows: PostRow[],
   viewerId?: string | null,
-  options?: { mode?: 'full'; maxContentChars?: number },
+  options?: Omit<HydratePostsOptions, 'mode'> & { mode?: 'full' },
 ): Promise<SerializedPost[]>;
 export async function hydratePosts(
   db: D1Database,
   rows: PostRow[],
   viewerId: string | null | undefined,
-  options: { mode: 'list'; maxContentChars?: number },
+  options: Omit<HydratePostsOptions, 'mode'> & { mode: 'list' },
 ): Promise<LeanSerializedPost[]>;
 export async function hydratePosts(
   db: D1Database,
   rows: PostRow[],
   viewerId?: string | null,
-  options?: SerializePostOptions,
+  options?: HydratePostsOptions,
 ): Promise<Array<SerializedPost | LeanSerializedPost>> {
   if (rows.length === 0) {
     return [];
@@ -1268,6 +1279,9 @@ export async function hydratePosts(
         ticketPostIds,
         pollPostIds,
         viewerId,
+        nowIso: options?.nowIso,
+        viewerHasActiveMutedWords: options?.viewerHasActiveMutedWords,
+        moderationListGate: options?.moderationListGate,
       })
     : {
         mentionsMap: new Map<string, ResolvedMention[]>(),

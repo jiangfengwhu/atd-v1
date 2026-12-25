@@ -632,6 +632,181 @@ export function buildNotificationSuppressionStatement(
     );
 }
 
+export interface ModerationListSafetyGate {
+  /** Whether the anchor user subscribes to any moderation list (mute or block). Defaults to true when omitted. */
+  hasModerationListSubscriptions?: boolean;
+  /** Whether the anchor user subscribes to any 'block'-mode moderation list. Falls back to hasModerationListSubscriptions (default true) when omitted. */
+  hasBlockModerationListSubscriptions?: boolean;
+  /** Whether the anchor user appears as a member in any moderation list. Defaults to true when omitted. */
+  isModerationListMember?: boolean;
+  /** Whether the anchor user is an official account (exempt from inbound 'block'-mode moderation lists). Defaults to false when omitted. */
+  isOfficialAccount?: boolean;
+}
+
+export interface ModerationListGateRow {
+  has_moderation_list_subscriptions?: number | null;
+  has_block_moderation_list_subscriptions?: number | null;
+  is_moderation_list_member?: number | null;
+  is_official_account?: number | null;
+}
+
+export const DEFAULT_CONSERVATIVE_MODERATION_LIST_GATE: Readonly<
+  Required<ModerationListSafetyGate>
+> = Object.freeze({
+  hasModerationListSubscriptions: true,
+  hasBlockModerationListSubscriptions: true,
+  isModerationListMember: true,
+  isOfficialAccount: false,
+});
+
+export const DISABLED_MODERATION_LIST_GATE: Readonly<
+  Required<ModerationListSafetyGate>
+> = Object.freeze({
+  hasModerationListSubscriptions: false,
+  hasBlockModerationListSubscriptions: false,
+  isModerationListMember: false,
+  isOfficialAccount: false,
+});
+
+/**
+ * Returns covering-index EXISTS projections for piggybacking moderation-list
+ * existence flags onto an existing query that already selects a user row.
+ * Uses idx_moderation_list_subscriptions_sub_mode_list,
+ * idx_moderation_list_members_member_list, and official_accounts PK.
+ */
+export function buildModerationListGateSelectColumns(
+  userIdExpr: string = 'u.id',
+): string {
+  return `EXISTS (
+    SELECT 1
+    FROM moderation_list_subscriptions mls
+    WHERE mls.subscriber_id = ${userIdExpr}
+  ) AS has_moderation_list_subscriptions,
+  EXISTS (
+    SELECT 1
+    FROM moderation_list_subscriptions mls
+    WHERE mls.subscriber_id = ${userIdExpr}
+      AND mls.action_mode = 'block'
+  ) AS has_block_moderation_list_subscriptions,
+  EXISTS (
+    SELECT 1
+    FROM moderation_list_members mlm
+    WHERE mlm.member_user_id = ${userIdExpr}
+  ) AS is_moderation_list_member,
+  EXISTS (
+    SELECT 1
+    FROM official_accounts oa
+    WHERE oa.user_id = ${userIdExpr}
+  ) AS is_official_account`;
+}
+
+/**
+ * Maps a database row containing ModerationListGateRow columns into a
+ * ModerationListSafetyGate. Missing/null columns default conservatively to true
+ * (and isOfficialAccount to false) so safety checks are never accidentally skipped.
+ */
+export function mapModerationListGateRow(
+  row?: ModerationListGateRow | null,
+): Required<ModerationListSafetyGate> {
+  if (!row) {
+    return { ...DEFAULT_CONSERVATIVE_MODERATION_LIST_GATE };
+  }
+  const hasModerationListSubscriptions =
+    row.has_moderation_list_subscriptions === undefined ||
+    row.has_moderation_list_subscriptions === null
+      ? true
+      : Boolean(row.has_moderation_list_subscriptions);
+  const hasBlockModerationListSubscriptions =
+    row.has_block_moderation_list_subscriptions === undefined ||
+    row.has_block_moderation_list_subscriptions === null
+      ? hasModerationListSubscriptions
+      : Boolean(row.has_block_moderation_list_subscriptions);
+  const isModerationListMember =
+    row.is_moderation_list_member === undefined ||
+    row.is_moderation_list_member === null
+      ? true
+      : Boolean(row.is_moderation_list_member);
+  const isOfficialAccount = Boolean(row.is_official_account);
+  return {
+    hasModerationListSubscriptions,
+    hasBlockModerationListSubscriptions,
+    isModerationListMember,
+    isOfficialAccount,
+  };
+}
+
+/**
+ * Builds a lightweight covering-index precheck statement for non-session paths
+ * to probe moderation-list subscription and membership existence for a user.
+ */
+export function buildModerationListGateStatement(
+  db: D1Database,
+  userId: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `SELECT
+         EXISTS (
+           SELECT 1
+           FROM moderation_list_subscriptions mls
+           WHERE mls.subscriber_id = ?
+         ) AS has_moderation_list_subscriptions,
+         EXISTS (
+           SELECT 1
+           FROM moderation_list_subscriptions mls
+           WHERE mls.subscriber_id = ?
+             AND mls.action_mode = 'block'
+         ) AS has_block_moderation_list_subscriptions,
+         EXISTS (
+           SELECT 1
+           FROM moderation_list_members mlm
+           WHERE mlm.member_user_id = ?
+         ) AS is_moderation_list_member,
+         EXISTS (
+           SELECT 1
+           FROM official_accounts oa
+           WHERE oa.user_id = ?
+         ) AS is_official_account`,
+    )
+    .bind(userId, userId, userId, userId);
+}
+
+/**
+ * Executes the lightweight covering-index moderation-list gate precheck for a user.
+ */
+export async function getModerationListSafetyGate(
+  db: D1Database,
+  userId: string,
+): Promise<Required<ModerationListSafetyGate>> {
+  const row = await buildModerationListGateStatement(
+    db,
+    userId,
+  ).first<ModerationListGateRow>();
+  return mapModerationListGateRow(row);
+}
+
+function resolveModerationListGate(gate?: ModerationListSafetyGate): {
+  checkAnyOutbound: boolean;
+  checkBlockOutbound: boolean;
+  checkMemberAnyMode: boolean;
+  checkMemberBlockOnly: boolean;
+} {
+  const checkAnyOutbound = gate?.hasModerationListSubscriptions ?? true;
+  const checkBlockOutbound =
+    gate?.hasBlockModerationListSubscriptions ??
+    gate?.hasModerationListSubscriptions ??
+    true;
+  const checkMemberAnyMode = gate?.isModerationListMember ?? true;
+  const checkMemberBlockOnly =
+    checkMemberAnyMode && !(gate?.isOfficialAccount ?? false);
+  return {
+    checkAnyOutbound,
+    checkBlockOutbound,
+    checkMemberAnyMode,
+    checkMemberBlockOnly,
+  };
+}
+
 /**
  * Builds index-backed NOT EXISTS clauses to hide content authored by
  * bidirectionally blocked users, actively muted users, or active moderation list members.
@@ -641,27 +816,34 @@ export function buildAuthorVisibilityFilter(
   authorColumn: string,
   viewerId: string,
   nowIso: string = new Date().toISOString(),
+  moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-  return {
-    clauses: [
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${authorColumn})`,
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${authorColumn} AND ub.blocked_id = ?)`,
-      `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${authorColumn} AND (um.expires_at IS NULL OR um.expires_at > ?))`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${authorColumn} AND ${authorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${authorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${authorColumn} != ? AND ${notOfficialMember})`,
-    ],
-    params: [
-      viewerId,
-      viewerId,
-      viewerId,
-      nowIso,
-      viewerId,
-      viewerId,
-      viewerId,
-      viewerId,
-    ],
-  };
+  const { checkAnyOutbound, checkMemberBlockOnly } =
+    resolveModerationListGate(moderationListGate);
+  const clauses = [
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${authorColumn})`,
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${authorColumn} AND ub.blocked_id = ?)`,
+    `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${authorColumn} AND (um.expires_at IS NULL OR um.expires_at > ?))`,
+  ];
+  const params = [viewerId, viewerId, viewerId, nowIso];
+
+  if (checkAnyOutbound || checkMemberBlockOnly) {
+    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+    if (checkAnyOutbound) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${authorColumn} AND ${authorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
+      );
+      params.push(viewerId, viewerId);
+    }
+    if (checkMemberBlockOnly) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${authorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${authorColumn} != ? AND ${notOfficialMember})`,
+      );
+      params.push(viewerId, viewerId);
+    }
+  }
+
+  return { clauses, params };
 }
 
 /**
@@ -673,17 +855,33 @@ export function buildAuthorVisibilityFilter(
 export function buildBidirectionalBlockFilter(
   targetUserColumn: string,
   viewerId: string,
+  moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-  return {
-    clauses: [
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${targetUserColumn})`,
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${targetUserColumn} AND ub.blocked_id = ?)`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${targetUserColumn} AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${targetUserColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
-    ],
-    params: [viewerId, viewerId, viewerId, viewerId, viewerId, viewerId],
-  };
+  const { checkBlockOutbound, checkMemberBlockOnly } =
+    resolveModerationListGate(moderationListGate);
+  const clauses = [
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${targetUserColumn})`,
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${targetUserColumn} AND ub.blocked_id = ?)`,
+  ];
+  const params = [viewerId, viewerId];
+
+  if (checkBlockOutbound || checkMemberBlockOnly) {
+    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+    if (checkBlockOutbound) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${targetUserColumn} AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
+      );
+      params.push(viewerId, viewerId);
+    }
+    if (checkMemberBlockOnly) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${targetUserColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${targetUserColumn} != ? AND ${notOfficialMember})`,
+      );
+      params.push(viewerId, viewerId);
+    }
+  }
+
+  return { clauses, params };
 }
 
 /**
@@ -699,27 +897,34 @@ export function buildNotificationRecipientSafetyFilter(
   recipientColumn: string,
   actorId: string,
   nowIso: string = new Date().toISOString(),
+  moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-  return {
-    clauses: [
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${recipientColumn} AND ub.blocked_id = ?)`,
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${recipientColumn})`,
-      `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ${recipientColumn} AND um.muted_id = ? AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${recipientColumn} AND mlm.member_user_id = ? AND ${recipientColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${recipientColumn} AND ${recipientColumn} != ? AND ${notOfficialMember})`,
-    ],
-    params: [
-      actorId,
-      actorId,
-      actorId,
-      nowIso,
-      actorId,
-      actorId,
-      actorId,
-      actorId,
-    ],
-  };
+  const { checkBlockOutbound, checkMemberAnyMode } =
+    resolveModerationListGate(moderationListGate);
+  const clauses = [
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${recipientColumn} AND ub.blocked_id = ?)`,
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${recipientColumn})`,
+    `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ${recipientColumn} AND um.muted_id = ? AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
+  ];
+  const params = [actorId, actorId, actorId, nowIso];
+
+  if (checkMemberAnyMode || checkBlockOutbound) {
+    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+    if (checkMemberAnyMode) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${recipientColumn} AND mlm.member_user_id = ? AND ${recipientColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
+      );
+      params.push(actorId, actorId);
+    }
+    if (checkBlockOutbound) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mls.action_mode = 'block' AND mlm.member_user_id = ${recipientColumn} AND ${recipientColumn} != ? AND ${notOfficialMember})`,
+      );
+      params.push(actorId, actorId);
+    }
+  }
+
+  return { clauses, params };
 }
 
 /**
@@ -732,27 +937,34 @@ export function buildNotificationVisibilityFilter(
   actorColumn: string,
   recipientId: string,
   nowIso: string = new Date().toISOString(),
+  moderationListGate?: ModerationListSafetyGate,
 ): { clauses: string[]; params: string[] } {
-  const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
-  return {
-    clauses: [
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${actorColumn})`,
-      `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${actorColumn} AND ub.blocked_id = ?)`,
-      `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${actorColumn} AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${actorColumn} AND ${actorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
-      `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${actorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${actorColumn} != ? AND ${notOfficialMember})`,
-    ],
-    params: [
-      recipientId,
-      recipientId,
-      recipientId,
-      nowIso,
-      recipientId,
-      recipientId,
-      recipientId,
-      recipientId,
-    ],
-  };
+  const { checkAnyOutbound, checkMemberBlockOnly } =
+    resolveModerationListGate(moderationListGate);
+  const clauses = [
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ? AND ub.blocked_id = ${actorColumn})`,
+    `NOT EXISTS (SELECT 1 FROM user_blocks ub WHERE ub.blocker_id = ${actorColumn} AND ub.blocked_id = ?)`,
+    `NOT EXISTS (SELECT 1 FROM user_mutes um WHERE um.muter_id = ? AND um.muted_id = ${actorColumn} AND um.mute_notifications = 1 AND (um.expires_at IS NULL OR um.expires_at > ?))`,
+  ];
+  const params = [recipientId, recipientId, recipientId, nowIso];
+
+  if (checkAnyOutbound || checkMemberBlockOnly) {
+    const notOfficialMember = buildNotOfficialUserSql('mlm.member_user_id');
+    if (checkAnyOutbound) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ? AND mlm.member_user_id = ${actorColumn} AND ${actorColumn} != ? AND (mls.action_mode = 'mute' OR (mls.action_mode = 'block' AND ${notOfficialMember})))`,
+      );
+      params.push(recipientId, recipientId);
+    }
+    if (checkMemberBlockOnly) {
+      clauses.push(
+        `NOT EXISTS (SELECT 1 FROM moderation_list_subscriptions mls JOIN moderation_list_members mlm ON mlm.list_id = mls.list_id WHERE mls.subscriber_id = ${actorColumn} AND mls.action_mode = 'block' AND mlm.member_user_id = ? AND ${actorColumn} != ? AND ${notOfficialMember})`,
+      );
+      params.push(recipientId, recipientId);
+    }
+  }
+
+  return { clauses, params };
 }
 
 /**
