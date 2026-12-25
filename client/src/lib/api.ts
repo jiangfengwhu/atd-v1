@@ -230,6 +230,7 @@ export interface PostItem {
   repostedByMe?: boolean;
   isThreadMuted?: boolean;
   isPinned?: boolean;
+  pinOrder?: number | null;
   quotedPost?: QuotedPostSummary | null;
   repostedBy?: RepostedByMeta;
   matchedTopicTag?: string;
@@ -468,6 +469,7 @@ export interface PublicUserProfile {
   bannerUrl?: string;
   links?: ProfileLink[];
   pinnedPostId?: string | null;
+  pinnedPostIds?: string[];
   email?: string;
   isOfficial?: boolean;
   officialBadge?: string;
@@ -2790,17 +2792,32 @@ export const api = {
   },
 
   pinMyPost: (postId: string) =>
-    requestJson<{ ok: true; pinnedPostId: string }>(
-      '/api/users/me/pinned-post',
-      {
-        method: 'PUT',
-        body: JSON.stringify({ postId }),
-      },
-    ),
+    requestJson<{
+      ok: true;
+      pinnedPostIds: string[];
+      pinnedPostId: string | null;
+    }>('/api/users/me/pinned-posts', {
+      method: 'POST',
+      body: JSON.stringify({ postId }),
+    }),
 
-  unpinMyPost: () =>
-    requestJson<{ ok: true; pinnedPostId: null }>('/api/users/me/pinned-post', {
+  unpinMyPost: (postId: string) =>
+    requestJson<{
+      ok: true;
+      pinnedPostIds: string[];
+      pinnedPostId: string | null;
+    }>(`/api/users/me/pinned-posts/${encodeURIComponent(postId)}`, {
       method: 'DELETE',
+    }),
+
+  reorderMyPinnedPosts: (postIds: string[]) =>
+    requestJson<{
+      ok: true;
+      pinnedPostIds: string[];
+      pinnedPostId: string | null;
+    }>('/api/users/me/pinned-posts/order', {
+      method: 'PUT',
+      body: JSON.stringify({ postIds }),
     }),
 
   submitReport: (payload: {

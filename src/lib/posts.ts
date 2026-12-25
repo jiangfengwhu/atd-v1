@@ -65,9 +65,20 @@ export async function deletePostCascade(
        SET status = 'removed', post_id = NULL, updated_at = ?
        WHERE post_id = ?`,
     ).bind(nowIso, postId),
+    env.DB.prepare('DELETE FROM user_pinned_posts WHERE post_id = ?').bind(
+      postId,
+    ),
     env.DB.prepare(
       `UPDATE user_profiles
-       SET pinned_post_id = NULL, updated_at = ?
+       SET pinned_post_id = (
+         SELECT upp.post_id
+         FROM user_pinned_posts upp
+         JOIN posts p ON p.id = upp.post_id AND p.author_id = upp.user_id
+         WHERE upp.user_id = user_profiles.user_id
+         ORDER BY upp.pin_order ASC, upp.pinned_at DESC
+         LIMIT 1
+       ),
+       updated_at = ?
        WHERE pinned_post_id = ?`,
     ).bind(nowIso, postId),
     env.DB.prepare(

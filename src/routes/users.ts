@@ -135,8 +135,8 @@ function buildProfilePostsEventsCte(mode: ProfilePostsVisibilityMode): string {
         ? " AND (p.visibility IN ('public', 'unlisted') OR EXISTS (SELECT 1 FROM post_mentions pm_vis WHERE pm_vis.post_id = p.id AND pm_vis.mentioned_user_id = ?))"
         : " AND p.visibility IN ('public', 'unlisted')";
   return `WITH target_pin AS (
-  SELECT pinned_post_id
-  FROM user_profiles
+  SELECT post_id, pin_order
+  FROM user_pinned_posts
   WHERE user_id = ?
 ),
 profile_events AS (
@@ -151,18 +151,19 @@ profile_events AS (
 ),
 ranked_events AS (
   SELECT pe.post_id, pe.event_at, pe.repost_user_id,
-         CASE WHEN tp.pinned_post_id = pe.post_id AND pe.is_repost = 0 THEN 1 ELSE 0 END AS is_pinned,
+         CASE WHEN tp.post_id IS NOT NULL AND pe.is_repost = 0 THEN 1 ELSE 0 END AS is_pinned,
+         CASE WHEN tp.post_id IS NOT NULL AND pe.is_repost = 0 THEN tp.pin_order ELSE 999999 END AS pin_order,
          ROW_NUMBER() OVER (
            PARTITION BY pe.post_id
-           ORDER BY CASE WHEN tp.pinned_post_id = pe.post_id THEN pe.is_repost ELSE 0 END ASC,
+           ORDER BY CASE WHEN tp.post_id IS NOT NULL THEN pe.is_repost ELSE 0 END ASC,
                     pe.event_at DESC,
                     pe.is_repost ASC
          ) AS rn
   FROM profile_events pe
-  LEFT JOIN target_pin tp ON tp.pinned_post_id = pe.post_id
+  LEFT JOIN target_pin tp ON tp.post_id = pe.post_id
 ),
 deduped_events AS (
-  SELECT post_id, event_at, repost_user_id, is_pinned
+  SELECT post_id, event_at, repost_user_id, is_pinned, pin_order
   FROM ranked_events
   WHERE rn = 1
 )`;
@@ -203,6 +204,7 @@ SELECT COUNT(*) AS total FROM deduped_events`;
 
 const PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT = [
   'de.is_pinned AS is_pinned,',
+  'de.pin_order AS pin_order,',
   'de.repost_user_id AS reposted_by_id,',
   'ru.nickname AS reposted_by_nickname,',
   'ru.avatar_seed AS reposted_by_avatar_seed,',
@@ -237,7 +239,8 @@ const PROFILE_POSTS_WITH_REPOSTS_LIST_OPTIONS: Omit<
   contentMode: 'list',
   extraSelectSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_SELECT,
   extraJoinSql: PROFILE_POSTS_WITH_REPOSTS_EXTRA_JOIN,
-  orderByClause: 'ORDER BY de.is_pinned DESC, de.event_at DESC, p.id DESC',
+  orderByClause:
+    'ORDER BY de.is_pinned DESC, de.pin_order ASC, de.event_at DESC, p.id DESC',
   limitClause: 'LIMIT ? OFFSET ?',
 };
 
@@ -1577,7 +1580,43 @@ userRoutes.post('/follow-batch', async (c) => {
   });
 });
 
-userRoutes.put('/me/pinned-post', async (c) => {
+export const MAX_PINNED_POSTS = 5;
+
+async function getOrderedUserPinnedPostIds(
+  db: D1Database,
+  userId: string,
+): Promise<string[]> {
+  const res = await db
+    .prepare(
+      `SELECT upp.post_id
+       FROM user_pinned_posts upp
+       JOIN posts p ON p.id = upp.post_id AND p.author_id = upp.user_id
+       WHERE upp.user_id = ?
+       ORDER BY upp.pin_order ASC, upp.pinned_at DESC`,
+    )
+    .bind(userId)
+    .all<{ post_id: string }>();
+  return (res.results ?? []).map((row) => row.post_id);
+}
+
+function buildSyncUserPrimaryPinnedPostStatement(
+  db: D1Database,
+  userId: string,
+  primaryPostId: string | null,
+  nowIso: string,
+): D1PreparedStatement {
+  return db
+    .prepare(
+      `INSERT INTO user_profiles (user_id, avatar_url, bio, pinned_post_id, updated_at)
+       VALUES (?, '', '', ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         pinned_post_id = excluded.pinned_post_id,
+         updated_at = excluded.updated_at`,
+    )
+    .bind(userId, primaryPostId, nowIso);
+}
+
+userRoutes.post('/me/pinned-posts', async (c) => {
   const sessionUser = await getSessionUser(c);
   if (!sessionUser) {
     return c.json({ error: '请先登录' }, 401);
@@ -1605,14 +1644,198 @@ userRoutes.put('/me/pinned-post', async (c) => {
 
   const nowIso = new Date().toISOString();
   await c.env.DB.prepare(
-    `INSERT INTO user_profiles (user_id, avatar_url, bio, pinned_post_id, updated_at)
-     VALUES (?, '', '', ?, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       pinned_post_id = excluded.pinned_post_id,
-       updated_at = excluded.updated_at`,
+    `INSERT OR IGNORE INTO user_pinned_posts (user_id, post_id, pin_order, pinned_at)
+     SELECT ?, ?, COALESCE((SELECT MAX(pin_order) + 1 FROM user_pinned_posts WHERE user_id = ?), 0), ?
+     WHERE (
+       SELECT COUNT(*)
+       FROM user_pinned_posts upp
+       JOIN posts p ON p.id = upp.post_id AND p.author_id = upp.user_id
+       WHERE upp.user_id = ?
+     ) < ?`,
   )
-    .bind(sessionUser.id, post.id, nowIso)
+    .bind(
+      sessionUser.id,
+      post.id,
+      sessionUser.id,
+      nowIso,
+      sessionUser.id,
+      MAX_PINNED_POSTS,
+    )
     .run();
+
+  const pinnedPostIds = await getOrderedUserPinnedPostIds(
+    c.env.DB,
+    sessionUser.id,
+  );
+  if (!pinnedPostIds.includes(post.id)) {
+    return c.json({ error: `最多只能置顶 ${MAX_PINNED_POSTS} 条动态` }, 400);
+  }
+
+  const primaryPostId = pinnedPostIds[0] ?? null;
+  await buildSyncUserPrimaryPinnedPostStatement(
+    c.env.DB,
+    sessionUser.id,
+    primaryPostId,
+    nowIso,
+  ).run();
+
+  return c.json({
+    ok: true,
+    pinnedPostIds,
+    pinnedPostId: primaryPostId,
+  });
+});
+
+userRoutes.put('/me/pinned-posts/order', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<{ postIds?: unknown }>().catch(() => null);
+  if (!Array.isArray(body?.postIds)) {
+    return c.json({ error: '请提供有效的置顶动态排序列表' }, 400);
+  }
+
+  const postIds: string[] = [];
+  for (const rawId of body.postIds) {
+    if (typeof rawId !== 'string' || !rawId.trim()) {
+      return c.json({ error: '置顶排序列表中包含无效的动态 ID' }, 400);
+    }
+    postIds.push(rawId.trim());
+  }
+
+  if (new Set(postIds).size !== postIds.length) {
+    return c.json({ error: '置顶排序列表不能包含重复的动态 ID' }, 400);
+  }
+
+  const currentPinnedPostIds = await getOrderedUserPinnedPostIds(
+    c.env.DB,
+    sessionUser.id,
+  );
+  const currentSet = new Set(currentPinnedPostIds);
+  if (
+    postIds.length !== currentPinnedPostIds.length ||
+    postIds.some((id) => !currentSet.has(id))
+  ) {
+    return c.json({ error: '置顶排序列表与当前已置顶动态不一致' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const primaryPostId = postIds[0] ?? null;
+  const statements: D1PreparedStatement[] = postIds.map((id, idx) =>
+    c.env.DB.prepare(
+      `UPDATE user_pinned_posts
+       SET pin_order = ?
+       WHERE user_id = ? AND post_id = ?`,
+    ).bind(idx, sessionUser.id, id),
+  );
+  statements.push(
+    buildSyncUserPrimaryPinnedPostStatement(
+      c.env.DB,
+      sessionUser.id,
+      primaryPostId,
+      nowIso,
+    ),
+  );
+  await c.env.DB.batch(statements);
+
+  return c.json({
+    ok: true,
+    pinnedPostIds: postIds,
+    pinnedPostId: primaryPostId,
+  });
+});
+
+userRoutes.delete('/me/pinned-posts/:postId', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const postId = c.req.param('postId').trim();
+  if (!postId) {
+    return c.json({ error: '请提供要取消置顶的动态 ID' }, 400);
+  }
+
+  await c.env.DB.prepare(
+    'DELETE FROM user_pinned_posts WHERE user_id = ? AND post_id = ?',
+  )
+    .bind(sessionUser.id, postId)
+    .run();
+
+  const pinnedPostIds = await getOrderedUserPinnedPostIds(
+    c.env.DB,
+    sessionUser.id,
+  );
+  const nowIso = new Date().toISOString();
+  const primaryPostId = pinnedPostIds[0] ?? null;
+  const statements: D1PreparedStatement[] = pinnedPostIds.map((id, idx) =>
+    c.env.DB.prepare(
+      `UPDATE user_pinned_posts
+       SET pin_order = ?
+       WHERE user_id = ? AND post_id = ?`,
+    ).bind(idx, sessionUser.id, id),
+  );
+  statements.push(
+    buildSyncUserPrimaryPinnedPostStatement(
+      c.env.DB,
+      sessionUser.id,
+      primaryPostId,
+      nowIso,
+    ),
+  );
+  await c.env.DB.batch(statements);
+
+  return c.json({
+    ok: true,
+    pinnedPostIds,
+    pinnedPostId: primaryPostId,
+  });
+});
+
+userRoutes.put('/me/pinned-post', async (c) => {
+  const sessionUser = await getSessionUser(c);
+  if (!sessionUser) {
+    return c.json({ error: '请先登录' }, 401);
+  }
+
+  const body = await c.req.json<{ postId?: unknown }>().catch(() => null);
+  const postId = typeof body?.postId === 'string' ? body.postId.trim() : '';
+  if (!postId) {
+    return c.json({ error: '请提供要置顶的动态 ID' }, 400);
+  }
+
+  const post = await c.env.DB.prepare(
+    'SELECT id, author_id FROM posts WHERE id = ? LIMIT 1',
+  )
+    .bind(postId)
+    .first<{ id: string; author_id: string }>();
+
+  if (!post) {
+    return c.json({ error: '动态不存在' }, 404);
+  }
+
+  if (post.author_id !== sessionUser.id) {
+    return c.json({ error: '只能置顶自己发布的动态' }, 403);
+  }
+
+  const nowIso = new Date().toISOString();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM user_pinned_posts WHERE user_id = ?').bind(
+      sessionUser.id,
+    ),
+    c.env.DB.prepare(
+      `INSERT INTO user_pinned_posts (user_id, post_id, pin_order, pinned_at)
+       VALUES (?, ?, 0, ?)`,
+    ).bind(sessionUser.id, post.id, nowIso),
+    buildSyncUserPrimaryPinnedPostStatement(
+      c.env.DB,
+      sessionUser.id,
+      post.id,
+      nowIso,
+    ),
+  ]);
 
   return c.json({ ok: true, pinnedPostId: post.id });
 });
@@ -1624,15 +1847,17 @@ userRoutes.delete('/me/pinned-post', async (c) => {
   }
 
   const nowIso = new Date().toISOString();
-  await c.env.DB.prepare(
-    `INSERT INTO user_profiles (user_id, avatar_url, bio, pinned_post_id, updated_at)
-     VALUES (?, '', '', NULL, ?)
-     ON CONFLICT(user_id) DO UPDATE SET
-       pinned_post_id = NULL,
-       updated_at = excluded.updated_at`,
-  )
-    .bind(sessionUser.id, nowIso)
-    .run();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM user_pinned_posts WHERE user_id = ?').bind(
+      sessionUser.id,
+    ),
+    buildSyncUserPrimaryPinnedPostStatement(
+      c.env.DB,
+      sessionUser.id,
+      null,
+      nowIso,
+    ),
+  ]);
 
   return c.json({ ok: true, pinnedPostId: null });
 });
@@ -2969,6 +3194,17 @@ WHERE ${profileVisFilter.clause}`,
     buildUserFeaturedTagsStatement(c.env.DB, targetId, profileVisFilter),
   );
 
+  const pinnedPostsIdx = statements.length;
+  statements.push(
+    c.env.DB.prepare(
+      `SELECT upp.post_id, p.visibility
+       FROM user_pinned_posts upp
+       JOIN posts p ON p.id = upp.post_id AND p.author_id = upp.user_id
+       WHERE upp.user_id = ?
+       ORDER BY upp.pin_order ASC, upp.pinned_at DESC`,
+    ).bind(targetId),
+  );
+
   let bookmarksIdx = -1;
   let pendingFollowRequestsIdx = -1;
   if (isSelf) {
@@ -3034,6 +3270,11 @@ WHERE ${profileVisFilter.clause}`,
     | undefined;
   const featuredTagRows = (batchResults[featuredTagsIdx]?.results ??
     []) as FeaturedTagRow[];
+  const pinnedPostRows = (batchResults[pinnedPostsIdx]?.results ??
+    []) as Array<{
+    post_id: string;
+    visibility: string | null;
+  }>;
   const bookmarksRow =
     bookmarksIdx >= 0
       ? (batchResults[bookmarksIdx]?.results?.[0] as
@@ -3127,13 +3368,27 @@ WHERE ${profileVisFilter.clause}`,
     : null;
 
   const canSeeTargetFollowers = isSelf || isFollowing;
-  const visiblePinnedPostId =
-    !hasBlock &&
-    row.pinned_post_id &&
-    (canSeeTargetFollowers ||
-      normalizePostVisibility(row.pinned_post_visibility) !== 'followers')
-      ? row.pinned_post_id
-      : null;
+  const effectivePinnedRows =
+    pinnedPostRows.length > 0
+      ? pinnedPostRows
+      : row.pinned_post_id
+        ? [
+            {
+              post_id: row.pinned_post_id,
+              visibility: row.pinned_post_visibility,
+            },
+          ]
+        : [];
+  const visiblePinnedPostIds = hasBlock
+    ? []
+    : effectivePinnedRows
+        .filter(
+          (item) =>
+            canSeeTargetFollowers ||
+            normalizePostVisibility(item.visibility) !== 'followers',
+        )
+        .map((item) => item.post_id);
+  const visiblePinnedPostId = visiblePinnedPostIds[0] ?? null;
 
   const userPayload: Record<string, unknown> = {
     id: row.id,
@@ -3144,6 +3399,7 @@ WHERE ${profileVisFilter.clause}`,
     bannerUrl: row.banner_url ?? '',
     links: parseProfileLinksJson(row.links_json),
     pinnedPostId: visiblePinnedPostId,
+    pinnedPostIds: visiblePinnedPostIds,
     isOfficial,
     ...(isOfficial
       ? {

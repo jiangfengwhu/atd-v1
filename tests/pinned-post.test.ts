@@ -6,6 +6,10 @@ import { Hono } from 'hono';
 import { getPlatformProxy } from 'wrangler';
 import { USER_SESSION_COOKIE } from '../src/lib/cookies';
 import { sha256Hex } from '../src/lib/crypto';
+import {
+  buildFullUserArchive,
+  resolveExportConfig,
+} from '../src/lib/data-export';
 import { deletePostCascade } from '../src/lib/posts';
 import { postRoutes } from '../src/routes/posts';
 import { userRoutes } from '../src/routes/users';
@@ -117,6 +121,9 @@ describe('Profile pinned post API, ordering, deduplication, and cascade cleanup'
 
   after(async () => {
     await db.batch([
+      db
+        .prepare('DELETE FROM user_pinned_posts WHERE user_id IN (?, ?)')
+        .bind(aliceId, bobId),
       db
         .prepare('DELETE FROM post_reposts WHERE user_id IN (?, ?)')
         .bind(aliceId, bobId),
@@ -276,7 +283,7 @@ describe('Profile pinned post API, ordering, deduplication, and cascade cleanup'
     );
     assert.equal(page1.items[0].isPinned, true);
     assert.equal(page1.items[0].repostedBy, undefined);
-    assert.equal(page1.items[1].isPinned, false);
+    assert.equal(Boolean(page1.items[1].isPinned), false);
 
     // Page 2 (limit=2, offset=2): should be [post2] only (post1 deduplicated)
     const page2Res = await req(
@@ -284,7 +291,7 @@ describe('Profile pinned post API, ordering, deduplication, and cascade cleanup'
     );
     assert.equal(page2Res.status, 200);
     const page2 = (await page2Res.json()) as {
-      items: Array<{ id: string; isPinned: boolean }>;
+      items: Array<{ id: string; isPinned?: boolean }>;
       total: number;
     };
     assert.equal(page2.total, 3);
@@ -292,13 +299,18 @@ describe('Profile pinned post API, ordering, deduplication, and cascade cleanup'
       page2.items.map((item) => item.id),
       [post2Id],
     );
-    assert.equal(page2.items[0].isPinned, false);
+    assert.equal(Boolean(page2.items[0].isPinned), false);
 
-    // Clean up self-repost
+    // Clean up self-repost and pin
     await db
       .prepare('DELETE FROM post_reposts WHERE post_id = ? AND user_id = ?')
       .bind(post1Id, aliceId)
       .run();
+    const clearRes = await req('/api/users/me/pinned-post', {
+      method: 'DELETE',
+      token: aliceToken,
+    });
+    assert.equal(clearRes.status, 200);
   });
 
   it('falls back to null when pinned_post_id has a stale/foreign reference', async () => {
@@ -310,9 +322,10 @@ describe('Profile pinned post API, ordering, deduplication, and cascade cleanup'
 
     const profileRes = await req(`/api/users/${aliceId}`);
     const profileBody = (await profileRes.json()) as {
-      user: { pinnedPostId: string | null };
+      user: { pinnedPostId: string | null; pinnedPostIds: string[] };
     };
     assert.equal(profileBody.user.pinnedPostId, null);
+    assert.deepEqual(profileBody.user.pinnedPostIds, []);
   });
 
   it('clears user_profiles.pinned_post_id atomically when deletePostCascade deletes the pinned post', async () => {
@@ -342,8 +355,213 @@ describe('Profile pinned post API, ordering, deduplication, and cascade cleanup'
 
     const profileRes = await req(`/api/users/${aliceId}`);
     const profileBody = (await profileRes.json()) as {
-      user: { pinnedPostId: string | null };
+      user: { pinnedPostId: string | null; pinnedPostIds: string[] };
     };
     assert.equal(profileBody.user.pinnedPostId, null);
+    assert.deepEqual(profileBody.user.pinnedPostIds, []);
+  });
+
+  it('supports up to 5 pinned posts, idempotent re-pinning, 6th pin 400 rejection, custom ordering, individual unpin, cascade fallback, visibility filtering, and data export', async () => {
+    const extraIds = [
+      `${prefix}_multi_4`,
+      `${prefix}_multi_5`,
+      `${prefix}_multi_6`,
+      `${prefix}_multi_followers`,
+    ];
+    for (let i = 0; i < extraIds.length; i++) {
+      const vis = extraIds[i].endsWith('_followers') ? 'followers' : 'public';
+      const ts = `2026-06-01T00:1${i}:00.000Z`;
+      await db
+        .prepare(
+          `INSERT INTO posts (id, author_id, content, image_url, visibility, created_at, updated_at)
+           VALUES (?, ?, ?, '', ?, ?, ?)`,
+        )
+        .bind(extraIds[i], aliceId, `多置顶动态 ${i + 4}`, vis, ts, ts)
+        .run();
+    }
+
+    const fiveIds = [post1Id, post2Id, post3Id, extraIds[0], extraIds[1]];
+
+    // Pin 5 posts sequentially
+    for (let i = 0; i < fiveIds.length; i++) {
+      const res = await req('/api/users/me/pinned-posts', {
+        method: 'POST',
+        token: aliceToken,
+        body: { postId: fiveIds[i] },
+      });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        pinnedPostIds: string[];
+        pinnedPostId: string | null;
+      };
+      assert.equal(body.ok, true);
+      assert.deepEqual(body.pinnedPostIds, fiveIds.slice(0, i + 1));
+      assert.equal(body.pinnedPostId, fiveIds[0]);
+    }
+
+    // Re-pinning an already-pinned post at limit=5 is idempotent (200)
+    const idempotentRes = await req('/api/users/me/pinned-posts', {
+      method: 'POST',
+      token: aliceToken,
+      body: { postId: post2Id },
+    });
+    assert.equal(idempotentRes.status, 200);
+    const idempotentBody = (await idempotentRes.json()) as {
+      ok: boolean;
+      pinnedPostIds: string[];
+      pinnedPostId: string | null;
+    };
+    assert.deepEqual(idempotentBody.pinnedPostIds, fiveIds);
+
+    // 6th distinct post is rejected with 400
+    const sixthRes = await req('/api/users/me/pinned-posts', {
+      method: 'POST',
+      token: aliceToken,
+      body: { postId: extraIds[2] },
+    });
+    assert.equal(sixthRes.status, 400);
+
+    // All 5 pinned posts report isPinned: true in GET /api/posts/:id
+    for (const pid of fiveIds) {
+      const dRes = await req(`/api/posts/${pid}`, { token: aliceToken });
+      assert.equal(dRes.status, 200);
+      const dBody = (await dRes.json()) as { post: { isPinned: boolean } };
+      assert.equal(dBody.post.isPinned, true);
+    }
+
+    // Reorder validation errors -> 400
+    const dupOrderRes = await req('/api/users/me/pinned-posts/order', {
+      method: 'PUT',
+      token: aliceToken,
+      body: { postIds: [post1Id, post1Id, post3Id, extraIds[0], extraIds[1]] },
+    });
+    assert.equal(dupOrderRes.status, 400);
+
+    const unknownOrderRes = await req('/api/users/me/pinned-posts/order', {
+      method: 'PUT',
+      token: aliceToken,
+      body: { postIds: [post1Id, post2Id, post3Id, extraIds[0], extraIds[2]] },
+    });
+    assert.equal(unknownOrderRes.status, 400);
+
+    // Valid custom reorder
+    const reordered = [extraIds[1], post3Id, post1Id, extraIds[0], post2Id];
+    const reorderRes = await req('/api/users/me/pinned-posts/order', {
+      method: 'PUT',
+      token: aliceToken,
+      body: { postIds: reordered },
+    });
+    assert.equal(reorderRes.status, 200);
+    assert.deepEqual(await reorderRes.json(), {
+      ok: true,
+      pinnedPostIds: reordered,
+      pinnedPostId: extraIds[1],
+    });
+
+    // GET /api/users/:id/activity?tab=posts returns pinned posts in exact custom pin_order
+    const activityRes = await req(
+      `/api/users/${aliceId}/activity?tab=posts&limit=10&offset=0`,
+      { token: aliceToken },
+    );
+    assert.equal(activityRes.status, 200);
+    const activityBody = (await activityRes.json()) as {
+      items: Array<{
+        id: string;
+        isPinned?: boolean;
+        pinOrder?: number | null;
+      }>;
+    };
+    assert.deepEqual(
+      activityBody.items.slice(0, 5).map((item) => item.id),
+      reordered,
+    );
+    assert.deepEqual(
+      activityBody.items.slice(0, 5).map((item) => item.pinOrder),
+      [0, 1, 2, 3, 4],
+    );
+
+    // Data export includes pinnedPostIds in custom order
+    const exported = await buildFullUserArchive(
+      db,
+      aliceId,
+      resolveExportConfig({}),
+    );
+    assert.ok(exported);
+    assert.deepEqual(exported.account.profile.pinnedPostIds, reordered);
+    assert.equal(exported.account.profile.pinnedPostId, extraIds[1]);
+
+    // Unpin a single middle post by ID
+    const unpinOneRes = await req(
+      `/api/users/me/pinned-posts/${encodeURIComponent(post1Id)}`,
+      {
+        method: 'DELETE',
+        token: aliceToken,
+      },
+    );
+    assert.equal(unpinOneRes.status, 200);
+    const afterUnpinOne = [extraIds[1], post3Id, extraIds[0], post2Id];
+    assert.deepEqual(await unpinOneRes.json(), {
+      ok: true,
+      pinnedPostIds: afterUnpinOne,
+      pinnedPostId: extraIds[1],
+    });
+
+    // Pin a followers-only post and move it to slot 0 to verify visibility filtering
+    const pinFollowersRes = await req('/api/users/me/pinned-posts', {
+      method: 'POST',
+      token: aliceToken,
+      body: { postId: extraIds[3] },
+    });
+    assert.equal(pinFollowersRes.status, 200);
+    const withFollowersFirst = [
+      extraIds[3],
+      extraIds[1],
+      post3Id,
+      extraIds[0],
+      post2Id,
+    ];
+    const reorderVisRes = await req('/api/users/me/pinned-posts/order', {
+      method: 'PUT',
+      token: aliceToken,
+      body: { postIds: withFollowersFirst },
+    });
+    assert.equal(reorderVisRes.status, 200);
+
+    // Non-follower (bob) only sees the 4 public pinned posts; pinnedPostId falls back to first public pin
+    const bobViewRes = await req(`/api/users/${aliceId}`, { token: bobToken });
+    assert.equal(bobViewRes.status, 200);
+    const bobView = (await bobViewRes.json()) as {
+      user: { pinnedPostId: string | null; pinnedPostIds: string[] };
+    };
+    assert.deepEqual(bobView.user.pinnedPostIds, afterUnpinOne);
+    assert.equal(bobView.user.pinnedPostId, extraIds[1]);
+
+    // Self sees all 5 including followers-only post at slot 0
+    const selfViewRes = await req(`/api/users/${aliceId}`, {
+      token: aliceToken,
+    });
+    assert.equal(selfViewRes.status, 200);
+    const selfView = (await selfViewRes.json()) as {
+      user: { pinnedPostId: string | null; pinnedPostIds: string[] };
+    };
+    assert.deepEqual(selfView.user.pinnedPostIds, withFollowersFirst);
+    assert.equal(selfView.user.pinnedPostId, extraIds[3]);
+
+    // Deleting slot-0 pinned post via deletePostCascade falls back user_profiles.pinned_post_id to slot 1
+    await deletePostCascade({ DB: db }, extraIds[3]);
+    const profileAfterDelete = await db
+      .prepare('SELECT pinned_post_id FROM user_profiles WHERE user_id = ?')
+      .bind(aliceId)
+      .first<{ pinned_post_id: string | null }>();
+    assert.equal(profileAfterDelete?.pinned_post_id, extraIds[1]);
+
+    const selfAfterDelete = (await (
+      await req(`/api/users/${aliceId}`, { token: aliceToken })
+    ).json()) as {
+      user: { pinnedPostId: string | null; pinnedPostIds: string[] };
+    };
+    assert.deepEqual(selfAfterDelete.user.pinnedPostIds, afterUnpinOne);
+    assert.equal(selfAfterDelete.user.pinnedPostId, extraIds[1]);
   });
 });

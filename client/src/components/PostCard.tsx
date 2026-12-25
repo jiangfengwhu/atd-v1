@@ -5,6 +5,8 @@ import {
 import {
   AtSign,
   Bookmark,
+  ChevronDown,
+  ChevronUp,
   Eye,
   EyeOff,
   FolderPlus,
@@ -256,6 +258,10 @@ interface PostCardProps extends PostCardAuthorAndSafetyCallbacks {
   onSelectTag?: (tag: string, e: React.MouseEvent) => void;
   onRequireAuth?: () => void;
   onPollUpdated?: (postId: string, poll: PollSummary) => void;
+  pinnedPosition?: number;
+  pinnedCount?: number;
+  reorderingPinned?: boolean;
+  onMovePinnedPost?: (postId: string, direction: 'up' | 'down') => void;
 }
 
 export const PostCard = React.memo(function PostCard({
@@ -288,6 +294,10 @@ export const PostCard = React.memo(function PostCard({
   onViewHistory,
   onRequireAuth,
   onPollUpdated,
+  pinnedPosition,
+  pinnedCount,
+  reorderingPinned = false,
+  onMovePinnedPost,
 }: PostCardProps) {
   getPerfHook()?.onPostCardRender?.(post.id);
   const postImages = React.useMemo(
@@ -422,10 +432,49 @@ export const PostCard = React.memo(function PostCard({
       {post.isPinned && (
         <div
           data-testid="pinned-post-badge"
-          className="mb-2 flex items-center gap-1.5 pl-1 text-xs font-medium text-accent-text"
+          className="mb-2 flex items-center justify-between gap-2 pl-1 text-xs font-medium text-accent-text"
         >
-          <Pin className="h-3.5 w-3.5 shrink-0" />
-          <span>已置顶</span>
+          <div className="flex items-center gap-1.5">
+            <Pin className="h-3.5 w-3.5 shrink-0" />
+            <span>已置顶</span>
+          </div>
+          {onMovePinnedPost &&
+            pinnedCount !== undefined &&
+            pinnedCount > 1 &&
+            pinnedPosition !== undefined && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid={`pin-move-up-${post.id}`}
+                  aria-label="上移置顶"
+                  title="上移置顶"
+                  disabled={reorderingPinned || pinnedPosition <= 0}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMovePinnedPost(post.id, 'up');
+                  }}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  data-testid={`pin-move-down-${post.id}`}
+                  aria-label="下移置顶"
+                  title="下移置顶"
+                  disabled={
+                    reorderingPinned || pinnedPosition >= pinnedCount - 1
+                  }
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onMovePinnedPost(post.id, 'down');
+                  }}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-line-subtle bg-surface text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink-primary disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
         </div>
       )}
       {post.repostedBy && (

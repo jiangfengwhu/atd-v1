@@ -2586,7 +2586,7 @@ postRoutes.get('/:id', async (c) => {
   const postQuery = buildPostSelectQuery({
     includeViewerState: Boolean(user),
     extraSelectSql:
-      'CASE WHEN up.pinned_post_id = p.id THEN 1 ELSE 0 END AS is_pinned',
+      'CASE WHEN EXISTS (SELECT 1 FROM user_pinned_posts upp WHERE upp.user_id = p.author_id AND upp.post_id = p.id) THEN 1 ELSE 0 END AS is_pinned',
     whereClause: 'WHERE p.id = ?',
     limitClause: 'LIMIT 1',
   });
@@ -2772,7 +2772,7 @@ postRoutes.get('/:id', async (c) => {
     const threadQuery = buildPostSelectQuery({
       includeViewerState: Boolean(user),
       extraSelectSql:
-        'CASE WHEN up.pinned_post_id = p.id THEN 1 ELSE 0 END AS is_pinned',
+        'CASE WHEN EXISTS (SELECT 1 FROM user_pinned_posts upp WHERE upp.user_id = p.author_id AND upp.post_id = p.id) THEN 1 ELSE 0 END AS is_pinned',
       whereClause: 'WHERE p.thread_root_id = ?',
       orderByClause: 'ORDER BY p.thread_position ASC, p.created_at ASC',
     });
